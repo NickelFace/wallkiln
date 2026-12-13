@@ -1,0 +1,217 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! fx.rs — a small headless OpenGL layer for running scene effect shaders.
+//!
+//! All pictures are stored top row first, so texture coordinate (0,0) is the
+//! top left corner, which is what the scene shaders expect.
+
+use anyhow::{anyhow, Result};
+use glow::HasContext;
+use khronos_egl as egl;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+pub struct Gpu {
+    pub gl: glow::Context,
+    /// Uniform locations and types, looked up once per program.
+    uniforms: RefCell<HashMap<(glow::Program, String), Option<(glow::UniformLocation, u32)>>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Tex {
+    pub id: glow::Texture,
+    pub w: u32,
+    pub h: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Target {
+    pub fbo: glow::Framebuffer,
+    pub tex: Tex,
+}
+
+#[derive(Clone, Copy)]
+pub enum Blend {
+    Replace,
+    Alpha,
+    Additive,
+}
+
+impl Gpu {
+    pub fn new() -> Result<Self> {
+        // SAFETY: plain EGL/GL initialisation; the context stays current on
+        // this thread for the rest of the process.
+        unsafe {
+            let egl = egl::DynamicInstance::<egl::EGL1_5>::load_required()
+                .map_err(|e| anyhow!("loading EGL: {e}"))?;
+            let display = egl
+                .get_display(egl::DEFAULT_DISPLAY)
+                .ok_or_else(|| anyhow!("no EGL display"))?;
+            egl.initialize(display)?;
+            egl.bind_api(egl::OPENGL_API)?;
+            let config = egl
+                .choose_first_config(display, &[egl::RENDERABLE_TYPE, egl::OPENGL_BIT, egl::SURFACE_TYPE, egl::PBUFFER_BIT, egl::NONE])?
+                .ok_or_else(|| anyhow!("no EGL config"))?;
+            let context = egl.create_context(display, config, None, &[egl::NONE])?;
+            egl.make_current(display, None, None, Some(context))?;
+            let gl = glow::Context::from_loader_function(|n| {
+                egl.get_proc_address(n).map_or(std::ptr::null(), |p| p as *const _)
+            });
+            // The library must outlive the context.
+            std::mem::forget(egl);
+            let vao = gl.create_vertex_array().map_err(|e| anyhow!(e))?;
+            gl.bind_vertex_array(Some(vao));
+            let vbo = gl.create_buffer().map_err(|e| anyhow!(e))?;
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+            // x, y, z, u, v
+            let quad: [f32; 20] = [
+                -1.0, -1.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 1.0, 0.0, //
+                -1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0,
+            ];
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&quad), glow::STATIC_DRAW);
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 20, 0);
+            gl.enable_vertex_attrib_array(1);
+            gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 20, 12);
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            Ok(Self { gl, uniforms: RefCell::default() })
+        }
+    }
+
+    pub fn texture(&self, w: u32, h: u32, rgba: Option<&[u8]>, repeat: bool) -> Result<Tex> {
+        let gl = &self.gl;
+        // SAFETY: the buffer, if any, holds w*h RGBA pixels (checked by callers).
+        unsafe {
+            let id = gl.create_texture().map_err(|e| anyhow!(e))?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(id));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, rgba);
+            let wrap = if repeat { glow::REPEAT } else { glow::CLAMP_TO_EDGE } as i32;
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, wrap);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, wrap);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            Ok(Tex { id, w, h })
+        }
+    }
+
+    pub fn target(&self, w: u32, h: u32) -> Result<Target> {
+        let (w, h) = (w.max(1), h.max(1));
+        let tex = self.texture(w, h, None, false)?;
+        let gl = &self.gl;
+        // SAFETY: tex is a valid texture of this context.
+        unsafe {
+            let fbo = gl.create_framebuffer().map_err(|e| anyhow!(e))?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex.id), 0);
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                return Err(anyhow!("cannot create a {w}x{h} render target"));
+            }
+            Ok(Target { fbo, tex })
+        }
+    }
+
+    pub fn program(&self, vert: &str, frag: &str) -> Result<glow::Program> {
+        let gl = &self.gl;
+        // SAFETY: standard shader compilation; failures are returned.
+        unsafe {
+            let program = gl.create_program().map_err(|e| anyhow!(e))?;
+            for (kind, src) in [(glow::VERTEX_SHADER, vert), (glow::FRAGMENT_SHADER, frag)] {
+                let shader = gl.create_shader(kind).map_err(|e| anyhow!(e))?;
+                gl.shader_source(shader, src);
+                gl.compile_shader(shader);
+                if !gl.get_shader_compile_status(shader) {
+                    return Err(anyhow!("shader does not compile: {}", gl.get_shader_info_log(shader).trim()));
+                }
+                gl.attach_shader(program, shader);
+            }
+            gl.bind_attrib_location(program, 0, "a_Position");
+            gl.bind_attrib_location(program, 1, "a_TexCoord");
+            gl.link_program(program);
+            if !gl.get_program_link_status(program) {
+                return Err(anyhow!("shader does not link: {}", gl.get_program_info_log(program).trim()));
+            }
+            Ok(program)
+        }
+    }
+
+    /// Set a float/vector/matrix uniform from as many numbers as its type needs.
+    pub fn set(&self, program: glow::Program, name: &str, value: &[f32]) {
+        let gl = &self.gl;
+        // SAFETY: the location belongs to this program, which is made current.
+        unsafe {
+            gl.use_program(Some(program));
+            let mut cache = self.uniforms.borrow_mut();
+            let found = cache.entry((program, name.to_owned())).or_insert_with(|| {
+                let loc = gl.get_uniform_location(program, name)?;
+                let kind = (0..gl.get_active_uniforms(program))
+                    .filter_map(|i| gl.get_active_uniform(program, i))
+                    .find(|u| u.name.trim_end_matches("[0]") == name)?;
+                Some((loc, kind.utype))
+            });
+            let Some((loc, kind)) = found else { return };
+            let (loc, kind) = (Some(&*loc), Some(*kind));
+            let v = |i: usize| value.get(i).or_else(|| value.last()).copied().unwrap_or(0.0);
+            match kind {
+                Some(glow::FLOAT) => gl.uniform_1_f32(loc, v(0)),
+                Some(glow::FLOAT_VEC2) => gl.uniform_2_f32(loc, v(0), v(1)),
+                Some(glow::FLOAT_VEC3) => gl.uniform_3_f32(loc, v(0), v(1), v(2)),
+                Some(glow::FLOAT_VEC4) => gl.uniform_4_f32(loc, v(0), v(1), v(2), v(3)),
+                Some(glow::INT | glow::BOOL) => gl.uniform_1_i32(loc, v(0) as i32),
+                Some(glow::FLOAT_MAT3) => gl.uniform_matrix_3_f32_slice(loc, false, &[1., 0., 0., 0., 1., 0., 0., 0., 1.]),
+                Some(glow::FLOAT_MAT4) => gl.uniform_matrix_4_f32_slice(loc, false, &[1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.]),
+                _ => {}
+            }
+        }
+    }
+
+    /// Draw the full quad with `program` into `target`. `textures[i]` is bound
+    /// to the sampler named `g_Texture{i}`.
+    pub fn draw(&self, program: glow::Program, target: Target, textures: &[Tex], blend: Blend) {
+        let gl = &self.gl;
+        // SAFETY: every object belongs to this context.
+        unsafe {
+            gl.use_program(Some(program));
+            for (i, t) in textures.iter().enumerate() {
+                gl.active_texture(glow::TEXTURE0 + i as u32);
+                gl.bind_texture(glow::TEXTURE_2D, Some(t.id));
+                if let Some(loc) = gl.get_uniform_location(program, &format!("g_Texture{i}")) {
+                    gl.uniform_1_i32(Some(&loc), i as i32);
+                }
+            }
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            gl.viewport(0, 0, target.tex.w as i32, target.tex.h as i32);
+            match blend {
+                Blend::Replace => gl.disable(glow::BLEND),
+                Blend::Alpha => {
+                    gl.enable(glow::BLEND);
+                    gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                }
+                Blend::Additive => {
+                    gl.enable(glow::BLEND);
+                    gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE, glow::ZERO, glow::ONE);
+                }
+            }
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
+    pub fn clear(&self, target: Target, c: [f32; 4]) {
+        // SAFETY: the framebuffer belongs to this context.
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            self.gl.clear_color(c[0], c[1], c[2], c[3]);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+    }
+
+    pub fn read(&self, target: Target, out: &mut [u8]) {
+        assert_eq!(out.len(), (target.tex.w * target.tex.h * 4) as usize);
+        // SAFETY: the slice has exactly the size of the framebuffer.
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            self.gl.read_pixels(0, 0, target.tex.w as i32, target.tex.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(out));
+        }
+    }
+}

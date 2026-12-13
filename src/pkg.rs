@@ -1,0 +1,454 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! pkg.rs — Runtime reader for Wallpaper Engine `scene.pkg` files.
+//!
+//! `scene.pkg` is a zip-like archive of JSON and binary files.
+//! This module reads it at run time so WallKiln can execute an existing
+//! wallpaper **without** modifying or redistributing any of its files.
+//!
+//! # What we extract
+//! * Layer list from `scene.json` (name, origin, scale, angles, opacity,
+//!   blend mode, visibility, effects)
+//! * Per-layer material (which `.tex` file, which GLSL shader name)
+//! * Scene-global properties (clear colour, canvas size)
+//!
+//! # Format overview (community-documented, no source copied)
+//! The file starts with an optional 4-byte length prefix, then 8 bytes of
+//! magic (`PKGVxxxx`), then a uint32 entry count, then per-entry variable-
+//! length headers: name_len(u32) + name[name_len] + offset(u32) + size(u32).
+//! Offsets are relative to the data section which begins right after all
+//! headers.  The main payload is `scene.json`, a plain UTF-8 JSON file
+//! describing the scene graph.
+
+use anyhow::{bail, Context, Result};
+use std::collections::HashMap;
+use std::io::{Cursor, Read as _, Seek, SeekFrom};
+use std::path::Path;
+
+// ── Public types ──────────────────────────────────────────────────────────────
+
+/// Top-level scene data extracted from `scene.pkg`.
+#[derive(Debug, Default)]
+pub struct ScenePkg {
+    /// Scene clear / background colour (RGBA, each in [0, 1]).
+    pub background: [f32; 4],
+
+    /// Canvas size in pixels (from `general.orthogonalprojection` in scene.json).
+    pub canvas_width:  u32,
+    pub canvas_height: u32,
+
+    /// Total number of objects in `scene.json` (all types combined).
+    pub total_objects: usize,
+
+    /// Number of image-type objects found in `scene.json`.
+    /// A successful parse has `image_object_count == layers.len()`.
+    pub image_object_count: usize,
+
+    /// Transforms of all objects, used to resolve `parent`.
+    pub nodes: HashMap<i64, Node>,
+
+    /// Image layers, one per image object in scene.json (back to front).
+    pub layers: Vec<PkgLayer>,
+
+    /// Inline shader sources keyed by their entry name (`.vert` / `.frag`).
+    pub shaders: HashMap<String, String>,
+
+    /// Texture entry names (e.g. `"materials/foo.tex"`) referenced by the scene.
+    pub textures: Vec<String>,
+
+    /// Raw `.tex` payload bytes keyed by entry name.
+    /// Used by the importer to decode textures without reading loose files.
+    pub texture_data: HashMap<String, Vec<u8>>,
+}
+
+/// Position of an object relative to its parent. Angle is in radians.
+#[derive(Debug, Clone, Copy)]
+pub struct Node {
+    pub x: f32,
+    pub y: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub angle: f32,
+    pub visible: bool,
+    pub parent: Option<i64>,
+}
+
+/// A single image layer extracted from scene.json.
+#[derive(Debug, Clone)]
+pub struct PkgLayer {
+    pub id: i64,
+    pub model: String,
+    /// Debug name (may be empty).
+    pub name: String,
+    /// Centre X in pixel coordinates (from `origin`).
+    pub x: f32,
+    /// Centre Y in pixel coordinates (from `origin`).
+    pub y: f32,
+    /// Horizontal scale factor.
+    pub scale_x: f32,
+    /// Vertical scale factor.
+    pub scale_y: f32,
+    /// Parent object id.
+    pub parent: Option<i64>,
+    /// Size in canvas pixels before scaling.
+    pub size: Option<(f32, f32)>,
+    /// Tint multiplied with the texture (color x brightness).
+    pub color: [f32; 3],
+    /// Which edge `origin` refers to, e.g. "center" or "topleft".
+    pub alignment: String,
+    /// Additive instead of normal blending.
+    pub additive: bool,
+    /// Z-axis rotation in radians (from `angles`).
+    pub angle_z: f32,
+    /// Opacity [0, 1] (from `alpha`).
+    pub opacity: f32,
+    /// Blend mode (0 = Normal, 1 = Additive, 2 = Translucent, from `colorBlendMode`).
+    pub blend_mode: u32,
+    /// Whether the layer is visible.
+    pub visible: bool,
+    /// Full entry name of the `.tex` texture, e.g. `"materials/foo.tex"`.
+    pub texture: Option<String>,
+    /// Shader name from the layer's material pass, e.g. `"genericimage2"`.
+    pub shader: Option<String>,
+    /// Effect file paths from the layer's `effects` array.
+    pub effects: Vec<String>,
+}
+
+impl Default for PkgLayer {
+    fn default() -> Self {
+        Self {
+            id: -1,
+            model: String::new(),
+            name:       String::new(),
+            x:          0.0,
+            y:          0.0,
+            scale_x:    1.0,
+            scale_y:    1.0,
+            angle_z:    0.0,
+            parent:     None,
+            size:       None,
+            color:      [1.0; 3],
+            alignment:  String::new(),
+            additive:   false,
+            opacity:    1.0,
+            blend_mode: 0,
+            visible:    true,
+            texture:    None,
+            shader:     None,
+            effects:    Vec::new(),
+        }
+    }
+}
+
+// ── Entry point ───────────────────────────────────────────────────────────────
+
+/// Read a `scene.pkg` file and return the extracted scene data.
+///
+/// On parse error returns `Err`; the caller should log and fall back gracefully.
+pub fn read_pkg(path: &Path) -> Result<ScenePkg> {
+    let data = std::fs::read(path)
+        .with_context(|| format!("reading {}", path.display()))?;
+
+    if data.len() < 8 {
+        bail!("scene.pkg is too small ({} bytes)", data.len());
+    }
+
+    // Detect magic offset:
+    //   Variant A (bare magic):    data[0..8]  = "PKGV…"
+    //   Variant B (length prefix): data[0..4]  = \x08\x00\x00\x00
+    //                              data[4..12] = "PKGV…"
+    let magic_offset: usize =
+        if data.len() >= 8  && data[0..8].starts_with(b"PKGV")  { 0  }
+        else if data.len() >= 12 && data[4..12].starts_with(b"PKGV") { 4  }
+        else {
+            log::debug!("scene.pkg: unrecognised header {:02x?}",
+                &data[0..data.len().min(12)]);
+            return Ok(ScenePkg::default());
+        };
+
+    log::debug!("scene.pkg magic at offset {magic_offset}: {:?}",
+        String::from_utf8_lossy(&data[magic_offset..magic_offset + 8]));
+
+    parse_pkg(&data, magic_offset)
+}
+
+/// Every file inside a package, plus the parsed scene.
+pub fn read_entries(path: &Path) -> Result<HashMap<String, Vec<u8>>> {
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let magic = if data.get(..4) == Some(b"PKGV") { 0 } else { 4 };
+    if data.get(magic..magic + 4) != Some(b"PKGV") {
+        bail!("{} is not a package", path.display());
+    }
+    let mut cur = Cursor::new(&data[..]);
+    cur.seek(SeekFrom::Start((magic + 8) as u64))?;
+    let count = read_u32le(&mut cur)?;
+    if count > 4096 {
+        bail!("implausible entry count {count}");
+    }
+    let mut list = Vec::new();
+    for _ in 0..count {
+        let len = read_u32le(&mut cur)? as usize;
+        if len > 512 {
+            bail!("implausible entry name length {len}");
+        }
+        let mut name = vec![0u8; len];
+        cur.read_exact(&mut name)?;
+        let offset = read_u32le(&mut cur)? as usize;
+        let size = read_u32le(&mut cur)? as usize;
+        list.push((String::from_utf8_lossy(&name).into_owned(), offset, size));
+    }
+    let start = cur.position() as usize;
+    Ok(list
+        .into_iter()
+        .filter_map(|(n, o, l)| Some((n, data.get(start + o..start + o + l)?.to_vec())))
+        .collect())
+}
+
+// ── Archive parser ────────────────────────────────────────────────────────────
+//
+// All known PKGV versions (PKGV0001, PKGV0012, PKGV0024, …) use the same
+// variable-length entry layout.
+
+fn parse_pkg(data: &[u8], magic_offset: usize) -> Result<ScenePkg> {
+    let mut cur = Cursor::new(data);
+    cur.seek(SeekFrom::Start((magic_offset + 8) as u64))?;
+
+    let entry_count = read_u32le(&mut cur)?;
+    if entry_count > 4096 {
+        bail!("implausible entry count {entry_count} in scene.pkg");
+    }
+    log::debug!("scene.pkg: {entry_count} entries");
+
+    struct RawEntry { name: String, offset: u32, size: u32 }
+    let mut raw: Vec<RawEntry> = Vec::with_capacity(entry_count as usize);
+
+    for _ in 0..entry_count {
+        let name_len = read_u32le(&mut cur)? as usize;
+        if name_len > 512 {
+            bail!("implausible entry name length {name_len}");
+        }
+        let mut name_buf = vec![0u8; name_len];
+        cur.read_exact(&mut name_buf).context("reading entry name")?;
+        let name   = String::from_utf8_lossy(&name_buf).into_owned();
+        let offset = read_u32le(&mut cur)?;
+        let size   = read_u32le(&mut cur)?;
+        raw.push(RawEntry { name, offset, size });
+    }
+
+    // Data section starts right after the last entry header
+    let data_start = cur.position() as usize;
+
+    // Build a name → byte-slice lookup for all entries
+    let entry_map: HashMap<String, &[u8]> = raw.iter()
+        .filter_map(|e| {
+            let start = data_start + e.offset as usize;
+            let end   = start.saturating_add(e.size as usize).min(data.len());
+            if start < data.len() { Some((e.name.clone(), &data[start..end])) }
+            else { None }
+        })
+        .collect();
+
+    let mut scene = ScenePkg::default();
+
+    // Collect shaders and textures from every entry
+    for e in &raw {
+        let start = data_start + e.offset as usize;
+        if start >= data.len() {
+            log::debug!("scene.pkg: entry '{}' offset out of range, skipping", e.name);
+            continue;
+        }
+        let end     = start.saturating_add(e.size as usize).min(data.len());
+        let payload = &data[start..end];
+
+        if e.name.ends_with(".vert") || e.name.ends_with(".frag") || e.name.contains("shader") {
+            if let Ok(src) = std::str::from_utf8(payload) {
+                scene.shaders.insert(e.name.clone(), src.to_owned());
+            }
+        } else if e.name.ends_with(".tex") {
+            scene.textures.push(e.name.clone());
+            scene.texture_data.insert(e.name.clone(), payload.to_vec());
+        }
+    }
+
+    // Parse the scene graph
+    if let Some(payload) = entry_map.get("scene.json").or_else(|| entry_map.get("gifscene.json")) {
+        parse_scene_json(payload, &entry_map, &mut scene);
+    }
+
+    Ok(scene)
+}
+
+// ── scene.json parser ─────────────────────────────────────────────────────────
+
+fn parse_scene_json(
+    payload: &[u8],
+    entries: &HashMap<String, &[u8]>,
+    scene:   &mut ScenePkg,
+) {
+    let root: serde_json::Value = match serde_json::from_slice(payload.strip_prefix(b"\xef\xbb\xbf").unwrap_or(payload)) {
+        Ok(v)  => v,
+        Err(e) => { log::warn!("scene.json parse error: {e}"); return; }
+    };
+
+    // Background color — space-separated RGB or RGBA floats in [0, 1]
+    if let Some(cc) = root.pointer("/general/clearcolor").and_then(|v| v.as_str()) {
+        let p: Vec<f32> = cc.split_whitespace()
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        if p.len() >= 3 {
+            scene.background = [p[0], p[1], p[2], p.get(3).copied().unwrap_or(1.0)];
+        }
+    }
+
+    // Canvas dimensions from general.orthogonalprojection
+    if let Some(w) = root.pointer("/general/orthogonalprojection/width").and_then(|v| v.as_f64()) {
+        scene.canvas_width = w as u32;
+    }
+    if let Some(h) = root.pointer("/general/orthogonalprojection/height").and_then(|v| v.as_f64()) {
+        scene.canvas_height = h as u32;
+    }
+
+    let objects = match root.get("objects").and_then(|v| v.as_array()) {
+        Some(arr) => arr,
+        None      => return,
+    };
+    scene.total_objects = objects.len();
+
+    for obj in objects {
+        let (x, y) = parse_vec3_xy(text(obj, "origin"));
+        let (scale_x, scale_y) = match text(obj, "scale") {
+            Some(s) => parse_vec3_xy(Some(s)),
+            None => (1.0, 1.0),
+        };
+        let angle_z = parse_vec3_z(text(obj, "angles"));
+        let parent = obj.get("parent").and_then(|v| v.as_i64());
+        let visible = plain(obj, "visible").and_then(|v| v.as_bool()).unwrap_or(true);
+        if let Some(id) = obj.get("id").and_then(|v| v.as_i64()) {
+            scene.nodes.insert(id, Node { x, y, scale_x, scale_y, angle: angle_z, visible, parent });
+        }
+
+        // Image objects: "image" key is a non-null string pointing to a model JSON
+        let model_path = match obj.get("image").and_then(|v| v.as_str()) {
+            Some(p) => p,
+            None    => continue,   // particle / text / sound / other
+        };
+        scene.image_object_count += 1;
+
+        // Resolve: model JSON → material path → material JSON → texture + shader
+        let model_val: Option<serde_json::Value> = entries
+            .get(model_path)
+            .and_then(|b| serde_json::from_slice(b).ok());
+
+        let mat_path: Option<String> = model_val.as_ref()
+            .and_then(|m| m.get("material"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_owned());
+
+        let mat_val: Option<serde_json::Value> = mat_path.as_deref()
+            .and_then(|p| entries.get(p))
+            .and_then(|b| serde_json::from_slice(b).ok());
+
+        // First texture of the first pass, prepend "materials/" and append ".tex"
+        let texture = mat_val.as_ref()
+            .and_then(|m| m.pointer("/passes/0/textures/0"))
+            .and_then(|v| v.as_str())
+            .map(|stem| format!("materials/{stem}.tex"));
+
+        let shader = mat_val.as_ref()
+            .and_then(|m| m.pointer("/passes/0/shader"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_owned());
+
+        // Appearance
+        let opacity    = extract_alpha(obj.get("alpha"));
+        let blend_mode = obj.get("colorBlendMode").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        let name       = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let size       = text(obj, "size").map(|s| parse_vec3_xy(Some(s)));
+        let alignment  = text(obj, "alignment").unwrap_or("center").to_owned();
+        let brightness = plain(obj, "brightness").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+        let mut color  = [brightness; 3];
+        if let Some(c) = text(obj, "color") {
+            for (dst, v) in color.iter_mut().zip(c.split_whitespace().filter_map(|v| v.parse::<f32>().ok())) {
+                *dst *= v;
+            }
+        }
+        let additive = mat_val.as_ref()
+            .and_then(|m| m.pointer("/passes/0/blending"))
+            .and_then(|v| v.as_str()) == Some("additive");
+
+        // Effect file paths
+        let effects: Vec<String> = obj.get("effects")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter()
+                .filter_map(|e| e.get("file").and_then(|v| v.as_str()).map(|s| s.to_owned()))
+                .collect())
+            .unwrap_or_default();
+
+        scene.layers.push(PkgLayer {
+            id: obj.get("id").and_then(|v| v.as_i64()).unwrap_or(-1),
+            model: model_path.to_owned(),
+            name, x, y, scale_x, scale_y, angle_z,
+            opacity, blend_mode, visible, texture, shader, effects,
+            parent, size, color, alignment, additive,
+        });
+    }
+}
+
+// ── Value helpers ─────────────────────────────────────────────────────────────
+
+/// A property is either a plain value or `{"value": ..., "user": ...}`.
+fn plain<'a>(obj: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    let v = obj.get(key)?;
+    Some(v.get("value").unwrap_or(v))
+}
+
+fn text<'a>(obj: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    plain(obj, key)?.as_str()
+}
+
+/// Parse "X Y Z" string → (X, Y).  Returns (0.0, 0.0) on any error.
+fn parse_vec3_xy(s: Option<&str>) -> (f32, f32) {
+    let s = match s { Some(s) => s, None => return (0.0, 0.0) };
+    let mut it = s.split_whitespace().filter_map(|x| x.parse::<f32>().ok());
+    (it.next().unwrap_or(0.0), it.next().unwrap_or(0.0))
+}
+
+/// Parse "X Y Z" string → Z.  Returns 0.0 on any error.
+fn parse_vec3_z(s: Option<&str>) -> f32 {
+    let s = match s { Some(s) => s, None => return 0.0 };
+    s.split_whitespace()
+        .filter_map(|x| x.parse::<f32>().ok())
+        .nth(2)
+        .unwrap_or(0.0)
+}
+
+/// Extract opacity from an `alpha` JSON value.
+/// Accepts: null/missing → 1.0 | number → value | {"value": n, …} → n.
+fn extract_alpha(v: Option<&serde_json::Value>) -> f32 {
+    match v {
+        None | Some(serde_json::Value::Null) => 1.0,
+        Some(serde_json::Value::Number(n))   => n.as_f64().unwrap_or(1.0) as f32,
+        Some(serde_json::Value::Object(map)) =>
+            map.get("value").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+        _ => 1.0,
+    }
+}
+
+// ── Binary reading helpers ────────────────────────────────────────────────────
+
+fn read_u32le(cur: &mut Cursor<&[u8]>) -> Result<u32> {
+    let mut buf = [0u8; 4];
+    cur.read_exact(&mut buf).context("reading u32")?;
+    Ok(u32::from_le_bytes(buf))
+}
+
+// ── Public scan helper ────────────────────────────────────────────────────────
+
+/// Return `true` if the file at `path` has a recognisable scene.pkg magic.
+pub fn is_valid_pkg(path: &Path) -> bool {
+    let Ok(d) = std::fs::read(path) else { return false };
+    if d.len() >= 8  && d[0..8].starts_with(b"PKGV")  { return true; }
+    if d.len() >= 12 && d[4..12].starts_with(b"PKGV") { return true; }
+    false
+}

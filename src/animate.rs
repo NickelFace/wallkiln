@@ -1,0 +1,846 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! animate.rs — turn a moving scene into a looping video.
+//!
+//! The effect shaders that the scene package brings with it run once on this
+//! GPU; afterwards a weak PC only has to play a video.
+
+use crate::compose::{package_path, world_transform};
+use crate::fx::{Blend, Gpu, Target, Tex};
+use crate::particles::{Sprite, System};
+use crate::pkg::{Node, PkgLayer, ScenePkg};
+use crate::tex;
+use anyhow::{bail, Context, Result};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Bump when the rendering changes, so cached videos are made again.
+const VERSION: u32 = 3;
+const MAX_SIDE: f32 = 1920.0;
+const FPS: u32 = 30;
+pub const SECONDS: u32 = 20;
+/// The end of the loop is cross-faded into its start over this many frames.
+const FADE: u32 = 45;
+
+/// Shared headers: from an installed Wallpaper Engine when there is one,
+/// otherwise WallKiln's own reduced versions.
+fn builtin_header(name: &str) -> Option<&'static str> {
+    match name {
+        "common.h" => Some(include_str!("../shaders/common.h")),
+        "common_blending.h" => Some(include_str!("../shaders/common_blending.h")),
+        _ => None,
+    }
+}
+
+fn assets_dir() -> Option<PathBuf> {
+    let p = std::env::var_os("WALLKILN_ASSETS").map(PathBuf::from).or_else(|| {
+        dirs::data_dir().map(|d| d.join("Steam/steamapps/common/wallpaper_engine/assets"))
+    })?;
+    p.is_dir().then_some(p)
+}
+
+struct Files {
+    pkg: HashMap<String, Vec<u8>>,
+    assets: Option<PathBuf>,
+}
+
+impl Files {
+    fn get(&self, name: &str) -> Option<Vec<u8>> {
+        if let Some(d) = self.pkg.get(name) {
+            return Some(d.clone());
+        }
+        if name.contains("..") {
+            return None;
+        }
+        std::fs::read(self.assets.as_ref()?.join(name)).ok()
+    }
+
+    fn json(&self, name: &str) -> Option<Value> {
+        let d = self.get(name)?;
+        serde_json::from_slice(d.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&d)).ok()
+    }
+
+    fn expand(&self, src: &str, seen: &mut HashSet<String>) -> Result<String> {
+        let mut out = String::new();
+        for line in src.lines() {
+            let t = line.trim_start();
+            if let Some(rest) = t.strip_prefix("#include") {
+                let name = rest.trim().trim_matches('"').to_owned();
+                if seen.insert(name.clone()) {
+                    let text = self
+                        .get(&format!("shaders/{name}"))
+                        .map(|d| String::from_utf8_lossy(&d).into_owned())
+                        .or_else(|| builtin_header(&name).map(str::to_owned))
+                        .with_context(|| format!("missing shader header {name}"))?;
+                    out.push_str(&self.expand(&text, seen)?);
+                }
+            } else if !t.starts_with("#require") && !t.starts_with("#version") {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        Ok(out)
+    }
+}
+
+const PRELUDE: &str = "#version 130
+#define GLSL 1
+#define HLSL 0
+#define mul(a, b) ((b) * (a))
+#define texSample2D texture2D
+#define texSample2DLod texture2DLod
+#define CAST2(x) (vec2(x))
+#define CAST3(x) (vec3(x))
+#define CAST4(x) (vec4(x))
+#define CAST3X3(x) (mat3(x))
+#define saturate(x) (clamp(x, 0.0, 1.0))
+#define frac fract
+#define lerp mix
+#define atan2 atan
+#define ddx dFdx
+#define ddy(x) dFdy(x)
+#define fmod(a, b) mod(a, b)
+";
+
+/// `// {...}` annotation of a shader line, if it is valid JSON.
+fn annotation(line: &str) -> Option<Value> {
+    let at = line.find("//")?;
+    let json = &line[at..];
+    serde_json::from_str(&json[json.find('{')?..]).ok()
+}
+
+fn numbers(v: &Value) -> Vec<f32> {
+    match v {
+        Value::Number(n) => vec![n.as_f64().unwrap_or(0.0) as f32],
+        Value::Bool(b) => vec![*b as u8 as f32],
+        Value::String(s) => s.split_whitespace().filter_map(|x| x.parse().ok()).collect(),
+        Value::Object(o) => o.get("value").map(numbers).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+struct Pass {
+    program: glow::Program,
+    /// `None` means the picture from before this effect.
+    inputs: Vec<Input>,
+    target: Option<String>,
+    uniforms: Vec<(String, Vec<f32>)>,
+}
+
+#[derive(Clone)]
+enum Input {
+    Previous,
+    Buffer(String),
+    Fixed(Tex),
+}
+
+struct Effect {
+    passes: Vec<Pass>,
+    buffers: HashMap<String, Target>,
+}
+
+enum Source {
+    Picture(Tex),
+    /// A layer that applies its effects to what is already on the canvas.
+    Canvas,
+}
+
+struct Layer {
+    source: Source,
+    effects: Vec<Effect>,
+    ping: [Target; 2],
+    center: [f32; 2],
+    size: [f32; 2],
+    angle: f32,
+    tint: [f32; 4],
+    additive: bool,
+}
+
+/// A particle system placed on the canvas.
+struct Cloud {
+    system: System,
+    texture: Tex,
+    /// Pictures of the systems that follow these particles.
+    followers: Vec<Tex>,
+    additive: bool,
+    overbright: f32,
+    refract: Option<Refract>,
+    /// Canvas position of the origin, pixels per unit on each axis, rotation.
+    origin: [f32; 2],
+    scale: [f32; 2],
+    angle: f32,
+}
+
+/// A particle that bends the picture behind it.
+struct Refract {
+    normal: Tex,
+    /// Two-channel normal maps store x and y differently.
+    two_channel: bool,
+    amount: f32,
+}
+
+enum Item {
+    Layer(Layer),
+    Cloud(Cloud),
+}
+
+struct Loader<'a> {
+    gpu: &'a Gpu,
+    files: Files,
+    textures: HashMap<String, Tex>,
+    white: Tex,
+}
+
+impl Loader<'_> {
+    fn texture(&mut self, name: &str) -> Tex {
+        if let Some(t) = self.textures.get(name) {
+            return *t;
+        }
+        let loaded = self
+            .files
+            .get(&format!("materials/{name}.tex"))
+            .and_then(|d| tex::decode_tex_bytes(&d).ok())
+            .and_then(|img| {
+                let img = img.to_rgba8();
+                self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), true).ok()
+            });
+        if loaded.is_none() && name != "util/white" {
+            log::warn!("texture {name} is not available, using white");
+        }
+        let t = loaded.unwrap_or(self.white);
+        self.textures.insert(name.to_owned(), t);
+        t
+    }
+
+    fn pass(&mut self, material: &Value, instance: &Value, binds: &[(usize, String)]) -> Result<Pass> {
+        let shader = material["shader"].as_str().context("material without shader")?;
+        let source = |ext: &str| -> Result<String> {
+            let d = self.files.get(&format!("shaders/{shader}.{ext}")).with_context(|| format!("no {shader}.{ext}"))?;
+            self.files.expand(&String::from_utf8_lossy(&d), &mut HashSet::new())
+        };
+        let (vert, frag) = (source("vert")?, source("frag")?);
+
+        let mut combos: HashMap<String, i64> = HashMap::new();
+        let mut samplers: HashMap<usize, (Option<String>, Option<String>)> = HashMap::new();
+        let mut uniforms: Vec<(String, Vec<f32>)> = Vec::new();
+        for line in vert.lines().chain(frag.lines()) {
+            let t = line.trim_start();
+            let Some(a) = annotation(t) else { continue };
+            if t.starts_with("//") {
+                if t.contains("[COMBO]") {
+                    if let Some(name) = a["combo"].as_str() {
+                        combos.entry(name.to_owned()).or_insert_with(|| a["default"].as_i64().unwrap_or(0));
+                    }
+                }
+                continue;
+            }
+            let Some(decl) = t.strip_prefix("uniform ") else { continue };
+            let mut words = decl.split(';').next().unwrap_or("").split_whitespace();
+            let (Some(kind), Some(name)) = (words.next(), words.next()) else { continue };
+            if kind == "sampler2D" {
+                if let Some(i) = name.strip_prefix("g_Texture").and_then(|n| n.parse::<usize>().ok()) {
+                    let default = a["default"].as_str().map(str::to_owned);
+                    samplers.insert(i, (default, a["combo"].as_str().map(str::to_owned)));
+                }
+                continue;
+            }
+            let given = a["material"].as_str().and_then(|k| instance["constantshadervalues"].get(k).or_else(|| material["constantshadervalues"].get(k)));
+            let value = numbers(given.unwrap_or(&a["default"]));
+            if !value.is_empty() {
+                uniforms.push((name.to_owned(), value));
+            }
+        }
+
+        let named = |v: &Value, i: usize| v["textures"].get(i).and_then(Value::as_str).map(str::to_owned);
+        let count = samplers.keys().max().map_or(1, |m| m + 1);
+        let mut inputs = Vec::new();
+        let mut chosen = Vec::new();
+        for i in 0..count {
+            let explicit = named(instance, i).or_else(|| named(material, i));
+            if let Some((_, Some(combo))) = samplers.get(&i) {
+                if explicit.is_some() {
+                    chosen.push(combo.clone());
+                }
+            }
+            let bound = binds.iter().find(|b| b.0 == i).map(|b| b.1.clone());
+            let name = bound.or(explicit).or_else(|| samplers.get(&i).and_then(|s| s.0.clone()));
+            inputs.push(match name {
+                None if i == 0 => Input::Previous,
+                None => Input::Fixed(self.white),
+                Some(n) if n == "previous" || n.starts_with("_rt_imageLayerComposite") || n == "_rt_FullFrameBuffer" => Input::Previous,
+                Some(n) if n.starts_with("_rt_") => Input::Buffer(n),
+                Some(n) => Input::Fixed(self.texture(&n)),
+            });
+        }
+        for c in chosen {
+            combos.insert(c, 1);
+        }
+        for v in [material, instance] {
+            if let Some(o) = v["combos"].as_object() {
+                for (k, x) in o {
+                    combos.insert(k.clone(), x.as_i64().unwrap_or(0));
+                }
+            }
+        }
+
+        let mut head = String::from(PRELUDE);
+        for (k, v) in &combos {
+            if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                head.push_str(&format!("#define {k} {v}\n"));
+            }
+        }
+        let program = self.gpu.program(&format!("{head}{vert}"), &format!("{head}{frag}"))?;
+        Ok(Pass { program, inputs, target: None, uniforms })
+    }
+
+    fn effect(&mut self, object: &Value, w: u32, h: u32) -> Result<Effect> {
+        let file = object["file"].as_str().context("effect without file")?;
+        let def = self.files.json(file).with_context(|| format!("missing {file}"))?;
+        let mut buffers = HashMap::new();
+        for f in def["fbos"].as_array().into_iter().flatten() {
+            let scale = f["scale"].as_u64().unwrap_or(1).max(1) as u32;
+            let name = f["name"].as_str().unwrap_or_default().to_owned();
+            buffers.insert(name, self.gpu.target(w / scale, h / scale)?);
+        }
+        let mut passes = Vec::new();
+        for (i, p) in def["passes"].as_array().context("effect without passes")?.iter().enumerate() {
+            let material = p["material"].as_str().context("effect uses a copy command, which is not supported")?;
+            let material = self.files.json(material).with_context(|| format!("missing {material}"))?;
+            let binds: Vec<(usize, String)> = p["bind"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|b| Some((b["index"].as_u64()? as usize, b["name"].as_str()?.to_owned())))
+                .collect();
+            let mut pass = self.pass(&material["passes"][0], &object["passes"][i], &binds)?;
+            pass.target = p["target"].as_str().map(str::to_owned);
+            passes.push(pass);
+        }
+        Ok(Effect { passes, buffers })
+    }
+}
+
+/// Where a layer lands on the canvas, in pixels from the top left.
+fn placement(layer: &PkgLayer, t: &Node, size: (f32, f32), k: f32, canvas_h: f32) -> ([f32; 2], [f32; 2]) {
+    let (dw, dh) = (size.0 * t.scale_x * k, size.1 * t.scale_y * k);
+    let a = layer.alignment.as_str();
+    let ax = if a.contains("left") { 0.5 } else if a.contains("right") { -0.5 } else { 0.0 };
+    let ay = if a.contains("top") { -0.5 } else if a.contains("bottom") { 0.5 } else { 0.0 };
+    let (s, c) = t.angle.sin_cos();
+    let (ox, oy) = (ax * dw.abs(), ay * dh.abs());
+    let cx = t.x * k + ox * c - oy * s;
+    let cy = canvas_h * k - (t.y * k + ox * s + oy * c);
+    ([cx, cy], [dw, dh])
+}
+
+// Maps a layer's own coordinates to canvas pixels.
+const PLACE: &str = "uniform vec2 u_center, u_size, u_canvas; uniform float u_angle;
+vec2 place(vec2 uv) {
+    vec2 l = vec2(uv.x - 0.5, 0.5 - uv.y) * u_size;
+    float c = cos(u_angle), s = sin(u_angle);
+    return u_center + vec2(l.x * c - l.y * s, -(l.x * s + l.y * c));
+}
+";
+
+struct Renderer {
+    gpu: Gpu,
+    items: Vec<Item>,
+    canvas: Target,
+    background: [f32; 4],
+    put: glow::Program,
+    grab: glow::Program,
+    bend: glow::Program,
+    /// A copy of the canvas for particles that read what is behind them.
+    behind: Target,
+}
+
+impl Renderer {
+    fn place(&self, program: glow::Program, l: &Layer) {
+        self.gpu.set(program, "u_center", &l.center);
+        self.gpu.set(program, "u_size", &l.size);
+        self.gpu.set(program, "u_angle", &[l.angle]);
+        self.gpu.set(program, "u_canvas", &[self.canvas.tex.w as f32, self.canvas.tex.h as f32]);
+    }
+
+    fn cloud(&self, c: &Cloud, time: f32, sprites: &mut Vec<Sprite>) {
+        c.system.sprites(time, sprites);
+        let gpu = &self.gpu;
+        let (sin, cos) = c.angle.sin_cos();
+        let canvas = [self.canvas.tex.w as f32, self.canvas.tex.h as f32];
+        let program = if c.refract.is_some() {
+            let whole = [canvas[0] / 2.0, canvas[1] / 2.0];
+            gpu.set(self.put, "u_canvas", &canvas);
+            gpu.set(self.put, "u_center", &whole);
+            gpu.set(self.put, "u_size", &canvas);
+            gpu.set(self.put, "u_angle", &[0.0]);
+            gpu.set(self.put, "u_uv", &[0.0, 1.0]);
+            gpu.set(self.put, "u_tint", &[1.0; 4]);
+            gpu.draw(self.put, self.behind, &[self.canvas.tex], Blend::Replace);
+            self.bend
+        } else {
+            self.put
+        };
+        gpu.set(program, "u_canvas", &canvas);
+        let mut textures = vec![c.texture];
+        if let Some(r) = &c.refract {
+            textures.extend([r.normal, self.behind.tex]);
+            gpu.set(program, "u_amount", &[r.amount]);
+            gpu.set(program, "u_two_channel", &[r.two_channel as u8 as f32]);
+        }
+        for p in sprites.iter() {
+            let (x, y) = (p.pos[0] * c.scale[0], p.pos[1] * c.scale[1]);
+            gpu.set(program, "u_center", &[c.origin[0] + x * cos - y * sin, c.origin[1] - (x * sin + y * cos)]);
+            gpu.set(program, "u_size", &[p.size[0] * c.scale[0].abs(), p.size[1] * c.scale[1].abs()]);
+            gpu.set(program, "u_angle", &[p.angle + c.angle]);
+            gpu.set(program, "u_uv", &p.v);
+            let [r, g, b, a] = p.color;
+            let o = c.overbright;
+            gpu.set(program, "u_tint", &[r * o, g * o, b * o, a]);
+            textures[0] = match p.picture {
+                0 => c.texture,
+                i => c.followers[i - 1],
+            };
+            gpu.draw(program, self.canvas, &textures, if c.additive { Blend::Additive } else { Blend::Alpha });
+        }
+    }
+
+    fn frame(&self, time: f32) {
+        let gpu = &self.gpu;
+        gpu.clear(self.canvas, self.background);
+        let mut sprites = Vec::new();
+        for item in &self.items {
+            let l = match item {
+                Item::Layer(l) => l,
+                Item::Cloud(c) => {
+                    self.cloud(c, time, &mut sprites);
+                    continue;
+                }
+            };
+            let mut current = match l.source {
+                Source::Picture(t) => t,
+                Source::Canvas => {
+                    self.place(self.grab, l);
+                    gpu.draw(self.grab, l.ping[1], &[self.canvas.tex], Blend::Replace);
+                    l.ping[1].tex
+                }
+            };
+            let mut next = 0;
+            for effect in &l.effects {
+                let previous = current;
+                for pass in &effect.passes {
+                    let out = match &pass.target {
+                        Some(name) => match effect.buffers.get(name) {
+                            Some(b) => *b,
+                            None => continue,
+                        },
+                        None => {
+                            // Never draw into a picture that is being read.
+                            if l.ping[next].tex.id == previous.id {
+                                next = 1 - next;
+                            }
+                            l.ping[next]
+                        }
+                    };
+                    let inputs: Vec<Tex> = pass
+                        .inputs
+                        .iter()
+                        .map(|i| match i {
+                            Input::Previous => previous,
+                            Input::Buffer(n) => effect.buffers.get(n).map_or(previous, |b| b.tex),
+                            Input::Fixed(t) => *t,
+                        })
+                        .collect();
+                    for (name, value) in &pass.uniforms {
+                        gpu.set(pass.program, name, value);
+                    }
+                    for (i, t) in inputs.iter().enumerate() {
+                        let (w, h) = (t.w as f32, t.h as f32);
+                        gpu.set(pass.program, &format!("g_Texture{i}Resolution"), &[w, h, w, h]);
+                    }
+                    gpu.set(pass.program, "g_Time", &[time]);
+                    gpu.set(pass.program, "g_Frametime", &[1.0 / FPS as f32]);
+                    gpu.set(pass.program, "g_Daytime", &[0.5]);
+                    gpu.set(pass.program, "g_PointerPosition", &[0.5, 0.5]);
+                    gpu.set(pass.program, "g_ParallaxPosition", &[0.5, 0.5]);
+                    gpu.set(pass.program, "g_TexelSize", &[1.0 / out.tex.w as f32, 1.0 / out.tex.h as f32]);
+                    gpu.set(pass.program, "g_TexelSizeHalf", &[0.5 / out.tex.w as f32, 0.5 / out.tex.h as f32]);
+                    for m in ["g_ModelViewProjectionMatrix", "g_ModelViewProjectionMatrixInverse", "g_EffectTextureProjectionMatrix", "g_EffectTextureProjectionMatrixInverse", "g_ModelMatrix", "g_EffectModelViewProjectionMatrix"] {
+                        gpu.set(pass.program, m, &[1.0]);
+                    }
+                    gpu.draw(pass.program, out, &inputs, Blend::Replace);
+                    if pass.target.is_none() {
+                        current = out.tex;
+                        next = 1 - next;
+                    }
+                }
+            }
+            self.place(self.put, l);
+            gpu.set(self.put, "u_tint", &l.tint);
+            gpu.set(self.put, "u_uv", &[0.0, 1.0]);
+            gpu.draw(self.put, self.canvas, &[current], if l.additive { Blend::Additive } else { Blend::Alpha });
+        }
+    }
+}
+
+struct Built {
+    renderer: Renderer,
+    animated: usize,
+    skipped: Vec<String>,
+}
+
+fn build(folder: &Path) -> Result<Built> {
+    let path = package_path(folder);
+    let scene: ScenePkg = crate::pkg::read_pkg(&path)?;
+    let files = Files { pkg: crate::pkg::read_entries(&path)?, assets: assets_dir() };
+    let root = files.json("scene.json").or_else(|| files.json("gifscene.json")).context("no scene.json")?;
+    let objects: HashMap<i64, Value> = root["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| Some((o["id"].as_i64()?, o.clone())))
+        .collect();
+
+    let (cw, ch) = match (scene.canvas_width, scene.canvas_height) {
+        (0, _) | (_, 0) => match scene.layers.first() {
+            Some(l) if l.x > 0.0 && l.y > 0.0 => (l.x * 2.0, l.y * 2.0),
+            _ => (1920.0, 1080.0),
+        },
+        (w, h) => (w as f32, h as f32),
+    };
+    let k = (MAX_SIDE / cw.max(ch)).min(1.0);
+    // Video encoders want even sizes.
+    let even = |v: f32| ((v.round() as u32) / 2 * 2).max(2);
+
+    let gpu = Gpu::new()?;
+    let canvas = gpu.target(even(cw * k), even(ch * k))?;
+    let white = gpu.texture(1, 1, Some(&[255; 4]), true)?;
+    let put = gpu.program(
+        &format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; uniform vec2 u_uv;\n{PLACE}void main() {{ v_uv = vec2(a_TexCoord.x, u_uv.x + a_TexCoord.y * u_uv.y); gl_Position = vec4(place(a_TexCoord) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}"),
+        "#version 130\nuniform sampler2D g_Texture0; uniform vec4 u_tint; in vec2 v_uv;\nvoid main() { gl_FragColor = texture2D(g_Texture0, v_uv) * u_tint; }",
+    )?;
+    let grab = gpu.program(
+        &format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv;\n{PLACE}void main() {{ v_uv = place(a_TexCoord) / u_canvas; gl_Position = vec4(a_Position.xy, 0.0, 1.0); }}"),
+        "#version 130\nuniform sampler2D g_Texture0; in vec2 v_uv;\nvoid main() { gl_FragColor = texture2D(g_Texture0, v_uv); }",
+    )?;
+
+    let bend = gpu.program(
+        &format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; out vec2 v_turn; uniform vec2 u_uv;\n{PLACE}void main() {{ v_uv = vec2(a_TexCoord.x, u_uv.x + a_TexCoord.y * u_uv.y); v_turn = vec2(cos(u_angle), sin(u_angle)); gl_Position = vec4(place(a_TexCoord) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}"),
+        "#version 130
+uniform sampler2D g_Texture0, g_Texture1, g_Texture2; uniform vec4 u_tint; uniform vec2 u_canvas; uniform float u_amount, u_two_channel;
+in vec2 v_uv; in vec2 v_turn;
+void main() {
+    vec4 color = texture2D(g_Texture0, v_uv) * u_tint;
+    vec4 t = texture2D(g_Texture1, v_uv);
+    vec2 n = vec2(t.a, mix(t.g, t.r, u_two_channel)) * 2.0 - 1.0;
+    float mask = mix(t.r, 1.0, u_two_channel);
+    vec2 offset = vec2(n.x * v_turn.x + n.y * v_turn.y, n.y * v_turn.x - n.x * v_turn.y) * u_amount * mask * u_tint.a;
+    color.rgb *= texture2D(g_Texture2, gl_FragCoord.xy / u_canvas + offset).rgb;
+    gl_FragColor = color;
+}",
+    )?;
+    let behind = gpu.target(canvas.tex.w, canvas.tex.h)?;
+    let mut loader = Loader { gpu: &gpu, files, textures: HashMap::new(), white };
+    // Keyed by position in the scene, which is the drawing order.
+    let order: HashMap<i64, usize> = root["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(i, o)| Some((o["id"].as_i64()?, i)))
+        .collect();
+    let mut items: Vec<(usize, Item)> = Vec::new();
+    let mut skipped = Vec::new();
+    let mut animated = 0;
+    for layer in &scene.layers {
+        if !layer.visible || layer.opacity <= 0.0 {
+            continue;
+        }
+        let Some(world) = world_transform(&scene, layer) else { continue };
+        let wanted: Vec<&Value> = objects
+            .get(&layer.id)
+            .and_then(|o| o["effects"].as_array())
+            .into_iter()
+            .flatten()
+            .filter(|e| {
+                let v = &e["visible"];
+                v.as_bool().or_else(|| v["value"].as_bool()).unwrap_or(true)
+            })
+            .collect();
+
+        let on_canvas = layer.model.contains("util/composelayer") || layer.model.contains("util/projectlayer") || layer.model.contains("util/fullscreenlayer");
+        let (source, size, buffer) = if on_canvas {
+            if wanted.is_empty() {
+                continue;
+            }
+            let size = if layer.model.contains("fullscreenlayer") { (cw, ch) } else { layer.size.unwrap_or((cw, ch)) };
+            (Source::Canvas, size, (even(size.0 * k), even(size.1 * k)))
+        } else if layer.model.contains("util/solidlayer") {
+            let size = layer.size.unwrap_or((cw, ch));
+            (Source::Picture(white), size, (even(size.0 * k), even(size.1 * k)))
+        } else {
+            let picture = layer
+                .texture
+                .as_ref()
+                .and_then(|t| scene.texture_data.get(t))
+                .and_then(|d| tex::decode_tex_bytes(d).ok());
+            let Some(picture) = picture else {
+                skipped.push(format!("{}: no readable picture", layer.name));
+                continue;
+            };
+            let picture = picture.to_rgba8();
+            let t = gpu.texture(picture.width(), picture.height(), Some(picture.as_raw()), false)?;
+            (Source::Picture(t), layer.size.unwrap_or((t.w as f32, t.h as f32)), (t.w, t.h))
+        };
+
+        let mut effects = Vec::new();
+        for e in wanted {
+            match loader.effect(e, buffer.0, buffer.1) {
+                Ok(e) => effects.push(e),
+                Err(err) => {
+                    let name = e["file"].as_str().unwrap_or("?");
+                    let why = format!("{err:#}");
+                    skipped.push(format!("{}: {name}: {}", layer.name, why.lines().filter(|l| l.contains("error")).chain(why.lines()).take(2).collect::<Vec<_>>().join(" ")));
+                }
+            }
+        }
+        if on_canvas && effects.is_empty() {
+            continue;
+        }
+        animated += effects.len();
+        let (mut center, mut extent) = placement(layer, &world, size, k, ch);
+        if layer.model.contains("fullscreenlayer") {
+            center = [canvas.tex.w as f32 / 2.0, canvas.tex.h as f32 / 2.0];
+            extent = [canvas.tex.w as f32, canvas.tex.h as f32];
+        }
+        items.push((order.get(&layer.id).copied().unwrap_or(0), Item::Layer(Layer {
+            source,
+            effects,
+            ping: [gpu.target(buffer.0, buffer.1)?, gpu.target(buffer.0, buffer.1)?],
+            center,
+            size: extent,
+            angle: world.angle,
+            tint: [layer.color[0], layer.color[1], layer.color[2], layer.opacity],
+            additive: layer.additive,
+        })));
+    }
+
+    // Soft round dot, for particle pictures that are not available.
+    let dot: Vec<u8> = (0..64 * 64)
+        .flat_map(|i| {
+            let d = ((i % 64) as f32 - 31.5).hypot((i / 64) as f32 - 31.5) / 32.0;
+            [255, 255, 255, ((1.0 - d).clamp(0.0, 1.0) * 255.0) as u8]
+        })
+        .collect();
+    let dot = gpu.texture(64, 64, Some(&dot), false)?;
+    for (index, object) in root["objects"].as_array().into_iter().flatten().enumerate() {
+        let Some(file) = object["particle"].as_str() else { continue };
+        let name = object["name"].as_str().unwrap_or(file);
+        let visible = object["visible"].as_bool().or_else(|| object["visible"]["value"].as_bool()).unwrap_or(true);
+        let id = object["id"].as_i64().unwrap_or(index as i64);
+        let Some(node) = scene.nodes.get(&id) else { continue };
+        if !visible {
+            continue;
+        }
+        // Reuse the parent chain logic of image layers.
+        let place = PkgLayer { x: node.x, y: node.y, scale_x: node.scale_x, scale_y: node.scale_y, angle_z: node.angle, parent: node.parent, ..PkgLayer::default() };
+        let Some(world) = world_transform(&scene, &place) else { continue };
+        let Some(def) = loader.files.json(file) else {
+            skipped.push(format!("{name}: missing {file}"));
+            continue;
+        };
+        let material = def["material"].as_str().and_then(|m| loader.files.json(m)).unwrap_or(Value::Null);
+        let texture = material["passes"][0]["textures"][0]
+            .as_str()
+            .map(|t| loader.texture(t))
+            .filter(|t| t.id != white.id)
+            .unwrap_or(dot);
+        let additive = material["passes"][0]["blending"] == "additive";
+        if def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0 {
+            skipped.push(format!("{name}: follows the mouse pointer"));
+            continue;
+        }
+        let pass = &material["passes"][0];
+        let overbright = numbers(&pass["constantshadervalues"]["ui_editor_properties_overbright"]).first().copied().unwrap_or(1.0);
+        let refract = (pass["combos"]["REFRACT"].as_i64() == Some(1)).then(|| {
+            let normal = pass["textures"][1].as_str().unwrap_or("util/flatnormal");
+            // The pixel format is the first number after the header tags.
+            let format = loader.files.get(&format!("materials/{normal}.tex")).and_then(|d| Some(u32::from_le_bytes(d.get(18..22)?.try_into().ok()?)));
+            let amount = numbers(&pass["constantshadervalues"]["ui_editor_properties_refract_amount"]).first().copied().unwrap_or(0.05);
+            (normal.to_owned(), format, amount)
+        });
+        // Without its normal map a refracting particle cannot be drawn.
+        let refract = match refract {
+            None => None,
+            Some((normal, Some(format), amount)) => Some(Refract { normal: loader.texture(&normal), two_channel: format == 8, amount }),
+            Some((normal, None, _)) => {
+                skipped.push(format!("{name}: missing normal map {normal}"));
+                continue;
+            }
+        };
+        let children: Vec<(Value, String)> = def["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["type"] == "eventfollow")
+            .filter_map(|c| c["name"].as_str())
+            .filter_map(|f| Some((loader.files.json(f)?, f.to_owned())))
+            .collect();
+        let Some(mut system) = System::new(def, object, id as u64) else {
+            skipped.push(format!("{name}: unknown kind of particle"));
+            continue;
+        };
+        system.aspect = texture.h as f32 / texture.w as f32;
+        let mut followers = Vec::new();
+        for (i, (child, _)) in children.into_iter().enumerate() {
+            let picture = child["material"]
+                .as_str()
+                .and_then(|m| loader.files.json(m))
+                .and_then(|m| m["passes"][0]["textures"][0].as_str().map(|t| loader.texture(t)))
+                .filter(|t| t.id != white.id)
+                .unwrap_or(dot);
+            // Followers take over the colour the scene gave their parent.
+            let tint = &object["instanceoverride"];
+            let inherited = serde_json::json!({"instanceoverride": {"colorn": tint["colorn"], "color": tint["color"]}});
+            if let Some(mut c) = System::new(child, &inherited, id as u64 + 1000 + i as u64) {
+                c.aspect = picture.h as f32 / picture.w as f32;
+                system.follow(c);
+                followers.push(picture);
+            }
+        }
+        animated += 1;
+        items.push((index, Item::Cloud(Cloud {
+            system,
+            texture,
+            followers,
+            additive,
+            overbright,
+            refract,
+            origin: [world.x * k, canvas.tex.h as f32 - world.y * k],
+            scale: [world.scale_x * k, world.scale_y * k],
+            angle: world.angle,
+        })));
+    }
+    items.sort_by_key(|i| i.0);
+    let items: Vec<Item> = items.into_iter().map(|i| i.1).collect();
+    if items.is_empty() {
+        bail!("no layer could be drawn ({})", skipped.join("; "));
+    }
+    drop(loader);
+    let background = [scene.background[0], scene.background[1], scene.background[2], 1.0];
+    Ok(Built { renderer: Renderer { gpu, items, canvas, background, put, grab, bend, behind }, animated, skipped })
+}
+
+/// What `render` produced.
+pub struct Report {
+    pub effects: usize,
+    pub skipped: Vec<String>,
+}
+
+/// Render the scene to a looping video. `Ok(None)` when nothing in it moves.
+pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>> {
+    let built = build(folder)?;
+    if built.animated == 0 {
+        return Ok(None);
+    }
+    let r = &built.renderer;
+    let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
+    let frames = (seconds * FPS).max(FADE * 2);
+    let at = |i: u32| {
+        r.frame(i as f32 / FPS as f32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        r.gpu.read(r.canvas, &mut px);
+        px
+    };
+    // The frames that follow the end of the loop, to fade out of.
+    let tail: Vec<Vec<u8>> = (frames..frames + FADE).map(at).collect();
+
+    // Own name per process: a cancelled render may still be flushing its file.
+    let part = out.with_extension(format!("{}.part.mp4", std::process::id()));
+    let mut ffmpeg = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba"])
+        .args(["-s", &format!("{w}x{h}"), "-r", &FPS.to_string(), "-i", "-"])
+        .args(["-vf", "scale=out_color_matrix=bt709,format=yuv420p", "-colorspace", "bt709"])
+        .args(["-c:v", "libx264", "-preset", "medium", "-crf", "21", "-movflags", "+faststart"])
+        .arg(&part)
+        .stdin(Stdio::piped())
+        .spawn()
+        .context("starting ffmpeg (is it installed?)")?;
+    let mut pipe = ffmpeg.stdin.take().context("no pipe to ffmpeg")?;
+    for i in 0..frames {
+        let mut px = at(i);
+        if let Some(old) = tail.get(i as usize) {
+            let new = (i * 256 / FADE) as u32;
+            for (p, o) in px.iter_mut().zip(old) {
+                *p = ((*p as u32 * new + *o as u32 * (256 - new)) >> 8) as u8;
+            }
+        }
+        pipe.write_all(&px).context("sending a frame to ffmpeg")?;
+    }
+    drop(pipe);
+    if !ffmpeg.wait()?.success() {
+        bail!("ffmpeg failed");
+    }
+    std::fs::rename(&part, out)?;
+    Ok(Some(Report { effects: built.animated, skipped: built.skipped }))
+}
+
+/// One frame at the given time, for checking the picture.
+pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
+    let built = build(folder)?;
+    let r = &built.renderer;
+    let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
+    r.frame(time);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    r.gpu.read(r.canvas, &mut px);
+    for p in px.chunks_mut(4) {
+        p[3] = 255;
+    }
+    image::RgbaImage::from_raw(w, h, px).context("bad frame size")?.save(out)?;
+    Ok(Report { effects: built.animated, skipped: built.skipped })
+}
+
+/// Unfinished videos of renders that were cancelled a while ago.
+fn remove_leftovers(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 600));
+        if old && entry.file_name().to_string_lossy().ends_with(".part.mp4") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Render (or reuse) the video of a scene and hand it to the Plasma plugin.
+/// `Ok(false)` when this is not Plasma or the scene does not move.
+pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
+    if !crate::plasma::is_plasma() {
+        return Ok(false);
+    }
+    let dir = dirs::data_dir().context("no data directory")?.join("wallkiln/videos");
+    std::fs::create_dir_all(&dir)?;
+    let id = folder.canonicalize()?;
+    let id = id.file_name().and_then(|n| n.to_str()).unwrap_or("scene");
+    let changed = std::fs::metadata(package_path(folder))?
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let out = dir.join(format!("{id}-{changed}-v{VERSION}.mp4"));
+    remove_leftovers(&dir);
+    if !out.exists() {
+        println!("rendering {SECONDS} s of video, this takes a while…");
+        let Some(report) = render(folder, &out, SECONDS)? else { return Ok(false) };
+        println!("effects: {}, skipped: {}", report.effects, report.skipped.len());
+    }
+    let clock = crate::clock::overlay(folder, &dir).unwrap_or_else(|e| {
+        log::warn!("the clock cannot be shown: {e:#}");
+        None
+    });
+    crate::plasma::apply_video(&out, clock.as_deref())?;
+    Ok(true)
+}

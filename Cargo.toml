@@ -1,0 +1,90 @@
+# SPDX-FileCopyrightText: WallKiln Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "wallkiln"
+version = "0.1.0"
+edition = "2021"
+description = "WallKiln: live wallpaper engine for KDE Plasma 6 on Wayland"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "wallkiln"
+path = "src/main.rs"
+
+[dependencies]
+# ── CLI ──────────────────────────────────────────────────────────────────────
+# Parses --screenshot, --self-test and other flags with minimal boilerplate.
+clap = { version = "4", features = ["derive"] }
+
+# ── Config / serialization ───────────────────────────────────────────────────
+# serde drives derive macros; toml encodes the user config file; serde_json
+# writes the self-test JSON output.
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+toml        = "1"
+
+# ── Error handling ───────────────────────────────────────────────────────────
+# anyhow lets us use the `?` operator freely and add context with `.context()`.
+anyhow = "1"
+
+# ── Logging ──────────────────────────────────────────────────────────────────
+log         = "0.4"
+env_logger  = "0.11"
+
+# ── Screenshot / PNG ─────────────────────────────────────────────────────────
+# Pure-Rust PNG encoder — no C headers needed.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+
+# ── GPU rendering ─────────────────────────────────────────────────────────────
+# wgpu is a safe Rust GPU abstraction.  On Linux it loads the Vulkan driver at
+# *runtime* via libloading, so we do NOT need libvulkan-dev at build time.
+wgpu = "22"
+
+# Tiny blocking executor to await wgpu's async device-creation calls without
+# pulling in the full tokio machinery.
+pollster = "0.3"
+
+# Lets us safely cast a plain-data Rust struct to raw bytes for GPU upload.
+bytemuck = { version = "1", features = ["derive"] }
+
+# Type-safe raw-pointer handles that wgpu uses to talk to Wayland surfaces.
+raw-window-handle = "0.6"
+
+# ── Wayland ───────────────────────────────────────────────────────────────────
+# The "dlopen" feature loads libwayland-client.so.0 at *runtime* via libloading.
+# This means we do NOT need the libwayland-dev package at build time — only the
+# runtime library (already present) is required.
+# "dlopen"  → load libwayland-client.so.0 at runtime (no -dev package needed)
+# "system"  → use the C-backed sys implementation, which exposes raw pointers
+#              via ObjectId::as_ptr() and Backend::display_ptr() — required for
+#              creating wgpu surfaces from Wayland handles.
+wayland-client = { version = "0.31", features = ["dlopen", "system"] }
+
+# Protocol definitions for the wlr-layer-shell extension.
+# This is the protocol that lets a Wayland client draw behind the desktop shell
+# (backgrounds, docks, notification banners …).
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+# ── Async / subprocess ────────────────────────────────────────────────────────
+# Used to spawn and control the mpv process for video wallpapers.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "sync", "net", "io-util"] }
+
+# ── Utilities ─────────────────────────────────────────────────────────────────
+# XDG standard directories (~/.config, ~/.local/share, …)
+dirs = "5"
+
+# zlib decompression — used by the .tex importer to decompress texture data
+# that some Wallpaper Engine versions store with zlib compression.
+flate2 = "1"
+lz4_flex = "0.11"
+# Headless OpenGL: runs the effect shaders that scenes bring with them.
+glow = "0.14"
+# Tray icon (StatusNotifierItem) over D-Bus, without C libraries.
+ksni = { version = "0.3", features = ["blocking"] }
+khronos-egl = { version = "6", features = ["dynamic"] }
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+
+# Pixel loops are far too slow without optimisation.
+[profile.dev]
+opt-level = 2

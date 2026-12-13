@@ -1,0 +1,177 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! plasma.rs — video wallpapers through our own Plasma wallpaper plugin.
+//!
+//! A layer-shell surface covers the desktop icons. A Plasma wallpaper plugin
+//! is drawn underneath them, and Plasma keeps it running after we exit.
+
+use anyhow::{Context, Result};
+use std::path::Path;
+use std::process::Command;
+use std::sync::OnceLock;
+
+const PLUGIN: &str = "org.wallkiln.video";
+
+const FILES: [(&str, &str); 6] = [
+    ("contents/ui/ClockOverlay.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/ClockOverlay.qml")),
+    ("contents/ui/WindowWatcher.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WindowWatcher.qml")),
+    ("metadata.json", include_str!("../plasma/org.wallkiln.video/metadata.json")),
+    ("contents/config/main.xml", include_str!("../plasma/org.wallkiln.video/contents/config/main.xml")),
+    ("contents/ui/main.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/main.qml")),
+    ("contents/ui/VideoView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/VideoView.qml")),
+];
+
+/// Copy the plugin into the user's data directory (also updates it).
+fn install() -> Result<()> {
+    let root = dirs::data_dir()
+        .context("no data directory")?
+        .join("plasma/wallpapers")
+        .join(PLUGIN);
+    for (name, body) in FILES {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().context("bad path")?)?;
+        std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// `file://` URL with every unusual byte percent-encoded.
+pub(crate) fn file_url(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut url = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    url
+}
+
+/// Which Plasma screen to change; unset means all of them.
+static SCREEN: OnceLock<u32> = OnceLock::new();
+
+pub fn set_target_screen(screen: u32) {
+    let _ = SCREEN.set(screen);
+}
+
+pub fn is_plasma() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().contains("KDE")
+}
+
+fn evaluate(script: &str) -> Result<String> {
+    let out = Command::new("qdbus6")
+        .args(["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", script])
+        .output()
+        .context("running qdbus6")?;
+    anyhow::ensure!(
+        out.status.success(),
+        "Plasma refused the request: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The script that switches desktops to `plugin` and gives it one file.
+/// The plugin is always set: writing only the file would leave a video
+/// playing over a newly chosen picture. The URL is percent-encoded, so it
+/// cannot break out of the string.
+fn wallpaper_script(plugin: &str, key: &str, url: &str, screen: Option<u32>) -> String {
+    let wanted = match screen {
+        Some(n) => format!("d.screen == {n}"),
+        None => "d.screen >= 0".into(),
+    };
+    format!(
+        "for (const d of desktops()) {{ if (!({wanted})) continue; \
+           d.wallpaperPlugin = '{plugin}'; \
+           d.currentConfigGroup = ['Wallpaper', '{plugin}', 'General']; \
+           d.writeConfig('{key}', '{url}'); }}"
+    )
+}
+
+fn set_wallpaper(plugin: &str, key: &str, file: &Path) -> Result<()> {
+    evaluate(&wallpaper_script(plugin, key, &file_url(file), SCREEN.get().copied()))?;
+    Ok(())
+}
+
+/// Show a still picture.
+pub fn apply_image(image: &Path) -> Result<()> {
+    set_wallpaper("org.kde.image", "Image", image)
+}
+
+/// Play a video. Returns `false` when this is not a Plasma session.
+pub fn apply_video(video: &Path, overlay: Option<&str>) -> Result<bool> {
+    if !is_plasma() {
+        return Ok(false);
+    }
+    let video = video.canonicalize().with_context(|| format!("no video at {}", video.display()))?;
+    install()?;
+    // The overlay is always written, so an old clock never stays on a new video.
+    let screen = SCREEN.get().copied();
+    let mut script = wallpaper_script(PLUGIN, "VideoUrl", &file_url(&video), screen);
+    let overlay = serde_json::to_string(overlay.unwrap_or(""))?;
+    script.truncate(script.len() - " }".len());
+    script.push_str(&format!(" d.writeConfig('Overlay', {overlay}); }}"));
+    evaluate(&script)?;
+    Ok(true)
+}
+
+/// One monitor as Plasma numbers it.
+#[derive(Debug, Clone)]
+pub struct Screen {
+    pub index: u32,
+    pub label: String,
+}
+
+fn parse_screens(output: &str) -> Vec<Screen> {
+    let mut screens: Vec<Screen> = output
+        .lines()
+        .filter_map(|line| {
+            let v: Vec<i64> = line.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+            let [index, x, y, w, h] = v[..] else { return None };
+            Some(Screen {
+                index: u32::try_from(index).ok()?,
+                label: format!("Screen {} ({w}x{h} at {x},{y})", index + 1),
+            })
+        })
+        .collect();
+    screens.sort_by_key(|s| s.index);
+    screens.dedup_by_key(|s| s.index);
+    screens
+}
+
+/// Monitors of the running Plasma session (read-only query).
+pub fn screens() -> Vec<Screen> {
+    if !is_plasma() {
+        return Vec::new();
+    }
+    let script = "for (const d of desktops()) { if (d.screen < 0) continue; \
+        const g = screenGeometry(d.screen); \
+        print(d.screen + ' ' + g.x + ' ' + g.y + ' ' + g.width + ' ' + g.height + '\\n'); }";
+    evaluate(script).map(|o| parse_screens(&o)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_sets_plugin_and_screen() {
+        let s = wallpaper_script("org.kde.image", "Image", "file:///a.png", Some(1));
+        assert!(s.contains("d.wallpaperPlugin = 'org.kde.image'"));
+        assert!(s.contains("d.screen == 1"));
+    }
+
+    #[test]
+    fn screens_are_sorted_and_unique() {
+        let s = parse_screens("1 1920 0 1920 1080\n0 0 0 1920 1080\n0 0 0 1920 1080\n");
+        assert_eq!(s.iter().map(|s| s.index).collect::<Vec<_>>(), [0, 1]);
+    }
+
+    #[test]
+    fn url_escapes_quotes_and_spaces() {
+        assert_eq!(file_url(Path::new("/a b/it's#1.mp4")), "file:///a%20b/it%27s%231.mp4");
+    }
+}

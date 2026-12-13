@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "values": [
+    {
+      "name": "target fps",
+      "group": "rendering",
+      "value": 60,
+      "unit": "fps",
+      "source": "config.rs default_fps()"
+    },
+    {
+      "name": "animation speed gradient",
+      "group": "rendering",
+      "value": 0.3,
+      "unit": "x",
+      "source": "scene.rs WGSL constant"
+    },
+    {
+      "name": "animation speed nebula",
+      "group": "rendering",
+      "value": 0.1,
+      "unit": "x",
+      "source": "scene.rs WGSL constant"
+    },
+    {
+      "name": "screenshot width",
+      "group": "rendering",
+      "value": 1920,
+      "unit": "px",
+      "source": "main.rs WIDTH const"
+    },
+    {
+      "name": "screenshot height",
+      "group": "rendering",
+      "value": 1080,
+      "unit": "px",
+      "source": "main.rs HEIGHT const"
+    },
+    {
+      "name": "screenshot frames",
+      "group": "rendering",
+      "value": 120,
+      "unit": "frames",
+      "source": "main.rs frame loop 0..120"
+    },
+    {
+      "name": "layer",
+      "group": "wayland",
+      "value": "Background",
+      "source": "wallpaper.rs zwlr_layer_shell_v1::Layer::Background"
+    },
+    {
+      "name": "exclusive zone",
+      "group": "wayland",
+      "value": -1,
+      "unit": "px",
+      "source": "wallpaper.rs set_exclusive_zone(-1)"
+    },
+    {
+      "name": "fullscreen poll interval",
+      "group": "fullscreen",
+      "value": 1,
+      "unit": "seconds",
+      "source": "fullscreen.rs POLL_SECS"
+    },
+    {
+      "name": "pause on fullscreen",
+      "group": "fullscreen",
+      "value": true,
+      "source": "config.rs default_true()",
+      "estimated": false
+    },
+    {
+      "name": "video loop",
+      "group": "video",
+      "value": "inf",
+      "source": "video.rs --loop=inf",
+      "estimated": false
+    },
+    {
+      "name": "video audio",
+      "group": "video",
+      "value": false,
+      "source": "video.rs --no-audio",
+      "estimated": true
+    },
+    {
+      "name": "mpv ipc retries",
+      "group": "video",
+      "value": 20,
+      "unit": "count",
+      "source": "video.rs connect_ipc loop"
+    }
+  ]
+}

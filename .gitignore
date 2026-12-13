@@ -1,0 +1,6 @@
+/target/
+
+# Rendered output and Wallpaper Engine files: never commit
+*.mp4
+*.pkg
+*.tex
