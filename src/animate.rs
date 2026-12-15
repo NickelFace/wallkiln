@@ -24,6 +24,8 @@ const VERSION: u32 = 3;
 /// Scenes with 3D models were drawn without them before this version.
 const MODELS_VERSION: u32 = 5;
 const MAX_SIDE: f32 = 1920.0;
+/// A canvas wider than this (made for several monitors) keeps only its middle in the video.
+const WIDEST: f32 = 3.0;
 const FPS: u32 = 30;
 pub const SECONDS: u32 = 20;
 /// The end of the loop is cross-faded into its start over this many frames.
@@ -241,6 +243,32 @@ struct Loader<'a> {
 }
 
 impl Loader<'_> {
+    /// The picture's red channel through the particle shader's `smoothstep`,
+    /// as a white shape whose alpha is the result.
+    fn bokeh_texture(&mut self, name: &str) -> Tex {
+        let key = format!("{name}#bokeh");
+        if let Some(t) = self.textures.get(&key) {
+            return *t;
+        }
+        let made = self
+            .files
+            .get(&format!("materials/{name}.tex"))
+            .and_then(|d| tex::decode_tex_bytes(&d).ok())
+            .and_then(|img| {
+                let mut img = img.to_rgba8();
+                for p in img.pixels_mut() {
+                    // Edges of the shader's smoothstep at a middle depth.
+                    let x = ((p[0] as f32 / 255.0 - 0.25) / 0.5).clamp(0.0, 1.0);
+                    let v = (x * x * (3.0 - 2.0 * x) * 255.0) as u8;
+                    p.0 = [v, v, v, v];
+                }
+                self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), false).ok()
+            });
+        let t = made.unwrap_or_else(|| self.texture(name));
+        self.textures.insert(key, t);
+        t
+    }
+
     fn texture(&mut self, name: &str) -> Tex {
         if let Some(t) = self.textures.get(name) {
             return *t;
@@ -310,8 +338,16 @@ impl Loader<'_> {
                     self.files.properties.get(name).map(|p| p.get("value").unwrap_or(p))
                 })
             };
-            let given = a["material"].as_str().and_then(|k| from_settings(k).or_else(|| instance["constantshadervalues"].get(k)).or_else(|| material["constantshadervalues"].get(k)));
-            let value = numbers(given.unwrap_or(&a["default"]));
+            // A value tied to a setting (`{"user": name, "value": …}`) follows the setting.
+            let follow = |v: &'_ Value| -> Value {
+                let name = v["user"].as_str().or_else(|| v["user"]["name"].as_str());
+                name.and_then(|n| self.files.properties.get(n))
+                    .map_or_else(|| v.clone(), |p| p.get("value").unwrap_or(p).clone())
+            };
+            let given = a["material"]
+                .as_str()
+                .and_then(|k| from_settings(k).cloned().or_else(|| instance["constantshadervalues"].get(k).map(follow)).or_else(|| material["constantshadervalues"].get(k).map(follow)));
+            let value = numbers(given.as_ref().unwrap_or(&a["default"]));
             if !value.is_empty() {
                 uniforms.push((name.to_owned(), value));
             }
@@ -673,8 +709,12 @@ fn build(folder: &Path) -> Result<Built> {
         },
         (w, h) => (w as f32, h as f32),
     };
-    // Small canvases (pixel art) grow by a whole factor, so pixels stay square.
-    let k = (MAX_SIDE / cw.max(ch)).min(1.0).max((MAX_SIDE / cw.max(ch)).floor());
+    // Only the middle of a very wide canvas (made for several monitors) is shown,
+    // so the scale is chosen for that part. Small canvases (pixel art) grow by a
+    // whole factor, so pixels stay square.
+    let shown_w = cw.min(ch * WIDEST);
+    let fit = (MAX_SIDE / shown_w).max(MAX_SIDE * 9.0 / 16.0 / ch);
+    let k = if shown_w.max(ch) < MAX_SIDE { (MAX_SIDE / shown_w.max(ch)).floor().max(1.0) } else { fit.min(1.0) };
     // Video encoders want even sizes.
     let even = |v: f32| ((v.round() as u32) / 2 * 2).max(2);
 
@@ -857,9 +897,17 @@ void main() {
             continue;
         };
         let material = def["material"].as_str().and_then(|m| loader.files.json(m)).unwrap_or(Value::Null);
+        // A particle shader of the wallpaper's own that blurs by depth turns the
+        // picture's brightness into a disc with a soft rim (bokeh).
+        let bokeh = material["passes"][0]["shader"].as_str().is_some_and(|s| {
+            loader.files.pkg.get(&format!("shaders/{s}.frag")).is_some_and(|d| {
+                let d = String::from_utf8_lossy(d);
+                d.contains("v_Blur") && d.contains("smoothstep")
+            })
+        });
         let texture = material["passes"][0]["textures"][0]
             .as_str()
-            .map(|t| loader.texture(t))
+            .map(|t| if bokeh { loader.bokeh_texture(t) } else { loader.texture(t) })
             .filter(|t| t.id != white.id)
             .unwrap_or(dot);
         let additive = material["passes"][0]["blending"] == "additive";
@@ -898,6 +946,19 @@ void main() {
             continue;
         };
         system.aspect = texture.h as f32 / texture.w as f32;
+        if pass["combos"]["USERCOLORBLEND"].as_i64() == Some(1) {
+            // `usershadervalues` names the setting that gives each colour.
+            let user = |key: &str| {
+                pass["usershadervalues"]
+                    .as_object()
+                    .and_then(|m| m.iter().find(|(_, to)| to.as_str() == Some(key)))
+                    .and_then(|(name, _)| loader.files.properties.get(name))
+                    .map(numbers)
+                    .filter(|c| c.len() >= 3)
+                    .map_or([1.0; 3], |c| [c[0], c[1], c[2]])
+            };
+            system.blend = Some((user("color1"), user("color2")));
+        }
         let mut followers = Vec::new();
         for (i, (child, _)) in children.into_iter().enumerate() {
             let picture = child["material"]
@@ -1115,7 +1176,7 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
     let mut ffmpeg = Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba"])
         .args(["-s", &format!("{w}x{h}"), "-r", &FPS.to_string(), "-i", "-"])
-        .args(["-vf", "scale=out_color_matrix=bt709,format=yuv420p", "-colorspace", "bt709"])
+        .args(["-vf", &format!("crop='min(iw,trunc(ih*{WIDEST}/2)*2)':ih,scale=out_color_matrix=bt709,format=yuv420p"), "-colorspace", "bt709"])
         .args(["-c:v", "libx264", "-preset", "medium", "-crf", "21", "-movflags", "+faststart"])
         .arg(&part)
         .stdin(Stdio::piped())

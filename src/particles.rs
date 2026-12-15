@@ -50,6 +50,9 @@ pub struct System {
     life_scale: f32,
     alpha_scale: f32,
     color: Option<[f32; 3]>,
+    /// The two colours a particle shader mixes by the particle's red channel
+    /// (`USERCOLORBLEND`), instead of using the particle's own colour.
+    pub blend: Option<([f32; 3], [f32; 3])>,
 }
 
 /// Numbers from a JSON number, "x y z" string or {"value": ...} wrapper.
@@ -122,6 +125,7 @@ impl System {
             life_scale,
             alpha_scale: num(&o["alpha"], 1.0),
             color,
+            blend: None,
             def,
         })
     }
@@ -291,6 +295,11 @@ impl System {
         // The scene's colour override tints the system's own colours.
         if let Some(tint) = self.color {
             color = std::array::from_fn(|i| color[i] * tint[i]);
+        }
+        if let Some((one, two)) = self.blend {
+            let t = color[0];
+            color = std::array::from_fn(|i| mix(one[i], two[i], t));
+            alpha *= 0.5;
         }
         let mut angle = init("rotationrandom").map_or(0.0, |_| r(4) * TAU);
         if let Some(a) = init("angularvelocityrandom") {
