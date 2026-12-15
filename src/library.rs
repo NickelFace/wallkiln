@@ -217,6 +217,68 @@ fn scene(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     Ok(vec![folder])
 }
 
+/// Why a wallpaper may not be passed on freely, if it came from somewhere else.
+pub fn rights_note(folder: &Path) -> Option<&'static str> {
+    let project: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(folder.join("project.json")).ok()?).ok()?;
+    let from_workshop = !project["workshopid"].is_null()
+        || !project["workshopurl"].is_null()
+        || folder.to_string_lossy().contains("workshop/content");
+    from_workshop.then_some(
+        "Made with Wallpaper Engine content: pass it on only with the author's permission.",
+    )
+}
+
+/// Pack a wallpaper into a ZIP that WallKiln imports again. Your own paths are
+/// left out. A scene may go as its rendered video: `Ok(true)` then, `Ok(false)`
+/// when it was packed as it is (nothing in it moves).
+pub fn export(folder: &Path, out: &Path, scene_as_video: bool) -> Result<bool> {
+    let folder = folder.canonicalize().with_context(|| format!("not found: {}", folder.display()))?;
+    let text = std::fs::read_to_string(folder.join("project.json"))
+        .with_context(|| format!("{} has no project.json", folder.display()))?;
+    let mut project: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+    anyhow::ensure!(project.is_object(), "bad project.json");
+    let kind = project["type"].as_str().unwrap_or("").to_ascii_lowercase();
+    let out = if extension(out) == "zip" { out.to_path_buf() } else { out.with_extension("zip") };
+
+    let stage = dirs::data_dir().context("no data directory")?.join(format!("wallkiln/export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::create_dir_all(&stage)?;
+    let result = (|| {
+        let mut as_video = false;
+        if kind == "scene" && scene_as_video {
+            if let Some(video) = crate::animate::prepare(&folder)? {
+                std::fs::copy(&video, stage.join("video.mp4"))?;
+                let preview = project["preview"].as_str().filter(|p| folder.join(p).is_file());
+                if let Some(preview) = preview {
+                    std::fs::copy(folder.join(preview), stage.join(preview))?;
+                }
+                let mut baked = serde_json::json!({
+                    "title": project["title"], "type": "video", "file": "video.mp4",
+                });
+                if let Some(preview) = preview {
+                    baked["preview"] = preview.into();
+                }
+                project = baked;
+                as_video = true;
+            }
+        }
+        if !as_video {
+            copy_tree(&folder, &stage, &mut (0, 0), 0)?;
+        }
+        project.as_object_mut().context("bad project.json")?.remove("source");
+        std::fs::write(stage.join("project.json"), serde_json::to_string_pretty(&project)?)?;
+
+        let _ = std::fs::remove_file(&out);
+        let out = if out.is_absolute() { out.clone() } else { std::env::current_dir()?.join(&out) };
+        let status = Command::new("zip").args(["-q", "-r"]).arg(&out).arg(".").current_dir(&stage).status().context("running zip")?;
+        anyhow::ensure!(status.success(), "zip failed");
+        Ok(as_video)
+    })();
+    let _ = std::fs::remove_dir_all(&stage);
+    result
+}
+
 fn archive(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     let listing = Command::new("unzip").arg("-Zt").arg(path).output().context("running unzip")?;
     anyhow::ensure!(listing.status.success(), "not a readable ZIP: {}", path.display());
@@ -321,6 +383,26 @@ mod tests {
         let first = import(&tmp.join("in/rain.mp4"), &tmp.join("lib")).unwrap();
         assert_eq!(import(&tmp.join("in/rain.mp4"), &tmp.join("lib")).unwrap(), first);
         assert_ne!(import(&tmp.join("other/rain.mp4"), &tmp.join("lib")).unwrap(), first);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn an_exported_wallpaper_comes_back_without_your_path() {
+        let tmp = temp("export");
+        std::fs::write(tmp.join("in/index.html"), b"<p>").unwrap();
+        std::fs::write(tmp.join("in/a.js"), b"1").unwrap();
+        let first = import(&tmp.join("in"), &tmp.join("lib")).unwrap().remove(0);
+        assert!(std::fs::read_to_string(first.join("project.json")).unwrap().contains("source"));
+
+        let zip = tmp.join("out/in.zip");
+        std::fs::create_dir_all(zip.parent().unwrap()).unwrap();
+        assert!(!export(&first, &zip, true).unwrap());
+        let listing = Command::new("unzip").arg("-p").arg(&zip).arg("project.json").output().unwrap();
+        assert!(!String::from_utf8_lossy(&listing.stdout).contains("source"));
+
+        let again = import(&zip, &tmp.join("lib2")).unwrap().remove(0);
+        assert!(again.join("a.js").is_file() && again.join("index.html").is_file());
+        assert!(rights_note(&again).is_none());
         let _ = std::fs::remove_dir_all(tmp);
     }
 

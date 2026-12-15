@@ -17,6 +17,8 @@ and has not been tested elsewhere.
 - **Different wallpapers per monitor.**
 - **Import** of videos, pictures, GIFs, HTML pages, ZIP archives, `scene.pkg` files and folders into a
   library under `~/.local/share/wallkiln/library`.
+- **Export** of a wallpaper to a ZIP that WallKiln imports again, without your own paths. A scene can
+  go as its rendered video.
 - **A library window** (egui) with a tray icon, single instance and autostart.
 - **A small widget for the desktop** (`plasma/org.wallkiln.widgets`): humidity, water counter, timer,
   music from a folder, open windows and installed games.
@@ -43,6 +45,7 @@ Other commands:
 ```bash
 wallkiln run <folder or video>      # apply a wallpaper
 wallkiln add <file or folder>       # import into the library
+wallkiln export <folder> out.zip    # pack a wallpaper (--as-video for scenes)
 wallkiln check <folder>             # what works for this wallpaper
 wallkiln convert <scene> --out x.mp4
 wallkiln tray                       # tray icon only

@@ -123,6 +123,17 @@ enum Command {
     /// Import a video, picture, GIF, page, ZIP, scene.pkg or folder.
     Add { path: PathBuf },
 
+    /// Pack a wallpaper folder into a ZIP to pass on (your own paths are left out).
+    Export {
+        /// Wallpaper folder
+        path: PathBuf,
+        /// ZIP file to write (default: <folder name>.zip here)
+        out: Option<PathBuf>,
+        /// A scene goes as its rendered video instead of its files
+        #[arg(long)]
+        as_video: bool,
+    },
+
     /// Show the tray icon.
     Tray,
 
@@ -251,6 +262,17 @@ fn main() -> Result<()> {
             for folder in library::import(&path, &root)? {
                 println!("{}", folder.display());
             }
+        }
+
+        Command::Export { path, out, as_video } => {
+            let out = out.unwrap_or_else(|| {
+                PathBuf::from(format!("{}.zip", path.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "wallpaper".into())))
+            });
+            let baked = library::export(&path, &out, as_video)?;
+            if let Some(note) = library::rights_note(&path) {
+                eprintln!("warning: {note}");
+            }
+            println!("{}{}", out.display(), if baked { " (scene as video)" } else { "" });
         }
 
         Command::Tray => desktop::run_tray()?,

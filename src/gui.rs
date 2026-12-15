@@ -113,6 +113,8 @@ pub struct WallkilnApp {
     list_view:      bool,
     picking:        Option<std::sync::mpsc::Receiver<Result<String, ()>>>, // open file dialog
     importing:      Option<std::sync::mpsc::Receiver<Result<Vec<PathBuf>, String>>>,
+    save_for:       Option<(PathBuf, bool)>,  // wallpaper to export and whether it is a scene
+    exporting:      Option<(Child, PathBuf, String)>, // `wallkiln export`, its ZIP and the title
 }
 
 impl WallkilnApp {
@@ -135,6 +137,8 @@ impl WallkilnApp {
             list_view:      false,
             picking:        None,
             importing:      None,
+            save_for:       None,
+            exporting:      None,
             state:          state.clone(),
         };
 
@@ -231,6 +235,47 @@ impl WallkilnApp {
             1 => "Imported. Double-click it to apply.".into(),
             n => format!("Imported {n} wallpapers. Double-click one to apply."),
         };
+    }
+
+    /// Ask where to save the selected wallpaper as a ZIP.
+    fn export_selected(&mut self) {
+        let Some(entry) = self.selected.and_then(|i| self.library.get(i)) else { return };
+        if self.picking.is_some() || self.exporting.is_some() {
+            return;
+        }
+        self.save_for = Some((entry.path.clone(), entry.kind == "scene"));
+        let name: String = entry.title.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let (send, receive) = std::sync::mpsc::channel();
+        self.picking = Some(receive);
+        std::thread::spawn(move || {
+            let start = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default().join(format!("{name}.zip"));
+            let chosen = std::process::Command::new("kdialog")
+                .args(["--title", "Export wallpaper", "--getsavefilename"])
+                .arg(start)
+                .arg("ZIP archive (*.zip)")
+                .output();
+            let _ = send.send(match chosen {
+                Ok(out) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
+                Err(_) => Err(()),
+            });
+        });
+    }
+
+    fn start_export(&mut self, zip: PathBuf) {
+        let Some((folder, scene)) = self.save_for.take() else { return };
+        let title = folder_info(&folder).0;
+        let mut command = std::process::Command::new(crate::desktop::executable());
+        command.arg("export").arg(&folder).arg(&zip);
+        if scene {
+            command.arg("--as-video");
+        }
+        match command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+            Ok(child) => {
+                self.status_msg = if scene { format!("Exporting {title}: rendering the scene first…") } else { format!("Exporting {title}…") };
+                self.exporting = Some((child, zip, title));
+            }
+            Err(e) => self.status_msg = format!("Failed to start: {e}"),
+        }
     }
 
     /// The system file dialog, off the drawing thread.
@@ -503,6 +548,15 @@ impl WallkilnApp {
                 self.prepare_selected();
             }
 
+            let can_export = self.exporting.is_none() && self.picking.is_none() && can_act;
+            if ui
+                .add_enabled(can_export, egui::Button::new("⇪ Export…"))
+                .on_hover_text("Save as a ZIP to pass on. A scene is saved as its rendered video.")
+                .clicked()
+            {
+                self.export_selected();
+            }
+
             if can_act {
                 if ui.button("✕ Remove").clicked() {
                     self.remove_selected();
@@ -753,6 +807,19 @@ impl eframe::App for WallkilnApp {
             self.daemon_process = None;
             self.status_msg = if status.success() { "Wallpaper applied.".into() } else { format!("Failed to apply ({status}).") };
         }
+        if let Some(status) = self.exporting.as_mut().and_then(|(c, _, _)| c.try_wait().ok().flatten()) {
+            if let Some((_, zip, title)) = self.exporting.take() {
+                let note = self.library.iter().find(|e| e.title == title).and_then(|e| crate::library::rights_note(&e.path));
+                self.status_msg = match (status.success(), note) {
+                    (false, _) => format!("Export of {title} failed."),
+                    (true, Some(note)) => format!("Saved {}. {note}", zip.display()),
+                    (true, None) => format!("Saved {}", zip.display()),
+                };
+            }
+        }
+        if self.exporting.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
         if let Some(status) = self.preparing.as_mut().and_then(|(c, _)| c.try_wait().ok().flatten()) {
             if let Some((_, title)) = self.preparing.take() {
                 self.status_msg = if status.success() {
@@ -768,8 +835,9 @@ impl eframe::App for WallkilnApp {
         if let Some(picked) = self.picking.as_ref().and_then(|r| r.try_recv().ok()) {
             self.picking = None;
             match picked {
+                Ok(path) if !path.is_empty() && self.save_for.is_some() => self.start_export(PathBuf::from(path)),
                 Ok(path) if !path.is_empty() => self.add_entry(PathBuf::from(path)),
-                Ok(_) => {}
+                Ok(_) => self.save_for = None,
                 Err(()) => self.status_msg = "No file dialog (kdialog). Type the path instead.".into(),
             }
         }
