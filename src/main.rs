@@ -31,6 +31,7 @@ mod scene;
 mod tex;
 mod web;
 mod library;
+mod model;
 mod video;
 mod wallpaper;
 

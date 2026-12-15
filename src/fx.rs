@@ -16,7 +16,29 @@ pub struct Gpu {
     pub gl: glow::Context,
     /// Uniform locations and types, looked up once per program.
     uniforms: RefCell<HashMap<(glow::Program, String), Option<(glow::UniformLocation, u32)>>>,
+    /// Vertices of the full quad that most drawing uses.
+    quad: glow::VertexArray,
 }
+
+/// Triangles of a model on the GPU.
+#[derive(Clone, Copy)]
+pub struct MeshBuf {
+    vao: glow::VertexArray,
+    count: i32,
+}
+
+/// How a model's triangles meet what is already drawn.
+#[derive(Clone, Copy)]
+pub struct Depth {
+    pub test: bool,
+    pub write: bool,
+    pub cull: bool,
+}
+
+/// Vertex attributes after position (0) and texture coordinates (1).
+pub const NORMAL: u32 = 2;
+pub const TANGENT: u32 = 3;
+pub const UV2: u32 = 4;
 
 #[derive(Clone, Copy)]
 pub struct Tex {
@@ -76,7 +98,7 @@ impl Gpu {
             gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 20, 12);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-            Ok(Self { gl, uniforms: RefCell::default() })
+            Ok(Self { gl, uniforms: RefCell::default(), quad: vao })
         }
     }
 
@@ -138,6 +160,11 @@ impl Gpu {
             }
             gl.bind_attrib_location(program, 0, "a_Position");
             gl.bind_attrib_location(program, 1, "a_TexCoord");
+            // Both pairs of a model's texture coordinates at once (lightmaps).
+            gl.bind_attrib_location(program, 1, "a_TexCoordVec4");
+            gl.bind_attrib_location(program, NORMAL, "a_Normal");
+            gl.bind_attrib_location(program, TANGENT, "a_Tangent4");
+            gl.bind_attrib_location(program, UV2, "a_TexCoordC2");
             gl.link_program(program);
             if !gl.get_program_link_status(program) {
                 return Err(anyhow!("shader does not link: {}", gl.get_program_info_log(program).trim()));
@@ -157,7 +184,7 @@ impl Gpu {
                 let loc = gl.get_uniform_location(program, name)?;
                 let kind = (0..gl.get_active_uniforms(program))
                     .filter_map(|i| gl.get_active_uniform(program, i))
-                    .find(|u| u.name.trim_end_matches("[0]") == name)?;
+                    .find(|u| u.name.trim_end_matches("[0]") == name.split('[').next().unwrap_or(name))?;
                 Some((loc, kind.utype))
             });
             let Some((loc, kind)) = found else { return };
@@ -169,6 +196,13 @@ impl Gpu {
                 Some(glow::FLOAT_VEC3) => gl.uniform_3_f32(loc, v(0), v(1), v(2)),
                 Some(glow::FLOAT_VEC4) => gl.uniform_4_f32(loc, v(0), v(1), v(2), v(3)),
                 Some(glow::INT | glow::BOOL) => gl.uniform_1_i32(loc, v(0) as i32),
+                // A whole 4×4 matrix is used as given (its upper left part for 3×3),
+                // anything shorter means the identity.
+                Some(glow::FLOAT_MAT3) if value.len() >= 16 => {
+                    let m = value;
+                    gl.uniform_matrix_3_f32_slice(loc, false, &[m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]])
+                }
+                Some(glow::FLOAT_MAT4) if value.len() >= 16 => gl.uniform_matrix_4_f32_slice(loc, false, &value[..16]),
                 Some(glow::FLOAT_MAT3) => gl.uniform_matrix_3_f32_slice(loc, false, &[1., 0., 0., 0., 1., 0., 0., 0., 1.]),
                 Some(glow::FLOAT_MAT4) => gl.uniform_matrix_4_f32_slice(loc, false, &[1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.]),
                 _ => {}
@@ -179,6 +213,87 @@ impl Gpu {
     /// Draw the full quad with `program` into `target`. `textures[i]` is bound
     /// to the sampler named `g_Texture{i}`.
     pub fn draw(&self, program: glow::Program, target: Target, textures: &[Tex], blend: Blend) {
+        self.prepare(program, target, textures, blend);
+        // SAFETY: the quad belongs to this context.
+        unsafe { self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4) };
+    }
+
+    /// Upload a model's triangles. `parts` lists attribute, size and offset in floats.
+    pub fn mesh(&self, vertices: &[f32], stride: usize, parts: &[(u32, i32, usize)], indices: &[u16]) -> Result<MeshBuf> {
+        let gl = &self.gl;
+        // SAFETY: the buffers are filled from slices of the given sizes.
+        unsafe {
+            let vao = gl.create_vertex_array().map_err(|e| anyhow!(e))?;
+            gl.bind_vertex_array(Some(vao));
+            let vbo = gl.create_buffer().map_err(|e| anyhow!(e))?;
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(vertices), glow::STATIC_DRAW);
+            for &(at, size, offset) in parts {
+                gl.enable_vertex_attrib_array(at);
+                gl.vertex_attrib_pointer_f32(at, size, glow::FLOAT, false, (stride * 4) as i32, (offset * 4) as i32);
+            }
+            let ibo = gl.create_buffer().map_err(|e| anyhow!(e))?;
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
+            gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(indices), glow::STATIC_DRAW);
+            gl.bind_vertex_array(Some(self.quad));
+            Ok(MeshBuf { vao, count: indices.len() as i32 })
+        }
+    }
+
+    /// Draw a model's triangles; the target needs a depth buffer for `depth.test`.
+    pub fn draw_mesh(&self, program: glow::Program, target: Target, textures: &[Tex], blend: Blend, mesh: MeshBuf, depth: Depth) {
+        self.prepare(program, target, textures, blend);
+        let gl = &self.gl;
+        // SAFETY: every object belongs to this context; the state is put back afterwards.
+        unsafe {
+            if depth.test {
+                gl.enable(glow::DEPTH_TEST);
+                gl.depth_func(glow::LEQUAL);
+            }
+            gl.depth_mask(depth.write);
+            if depth.cull {
+                gl.enable(glow::CULL_FACE);
+                // Pictures are stored upside down, which turns the winding around.
+                gl.front_face(glow::CW);
+                gl.cull_face(glow::BACK);
+            }
+            gl.bind_vertex_array(Some(mesh.vao));
+            gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_SHORT, 0);
+            gl.bind_vertex_array(Some(self.quad));
+            gl.disable(glow::DEPTH_TEST);
+            gl.disable(glow::CULL_FACE);
+            gl.depth_mask(true);
+        }
+    }
+
+    /// Give a render target a depth buffer, for drawing models into it.
+    pub fn add_depth(&self, target: Target) -> Result<()> {
+        let gl = &self.gl;
+        // SAFETY: the framebuffer belongs to this context.
+        unsafe {
+            let rb = gl.create_renderbuffer().map_err(|e| anyhow!(e))?;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(rb));
+            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, target.tex.w as i32, target.tex.h as i32);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::RENDERBUFFER, Some(rb));
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                return Err(anyhow!("cannot add a depth buffer"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clear_depth(&self, target: Target) {
+        // SAFETY: the framebuffer belongs to this context.
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            self.gl.depth_mask(true);
+            self.gl.clear_depth_f32(1.0);
+            self.gl.clear(glow::DEPTH_BUFFER_BIT);
+        }
+    }
+
+    fn prepare(&self, program: glow::Program, target: Target, textures: &[Tex], blend: Blend) {
         let gl = &self.gl;
         // SAFETY: every object belongs to this context.
         unsafe {
@@ -203,7 +318,6 @@ impl Gpu {
                     gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE, glow::ZERO, glow::ONE);
                 }
             }
-            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
         }
     }
 
