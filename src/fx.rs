@@ -96,6 +96,16 @@ impl Gpu {
         }
     }
 
+    /// Show the texture's pixels as sharp squares when it is enlarged.
+    pub fn sharpen(&self, t: Tex) {
+        let gl = &self.gl;
+        // SAFETY: t is a valid texture of this context.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(t.id));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+        }
+    }
+
     pub fn target(&self, w: u32, h: u32) -> Result<Target> {
         let (w, h) = (w.max(1), h.max(1));
         let tex = self.texture(w, h, None, false)?;

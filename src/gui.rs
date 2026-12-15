@@ -110,6 +110,8 @@ pub struct WallkilnApp {
     screens:        Vec<crate::plasma::Screen>,
     target_screen:  Option<u32>,     // None = every monitor
     filter:         &'static str,    // wallpaper type shown, "all" for every one
+    search:         String,          // words the title or folder name must contain
+    focus_search:   bool,
     list_view:      bool,
     picking:        Option<std::sync::mpsc::Receiver<Result<String, ()>>>, // open file dialog
     importing:      Option<std::sync::mpsc::Receiver<Result<Vec<PathBuf>, String>>>,
@@ -139,6 +141,8 @@ impl WallkilnApp {
             screens:        crate::plasma::screens(),
             target_screen:  None,
             filter:         "scene",
+            search:         String::new(),
+            focus_search:   false,
             list_view:      false,
             picking:        None,
             importing:      None,
@@ -169,6 +173,7 @@ impl WallkilnApp {
         for p in workshop_folders() {
             app.add_path(p);
         }
+        app.drop_superseded();
         app.status_msg.clear();
 
         if restore {
@@ -224,6 +229,40 @@ impl WallkilnApp {
         });
     }
 
+    /// Copy what Wallpaper Engine has and the library lacks, in the background.
+    fn import_wallpaper_engine(&mut self) {
+        if self.importing.is_some() {
+            self.status_msg = "Still importing the previous one.".into();
+            return;
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        self.importing = Some(receive);
+        self.status_msg = "Copying wallpapers from Wallpaper Engine…".into();
+        std::thread::spawn(move || {
+            let report = crate::library::root()
+                .ok_or_else(|| anyhow::anyhow!("no data directory"))
+                .and_then(|root| crate::library::import_wallpaper_engine(&root));
+            let _ = send.send(match report {
+                Ok(r) if r.copied.is_empty() && r.failed.is_empty() => {
+                    Err(format!("Nothing new: all {} Wallpaper Engine wallpapers are in the library.", r.already))
+                }
+                Ok(r) => {
+                    for f in &r.failed {
+                        log::warn!("not copied: {f}");
+                    }
+                    Ok(r.copied)
+                }
+                Err(e) => Err(format!("{e:#}")),
+            });
+        });
+    }
+
+    /// A Wallpaper Engine wallpaper that was copied into the library is listed
+    /// once: as the copy.
+    fn drop_superseded(&mut self) {
+        self.library.retain(|e| crate::library::imported_copy(&e.path).is_none_or(|copy| copy == e.path));
+    }
+
     fn show_imported(&mut self, added: Result<Vec<PathBuf>, String>) {
         let folders = match added {
             Ok(folders) => folders,
@@ -237,6 +276,7 @@ impl WallkilnApp {
             self.library.retain(|e| &e.path != folder);
             self.add_path(folder.clone());
         }
+        self.drop_superseded();
         self.selected = folders.first().and_then(|f| self.library.iter().position(|e| &e.path == f));
         self.sync_state();
         // Show it even if another kind only was listed.
@@ -511,6 +551,13 @@ impl WallkilnApp {
             if ui.button("Import folder…").clicked() {
                 self.pick(true);
             }
+            if ui
+                .button("Import from Wallpaper Engine")
+                .on_hover_text("Copy the Wallpaper Engine wallpapers the library does not have yet, so they stay without Steam")
+                .clicked()
+            {
+                self.import_wallpaper_engine();
+            }
 
             ui.separator();
 
@@ -533,9 +580,16 @@ impl WallkilnApp {
         });
     }
 
+    /// Whether the entry has every word of the search in its title or folder name.
+    fn found(&self, e: &LibEntry) -> bool {
+        let folder = e.path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+        matches_search(&self.search, &e.title, &folder)
+    }
+
     fn shown(&self) -> Vec<usize> {
         (0..self.library.len())
             .filter(|&i| self.filter == "all" || self.library[i].kind == self.filter)
+            .filter(|&i| self.found(&self.library[i]))
             .collect()
     }
 
@@ -543,12 +597,32 @@ impl WallkilnApp {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             for (kind, label) in [("all", "All"), ("scene", "Scenes"), ("video", "Video"), ("image", "Images"), ("web", "Web")] {
-                let count = self.library.iter().filter(|e| kind == "all" || e.kind == kind).count();
+                let count = self.library.iter().filter(|e| (kind == "all" || e.kind == kind) && self.found(e)).count();
                 if ui.selectable_label(self.filter == kind, format!("{label} ({count})")).clicked() {
                     self.filter = kind;
                     self.selected = None;
                     self.marked.clear();
                 }
+            }
+            ui.separator();
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("🔍 Search by name (Ctrl+F)")
+                    .desired_width(220.0),
+            );
+            if std::mem::take(&mut self.focus_search) {
+                field.request_focus();
+            }
+            if field.changed() {
+                // What was picked may now be hidden.
+                self.selected = None;
+                self.marked.clear();
+            }
+            if field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.search.clear();
+            }
+            if !self.search.is_empty() && ui.small_button("✕").on_hover_text("Clear the search").clicked() {
+                self.search.clear();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.selectable_label(self.list_view, "List").clicked() {
@@ -950,6 +1024,9 @@ impl eframe::App for WallkilnApp {
         if self.importing.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            self.focus_search = true;
+        }
         if !ctx.wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
                 self.marked = self.shown().into_iter().map(|i| self.library[i].path.clone()).collect();
@@ -1083,19 +1160,13 @@ fn check_status(path: &Path) -> WallpaperStatus {
 }
 
 /// Folders downloaded by Wallpaper Engine; empty without Steam.
+/// Wallpaper Engine wallpapers that were not copied into the library: shown from
+/// where Steam keeps them.
 fn workshop_folders() -> Vec<PathBuf> {
-    let Some(root) = dirs::data_dir().map(|d| d.join("Steam/steamapps/workshop/content/431960")) else {
-        return Vec::new();
-    };
-    let mut folders: Vec<PathBuf> = std::fs::read_dir(root)
+    crate::library::wallpaper_engine_folders()
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.join("project.json").is_file())
-        .collect();
-    folders.sort();
-    folders
+        .filter(|p| crate::library::imported_copy(p).is_none())
+        .collect()
 }
 
 /// Many Workshop titles are Chinese or Japanese, which the built-in fonts lack.
@@ -1132,8 +1203,11 @@ fn folder_info(path: &Path) -> (String, String) {
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_owned())
                 .unwrap_or_else(fallback_name);
-            let kind  = proj.get("type").and_then(|v| v.as_str())
-                .unwrap_or("unknown").to_owned();
+            // A preset is shown as the kind of wallpaper it is made from.
+            let base = crate::library::resolve_preset(path).0;
+            let kind = if base != path { folder_info(&base).1 } else {
+                proj.get("type").and_then(|v| v.as_str()).unwrap_or("unknown").to_owned()
+            };
             return (title, kind.to_lowercase());
         }
     }
@@ -1390,6 +1464,12 @@ pub fn run_gui(restore: bool, minimized: bool) -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("GUI error: {e}"))
 }
 
+/// Every word of `search`, in any case, is in the title or the folder name.
+fn matches_search(search: &str, title: &str, folder: &str) -> bool {
+    let (title, folder) = (title.to_lowercase(), folder.to_lowercase());
+    search.to_lowercase().split_whitespace().all(|w| title.contains(w) || folder.contains(w))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1398,6 +1478,16 @@ mod tests {
     fn autostart_quotes_a_path_with_spaces() {
         let entry = autostart_entry(Path::new("/opt/wallkiln/wallkiln"));
         assert!(entry.contains("Exec=\"/opt/wallkiln/wallkiln\" tray") || entry.contains("\" gui --minimized --restore"), "{entry}");
+    }
+
+    #[test]
+    fn search_needs_every_word_in_any_case() {
+        use super::matches_search;
+        assert!(matches_search("", "Beach", "beach"));
+        assert!(matches_search("aesthetic CITY", "Aesthetic City", "843532366"));
+        assert!(matches_search("8435", "Aesthetic City", "843532366"));
+        assert!(!matches_search("city night", "Aesthetic City", "843532366"));
+        assert!(matches_search("麻匪", "麻匪 Dock2", "3599498791"));
     }
 
     #[test]

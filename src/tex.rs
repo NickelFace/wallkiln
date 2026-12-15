@@ -11,7 +11,7 @@
 //!            width, height, [n>=2: lz4, raw_size], size, bytes
 //! animated textures only: "TEXS000n\0" frame table
 //! ```
-//! Only the first mip of the first image is decoded (a still picture).
+//! Only the first mip of each image is decoded; animated textures give every frame.
 
 use anyhow::{bail, ensure, Context, Result};
 use image::{DynamicImage, RgbaImage};
@@ -52,7 +52,32 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// One picture of an animated texture: shown for `time` seconds.
+pub struct Frame {
+    pub image: RgbaImage,
+    pub time: f32,
+}
+
+/// The first picture of a texture (a still).
 pub fn decode_tex_bytes(data: &[u8]) -> Result<DynamicImage> {
+    let frame = decode(data, false)?.into_iter().next().context("texture has no image")?;
+    Ok(DynamicImage::ImageRgba8(frame.image))
+}
+
+/// Every frame of an animated texture (a GIF), in order. A still gives one frame.
+pub fn decode_tex_frames(data: &[u8]) -> Result<Vec<Frame>> {
+    decode(data, true)
+}
+
+/// Whether the texture asks for sharp pixels instead of smoothing.
+pub fn wants_point_filter(data: &[u8]) -> bool {
+    const FLAG_NO_INTERPOLATION: u32 = 1;
+    data.get(22..26)
+        .and_then(|b| b.try_into().ok())
+        .is_some_and(|b| u32::from_le_bytes(b) & FLAG_NO_INTERPOLATION != 0)
+}
+
+fn decode(data: &[u8], all_frames: bool) -> Result<Vec<Frame>> {
     let mut r = Reader { data, pos: 0 };
     r.tag("TEXV")?;
     r.tag("TEXI")?;
@@ -61,6 +86,7 @@ pub fn decode_tex_bytes(data: &[u8]) -> Result<DynamicImage> {
     let (_tex_w, _tex_h) = (r.u32()?, r.u32()?);
     let (image_w, image_h) = (r.u32()?, r.u32()?);
     r.u32()?;
+    let animated = flags & FLAG_ANIMATED != 0;
 
     let version = r.tag("TEXB")?;
     let image_count = r.u32()?;
@@ -69,16 +95,18 @@ pub fn decode_tex_bytes(data: &[u8]) -> Result<DynamicImage> {
     let is_mp4 = version >= 4 && r.u32()? != 0;
     ensure!(!is_mp4, "video texture (mp4) is not supported yet");
 
-    let mut first: Option<RgbaImage> = None;
+    // Animated textures are sprite sheets that may span several images.
+    let wanted = if animated && all_frames { image_count as usize } else { 1 };
+    let mut images: Vec<RgbaImage> = Vec::new();
     for _ in 0..image_count {
         let mips = r.u32()?;
         ensure!(mips <= 32, "implausible mip count");
-        for _ in 0..mips {
+        for m in 0..mips {
             let (w, h) = (r.u32()?, r.u32()?);
             let (lz4, raw_size) = if version >= 2 { (r.u32()? != 0, r.u32()?) } else { (false, 0) };
             let size = r.u32()? as usize;
             let payload = r.bytes(size)?;
-            if first.is_some() {
+            if m > 0 || images.len() >= wanted {
                 continue;
             }
             ensure!(w >= 1 && h >= 1 && w <= MAX_SIDE && h <= MAX_SIDE, "bad size {w}x{h}");
@@ -91,7 +119,7 @@ pub fn decode_tex_bytes(data: &[u8]) -> Result<DynamicImage> {
             } else {
                 payload
             };
-            first = Some(if container >= 0 {
+            images.push(if container >= 0 {
                 // The payload is a whole PNG / JPEG file.
                 image::load_from_memory(pixels).context("embedded image")?.to_rgba8()
             } else {
@@ -99,30 +127,39 @@ pub fn decode_tex_bytes(data: &[u8]) -> Result<DynamicImage> {
             });
         }
     }
-    let mut img = first.context("texture has no image")?;
+    ensure!(!images.is_empty(), "texture has no image");
 
-    // Animated textures are sprite sheets: keep the first frame.
-    if flags & FLAG_ANIMATED != 0 {
-        let v = r.tag("TEXS")?;
-        ensure!(r.u32()? >= 1, "no animation frames");
-        if v >= 3 {
-            r.u32()?;
-            r.u32()?;
+    if !animated {
+        let mut img = images.swap_remove(0);
+        // Textures are padded to block / power-of-two sizes.
+        if image_w >= 1 && image_h >= 1 && (image_w < img.width() || image_h < img.height()) {
+            img = image::imageops::crop_imm(&img, 0, 0, image_w, image_h).to_image();
         }
-        r.u32()?; // image id
-        r.f32()?; // frame time
+        return Ok(vec![Frame { image: img, time: 0.0 }]);
+    }
+
+    let v = r.tag("TEXS")?;
+    let count = r.u32()?;
+    ensure!((1..=4096).contains(&count), "implausible frame count");
+    if v >= 3 {
+        r.u32()?;
+        r.u32()?;
+    }
+    let mut frames = Vec::new();
+    for _ in 0..if all_frames { count } else { 1 } {
+        let image = r.u32()? as usize;
+        let time = r.f32()?;
         let mut f = [0f32; 6];
         for v_ in &mut f {
             *v_ = if v == 1 { r.u32()? as f32 } else { r.f32()? };
         }
         let [x, y, w, _, _, h] = f;
-        img = image::imageops::crop_imm(&img, x as u32, y as u32, w.abs() as u32, h.abs() as u32)
-            .to_image();
-    } else if image_w >= 1 && image_h >= 1 && (image_w < img.width() || image_h < img.height()) {
-        // Textures are padded to block / power-of-two sizes.
-        img = image::imageops::crop_imm(&img, 0, 0, image_w, image_h).to_image();
+        let sheet = images.get(image).context("frame points at a missing image")?;
+        let crop = image::imageops::crop_imm(sheet, x as u32, y as u32, w.abs() as u32, h.abs() as u32).to_image();
+        ensure!(crop.width() >= 1 && crop.height() >= 1, "empty frame");
+        frames.push(Frame { image: crop, time: if time.is_finite() { time.max(0.0) } else { 0.0 } });
     }
-    Ok(DynamicImage::ImageRgba8(img))
+    Ok(frames)
 }
 
 fn decode_pixels(format: u32, w: u32, h: u32, p: &[u8]) -> Result<RgbaImage> {

@@ -147,6 +147,10 @@ impl Default for PkgLayer {
 ///
 /// On parse error returns `Err`; the caller should log and fall back gracefully.
 pub fn read_pkg(path: &Path) -> Result<ScenePkg> {
+    if let Some(files) = unpacked(path)? {
+        let map: HashMap<String, &[u8]> = files.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
+        return Ok(scene_from_entries(&map, &main_name(path)));
+    }
     let data = std::fs::read(path)
         .with_context(|| format!("reading {}", path.display()))?;
 
@@ -170,11 +174,30 @@ pub fn read_pkg(path: &Path) -> Result<ScenePkg> {
     log::debug!("scene.pkg magic at offset {magic_offset}: {:?}",
         String::from_utf8_lossy(&data[magic_offset..magic_offset + 8]));
 
-    parse_pkg(&data, magic_offset)
+    parse_pkg(&data, magic_offset, &main_name(path))
+}
+
+/// The scene description inside a package: `foo.pkg` holds `foo.json`.
+fn main_name(pkg: &Path) -> String {
+    format!("{}.json", pkg.file_stem().and_then(|s| s.to_str()).unwrap_or("scene"))
+}
+
+/// Code that looks for `scene.json` also finds a scene description named otherwise.
+fn alias_main(files: &mut HashMap<String, Vec<u8>>, pkg: &Path) {
+    let main = main_name(pkg);
+    if !files.contains_key("scene.json") && !files.contains_key("gifscene.json") {
+        if let Some(d) = files.get(&main).cloned() {
+            files.insert("scene.json".into(), d);
+        }
+    }
 }
 
 /// Every file inside a package, plus the parsed scene.
 pub fn read_entries(path: &Path) -> Result<HashMap<String, Vec<u8>>> {
+    if let Some(mut files) = unpacked(path)? {
+        alias_main(&mut files, path);
+        return Ok(files);
+    }
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let magic = if data.get(..4) == Some(b"PKGV") { 0 } else { 4 };
     if data.get(magic..magic + 4) != Some(b"PKGV") {
@@ -199,10 +222,40 @@ pub fn read_entries(path: &Path) -> Result<HashMap<String, Vec<u8>>> {
         list.push((String::from_utf8_lossy(&name).into_owned(), offset, size));
     }
     let start = cur.position() as usize;
-    Ok(list
+    let mut files: HashMap<String, Vec<u8>> = list
         .into_iter()
         .filter_map(|(n, o, l)| Some((n, data.get(start + o..start + o + l)?.to_vec())))
-        .collect())
+        .collect();
+    alias_main(&mut files, path);
+    Ok(files)
+}
+
+/// Wallpapers that come with Wallpaper Engine are not packed: next to where
+/// `scene.pkg` would be lie `scene.json`, `materials/` and so on. Their files,
+/// named as inside a package; `None` when the package itself is there.
+fn unpacked(pkg: &Path) -> Result<Option<HashMap<String, Vec<u8>>>> {
+    let (Some(dir), Some(stem)) = (pkg.parent(), pkg.file_stem()) else { return Ok(None) };
+    if pkg.exists() || !dir.join(stem).with_extension("json").is_file() {
+        return Ok(None);
+    }
+    const MAX_FILE: u64 = 512 << 20;
+    let mut files = HashMap::new();
+    let mut pending = vec![(dir.to_path_buf(), String::new(), 0)];
+    while let Some((folder, prefix, depth)) = pending.pop() {
+        for entry in std::fs::read_dir(&folder)?.flatten() {
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() && depth < 8 {
+                pending.push((entry.path(), format!("{name}/"), depth + 1));
+            } else if kind.is_file() && entry.metadata().is_ok_and(|m| m.len() <= MAX_FILE) {
+                files.insert(name, std::fs::read(entry.path())?);
+            }
+        }
+        if files.len() > 4096 {
+            bail!("too many files in {}", dir.display());
+        }
+    }
+    Ok(Some(files))
 }
 
 // ── Archive parser ────────────────────────────────────────────────────────────
@@ -210,7 +263,7 @@ pub fn read_entries(path: &Path) -> Result<HashMap<String, Vec<u8>>> {
 // All known PKGV versions (PKGV0001, PKGV0012, PKGV0024, …) use the same
 // variable-length entry layout.
 
-fn parse_pkg(data: &[u8], magic_offset: usize) -> Result<ScenePkg> {
+fn parse_pkg(data: &[u8], magic_offset: usize, main: &str) -> Result<ScenePkg> {
     let mut cur = Cursor::new(data);
     cur.seek(SeekFrom::Start((magic_offset + 8) as u64))?;
 
@@ -249,18 +302,19 @@ fn parse_pkg(data: &[u8], magic_offset: usize) -> Result<ScenePkg> {
         })
         .collect();
 
+    Ok(scene_from_entries(&entry_map, main))
+}
+
+/// The scene described by the files of a package.
+fn scene_from_entries(entry_map: &HashMap<String, &[u8]>, main: &str) -> ScenePkg {
     let mut scene = ScenePkg::default();
 
-    // Collect shaders and textures from every entry
-    for e in &raw {
-        let start = data_start + e.offset as usize;
-        if start >= data.len() {
-            log::debug!("scene.pkg: entry '{}' offset out of range, skipping", e.name);
-            continue;
-        }
-        let end     = start.saturating_add(e.size as usize).min(data.len());
-        let payload = &data[start..end];
-
+    // Collect shaders and textures from every entry, in a stable order
+    let mut names: Vec<&String> = entry_map.keys().collect();
+    names.sort();
+    for name in names {
+        let payload = entry_map[name];
+        let e = RawName { name };
         if e.name.ends_with(".vert") || e.name.ends_with(".frag") || e.name.contains("shader") {
             if let Ok(src) = std::str::from_utf8(payload) {
                 scene.shaders.insert(e.name.clone(), src.to_owned());
@@ -272,11 +326,15 @@ fn parse_pkg(data: &[u8], magic_offset: usize) -> Result<ScenePkg> {
     }
 
     // Parse the scene graph
-    if let Some(payload) = entry_map.get("scene.json").or_else(|| entry_map.get("gifscene.json")) {
-        parse_scene_json(payload, &entry_map, &mut scene);
+    if let Some(payload) = entry_map.get(main).or_else(|| entry_map.get("scene.json")).or_else(|| entry_map.get("gifscene.json")) {
+        parse_scene_json(payload, entry_map, &mut scene);
     }
 
-    Ok(scene)
+    scene
+}
+
+struct RawName<'a> {
+    name: &'a String,
 }
 
 // ── scene.json parser ─────────────────────────────────────────────────────────
@@ -338,7 +396,7 @@ fn parse_scene_json(
         // Resolve: model JSON → material path → material JSON → texture + shader
         let model_val: Option<serde_json::Value> = entries
             .get(model_path)
-            .and_then(|b| serde_json::from_slice(b).ok());
+            .and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).ok());
 
         let mat_path: Option<String> = model_val.as_ref()
             .and_then(|m| m.get("material"))
@@ -347,7 +405,7 @@ fn parse_scene_json(
 
         let mat_val: Option<serde_json::Value> = mat_path.as_deref()
             .and_then(|p| entries.get(p))
-            .and_then(|b| serde_json::from_slice(b).ok());
+            .and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).ok());
 
         // First texture of the first pass, prepend "materials/" and append ".tex"
         let texture = mat_val.as_ref()
@@ -364,7 +422,9 @@ fn parse_scene_json(
         let opacity    = extract_alpha(obj.get("alpha"));
         let blend_mode = obj.get("colorBlendMode").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
         let name       = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_owned();
-        let size       = text(obj, "size").map(|s| parse_vec3_xy(Some(s)));
+        // Without its own size an image is as large as its model says.
+        let model_size = model_val.as_ref().and_then(|m| Some((m.get("width")?.as_f64()? as f32, m.get("height")?.as_f64()? as f32)));
+        let size       = text(obj, "size").map(|s| parse_vec3_xy(Some(s))).or(model_size);
         let alignment  = text(obj, "alignment").unwrap_or("center").to_owned();
         let brightness = plain(obj, "brightness").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
         let mut color  = [brightness; 3];

@@ -123,6 +123,10 @@ enum Command {
     /// Import a video, picture, GIF, page, ZIP, scene.pkg or folder.
     Add { path: PathBuf },
 
+    /// Copy every Wallpaper Engine wallpaper (Workshop, bundled, your own) that
+    /// the library does not have yet.
+    ImportWallpaperEngine,
+
     /// Pack a wallpaper folder into a ZIP to pass on (your own paths are left out).
     Export {
         /// Wallpaper folder
@@ -264,6 +268,18 @@ fn main() -> Result<()> {
             }
         }
 
+        Command::ImportWallpaperEngine => {
+            let root = library::root().context("no data directory")?;
+            let report = library::import_wallpaper_engine(&root)?;
+            for folder in &report.copied {
+                println!("{}", folder.display());
+            }
+            for failure in &report.failed {
+                eprintln!("skipped {failure}");
+            }
+            eprintln!("copied {}, already there {}, failed {}", report.copied.len(), report.already, report.failed.len());
+        }
+
         Command::Export { path, out, as_video } => {
             let out = out.unwrap_or_else(|| {
                 PathBuf::from(format!("{}.zip", path.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "wallpaper".into())))
@@ -354,7 +370,9 @@ fn run_native_wallpaper(path: &std::path::Path, fallback_scene: &str) -> Result<
     }
 }
 
-fn run_we_wallpaper(path: &std::path::Path) -> Result<()> {
+fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
+    let (path, preset) = library::resolve_preset(original);
+    let path = path.as_path();
     let pj_path = path.join("project.json");
     let text = std::fs::read_to_string(&pj_path)
         .with_context(|| format!("reading {}", pj_path.display()))?;
@@ -404,7 +422,12 @@ fn run_we_wallpaper(path: &std::path::Path) -> Result<()> {
             let mut properties = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))?
                 ["general"]["properties"]
                 .take();
-            if let (Some(config), Some(id)) = (dirs::config_dir(), path.file_name()) {
+            for (name, value) in preset {
+                if let Some(property) = properties.get_mut(&name).and_then(|p| p.as_object_mut()) {
+                    property.insert("value".into(), value);
+                }
+            }
+            if let (Some(config), Some(id)) = (dirs::config_dir(), original.file_name()) {
                 let name = format!("{}.json", id.to_string_lossy());
                 web::with_overrides(&mut properties, &config.join("wallkiln/web").join(name));
             }

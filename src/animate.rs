@@ -46,6 +46,8 @@ fn assets_dir() -> Option<PathBuf> {
 struct Files {
     pkg: HashMap<String, Vec<u8>>,
     assets: Option<PathBuf>,
+    /// The wallpaper's settings (`general.properties` of project.json).
+    properties: Value,
 }
 
 impl Files {
@@ -145,6 +147,8 @@ struct Effect {
 
 enum Source {
     Picture(Tex),
+    /// An animated texture (a GIF): frames and the moment each one ends.
+    Frames(Vec<(Tex, f32)>),
     /// A layer that applies its effects to what is already on the canvas.
     Canvas,
 }
@@ -229,6 +233,14 @@ impl Loader<'_> {
         let mut uniforms: Vec<(String, Vec<f32>)> = Vec::new();
         for line in vert.lines().chain(frag.lines()) {
             let t = line.trim_start();
+            // Textures are used even when the shader does not describe them.
+            if let Some(i) = t
+                .strip_prefix("uniform sampler2D g_Texture")
+                .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                samplers.entry(i).or_insert((None, None));
+            }
             let Some(a) = annotation(t) else { continue };
             if t.starts_with("//") {
                 if t.contains("[COMBO]") {
@@ -248,7 +260,15 @@ impl Loader<'_> {
                 }
                 continue;
             }
-            let given = a["material"].as_str().and_then(|k| instance["constantshadervalues"].get(k).or_else(|| material["constantshadervalues"].get(k)));
+            // A value may come from the wallpaper's settings: `usershadervalues`
+            // maps a setting's name to the shader value it drives.
+            let from_settings = |k: &str| {
+                [instance, material].into_iter().find_map(|v| {
+                    let (name, _) = v["usershadervalues"].as_object()?.iter().find(|(_, to)| to.as_str() == Some(k))?;
+                    self.files.properties.get(name).map(|p| p.get("value").unwrap_or(p))
+                })
+            };
+            let given = a["material"].as_str().and_then(|k| from_settings(k).or_else(|| instance["constantshadervalues"].get(k)).or_else(|| material["constantshadervalues"].get(k)));
             let value = numbers(given.unwrap_or(&a["default"]));
             if !value.is_empty() {
                 uniforms.push((name.to_owned(), value));
@@ -420,8 +440,13 @@ impl Renderer {
                     continue;
                 }
             };
-            let mut current = match l.source {
-                Source::Picture(t) => t,
+            let mut current = match &l.source {
+                Source::Picture(t) => *t,
+                Source::Frames(f) => {
+                    let period = f.last().map_or(1.0, |l| l.1);
+                    let t = time % period;
+                    f.iter().find(|x| t < x.1).unwrap_or(&f[0]).0
+                }
                 Source::Canvas => {
                     self.place(self.grab, l);
                     gpu.draw(self.grab, l.ping[1], &[self.canvas.tex], Blend::Replace);
@@ -489,13 +514,19 @@ impl Renderer {
 struct Built {
     renderer: Renderer,
     animated: usize,
+    /// Length of the longest animated texture, 0 when there is none.
+    loop_period: f32,
     skipped: Vec<String>,
 }
 
 fn build(folder: &Path) -> Result<Built> {
     let path = package_path(folder);
     let scene: ScenePkg = crate::pkg::read_pkg(&path)?;
-    let files = Files { pkg: crate::pkg::read_entries(&path)?, assets: assets_dir() };
+    let properties = std::fs::read_to_string(folder.join("project.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
+        .map_or(Value::Null, |p| p["general"]["properties"].clone());
+    let files = Files { pkg: crate::pkg::read_entries(&path)?, assets: assets_dir(), properties };
     let root = files.json("scene.json").or_else(|| files.json("gifscene.json")).context("no scene.json")?;
     let objects: HashMap<i64, Value> = root["objects"]
         .as_array()
@@ -511,7 +542,8 @@ fn build(folder: &Path) -> Result<Built> {
         },
         (w, h) => (w as f32, h as f32),
     };
-    let k = (MAX_SIDE / cw.max(ch)).min(1.0);
+    // Small canvases (pixel art) grow by a whole factor, so pixels stay square.
+    let k = (MAX_SIDE / cw.max(ch)).min(1.0).max((MAX_SIDE / cw.max(ch)).floor());
     // Video encoders want even sizes.
     let even = |v: f32| ((v.round() as u32) / 2 * 2).max(2);
 
@@ -555,6 +587,7 @@ void main() {
     let mut items: Vec<(usize, Item)> = Vec::new();
     let mut skipped = Vec::new();
     let mut animated = 0;
+    let mut loop_period: f32 = 0.0;
     for layer in &scene.layers {
         if !layer.visible || layer.opacity <= 0.0 {
             continue;
@@ -582,21 +615,58 @@ void main() {
             let size = layer.size.unwrap_or((cw, ch));
             (Source::Picture(white), size, (even(size.0 * k), even(size.1 * k)))
         } else {
-            let picture = layer
-                .texture
-                .as_ref()
-                .and_then(|t| scene.texture_data.get(t))
-                .and_then(|d| tex::decode_tex_bytes(d).ok());
-            let Some(picture) = picture else {
+            let data = layer.texture.as_ref().and_then(|t| scene.texture_data.get(t));
+            let frames = data.and_then(|d| tex::decode_tex_frames(d).ok()).unwrap_or_default();
+            if frames.is_empty() {
                 skipped.push(format!("{}: no readable picture", layer.name));
                 continue;
+            }
+            let sharp = data.is_some_and(|d| tex::wants_point_filter(d));
+            let mut uploaded = Vec::new();
+            let mut end = 0.0;
+            for f in &frames {
+                let t = gpu.texture(f.image.width(), f.image.height(), Some(f.image.as_raw()), false)?;
+                if sharp {
+                    gpu.sharpen(t);
+                }
+                // A frame without its own time lasts as long as a GIF's default frame.
+                end += if f.time > 0.0 { f.time } else { 0.1 };
+                uploaded.push((t, end));
+            }
+            let t = uploaded[0].0;
+            let source = if uploaded.len() > 1 {
+                animated += 1;
+                loop_period = loop_period.max(end);
+                Source::Frames(uploaded)
+            } else {
+                Source::Picture(t)
             };
-            let picture = picture.to_rgba8();
-            let t = gpu.texture(picture.width(), picture.height(), Some(picture.as_raw()), false)?;
-            (Source::Picture(t), layer.size.unwrap_or((t.w as f32, t.h as f32)), (t.w, t.h))
+            let size = layer.size.unwrap_or((t.w as f32, t.h as f32));
+            // A layer with its own shader is drawn at its size, not its first texture's.
+            let custom = layer.shader.as_deref().is_some_and(|s| !s.starts_with("genericimage"));
+            let buffer = if custom { (even(size.0 * k), even(size.1 * k)) } else { (t.w, t.h) };
+            (source, size, buffer)
         };
 
         let mut effects = Vec::new();
+        // A picture drawn with its own shader (flowing water, waving flags…)
+        // runs that shader first, as if it were the first effect.
+        if let Some(shader) = layer.shader.as_deref().filter(|s| !s.starts_with("genericimage") && !on_canvas) {
+            let material = loader.files.json(&layer.model).and_then(|m| Some(m["material"].as_str()?.to_owned())).and_then(|m| loader.files.json(&m));
+            let moves = ["vert", "frag"].iter().any(|ext| {
+                loader.files.get(&format!("shaders/{shader}.{ext}")).is_some_and(|d| String::from_utf8_lossy(&d).contains("g_Time"))
+            });
+            match material.map(|m| loader.pass(&m["passes"][0], &Value::Null, &[])) {
+                Some(Ok(pass)) => {
+                    effects.push(Effect { passes: vec![pass], buffers: HashMap::new() });
+                    if moves {
+                        animated += 1;
+                    }
+                }
+                Some(Err(err)) => skipped.push(format!("{}: shader {shader}: {}", layer.name, format!("{err:#}").lines().next().unwrap_or(""))),
+                None => skipped.push(format!("{}: material of shader {shader} is missing", layer.name)),
+            }
+        }
         for e in wanted {
             match loader.effect(e, buffer.0, buffer.1) {
                 Ok(e) => effects.push(e),
@@ -731,7 +801,7 @@ void main() {
     }
     drop(loader);
     let background = [scene.background[0], scene.background[1], scene.background[2], 1.0];
-    Ok(Built { renderer: Renderer { gpu, items, canvas, background, put, grab, bend, behind }, animated, skipped })
+    Ok(Built { renderer: Renderer { gpu, items, canvas, background, put, grab, bend, behind }, animated, loop_period, skipped })
 }
 
 /// What `render` produced.
@@ -748,7 +818,12 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
     }
     let r = &built.renderer;
     let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
-    let frames = (seconds * FPS).max(FADE * 2);
+    let mut frames = (seconds * FPS).max(FADE * 2);
+    // Whole cycles of a GIF, so that its loop joins the video's loop.
+    if built.loop_period > 0.0 {
+        let cycle = built.loop_period * FPS as f32;
+        frames = ((frames as f32 / cycle).round().max(1.0) * cycle).round().max((FADE * 2) as f32) as u32;
+    }
     let at = |i: u32| {
         r.frame(i as f32 / FPS as f32);
         let mut px = vec![0u8; (w * h * 4) as usize];
@@ -856,7 +931,10 @@ pub fn prepare(folder: &Path) -> Result<Option<PathBuf>> {
     let dir = videos_dir()?;
     let id = folder.canonicalize()?;
     let id = id.file_name().and_then(|n| n.to_str()).unwrap_or("scene");
-    let changed = std::fs::metadata(package_path(folder))?
+    let source = package_path(folder);
+    // An unpacked scene changes with its scene.json.
+    let source = if source.exists() { source } else { source.with_extension("json") };
+    let changed = std::fs::metadata(source)?
         .modified()?
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
