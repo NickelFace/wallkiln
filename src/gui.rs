@@ -113,8 +113,13 @@ pub struct WallkilnApp {
     list_view:      bool,
     picking:        Option<std::sync::mpsc::Receiver<Result<String, ()>>>, // open file dialog
     importing:      Option<std::sync::mpsc::Receiver<Result<Vec<PathBuf>, String>>>,
-    save_for:       Option<(PathBuf, bool)>,  // wallpaper to export and whether it is a scene
-    exporting:      Option<(Child, PathBuf, String)>, // `wallkiln export`, its ZIP and the title
+    marked:         std::collections::HashSet<PathBuf>, // Ctrl+A / Ctrl+click: wallpapers to export together
+    save_for:       Option<Vec<(PathBuf, bool)>>, // wallpapers to export and whether each is a scene
+    exporting:      Option<(Child, PathBuf, PathBuf, String)>, // `wallkiln export`, folder, ZIP and title
+    export_queue:   Vec<(PathBuf, bool, PathBuf)>, // still waiting: folder, scene, ZIP
+    export_total:   usize,
+    export_failed:  usize,
+    export_rights:  usize,
 }
 
 impl WallkilnApp {
@@ -137,8 +142,13 @@ impl WallkilnApp {
             list_view:      false,
             picking:        None,
             importing:      None,
+            marked:         Default::default(),
             save_for:       None,
             exporting:      None,
+            export_queue:   Vec::new(),
+            export_total:   0,
+            export_failed:  0,
+            export_rights:  0,
             state:          state.clone(),
         };
 
@@ -237,45 +247,116 @@ impl WallkilnApp {
         };
     }
 
-    /// Ask where to save the selected wallpaper as a ZIP.
+    /// Ask where to save the marked wallpapers, or else the selected one, as ZIPs.
     fn export_selected(&mut self) {
-        let Some(entry) = self.selected.and_then(|i| self.library.get(i)) else { return };
         if self.picking.is_some() || self.exporting.is_some() {
             return;
         }
-        self.save_for = Some((entry.path.clone(), entry.kind == "scene"));
-        let name: String = entry.title.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let items: Vec<(PathBuf, bool)> = if self.marked.is_empty() {
+            self.selected.and_then(|i| self.library.get(i)).map(|e| (e.path.clone(), e.kind == "scene")).into_iter().collect()
+        } else {
+            self.library.iter().filter(|e| self.marked.contains(&e.path)).map(|e| (e.path.clone(), e.kind == "scene")).collect()
+        };
+        let Some((first, _)) = items.first() else { return };
+        let many = items.len() > 1;
+        let name = file_name(&folder_info(first).0);
+        self.save_for = Some(items);
         let (send, receive) = std::sync::mpsc::channel();
         self.picking = Some(receive);
         std::thread::spawn(move || {
-            let start = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default().join(format!("{name}.zip"));
-            let chosen = std::process::Command::new("kdialog")
-                .args(["--title", "Export wallpaper", "--getsavefilename"])
-                .arg(start)
-                .arg("ZIP archive (*.zip)")
-                .output();
-            let _ = send.send(match chosen {
+            let start = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
+            let mut dialog = std::process::Command::new("kdialog");
+            if many {
+                dialog.args(["--title", "Export wallpapers to a folder", "--getexistingdirectory"]).arg(start);
+            } else {
+                dialog.args(["--title", "Export wallpaper", "--getsavefilename"]).arg(start.join(format!("{name}.zip"))).arg("ZIP archive (*.zip)");
+            }
+            let _ = send.send(match dialog.output() {
                 Ok(out) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
                 Err(_) => Err(()),
             });
         });
     }
 
-    fn start_export(&mut self, zip: PathBuf) {
-        let Some((folder, scene)) = self.save_for.take() else { return };
-        let title = folder_info(&folder).0;
-        let mut command = std::process::Command::new(crate::desktop::executable());
-        command.arg("export").arg(&folder).arg(&zip);
-        if scene {
-            command.arg("--as-video");
-        }
-        match command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
-            Ok(child) => {
-                self.status_msg = if scene { format!("Exporting {title}: rendering the scene first…") } else { format!("Exporting {title}…") };
-                self.exporting = Some((child, zip, title));
+    /// `target` is the ZIP for one wallpaper, a folder for several.
+    fn start_export(&mut self, target: PathBuf) {
+        let Some(items) = self.save_for.take() else { return };
+        let many = items.len() > 1;
+        let mut taken = std::collections::HashSet::new();
+        self.export_queue = items
+            .into_iter()
+            .map(|(folder, scene)| {
+                let zip = if many {
+                    let name = file_name(&folder_info(&folder).0);
+                    let mut file = format!("{name}.zip");
+                    let mut n = 1;
+                    while !taken.insert(file.clone()) || target.join(&file).exists() {
+                        n += 1;
+                        file = format!("{name}-{n}.zip");
+                        taken.insert(file.clone());
+                    }
+                    target.join(file)
+                } else {
+                    target.clone()
+                };
+                (folder, scene, zip)
+            })
+            .collect();
+        self.export_total = self.export_queue.len();
+        self.export_failed = 0;
+        self.export_rights = 0;
+        self.next_export();
+    }
+
+    fn next_export(&mut self) {
+        while !self.export_queue.is_empty() {
+            let (folder, scene, zip) = self.export_queue.remove(0);
+            let title = folder_info(&folder).0;
+            let mut command = std::process::Command::new(crate::desktop::executable());
+            command.arg("export").arg(&folder).arg(&zip);
+            if scene {
+                command.arg("--as-video");
             }
-            Err(e) => self.status_msg = format!("Failed to start: {e}"),
+            let number = self.export_total - self.export_queue.len();
+            match command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+                Ok(child) => {
+                    let of = if self.export_total > 1 { format!(" ({number} of {})", self.export_total) } else { String::new() };
+                    self.status_msg = format!("Exporting {title}{of}{}…", if scene { ", rendering the scene first" } else { "" });
+                    self.exporting = Some((child, folder, zip, title));
+                    return;
+                }
+                Err(e) => {
+                    self.export_failed += 1;
+                    self.status_msg = format!("Failed to start: {e}");
+                }
+            }
         }
+    }
+
+    fn finish_export(&mut self, ok: bool, folder: &Path, zip: &Path, title: &str) {
+        if !ok {
+            self.export_failed += 1;
+        }
+        if ok && crate::library::rights_note(folder).is_some() {
+            self.export_rights += 1;
+        }
+        if !self.export_queue.is_empty() {
+            self.next_export();
+            return;
+        }
+        let note = if self.export_rights > 0 {
+            " Made with Wallpaper Engine content: pass on only with the author's permission."
+        } else {
+            ""
+        };
+        self.status_msg = if self.export_total == 1 {
+            if ok { format!("Saved {}.{note}", zip.display()) } else { format!("Export of {title} failed.") }
+        } else {
+            let saved = self.export_total - self.export_failed;
+            let dir = zip.parent().map(|d| d.display().to_string()).unwrap_or_default();
+            let failed = if self.export_failed > 0 { format!(", {} failed", self.export_failed) } else { String::new() };
+            format!("Saved {saved} of {} to {dir}{failed}.{note}", self.export_total)
+        };
     }
 
     /// The system file dialog, off the drawing thread.
@@ -301,6 +382,18 @@ impl WallkilnApp {
                 Err(_) => Err(()),
             });
         });
+    }
+
+    /// A click: select one, or with Ctrl add it to or take it out of the marked.
+    fn select(&mut self, idx: usize, path: PathBuf, add: bool) {
+        self.selected = Some(idx);
+        if add {
+            if !self.marked.remove(&path) {
+                self.marked.insert(path);
+            }
+        } else {
+            self.marked.clear();
+        }
     }
 
     fn remove_selected(&mut self) {
@@ -454,6 +547,7 @@ impl WallkilnApp {
                 if ui.selectable_label(self.filter == kind, format!("{label} ({count})")).clicked() {
                     self.filter = kind;
                     self.selected = None;
+                    self.marked.clear();
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -490,14 +584,15 @@ impl WallkilnApp {
                             }
                             let folder = entry.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                             let text = format!("{}   ·   {}   ·   {folder}", entry.title, entry.kind);
-                            ui.selectable_label(self.selected == Some(idx), text)
+                            ui.selectable_label(self.selected == Some(idx) || self.marked.contains(&entry.path), text)
                         })
                         .inner;
+                    let path = entry.path.clone();
                     if response.clicked() {
-                        self.selected = Some(idx);
+                        self.select(idx, path.clone(), ui.input(|i| i.modifiers.command));
                     }
                     if response.double_clicked() {
-                        apply = Some(entry.path.clone());
+                        apply = Some(path);
                     }
                 }
                 if let Some(path) = apply {
@@ -548,17 +643,18 @@ impl WallkilnApp {
                 self.prepare_selected();
             }
 
-            let can_export = self.exporting.is_none() && self.picking.is_none() && can_act;
+            let can_export = self.exporting.is_none() && self.picking.is_none() && (can_act || !self.marked.is_empty());
+            let label = if self.marked.len() > 1 { format!("Export ({})…", self.marked.len()) } else { "Export…".to_string() };
             if ui
-                .add_enabled(can_export, egui::Button::new("⇪ Export…"))
-                .on_hover_text("Save as a ZIP to pass on. A scene is saved as its rendered video.")
+                .add_enabled(can_export, egui::Button::new(label))
+                .on_hover_text("Save as a ZIP to pass on. A scene is saved as its rendered video. Ctrl+A or Ctrl+click picks several.")
                 .clicked()
             {
                 self.export_selected();
             }
 
             if can_act {
-                if ui.button("✕ Remove").clicked() {
+                if ui.button("Remove").clicked() {
                     self.remove_selected();
                 }
             }
@@ -606,8 +702,8 @@ impl WallkilnApp {
                     ui.horizontal(|ui| {
                         ui.add_space(GAP);
                         for &idx in &shown[row_start..(row_start + cols).min(entries_len)] {
-                            let selected = new_selected == Some(idx);
                             let entry = &self.library[idx];
+                            let selected = new_selected == Some(idx) || self.marked.contains(&entry.path);
 
                             let bg_color = if selected {
                                 Color32::from_rgb(40, 70, 130)
@@ -709,6 +805,14 @@ impl WallkilnApp {
 
                             if card_response.clicked() {
                                 new_selected = Some(idx);
+                                let path = self.library[idx].path.clone();
+                                if ui.input(|i| i.modifiers.command) {
+                                    if !self.marked.remove(&path) {
+                                        self.marked.insert(path);
+                                    }
+                                } else {
+                                    self.marked.clear();
+                                }
                             }
                             if card_response.double_clicked() {
                                 new_selected = Some(idx);
@@ -807,14 +911,9 @@ impl eframe::App for WallkilnApp {
             self.daemon_process = None;
             self.status_msg = if status.success() { "Wallpaper applied.".into() } else { format!("Failed to apply ({status}).") };
         }
-        if let Some(status) = self.exporting.as_mut().and_then(|(c, _, _)| c.try_wait().ok().flatten()) {
-            if let Some((_, zip, title)) = self.exporting.take() {
-                let note = self.library.iter().find(|e| e.title == title).and_then(|e| crate::library::rights_note(&e.path));
-                self.status_msg = match (status.success(), note) {
-                    (false, _) => format!("Export of {title} failed."),
-                    (true, Some(note)) => format!("Saved {}. {note}", zip.display()),
-                    (true, None) => format!("Saved {}", zip.display()),
-                };
+        if let Some(status) = self.exporting.as_mut().and_then(|(c, _, _, _)| c.try_wait().ok().flatten()) {
+            if let Some((_, folder, zip, title)) = self.exporting.take() {
+                self.finish_export(status.success(), &folder, &zip, &title);
             }
         }
         if self.exporting.is_some() {
@@ -850,6 +949,15 @@ impl eframe::App for WallkilnApp {
         }
         if self.importing.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        if !ctx.wants_keyboard_input() {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+                self.marked = self.shown().into_iter().map(|i| self.library[i].path.clone()).collect();
+                self.status_msg = format!("{} selected. Export… saves them all, Esc clears.", self.marked.len());
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.marked.clear();
+            }
         }
         self.load_pending_previews(ctx);
 
@@ -1002,6 +1110,13 @@ fn add_cjk_font(ctx: &egui::Context) {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/// A title that is safe as a file name.
+fn file_name(title: &str) -> String {
+    let name: String = title.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let name = name.trim_matches('_');
+    if name.is_empty() { "wallpaper".into() } else { name.to_string() }
+}
 
 fn folder_info(path: &Path) -> (String, String) {
     let fallback_name = || {

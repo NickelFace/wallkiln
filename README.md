@@ -17,7 +17,7 @@ and has not been tested elsewhere.
 - **Different wallpapers per monitor.**
 - **Import** of videos, pictures, GIFs, HTML pages, ZIP archives, `scene.pkg` files and folders into a
   library under `~/.local/share/wallkiln/library`.
-- **Export** of a wallpaper to a ZIP that WallKiln imports again, without your own paths. A scene can
+- **Export** of one wallpaper, or of everything you pick with Ctrl+A or Ctrl+click, to ZIPs that WallKiln imports again, without your own paths. A scene can
   go as its rendered video.
 - **A library window** (egui) with a tray icon, single instance and autostart.
 - **A small widget for the desktop** (`plasma/org.wallkiln.widgets`): humidity, water counter, timer,
