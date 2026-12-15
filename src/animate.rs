@@ -21,8 +21,8 @@ use std::process::{Command, Stdio};
 
 /// Bump when the rendering changes, so cached videos are made again.
 const VERSION: u32 = 3;
-/// Scenes with 3D models were drawn without them before this version.
-const MODELS_VERSION: u32 = 5;
+/// Scenes with 3D models were drawn without them (or without reflections) before this version.
+const MODELS_VERSION: u32 = 6;
 const MAX_SIDE: f32 = 1920.0;
 /// A canvas wider than this (made for several monitors) keeps only its middle in the video.
 const WIDEST: f32 = 3.0;
@@ -68,7 +68,8 @@ impl Files {
 
     fn json(&self, name: &str) -> Option<Value> {
         let d = self.get(name)?;
-        serde_json::from_slice(d.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&d)).ok()
+        let d = d.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&d);
+        serde_json::from_slice(d).ok().or_else(|| serde_json::from_str(&relaxed(&String::from_utf8_lossy(d))).ok())
     }
 
     fn expand(&self, src: &str, seen: &mut HashSet<String>) -> Result<String> {
@@ -112,6 +113,53 @@ const PRELUDE: &str = "#version 130
 #define ddy(x) dFdy(x)
 #define fmod(a, b) mod(a, b)
 ";
+
+/// JSON as Wallpaper Engine accepts it: without `//` and `/* */` comments
+/// and commas before a closing bracket, which strict JSON forbids.
+fn relaxed(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            match c {
+                '\\' => out.extend(chars.next()),
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('"', _) => {
+                in_string = true;
+                out.push(c);
+            }
+            ('/', Some('/')) => {
+                while chars.next_if(|&n| n != '\n').is_some() {}
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut last = ' ';
+                while let Some(n) = chars.next() {
+                    if last == '*' && n == '/' {
+                        break;
+                    }
+                    last = n;
+                }
+            }
+            (']' | '}', _) => {
+                let kept = out.trim_end().len();
+                if out[..kept].ends_with(',') {
+                    out.truncate(kept - 1);
+                }
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
 
 /// `// {...}` annotation of a shader line, if it is valid JSON.
 fn annotation(line: &str) -> Option<Value> {
@@ -197,6 +245,8 @@ struct Piece {
     buf: MeshBuf,
     pass: Pass,
     textures: Vec<Tex>,
+    /// Which texture shows the mirror image of the scene (`_rt_Reflection`).
+    reflection: Option<usize>,
     blend: Blend,
     depth: Depth,
 }
@@ -205,6 +255,8 @@ struct Piece {
 struct Model {
     pieces: Vec<Piece>,
     world: Mat,
+    /// Also seen in the floor's mirror (`reflected`).
+    reflected: bool,
 }
 
 /// Where the camera is at a moment: eye, the point it looks at, and up.
@@ -403,6 +455,7 @@ impl Loader<'_> {
         let pass = self.pass(def, &Value::Null, &[])?;
         // Models draw straight onto the canvas: there is no picture before them,
         // and buffers such as reflections are not made.
+        let reflection = pass.inputs.iter().position(|i| matches!(i, Input::Buffer(n) if n == "_rt_Reflection"));
         let textures = pass
             .inputs
             .iter()
@@ -423,6 +476,7 @@ impl Loader<'_> {
             // See-through surfaces never hide what is drawn after them.
             write: solid && def["depthwrite"] != "disabled",
             cull: def["cullmode"] != "nocull",
+            mirror: false,
         };
         let l = mesh.layout;
         let mut parts = vec![(0, 3, 0)];
@@ -431,7 +485,7 @@ impl Loader<'_> {
         let optional = [(1, uv_size, l.uv), (crate::fx::NORMAL, 3, l.normal), (crate::fx::TANGENT, 4, l.tangent), (crate::fx::UV2, 2, l.uv2)];
         parts.extend(optional.into_iter().filter_map(|(at, n, o)| Some((at, n, o?))));
         let buf = self.gpu.mesh(&mesh.vertices, l.stride, &parts, &mesh.indices)?;
-        Ok(Piece { buf, pass, textures, blend, depth })
+        Ok(Piece { buf, pass, textures, reflection, blend, depth })
     }
 
     fn effect(&mut self, object: &Value, w: u32, h: u32) -> Result<Effect> {
@@ -495,6 +549,8 @@ struct Renderer {
     behind: Target,
     /// Only scenes with 3D models need one.
     camera: Option<Camera>,
+    /// The reflected models seen in a mirror at the floor (height 0).
+    reflection: Option<Target>,
 }
 
 impl Renderer {
@@ -547,19 +603,27 @@ impl Renderer {
         }
     }
 
-    fn model(&self, m: &Model, time: f32) {
+    /// Draw a model into `target`, or its mirror image below the floor.
+    fn model(&self, m: &Model, time: f32, target: Target, mirror: bool) {
         let Some(cam) = &self.camera else { return };
         let gpu = &self.gpu;
         let (view, eye, right, up) = cam.view(time);
         let view_proj = model::mul(&cam.proj, &view);
-        let mvp = model::mul(&view_proj, &m.world);
+        let world = if mirror { model::mul(&model::scale(1.0, -1.0, 1.0), &m.world) } else { m.world };
+        let mvp = model::mul(&view_proj, &world);
         let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
-        for p in &m.pieces {
+        // Solid parts first, so see-through ones (glass) lie over them.
+        let solid = |p: &&Piece| matches!(p.blend, Blend::Replace);
+        for p in m.pieces.iter().filter(solid).chain(m.pieces.iter().filter(|p| !solid(p))) {
             let program = p.pass.program;
+            let mut textures = p.textures.clone();
+            if let (Some(i), Some(r), false) = (p.reflection, self.reflection, mirror) {
+                textures[i] = r.tex;
+            }
             for (name, value) in &p.pass.uniforms {
                 gpu.set(program, name, value);
             }
-            for (i, t) in p.textures.iter().enumerate() {
+            for (i, t) in textures.iter().enumerate() {
                 let (tw, th) = (t.w as f32, t.h as f32);
                 gpu.set(program, &format!("g_Texture{i}Resolution"), &[tw, th, tw, th]);
             }
@@ -570,8 +634,8 @@ impl Renderer {
             gpu.set(program, "g_ParallaxPosition", &[0.5, 0.5]);
             gpu.set(program, "g_TexelSize", &[1.0 / w, 1.0 / h]);
             gpu.set(program, "g_TexelSizeHalf", &[0.5 / w, 0.5 / h]);
-            gpu.set(program, "g_ModelMatrix", &m.world);
-            gpu.set(program, "g_ModelMatrixInverse", &model::inverse(&m.world));
+            gpu.set(program, "g_ModelMatrix", &world);
+            gpu.set(program, "g_ModelMatrixInverse", &model::inverse(&world));
             gpu.set(program, "g_ViewProjectionMatrix", &view_proj);
             gpu.set(program, "g_ModelViewProjectionMatrix", &mvp);
             gpu.set(program, "g_ModelViewProjectionMatrixInverse", &model::inverse(&mvp));
@@ -584,7 +648,7 @@ impl Renderer {
                 gpu.set(program, &format!("g_LightsPosition[{i}]"), pos);
                 gpu.set(program, &format!("g_LightsColorRadius[{i}]"), color);
             }
-            gpu.draw_mesh(program, self.canvas, &p.textures, p.blend, p.buf, p.depth);
+            gpu.draw_mesh(program, target, &textures, p.blend, p.buf, Depth { mirror, ..p.depth });
         }
     }
 
@@ -593,6 +657,17 @@ impl Renderer {
         gpu.clear(self.canvas, self.background);
         if self.camera.is_some() {
             gpu.clear_depth(self.canvas);
+        }
+        if let Some(r) = self.reflection {
+            gpu.clear(r, self.background);
+            gpu.clear_depth(r);
+            for item in &self.items {
+                if let Item::Model(m) = item {
+                    if m.reflected {
+                        self.model(m, time, r, true);
+                    }
+                }
+            }
         }
         let mut sprites = Vec::new();
         for item in &self.items {
@@ -603,7 +678,7 @@ impl Renderer {
                     continue;
                 }
                 Item::Model(m) => {
-                    self.model(m, time);
+                    self.model(m, time, self.canvas, false);
                     continue;
                 }
             };
@@ -1017,8 +1092,18 @@ void main() {
         }
         // Even a still model needs the video: the still picture cannot draw it.
         animated += 1;
-        items.push((index, Item::Model(Model { pieces, world })));
+        let reflected = object["reflected"].as_bool().unwrap_or(false);
+        items.push((index, Item::Model(Model { pieces, world, reflected })));
     }
+    // A floor that shows the mirror image of the reflected models.
+    let models = || items.iter().filter_map(|i| if let Item::Model(m) = &i.1 { Some(m) } else { None });
+    let reflection = if models().any(|m| m.reflected) && models().flat_map(|m| &m.pieces).any(|p| p.reflection.is_some()) {
+        let r = gpu.target(canvas.tex.w, canvas.tex.h)?;
+        gpu.add_depth(r)?;
+        Some(r)
+    } else {
+        None
+    };
     items.sort_by_key(|i| i.0);
     let items: Vec<Item> = items.into_iter().map(|i| i.1).collect();
     if items.is_empty() {
@@ -1026,7 +1111,7 @@ void main() {
     }
     drop(loader);
     let background = [scene.background[0], scene.background[1], scene.background[2], 1.0];
-    Ok(Built { renderer: Renderer { gpu, items, canvas, background, put, grab, bend, behind, camera }, animated, loop_period, skipped })
+    Ok(Built { renderer: Renderer { gpu, items, canvas, background, put, grab, bend, behind, camera, reflection }, animated, loop_period, skipped })
 }
 
 /// Three numbers of a scene value ("1 2 3", or a setting holding that), with defaults.
@@ -1314,7 +1399,14 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_video_of, uses_models};
+    use super::{is_video_of, relaxed, uses_models};
+
+    #[test]
+    fn reads_json_with_comments_and_trailing_commas() {
+        let text = "{\r\n\t\"a\": \"x // y\",\r\n\t//\"b\": 1,\r\n\t/* c */ \"d\": [1, 2,],\r\n}";
+        let v: serde_json::Value = serde_json::from_str(&relaxed(text)).unwrap();
+        assert_eq!(v, serde_json::json!({"a": "x // y", "d": [1, 2]}));
+    }
 
     #[test]
     fn finds_models_in_an_unpacked_scene() {

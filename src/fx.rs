@@ -33,6 +33,8 @@ pub struct Depth {
     pub test: bool,
     pub write: bool,
     pub cull: bool,
+    /// Drawn in a mirror, which turns the winding around once more.
+    pub mirror: bool,
 }
 
 /// Vertex attributes after position (0) and texture coordinates (1).
@@ -254,7 +256,7 @@ impl Gpu {
             if depth.cull {
                 gl.enable(glow::CULL_FACE);
                 // Pictures are stored upside down, which turns the winding around.
-                gl.front_face(glow::CW);
+                gl.front_face(if depth.mirror { glow::CCW } else { glow::CW });
                 gl.cull_face(glow::BACK);
             }
             gl.bind_vertex_array(Some(mesh.vao));
