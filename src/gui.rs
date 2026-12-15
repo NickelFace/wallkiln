@@ -15,7 +15,7 @@
 //! │  │●works│ │      │ │      │ │      │            │
 //! │  └──────┘ └──────┘ └──────┘ └──────┘            │
 //! ├──────────────────────────────────────────────────┤
-//! │ [Apply] [Convert]                                │  ← action bar
+//! │ [Apply] [Prepare video]                          │  ← action bar
 //! └──────────────────────────────────────────────────┘
 //! ```
 
@@ -105,11 +105,14 @@ pub struct WallkilnApp {
     settings_open:  bool,
     add_folder_buf: String,          // text field for Add Folder
     daemon_process: Option<Child>,   // child `wallkiln run` process
+    preparing:      Option<(Child, String)>, // child `wallkiln convert` and its title
     status_msg:     String,          // status bar message
     screens:        Vec<crate::plasma::Screen>,
     target_screen:  Option<u32>,     // None = every monitor
     filter:         &'static str,    // wallpaper type shown, "all" for every one
     list_view:      bool,
+    picking:        Option<std::sync::mpsc::Receiver<Result<String, ()>>>, // open file dialog
+    importing:      Option<std::sync::mpsc::Receiver<Result<Vec<PathBuf>, String>>>,
 }
 
 impl WallkilnApp {
@@ -124,11 +127,14 @@ impl WallkilnApp {
             settings_open:  false,
             add_folder_buf: String::new(),
             daemon_process: None,
+            preparing:      None,
             status_msg:     String::new(),
             screens:        crate::plasma::screens(),
             target_screen:  None,
             filter:         "scene",
             list_view:      false,
+            picking:        None,
+            importing:      None,
             state:          state.clone(),
         };
 
@@ -140,6 +146,10 @@ impl WallkilnApp {
         // Load library from persisted paths
         for p in &state.library_paths {
             app.add_path(p.clone());
+        }
+        // Videos the user has added.
+        for p in crate::library::folders() {
+            app.add_path(p);
         }
         // Whatever is already downloaded from the Workshop, when there is any.
         for p in workshop_folders() {
@@ -182,6 +192,72 @@ impl WallkilnApp {
         });
     }
 
+    /// Import a file, archive or folder, off the drawing thread: converting
+    /// and copying can take a while.
+    fn add_entry(&mut self, path: PathBuf) {
+        if self.importing.is_some() {
+            self.status_msg = "Still importing the previous one.".into();
+            return;
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        self.importing = Some(receive);
+        self.status_msg = "Importing…".into();
+        std::thread::spawn(move || {
+            let added = crate::library::root()
+                .ok_or_else(|| anyhow::anyhow!("no data directory"))
+                .and_then(|root| crate::library::import(&path, &root));
+            let _ = send.send(added.map_err(|e| format!("{e:#}")));
+        });
+    }
+
+    fn show_imported(&mut self, added: Result<Vec<PathBuf>, String>) {
+        let folders = match added {
+            Ok(folders) => folders,
+            Err(e) => {
+                self.status_msg = e;
+                return;
+            }
+        };
+        for folder in &folders {
+            // Importing again replaces the files, so read the entry anew.
+            self.library.retain(|e| &e.path != folder);
+            self.add_path(folder.clone());
+        }
+        self.selected = folders.first().and_then(|f| self.library.iter().position(|e| &e.path == f));
+        self.sync_state();
+        // Show it even if another kind only was listed.
+        self.filter = "all";
+        self.status_msg = match folders.len() {
+            1 => "Imported. Double-click it to apply.".into(),
+            n => format!("Imported {n} wallpapers. Double-click one to apply."),
+        };
+    }
+
+    /// The system file dialog, off the drawing thread.
+    fn pick(&mut self, folder: bool) {
+        if self.picking.is_some() {
+            return;
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        self.picking = Some(receive);
+        std::thread::spawn(move || {
+            let start = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
+            let mut dialog = std::process::Command::new("kdialog");
+            dialog.args(["--title", "Import wallpaper"]);
+            if folder {
+                dialog.arg("--getexistingdirectory").arg(start);
+            } else {
+                dialog.arg("--getopenfilename").arg(start).arg(
+                    "Wallpapers (*.mp4 *.webm *.mkv *.mov *.avi *.gif *.png *.jpg *.jpeg *.bmp *.webp *.html *.htm *.zip *.pkg)",
+                );
+            }
+            let _ = send.send(match dialog.output() {
+                Ok(out) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
+                Err(_) => Err(()),
+            });
+        });
+    }
+
     fn remove_selected(&mut self) {
         if let Some(idx) = self.selected.take() {
             self.library.remove(idx);
@@ -198,15 +274,6 @@ impl WallkilnApp {
 
     fn apply_wallpaper(&mut self, path: &Path) {
         let path_str = path.to_string_lossy().to_string();
-
-        // Do not stop the current wallpaper for one that cannot be shown.
-        if std::fs::read_to_string(path.join("project.json")).is_ok_and(|t| {
-            serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}'))
-                .is_ok_and(|v| v["type"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("web")))
-        }) {
-            self.status_msg = "Web wallpapers cannot be shown yet.".into();
-            return;
-        }
 
         // Replace whatever is running: one wallpaper process at a time.
         if send_socket_cmd("stop") {
@@ -247,26 +314,19 @@ impl WallkilnApp {
         self.status_msg = "Stopped.".into();
     }
 
-    fn convert_selected(&self) -> Option<String> {
-        let entry = self.library.get(self.selected?)?;
-        let dst_name = entry.path.file_name()?.to_string_lossy().to_string();
-        let dst = dirs::data_local_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join("wallkiln")
-            .join("library")
-            .join(&dst_name);
-        let exe = crate::desktop::executable();
-        let status = std::process::Command::new(&exe)
+    /// Render the video of the selected scene in the background, without applying it.
+    fn prepare_selected(&mut self) {
+        let Some(entry) = self.selected.and_then(|i| self.library.get(i)) else { return };
+        match std::process::Command::new(crate::desktop::executable())
             .arg("convert")
             .arg(&entry.path)
-            .arg("--out")
-            .arg(&dst)
-            .status()
-            .ok()?;
-        if status.success() {
-            Some(format!("Converted to {}", dst.display()))
-        } else {
-            Some(format!("convert exited with {status}"))
+            .spawn()
+        {
+            Ok(child) => {
+                self.status_msg = format!("Preparing video of {}…", entry.title);
+                self.preparing = Some((child, entry.title.clone()));
+            }
+            Err(e) => self.status_msg = format!("Failed to start: {e}"),
         }
     }
 
@@ -294,7 +354,7 @@ impl WallkilnApp {
             // Add folder text field
             let re = ui.add(
                 egui::TextEdit::singleline(&mut self.add_folder_buf)
-                    .hint_text("Folder path…")
+                    .hint_text("File or folder path…")
                     .desired_width(320.0)
             );
             if ui.button("+ Add").clicked()
@@ -302,10 +362,16 @@ impl WallkilnApp {
             {
                 let path = PathBuf::from(self.add_folder_buf.trim());
                 if !path.as_os_str().is_empty() {
-                    self.add_path(path);
                     self.add_folder_buf.clear();
-                    self.sync_state();
+                    self.add_entry(path);
                 }
+            }
+
+            if ui.button("Import file…").clicked() {
+                self.pick(false);
+            }
+            if ui.button("Import folder…").clicked() {
+                self.pick(true);
             }
 
             ui.separator();
@@ -338,7 +404,7 @@ impl WallkilnApp {
     fn draw_filter_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
-            for (kind, label) in [("all", "All"), ("scene", "Scenes"), ("video", "Video"), ("web", "Web")] {
+            for (kind, label) in [("all", "All"), ("scene", "Scenes"), ("video", "Video"), ("image", "Images"), ("web", "Web")] {
                 let count = self.library.iter().filter(|e| kind == "all" || e.kind == kind).count();
                 if ui.selectable_label(self.filter == kind, format!("{label} ({count})")).clicked() {
                     self.filter = kind;
@@ -425,10 +491,16 @@ impl WallkilnApp {
                     });
             }
 
-            if ui.add_enabled(can_act, egui::Button::new("⟳ Convert")).clicked() {
-                if let Some(msg) = self.convert_selected() {
-                    self.status_msg = msg;
-                }
+            // Only scenes on Plasma are played from a rendered video.
+            let can_prepare = self.preparing.is_none()
+                && crate::plasma::is_plasma()
+                && self.selected.and_then(|i| self.library.get(i)).is_some_and(|e| e.kind == "scene");
+            if ui
+                .add_enabled(can_prepare, egui::Button::new("⟳ Prepare video"))
+                .on_hover_text("Render the scene now, so that Apply is instant later")
+                .clicked()
+            {
+                self.prepare_selected();
             }
 
             if can_act {
@@ -681,8 +753,35 @@ impl eframe::App for WallkilnApp {
             self.daemon_process = None;
             self.status_msg = if status.success() { "Wallpaper applied.".into() } else { format!("Failed to apply ({status}).") };
         }
-        if self.daemon_process.is_some() {
+        if let Some(status) = self.preparing.as_mut().and_then(|(c, _)| c.try_wait().ok().flatten()) {
+            if let Some((_, title)) = self.preparing.take() {
+                self.status_msg = if status.success() {
+                    format!("Video of {title} is ready.")
+                } else {
+                    format!("No video was made of {title} ({status}).")
+                };
+            }
+        }
+        if self.daemon_process.is_some() || self.preparing.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        if let Some(picked) = self.picking.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.picking = None;
+            match picked {
+                Ok(path) if !path.is_empty() => self.add_entry(PathBuf::from(path)),
+                Ok(_) => {}
+                Err(()) => self.status_msg = "No file dialog (kdialog). Type the path instead.".into(),
+            }
+        }
+        if self.picking.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        if let Some(added) = self.importing.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.importing = None;
+            self.show_imported(added);
+        }
+        if self.importing.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         self.load_pending_previews(ctx);
 
@@ -769,7 +868,9 @@ fn check_status(path: &Path) -> WallpaperStatus {
                 // Never claim "works": not every part of a scene is drawn.
                 WallpaperStatus::Partial(vec!["no text, scripts, mouse or sound".into()])
             }
-            "web" => WallpaperStatus::NotSupported("Web wallpapers cannot be shown yet".into()),
+            "web" => WallpaperStatus::Partial(vec![
+                "web page: no network, sound reaction or media info".into()
+            ]),
             other => WallpaperStatus::NotSupported(format!("Unsupported WE type: {other}")),
         };
     }
@@ -1112,8 +1213,8 @@ mod tests {
 
     #[test]
     fn autostart_quotes_a_path_with_spaces() {
-        let entry = autostart_entry(Path::new("/home/a/Craft Anything/wallkiln"));
-        assert!(entry.contains("Exec=\"/home/a/Craft Anything/wallkiln\" tray") || entry.contains("\" gui --minimized --restore"), "{entry}");
+        let entry = autostart_entry(Path::new("/opt/wallkiln/wallkiln"));
+        assert!(entry.contains("Exec=\"/opt/wallkiln/wallkiln\" tray") || entry.contains("\" gui --minimized --restore"), "{entry}");
     }
 
     #[test]

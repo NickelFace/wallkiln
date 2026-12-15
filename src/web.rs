@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! web.rs — make a copy of a web wallpaper that cannot reach the network.
+//!
+//! The page is somebody else's code. A content security policy written into the
+//! HTML itself is enforced by the parser for every kind of request, WebSocket
+//! included, so the pages are copied and the policy added to the copy. The
+//! user's files are never changed.
+
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+
+const POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" \
+    content=\"default-src file: data: blob: 'unsafe-inline' 'unsafe-eval'\">";
+
+/// The policy goes first, only a doctype may stay in front of it.
+fn with_policy(html: &str) -> String {
+    let body = html.trim_start_matches('\u{feff}');
+    let lead = body.len() - body.trim_start().len();
+    let rest = &body[lead..];
+    let at = if rest.get(..9).is_some_and(|s| s.eq_ignore_ascii_case("<!doctype")) {
+        rest.find('>').map_or(0, |i| lead + i + 1)
+    } else {
+        0
+    };
+    format!("{}{POLICY}{}", &body[..at], &body[at..])
+}
+
+fn copy(from: &Path, to: &Path, depth: usize) -> Result<()> {
+    anyhow::ensure!(depth < 16, "folders nested too deeply");
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        // Links are left out: they could point at any file of the user.
+        let kind = entry.file_type()?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        if kind.is_dir() {
+            copy(&source, &target, depth + 1)?;
+        } else if kind.is_file() {
+            let extension = source.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if matches!(extension.as_str(), "html" | "htm" | "xhtml") {
+                let bytes = std::fs::read(&source)?;
+                std::fs::write(&target, with_policy(&String::from_utf8_lossy(&bytes)))?;
+            } else {
+                std::fs::copy(&source, &target).with_context(|| format!("copying {}", source.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Copy the wallpaper into `root/<folder name>` and return the page to open.
+pub fn prepare(folder: &Path, page: &str, root: &Path) -> Result<PathBuf> {
+    let folder = folder.canonicalize()?;
+    let source = folder.join(page).canonicalize().with_context(|| format!("no page {page}"))?;
+    let relative = source
+        .strip_prefix(&folder)
+        .context("the page lies outside the wallpaper folder")?;
+    let name = folder.file_name().context("bad wallpaper folder")?;
+    let target = root.join(name);
+    if target.exists() {
+        std::fs::remove_dir_all(&target)?;
+    }
+    copy(&folder, &target, 0)?;
+    Ok(target.join(relative))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_comes_before_anything_that_can_load() {
+        for page in ["<!DOCTYPE html>\n<html><script src=x></script>", "\u{feff}<script></script>", "Привет"] {
+            let out = with_policy(page);
+            let at = out.find("Content-Security-Policy").unwrap();
+            assert!(out.find("<script").is_none_or(|s| at < s), "{out}");
+        }
+        assert!(with_policy("<!doctype html><p>").starts_with("<!doctype html><meta"));
+    }
+}
+
+/// Put the user's own values over the defaults of project.json. `overrides` is
+/// `{"property": value, ...}`; names the wallpaper does not have are ignored.
+pub fn with_overrides(properties: &mut serde_json::Value, overrides: &Path) {
+    let Ok(text) = std::fs::read_to_string(overrides) else {
+        return;
+    };
+    match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text) {
+        Ok(values) => {
+            for (name, value) in values {
+                if let Some(property) = properties.get_mut(&name).and_then(|p| p.as_object_mut()) {
+                    property.insert("value".into(), value);
+                }
+            }
+        }
+        Err(e) => log::warn!("ignoring {}: {e}", overrides.display()),
+    }
+}

@@ -29,6 +29,8 @@ mod pkg;
 mod plasma;
 mod scene;
 mod tex;
+mod web;
+mod library;
 mod video;
 mod wallpaper;
 
@@ -85,9 +87,10 @@ enum Command {
     Convert {
         /// Source folder (must contain project.json)
         src: PathBuf,
-        /// Output folder for the new WallKiln wallpaper
+        /// Output .mp4 or folder. Without it the scene video is rendered into
+        /// the cache, ready to be applied.
         #[arg(long, short)]
-        out: PathBuf,
+        out: Option<PathBuf>,
     },
 
     /// Analyse a wallpaper folder and report what `run` and `convert` support.
@@ -116,6 +119,9 @@ enum Command {
         /// Output path for the JSON report
         report: PathBuf,
     },
+
+    /// Import a video, picture, GIF, page, ZIP, scene.pkg or folder.
+    Add { path: PathBuf },
 
     /// Show the tray icon.
     Tray,
@@ -190,6 +196,13 @@ fn main() -> Result<()> {
         }
 
         Command::Convert { src, out } => {
+            let Some(out) = out else {
+                match animate::prepare(&src)? {
+                    Some(video) => println!("{}", video.display()),
+                    None => anyhow::bail!("nothing moves in this scene"),
+                }
+                return Ok(());
+            };
             // A scene converted to .mp4 is its animation, baked into a loop.
             if out.extension().is_some_and(|e| e == "mp4") {
                 match animate::render(&src, &out, animate::SECONDS)? {
@@ -231,6 +244,13 @@ fn main() -> Result<()> {
             log::info!("Self-test mode → {}", report.display());
             run_self_test(&report)?;
             log::info!("Self-test results saved to {}", report.display());
+        }
+
+        Command::Add { path } => {
+            let root = library::root().context("no data directory")?;
+            for folder in library::import(&path, &root)? {
+                println!("{}", folder.display());
+            }
         }
 
         Command::Tray => desktop::run_tray()?,
@@ -357,6 +377,32 @@ fn run_we_wallpaper(path: &std::path::Path) -> Result<()> {
             let mut cfg = config::Config::load(&config::Config::system_path())?;
             cfg.wallpaper = config::WallpaperKind::Folder { path: path.canonicalize()? };
             wallpaper::run(cfg)
+        }
+        "web" => {
+            let mut properties = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))?
+                ["general"]["properties"]
+                .take();
+            if let (Some(config), Some(id)) = (dirs::config_dir(), path.file_name()) {
+                let name = format!("{}.json", id.to_string_lossy());
+                web::with_overrides(&mut properties, &config.join("wallkiln/web").join(name));
+            }
+            let properties = properties.to_string();
+            let root = dirs::data_dir().context("no data directory")?.join("wallkiln/web");
+            let page = web::prepare(path, proj.file.as_deref().unwrap_or("index.html"), &root)?;
+            if !plasma::apply_web(&page, &properties)? {
+                anyhow::bail!("web wallpapers need KDE Plasma");
+            }
+            log::info!("Web page set as the Plasma wallpaper");
+            Ok(())
+        }
+        "image" => {
+            let file = proj.file.context("project.json names no picture")?;
+            if !plasma::is_plasma() {
+                anyhow::bail!("picture wallpapers need KDE Plasma");
+            }
+            plasma::apply_image(&path.join(file).canonicalize()?)?;
+            log::info!("Picture set as the Plasma wallpaper");
+            Ok(())
         }
         // Refuse instead of covering the desktop with a placeholder.
         other => anyhow::bail!("'{other}' wallpapers cannot be shown yet"),

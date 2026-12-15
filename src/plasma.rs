@@ -13,7 +13,9 @@ use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 6] = [
+const FILES: [(&str, &str); 8] = [
+    ("contents/ui/CrashGuard.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/CrashGuard.qml")),
+    ("contents/ui/WebView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebView.qml")),
     ("contents/ui/ClockOverlay.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/ClockOverlay.qml")),
     ("contents/ui/WindowWatcher.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WindowWatcher.qml")),
     ("metadata.json", include_str!("../plasma/org.wallkiln.video/metadata.json")),
@@ -108,14 +110,50 @@ pub fn apply_video(video: &Path, overlay: Option<&str>) -> Result<bool> {
     }
     let video = video.canonicalize().with_context(|| format!("no video at {}", video.display()))?;
     install()?;
-    // The overlay is always written, so an old clock never stays on a new video.
-    let screen = SCREEN.get().copied();
-    let mut script = wallpaper_script(PLUGIN, "VideoUrl", &file_url(&video), screen);
-    let overlay = serde_json::to_string(overlay.unwrap_or(""))?;
-    script.truncate(script.len() - " }".len());
-    script.push_str(&format!(" d.writeConfig('Overlay', {overlay}); }}"));
-    evaluate(&script)?;
+    // Every key is written, so nothing of the previous wallpaper stays on top.
+    show(&[
+        ("VideoUrl", &file_url(&video)),
+        ("Overlay", overlay.unwrap_or("")),
+        ("WebUrl", ""),
+    ])?;
     Ok(true)
+}
+
+/// Show a web page with the user properties of its project.
+pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
+    if !is_plasma() {
+        return Ok(false);
+    }
+    let page = page.canonicalize().with_context(|| format!("no page at {}", page.display()))?;
+    install()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis()
+        .to_string();
+    show(&[
+        ("VideoUrl", ""),
+        ("Overlay", ""),
+        ("WebProperties", properties),
+        ("WebStamp", &stamp),
+        ("WebUrl", &file_url(&page)),
+    ])?;
+    Ok(true)
+}
+
+/// Switch to our plugin and write its settings.
+fn show(values: &[(&str, &str)]) -> Result<()> {
+    let (first, rest) = values.split_first().context("nothing to show")?;
+    let screen = SCREEN.get().copied();
+    let mut script = wallpaper_script(PLUGIN, first.0, "", screen);
+    script.truncate(script.len() - " }".len());
+    for (key, value) in std::iter::once(first).chain(rest) {
+        // A JSON string is also a safe JavaScript string literal.
+        let value = serde_json::to_string(value)?;
+        script.push_str(&format!(" d.writeConfig('{key}', {value});"));
+    }
+    script.push_str(" }");
+    evaluate(&script)?;
+    Ok(())
 }
 
 /// One monitor as Plasma numbers it.

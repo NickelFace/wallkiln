@@ -816,14 +816,44 @@ fn remove_leftovers(dir: &Path) {
     }
 }
 
-/// Render (or reuse) the video of a scene and hand it to the Plasma plugin.
-/// `Ok(false)` when this is not Plasma or the scene does not move.
-pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
-    if !crate::plasma::is_plasma() {
-        return Ok(false);
+/// Whether `name` is a video of the wallpaper `id`, from any version of it.
+fn is_video_of(name: &str, id: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix(id)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.strip_suffix(".mp4"))
+        .and_then(|rest| rest.split_once("-v"))
+        .is_some_and(|(changed, version)| number(changed) && number(version))
+}
+
+/// Delete outdated videos of this wallpaper. A screen may still be playing one,
+/// so whatever Plasma's configuration mentions stays.
+fn remove_outdated(dir: &Path, id: &str, current: &Path) {
+    // Without the configuration there is no telling what is in use.
+    let Some(used) = dirs::config_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("plasma-org.kde.plasma.desktop-appletsrc")).ok())
+    else {
+        return;
+    };
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if entry.path() != current && is_video_of(name, id) && !used.contains(name) {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
+}
+
+fn videos_dir() -> Result<PathBuf> {
     let dir = dirs::data_dir().context("no data directory")?.join("wallkiln/videos");
     std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Render the video of a scene into the cache, or reuse the one that is there.
+/// `Ok(None)` when nothing in the scene moves.
+pub fn prepare(folder: &Path) -> Result<Option<PathBuf>> {
+    let dir = videos_dir()?;
     let id = folder.canonicalize()?;
     let id = id.file_name().and_then(|n| n.to_str()).unwrap_or("scene");
     let changed = std::fs::metadata(package_path(folder))?
@@ -834,13 +864,37 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
     remove_leftovers(&dir);
     if !out.exists() {
         println!("rendering {SECONDS} s of video, this takes a while…");
-        let Some(report) = render(folder, &out, SECONDS)? else { return Ok(false) };
+        let Some(report) = render(folder, &out, SECONDS)? else { return Ok(None) };
         println!("effects: {}, skipped: {}", report.effects, report.skipped.len());
     }
-    let clock = crate::clock::overlay(folder, &dir).unwrap_or_else(|e| {
+    remove_outdated(&dir, id, &out);
+    Ok(Some(out))
+}
+
+/// Render (or reuse) the video of a scene and hand it to the Plasma plugin.
+/// `Ok(false)` when this is not Plasma or the scene does not move.
+pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
+    if !crate::plasma::is_plasma() {
+        return Ok(false);
+    }
+    let Some(out) = prepare(folder)? else { return Ok(false) };
+    let clock = crate::clock::overlay(folder, &videos_dir()?).unwrap_or_else(|e| {
         log::warn!("the clock cannot be shown: {e:#}");
         None
     });
     crate::plasma::apply_video(&out, clock.as_deref())?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_video_of;
+
+    #[test]
+    fn recognises_only_videos_of_the_same_wallpaper() {
+        assert!(is_video_of("12-1700000000-v3.mp4", "12"));
+        assert!(!is_video_of("123-1700000000-v3.mp4", "12"));
+        assert!(!is_video_of("12-old-1700000000-v3.mp4", "12"));
+        assert!(!is_video_of("12-1700000000-v3.4567.part.mp4", "12"));
+    }
 }

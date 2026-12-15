@@ -1,0 +1,342 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! library.rs — turn a file, archive or folder of the user into wallpapers.
+//!
+//! What is imported is copied into small wallpaper folders under the library,
+//! so the original may be moved or deleted. A folder that already has its
+//! `project.json` is a wallpaper as it is and stays where it lies.
+
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub const VIDEOS: [&str; 5] = ["mp4", "webm", "mkv", "mov", "avi"];
+pub const IMAGES: [&str; 5] = ["png", "jpg", "jpeg", "bmp", "webp"];
+const PAGES: [&str; 2] = ["html", "htm"];
+
+/// Limits for archives and copied folders.
+const MAX_BYTES: u64 = 4 << 30;
+const MAX_FILES: usize = 20_000;
+
+pub fn root() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("wallkiln/library"))
+}
+
+fn extension(path: &Path) -> String {
+    path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
+}
+
+fn importable(path: &Path) -> bool {
+    let e = extension(path);
+    let e = e.as_str();
+    path.is_file()
+        && (VIDEOS.contains(&e) || IMAGES.contains(&e) || PAGES.contains(&e) || matches!(e, "gif" | "zip" | "pkg"))
+}
+
+/// Folders of everything imported so far.
+pub fn folders() -> Vec<PathBuf> {
+    let Some(entries) = root().and_then(|r| std::fs::read_dir(r).ok()) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("project.json").is_file())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Import anything supported and return the wallpaper folders it gave.
+pub fn import(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
+    let path = path.canonicalize().with_context(|| format!("not found: {}", path.display()))?;
+    if path.is_dir() {
+        return folder(&path, root);
+    }
+    let e = extension(&path);
+    let name = stem(&path);
+    match e.as_str() {
+        e if VIDEOS.contains(&e) => Ok(vec![single(&path, root, "video")?]),
+        e if IMAGES.contains(&e) => Ok(vec![single(&path, root, "image")?]),
+        "gif" => Ok(vec![gif(&path, root)?]),
+        "html" | "htm" => {
+            // Only the page: its neighbours may be any files of the user.
+            let folder = slot(root, &name, &path)?;
+            std::fs::copy(&path, folder.join("index.html"))?;
+            describe(&folder, &name, "web", "index.html", None, &path)?;
+            Ok(vec![folder])
+        }
+        "zip" => archive(&path, root),
+        "pkg" => scene(&path, root),
+        _ => anyhow::bail!(
+            "cannot import {}: use a video, picture, GIF, HTML page, ZIP, scene.pkg or a folder",
+            path.display()
+        ),
+    }
+}
+
+/// A wallpaper, a web page with its files, or a collection of both and media.
+fn folder(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
+    if path.join("project.json").is_file() {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    if path.join("index.html").is_file() {
+        let name = stem(path);
+        let folder = slot(root, &name, path)?;
+        copy_tree(path, &folder, &mut (0, 0), 0)?;
+        describe(&folder, &name, "web", "index.html", None, path)?;
+        return Ok(vec![folder]);
+    }
+    let mut found = Vec::new();
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(path)?.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    // One level only, so that naming a home folder does not copy all of it.
+    for entry in entries {
+        if entry.is_dir() && entry.join("project.json").is_file() {
+            found.push(entry);
+        } else if importable(&entry) {
+            match import(&entry, root) {
+                Ok(more) => found.extend(more),
+                Err(e) => log::warn!("{}: {e:#}", entry.display()),
+            }
+        }
+    }
+    anyhow::ensure!(!found.is_empty(), "no wallpapers in {}", path.display());
+    Ok(found)
+}
+
+fn stem(path: &Path) -> String {
+    let name = if path.is_dir() { path.file_name() } else { path.file_stem() };
+    let name = name.map(|n| n.to_string_lossy().trim_start_matches('.').to_string()).unwrap_or_default();
+    if name.is_empty() { "wallpaper".into() } else { name }
+}
+
+/// The library folder for `source`: the one it was imported into before, or a
+/// new one with a free name.
+fn slot(root: &Path, name: &str, source: &Path) -> Result<PathBuf> {
+    let mut number = 1;
+    loop {
+        let folder = root.join(if number == 1 { name.to_string() } else { format!("{name}-{number}") });
+        let old = std::fs::read_to_string(folder.join("project.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let same = old.is_some_and(|p| {
+            p["source"].as_str() == Some(&source.to_string_lossy())
+                // Entries made before the source was recorded.
+                || (p["source"].is_null() && source.is_file() && p["file"].as_str().is_some_and(|f| {
+                    source.file_name().is_some_and(|n| n == f)
+                        && folder.join(f).metadata().ok().map(|m| m.len()) == source.metadata().ok().map(|m| m.len())
+                }))
+        });
+        if same {
+            std::fs::remove_dir_all(&folder)?;
+        }
+        if !folder.exists() {
+            std::fs::create_dir_all(&folder)?;
+            return Ok(folder);
+        }
+        number += 1;
+    }
+}
+
+fn describe(folder: &Path, title: &str, kind: &str, file: &str, preview: Option<&str>, source: &Path) -> Result<()> {
+    let mut project = serde_json::json!({
+        "title": title,
+        "type": kind,
+        "file": file,
+        "source": source.to_string_lossy(),
+    });
+    if let Some(preview) = preview {
+        project["preview"] = preview.into();
+    }
+    std::fs::write(folder.join("project.json"), serde_json::to_string_pretty(&project)?)?;
+    Ok(())
+}
+
+/// A small picture for the grid. Without ffmpeg the entry only lacks it.
+fn preview(folder: &Path, file: &str, seek: &str) -> Option<&'static str> {
+    let made = Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-y", "-ss", seek, "-i"])
+        .arg(folder.join(file))
+        .args(["-frames:v", "1", "-vf", "scale=480:-2"])
+        .arg(folder.join("preview.jpg"))
+        .status()
+        .is_ok_and(|s| s.success())
+        && folder.join("preview.jpg").is_file();
+    made.then_some("preview.jpg")
+}
+
+/// A video or a picture: one file and its description.
+fn single(path: &Path, root: &Path, kind: &str) -> Result<PathBuf> {
+    let title = stem(path);
+    let file = path.file_name().context("no file name")?.to_string_lossy().to_string();
+    // The preview must not overwrite the wallpaper itself.
+    let file_in_library = if file == "preview.jpg" { "wallpaper.jpg".to_string() } else { file };
+    let folder = slot(root, &title, path)?;
+    std::fs::copy(path, folder.join(&file_in_library)).with_context(|| format!("copying {}", path.display()))?;
+    let seek = if kind == "video" { "1" } else { "0" };
+    let picture = preview(&folder, &file_in_library, seek)
+        .or_else(|| preview(&folder, &file_in_library, "0"));
+    describe(&folder, &title, kind, &file_in_library, picture, path)?;
+    Ok(folder)
+}
+
+/// A GIF becomes a video: far cheaper to play, and it pauses like one.
+fn gif(path: &Path, root: &Path) -> Result<PathBuf> {
+    let title = stem(path);
+    let folder = slot(root, &title, path)?;
+    let converted = Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-y", "-i"])
+        .arg(path)
+        .args(["-an", "-movflags", "+faststart", "-pix_fmt", "yuv420p"])
+        .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
+        .arg(folder.join("video.mp4"))
+        .status();
+    if !converted.is_ok_and(|s| s.success()) {
+        let _ = std::fs::remove_dir_all(&folder);
+        anyhow::bail!("ffmpeg could not convert {}", path.display());
+    }
+    let picture = preview(&folder, "video.mp4", "0");
+    describe(&folder, &title, "video", "video.mp4", picture, path)?;
+    Ok(folder)
+}
+
+/// A scene package without the folder it came in.
+fn scene(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
+    let parent = path.parent().context("no parent folder")?;
+    if parent.join("project.json").is_file() {
+        return Ok(vec![parent.to_path_buf()]);
+    }
+    anyhow::ensure!(crate::pkg::is_valid_pkg(path), "not a scene package: {}", path.display());
+    let title = stem(path);
+    let folder = slot(root, &title, path)?;
+    std::fs::copy(path, folder.join("scene.pkg"))?;
+    // The scene reader finds the package by the stem of "file".
+    describe(&folder, &title, "scene", "scene.json", None, path)?;
+    Ok(vec![folder])
+}
+
+fn archive(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
+    let listing = Command::new("unzip").arg("-Zt").arg(path).output().context("running unzip")?;
+    anyhow::ensure!(listing.status.success(), "not a readable ZIP: {}", path.display());
+    // "12 files, 3456 bytes uncompressed, ..."
+    let text = String::from_utf8_lossy(&listing.stdout);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let files: usize = words.first().and_then(|n| n.parse().ok()).context("unknown unzip answer")?;
+    let bytes: u64 = words.get(2).and_then(|n| n.parse().ok()).context("unknown unzip answer")?;
+    anyhow::ensure!(files <= MAX_FILES && bytes <= MAX_BYTES, "the archive is too large");
+
+    let name = stem(path);
+    let folder = slot(root, &name, path)?;
+    let unpacked = folder.join("unpacked");
+    let result = (|| {
+        std::fs::create_dir_all(&unpacked)?;
+        let status = Command::new("unzip").args(["-q", "-o"]).arg(path).arg("-d").arg(&unpacked).status()?;
+        anyhow::ensure!(status.success(), "could not unpack {}", path.display());
+
+        // Archives often hold one folder with everything inside.
+        let mut inner = unpacked.clone();
+        for _ in 0..4 {
+            let entries: Vec<_> = std::fs::read_dir(&inner)?.flatten().collect();
+            match entries.as_slice() {
+                [only] if only.file_type()?.is_dir() => inner = only.path(),
+                _ => break,
+            }
+        }
+
+        if inner.join("project.json").is_file() || inner.join("index.html").is_file() {
+            // copy_tree leaves links behind.
+            copy_tree(&inner, &folder, &mut (0, 0), 0)?;
+            if inner.join("project.json").is_file() {
+                let text = std::fs::read_to_string(folder.join("project.json"))?;
+                let mut project: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+                anyhow::ensure!(project.is_object(), "bad project.json");
+                project["source"] = path.to_string_lossy().as_ref().into();
+                std::fs::write(folder.join("project.json"), serde_json::to_string_pretty(&project)?)?;
+            } else {
+                describe(&folder, &name, "web", "index.html", None, path)?;
+            }
+            return Ok(vec![folder.clone()]);
+        }
+
+        // Loose media: each file becomes its own wallpaper.
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(&inner)? {
+            let entry = entry?;
+            let file = entry.path();
+            if entry.file_type()?.is_file() && importable(&file) && extension(&file) != "zip" {
+                found.extend(import(&file, root)?);
+            }
+        }
+        anyhow::ensure!(!found.is_empty(), "no wallpapers in the archive");
+        Ok(found)
+    })();
+    let _ = std::fs::remove_dir_all(&unpacked);
+    // Nothing of the archive itself was kept here.
+    if !folder.join("project.json").is_file() {
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    result
+}
+
+/// Copy plain files and folders. Links are left out: they could point at any
+/// file of the user.
+fn copy_tree(from: &Path, to: &Path, total: &mut (usize, u64), depth: usize) -> Result<()> {
+    anyhow::ensure!(depth < 16, "folders nested too deeply");
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        if kind.is_dir() {
+            copy_tree(&source, &target, total, depth + 1)?;
+        } else if kind.is_file() {
+            total.0 += 1;
+            total.1 += entry.metadata()?.len();
+            anyhow::ensure!(total.0 <= MAX_FILES && total.1 <= MAX_BYTES, "the folder is too large");
+            std::fs::copy(&source, &target).with_context(|| format!("copying {}", source.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        let tmp = std::env::temp_dir().join(format!("wallkiln-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("in")).unwrap();
+        tmp
+    }
+
+    #[test]
+    fn the_same_file_is_one_wallpaper_and_a_namesake_is_another() {
+        let tmp = temp("video");
+        std::fs::create_dir_all(tmp.join("other")).unwrap();
+        std::fs::write(tmp.join("in/rain.mp4"), b"one").unwrap();
+        std::fs::write(tmp.join("other/rain.mp4"), b"two").unwrap();
+        let first = import(&tmp.join("in/rain.mp4"), &tmp.join("lib")).unwrap();
+        assert_eq!(import(&tmp.join("in/rain.mp4"), &tmp.join("lib")).unwrap(), first);
+        assert_ne!(import(&tmp.join("other/rain.mp4"), &tmp.join("lib")).unwrap(), first);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_page_comes_alone_and_a_site_folder_without_links() {
+        let tmp = temp("web");
+        std::fs::write(tmp.join("secret.txt"), b"x").unwrap();
+        std::fs::write(tmp.join("in/index.html"), b"<p>").unwrap();
+        std::fs::write(tmp.join("in/a.js"), b"1").unwrap();
+        std::os::unix::fs::symlink(tmp.join("secret.txt"), tmp.join("in/link")).unwrap();
+
+        let page = import(&tmp.join("in/index.html"), &tmp.join("lib")).unwrap();
+        assert!(!page[0].join("a.js").exists());
+        let site = import(&tmp.join("in"), &tmp.join("lib")).unwrap();
+        assert!(site[0].join("a.js").is_file() && !site[0].join("link").exists());
+        assert!(import(&tmp.join("secret.txt"), &tmp.join("lib")).is_err());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+}

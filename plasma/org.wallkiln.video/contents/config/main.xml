@@ -8,5 +8,14 @@
     <entry name="Overlay" type="String">
       <default></default>
     </entry>
+    <entry name="WebStamp" type="String">
+      <default></default>
+    </entry>
+    <entry name="WebUrl" type="String">
+      <default></default>
+    </entry>
+    <entry name="WebProperties" type="String">
+      <default></default>
+    </entry>
   </group>
 </kcfg>

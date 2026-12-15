@@ -273,7 +273,7 @@ fn check_we_web(path: &Path, file_hint: Option<&str>) {
     if index.exists() {
         println!("  ✓  web entry point: {}", index.display());
         println!();
-        println!("  run:     ⚠  Planned (requires WebKitGTK / wry integration)");
+        println!("  run:     ⚠  KDE Plasma only; no network, sound reaction or media info");
         println!("  convert: ✓  Supported (copy web files + write manifest.json)");
     } else {
         println!("  ✗  No index.html found");
