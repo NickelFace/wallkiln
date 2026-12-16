@@ -120,9 +120,7 @@ fn output_description(name: &str) -> String {
     sound_outputs().into_iter().find(|(n, _)| n == name).map(|(_, d)| d).unwrap_or_default()
 }
 
-/// Outputs to play sound on, as PipeWire name and description. Only sound
-/// cards: Qt in Plasma offers no others (a Bluetooth output is reached by
-/// making it the default one).
+/// Outputs to play sound on, as PipeWire name and description.
 pub fn sound_outputs() -> Vec<(String, String)> {
     let Ok(out) = Command::new("pactl").args(["-f", "json", "list", "sinks"]).output() else { return Vec::new() };
     let sinks: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
@@ -130,7 +128,6 @@ pub fn sound_outputs() -> Vec<(String, String)> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|s| s["properties"]["device.class"] == "sound")
         .filter_map(|s| {
             let name = s["name"].as_str()?.to_owned();
             let description = s["description"].as_str().unwrap_or(&name).to_owned();
@@ -180,6 +177,31 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
         ("WebUrl", &file_url(&page)),
     ])?;
     Ok(true)
+}
+
+/// Qt plays sound in Plasma through PipeWire directly: it offers only sound
+/// cards (no Bluetooth) and ties the stream to one of them, so the sound
+/// applet cannot move it. Its PulseAudio backend has neither problem. This
+/// sets it for plasmashell alone; `true` when Plasma must restart for it.
+pub fn use_pulse_backend() -> Result<bool> {
+    let path = dirs::config_dir()
+        .context("no config directory")?
+        .join("systemd/user/plasma-plasmashell.service.d/wallkiln-audio.conf");
+    let body = "# Written by WallKiln: Qt plays wallpaper sound through PulseAudio, so every\n\
+                # output (Bluetooth too) can be chosen. Delete this file to undo.\n\
+                [Service]\nEnvironment=QT_AUDIO_BACKEND=pulseaudio\n";
+    if std::fs::read_to_string(&path).is_ok_and(|b| b == body) {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(path.parent().context("bad path")?)?;
+    std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
+    let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
+    // Already running that way (set by hand before): nothing to restart.
+    let running = Command::new("pgrep").args(["-x", "plasmashell"]).output().ok().and_then(|o| {
+        let pid = String::from_utf8_lossy(&o.stdout).lines().next()?.trim().to_owned();
+        std::fs::read(format!("/proc/{pid}/environ")).ok()
+    });
+    Ok(!running.is_some_and(|env| env.split(|&b| b == 0).any(|v| v == b"QT_AUDIO_BACKEND=pulseaudio")))
 }
 
 /// Turn sound on or off and choose its output on every desktop that shows

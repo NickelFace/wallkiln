@@ -1016,7 +1016,9 @@ impl WallkilnApp {
                 ui.horizontal(|ui| {
                     if ui.button("Apply").clicked() {
                         // Write settings to config.toml so daemon picks them up
-                        apply_settings_to_config(&self.state.settings);
+                        if let Some(m) = apply_settings_to_config(&self.state.settings) {
+                            self.status_msg = m;
+                        }
                         save_gui_state(&self.state);
                         self.settings_open = false;
                     }
@@ -1464,7 +1466,18 @@ fn save_gui_state(state: &GuiState) {
     }
 }
 
-fn apply_settings_to_config(settings: &GuiSettings) {
+/// Save the settings; a message for the user when something more is needed.
+fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
+    let mut message = None;
+    // Every output, Bluetooth too, needs Qt's PulseAudio backend in Plasma.
+    #[cfg(target_os = "linux")]
+    if settings.sound {
+        match crate::plasma::use_pulse_backend() {
+            Ok(true) => message = Some("Sound is on. Restart Plasma once so every output (Bluetooth too) can be used: systemctl --user restart plasma-plasmashell".to_owned()),
+            Ok(false) => {}
+            Err(e) => log::warn!("the sound backend cannot be set: {e:#}"),
+        }
+    }
     let cfg_path = crate::config::Config::system_path();
     if let Ok(mut cfg) = crate::config::Config::load(&cfg_path) {
         cfg.fps               = settings.fps_cap;
@@ -1480,6 +1493,7 @@ fn apply_settings_to_config(settings: &GuiSettings) {
             }
         }
     }
+    message
 }
 
 #[cfg(windows)]
