@@ -43,13 +43,30 @@ struct GuiState {
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
-#[derive(Default)]
 struct GuiSettings {
     // `mute` of earlier versions did nothing; sound now starts off for everyone.
-    // FPS cap, render scale and the pauses did nothing either and are gone.
     sound: bool,
     sound_output: String,
     start_at_login: bool,
+    pause_on_battery: bool,
+    pause_on_lock: bool,
+    /// Rendered scenes: frames per second (30 or 60) and the longer side.
+    render_fps: u32,
+    render_size: u32,
+}
+
+impl Default for GuiSettings {
+    fn default() -> Self {
+        Self {
+            sound: false,
+            sound_output: String::new(),
+            start_at_login: false,
+            pause_on_battery: true,
+            pause_on_lock: true,
+            render_fps: 30,
+            render_size: 1920,
+        }
+    }
 }
 
 // ── Library entry ─────────────────────────────────────────────────────────────
@@ -1026,6 +1043,31 @@ impl WallkilnApp {
                     });
                     ui.end_row();
 
+                    ui.label("Pause on battery:");
+                    ui.checkbox(&mut self.state.settings.pause_on_battery, "");
+                    ui.end_row();
+
+                    ui.label("Pause when locked:");
+                    ui.checkbox(&mut self.state.settings.pause_on_lock, "");
+                    ui.end_row();
+
+                    ui.label("Scene smoothness:");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.state.settings.render_fps, 30, "30 fps");
+                        ui.selectable_value(&mut self.state.settings.render_fps, 60, "60 fps");
+                    });
+                    ui.end_row();
+
+                    ui.label("Scene size:");
+                    egui::ComboBox::from_id_salt("render_size_cb")
+                        .selected_text(format!("{} px", self.state.settings.render_size))
+                        .show_ui(ui, |ui| {
+                            for size in [1280, 1920, 2560, 3840] {
+                                ui.selectable_value(&mut self.state.settings.render_size, size, format!("{size} px"));
+                            }
+                        });
+                    ui.end_row();
+
                     ui.label("Start at login:");
                     let prev_login = self.state.settings.start_at_login;
                     ui.checkbox(&mut self.state.settings.start_at_login, "");
@@ -1483,6 +1525,20 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
     let cfg_path = crate::config::Config::system_path();
     if let Ok(mut cfg) = crate::config::Config::load(&cfg_path) {
         let changed = cfg.sound != settings.sound || cfg.sound_output != settings.sound_output;
+        let pauses = cfg.pause_on_battery != settings.pause_on_battery || cfg.pause_on_lock != settings.pause_on_lock;
+        let quality = cfg.render_fps != settings.render_fps || cfg.render_size != settings.render_size;
+        cfg.pause_on_battery = settings.pause_on_battery;
+        cfg.pause_on_lock = settings.pause_on_lock;
+        cfg.render_fps = settings.render_fps;
+        cfg.render_size = settings.render_size;
+        if pauses {
+            if let Err(e) = crate::plasma::set_pauses(settings.pause_on_battery, settings.pause_on_lock) {
+                log::warn!("the pauses cannot be changed: {e:#}");
+            }
+        }
+        if quality && message.is_none() {
+            message = Some("Scenes are rendered with the new smoothness and size the next time they are applied.".to_owned());
+        }
         cfg.sound = settings.sound;
         cfg.sound_output = settings.sound_output.clone();
         let _ = cfg.save(&cfg_path);

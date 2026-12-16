@@ -215,6 +215,29 @@ fn sound_settings() -> (&'static str, String) {
     (if cfg.sound { "1" } else { "0" }, output_description(&cfg.sound_output))
 }
 
+/// Whether to pause on battery and while the screen is locked, as the plugin reads them.
+fn pause_settings() -> (&'static str, &'static str) {
+    let cfg = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+    let flag = |on: bool| if on { "1" } else { "0" };
+    (flag(cfg.pause_on_battery), flag(cfg.pause_on_lock))
+}
+
+/// Change the pauses on every desktop that shows our plugin, at once.
+pub fn set_pauses(battery: bool, lock: bool) -> Result<()> {
+    if !is_plasma() {
+        return Ok(());
+    }
+    let flag = |on: bool| if on { "1" } else { "0" };
+    evaluate(&format!(
+        "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           d.writeConfig('PauseOnBattery', '{}'); d.writeConfig('PauseOnLock', '{}'); }}",
+        flag(battery),
+        flag(lock)
+    ))?;
+    Ok(())
+}
+
 /// The plugin finds an output by its description: Qt hands QML the name in
 /// a form it cannot read. Empty (the default output) when it is not there.
 fn output_description(name: &str) -> String {
@@ -283,6 +306,7 @@ pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, liv
     let video = video.canonicalize().with_context(|| format!("no video at {}", video.display()))?;
     install()?;
     let (volume, output) = sound_settings();
+    let (battery, lock) = pause_settings();
     let live_scene = live.map(|f| f.canonicalize()).transpose()?.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let program = if live.is_some() { std::env::current_exe()?.to_string_lossy().into_owned() } else { String::new() };
     // Every key is written, so nothing of the previous wallpaper stays on top.
@@ -294,6 +318,8 @@ pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, liv
         ("Sound", sound.unwrap_or("")),
         ("Volume", volume),
         ("SoundOutput", &output),
+        ("PauseOnBattery", battery),
+        ("PauseOnLock", lock),
         ("WebUrl", ""),
     ])?;
     Ok(true)
@@ -307,6 +333,7 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
     let page = page.canonicalize().with_context(|| format!("no page at {}", page.display()))?;
     install()?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis().to_string();
+    let (battery, lock) = pause_settings();
     show(&[
         ("VideoUrl", ""),
         ("LiveScene", ""),
@@ -314,6 +341,8 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
         ("Sound", ""),
         ("WebProperties", properties),
         ("WebStamp", &stamp),
+        ("PauseOnBattery", battery),
+        ("PauseOnLock", lock),
         ("WebUrl", &file_url(&page)),
     ])?;
     Ok(true)

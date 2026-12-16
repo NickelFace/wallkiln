@@ -28,11 +28,44 @@ pub struct Config {
     /// PipeWire name of the output to play sound on; empty for the default one.
     #[serde(default)]
     pub sound_output: String,
+
+    /// Frames per second of rendered scenes: 30 or 60.
+    #[serde(default = "default_fps")]
+    pub render_fps: u32,
+
+    /// The longer side of rendered scenes, in pixels.
+    #[serde(default = "default_size")]
+    pub render_size: u32,
+
+    /// Pause wallpapers while the computer runs on battery.
+    #[serde(default = "yes")]
+    pub pause_on_battery: bool,
+
+    /// Pause wallpapers while the screen is locked.
+    #[serde(default = "yes")]
+    pub pause_on_lock: bool,
+}
+
+fn default_fps() -> u32 {
+    30
+}
+fn default_size() -> u32 {
+    1920
+}
+fn yes() -> bool {
+    true
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { sound: false, sound_output: String::new() }
+        Self {
+            sound: false,
+            sound_output: String::new(),
+            render_fps: default_fps(),
+            render_size: default_size(),
+            pause_on_battery: true,
+            pause_on_lock: true,
+        }
     }
 }
 

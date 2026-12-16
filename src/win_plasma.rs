@@ -45,6 +45,11 @@ pub fn apply_image(image: &Path) -> Result<()> {
     show(image)
 }
 
+/// The Windows player does not pause yet.
+pub fn set_pauses(_battery: bool, _lock: bool) -> Result<()> {
+    Ok(())
+}
+
 /// Web pages are not shown on Windows yet.
 pub fn set_web_properties(_properties: &str) -> Result<()> {
     Ok(())

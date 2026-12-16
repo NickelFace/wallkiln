@@ -25,13 +25,26 @@ use std::process::Stdio;
 const VERSION: u32 = 12;
 /// Scenes with 3D models were drawn without them (or without reflections) before this version.
 const MODELS_VERSION: u32 = 6;
-const MAX_SIDE: f32 = 1920.0;
 /// A canvas wider than this (made for several monitors) keeps only its middle in the video.
 const WIDEST: f32 = 3.0;
-const FPS: u32 = 30;
 pub const SECONDS: u32 = 20;
-/// The end of the loop is cross-faded into its start over this many frames.
-const FADE: u32 = 45;
+/// The end of the loop is cross-faded into its start over this many seconds.
+const FADE_SECONDS: f32 = 1.5;
+
+/// How smooth and how large scenes are rendered (Settings, config.toml).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quality {
+    pub fps: u32,
+    /// The longer side of the picture, at most.
+    pub max_side: f32,
+}
+
+impl Quality {
+    pub fn from_config() -> Quality {
+        let cfg = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+        Quality { fps: if cfg.render_fps >= 60 { 60 } else { 30 }, max_side: cfg.render_size.clamp(640, 3840) as f32 }
+    }
+}
 
 /// Shared headers: from an installed Wallpaper Engine when there is one,
 /// otherwise WallKiln's own reduced versions.
@@ -494,6 +507,7 @@ vec2 place(vec2 uv) {
 
 struct Renderer {
     gpu: Gpu,
+    fps: u32,
     items: Vec<Item>,
     canvas: Target,
     background: [f32; 4],
@@ -608,7 +622,7 @@ impl Renderer {
             }
             gpu.set(program, "g_Time", &[time]);
             self.listen(program);
-            gpu.set(program, "g_Frametime", &[1.0 / FPS as f32]);
+            gpu.set(program, "g_Frametime", &[1.0 / self.fps as f32]);
             gpu.set(program, "g_Daytime", &[0.5]);
             gpu.set(program, "g_PointerPosition", &[0.5, 0.5]);
             gpu.set(program, "g_ParallaxPosition", &[0.5, 0.5]);
@@ -710,7 +724,7 @@ impl Renderer {
                     }
                     gpu.set(pass.program, "g_Time", &[time]);
                     self.listen(pass.program);
-                    gpu.set(pass.program, "g_Frametime", &[1.0 / FPS as f32]);
+                    gpu.set(pass.program, "g_Frametime", &[1.0 / self.fps as f32]);
                     gpu.set(pass.program, "g_Daytime", &[0.5]);
                     gpu.set(pass.program, "g_PointerPosition", &[0.5, 0.5]);
                     gpu.set(pass.program, "g_ParallaxPosition", &[0.5, 0.5]);
@@ -749,7 +763,8 @@ struct Built {
     skipped: Vec<String>,
 }
 
-fn build(original: &Path) -> Result<Built> {
+fn build(original: &Path, quality: Quality) -> Result<Built> {
+    let max_side = quality.max_side;
     let (folder, settings) = crate::we::Settings::of(original);
     let path = package_path(&folder);
     let scene: ScenePkg = crate::pkg::read_pkg(&path, &settings)?;
@@ -769,8 +784,8 @@ fn build(original: &Path) -> Result<Built> {
     // so the scale is chosen for that part. Small canvases (pixel art) grow by a
     // whole factor, so pixels stay square.
     let shown_w = cw.min(ch * WIDEST);
-    let fit = (MAX_SIDE / shown_w).max(MAX_SIDE * 9.0 / 16.0 / ch);
-    let k = if shown_w.max(ch) < MAX_SIDE { (MAX_SIDE / shown_w.max(ch)).floor().max(1.0) } else { fit.min(1.0) };
+    let fit = (max_side / shown_w).max(max_side * 9.0 / 16.0 / ch);
+    let k = if shown_w.max(ch) < max_side { (max_side / shown_w.max(ch)).floor().max(1.0) } else { fit.min(1.0) };
     // Video encoders want even sizes.
     let even = |v: f32| ((v.round() as u32) / 2 * 2).max(2);
 
@@ -1095,6 +1110,7 @@ void main() {
     let background = [scene.background[0], scene.background[1], scene.background[2], 1.0];
     Ok(Built {
         renderer: Renderer {
+            fps: quality.fps,
             gpu,
             items,
             canvas,
@@ -1221,32 +1237,35 @@ pub struct Report {
 
 /// Render the scene to a looping video. `Ok(None)` when nothing in it moves.
 pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>> {
-    let built = build(folder)?;
+    let quality = Quality::from_config();
+    let fps = quality.fps;
+    let fade = (FADE_SECONDS * fps as f32) as u32;
+    let built = build(folder, quality)?;
     if built.animated == 0 {
         return Ok(None);
     }
     let r = &built.renderer;
     let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
-    let mut frames = (seconds * FPS).max(FADE * 2);
+    let mut frames = (seconds * fps).max(fade * 2);
     // Whole cycles of a GIF, so that its loop joins the video's loop.
     if built.loop_period > 0.0 {
-        let cycle = built.loop_period * FPS as f32;
-        frames = ((frames as f32 / cycle).round().max(1.0) * cycle).round().max((FADE * 2) as f32) as u32;
+        let cycle = built.loop_period * fps as f32;
+        frames = ((frames as f32 / cycle).round().max(1.0) * cycle).round().max((fade * 2) as f32) as u32;
     }
     let at = |i: u32| {
-        r.frame(i as f32 / FPS as f32);
+        r.frame(i as f32 / fps as f32);
         let mut px = vec![0u8; (w * h * 4) as usize];
         r.gpu.read(r.canvas, &mut px);
         px
     };
     // The frames that follow the end of the loop, to fade out of.
-    let tail: Vec<Vec<u8>> = (frames..frames + FADE).map(at).collect();
+    let tail: Vec<Vec<u8>> = (frames..frames + fade).map(at).collect();
 
     // Own name per process: a cancelled render may still be flushing its file.
     let part = out.with_extension(format!("{}.part.mp4", std::process::id()));
     let mut ffmpeg = crate::desktop::tool("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba"])
-        .args(["-s", &format!("{w}x{h}"), "-r", &FPS.to_string(), "-i", "-"])
+        .args(["-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
         .args([
             "-vf",
             &format!("crop='min(iw,trunc(ih*{WIDEST}/2)*2)':ih,scale=out_color_matrix=bt709,format=yuv420p"),
@@ -1270,7 +1289,7 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
         }
         let mut px = at(i);
         if let Some(old) = tail.get(i as usize) {
-            let new = (i * 256 / FADE) as u32;
+            let new = (i * 256 / fade) as u32;
             for (p, o) in px.iter_mut().zip(old) {
                 *p = ((*p as u32 * new + *o as u32 * (256 - new)) >> 8) as u8;
             }
@@ -1305,7 +1324,8 @@ pub mod shared {
 #[cfg(unix)]
 pub fn live(folder: &Path, out: &Path) -> Result<()> {
     use std::os::unix::fs::FileExt;
-    let built = build(folder)?;
+    let quality = Quality::from_config();
+    let built = build(folder, quality)?;
     let r = &built.renderer;
     let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
     let frame_len = (w * h * 4) as u64;
@@ -1323,7 +1343,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
     let spectrum = crate::audio::Spectrum::start();
     let parent = std::os::unix::process::parent_id();
     let start = std::time::Instant::now();
-    let step = std::time::Duration::from_secs_f32(1.0 / FPS as f32);
+    let step = std::time::Duration::from_secs_f32(1.0 / quality.fps as f32);
     let mut px = vec![0u8; frame_len as usize];
     let mut seq = 0u64;
     let mut word = [0u8; 4];
@@ -1361,7 +1381,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
 
 /// One frame at the given time, for checking the picture.
 pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
-    let built = build(folder)?;
+    let built = build(folder, Quality::from_config())?;
     let r = &built.renderer;
     let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
     r.frame(time);
@@ -1404,8 +1424,9 @@ fn is_video_of(name: &str, id: &str) -> bool {
 
 /// A short name for what else changes the picture of a scene: its settings,
 /// and whether Wallpaper Engine's own assets were found.
-fn settings_key(settings: &crate::we::Settings) -> String {
-    let text = format!("{}{}", serde_json::Value::Object(settings.values().clone()), assets_dir().is_some());
+fn settings_key(settings: &crate::we::Settings, quality: Quality) -> String {
+    let text =
+        format!("{}{}{}x{}", serde_json::Value::Object(settings.values().clone()), assets_dir().is_some(), quality.fps, quality.max_side);
     // FNV-1a: the same on every build, unlike the standard library's hasher.
     let hash = text.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
     format!("{hash:08x}")
@@ -1497,7 +1518,7 @@ pub fn prepare(folder: &Path) -> Result<Option<PathBuf>> {
     let source = if source.exists() { source } else { source.with_extension("json") };
     let changed = std::fs::metadata(source)?.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_secs();
     let version = if uses_models(&base) { VERSION.max(MODELS_VERSION) } else { VERSION };
-    let key = settings_key(&settings);
+    let key = settings_key(&settings, Quality::from_config());
     let out = dir.join(format!("{id}-{changed}-{key}-v{version}.mp4"));
     remove_leftovers(&dir);
     if !out.exists() {
@@ -1588,10 +1609,13 @@ mod tests {
 
     #[test]
     fn other_settings_give_another_video() {
-        let of = |v: serde_json::Value| super::settings_key(&crate::we::Settings::from_project(&v));
+        let q = super::Quality { fps: 30, max_side: 1920.0 };
+        let of = |v: serde_json::Value| super::settings_key(&crate::we::Settings::from_project(&v), q);
         let zoom = |z: f64| serde_json::json!({"general": {"properties": {"zoom": {"value": z}}}});
         assert_eq!(of(zoom(1.0)), of(zoom(1.0)));
         assert_ne!(of(zoom(1.0)), of(zoom(2.0)));
         assert_eq!(of(zoom(1.0)).len(), 8);
+        let smooth = super::Quality { fps: 60, ..q };
+        assert_ne!(of(zoom(1.0)), super::settings_key(&crate::we::Settings::from_project(&zoom(1.0)), smooth));
     }
 }

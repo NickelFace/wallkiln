@@ -3,6 +3,7 @@
 import QtQuick
 import QtQuick.Window
 import org.kde.plasma.plasmoid
+import org.kde.plasma.plasma5support as P5Support
 
 WallpaperItem {
     id: root
@@ -81,6 +82,41 @@ WallpaperItem {
         screenGeometry: root.parent.screenGeometry
     }
 
+    // On battery: no AC adapter plugged in (a desktop has none, so never).
+    P5Support.DataSource {
+        id: power
+
+        engine: "powermanagement"
+        connectedSources: ["AC Adapter"]
+    }
+    readonly property bool onBattery: power.data["AC Adapter"] !== undefined && power.data["AC Adapter"]["Plugged in"] === false
+
+    // The lock screen covers the wallpaper; asked every few seconds while it matters.
+    property bool locked: false
+    readonly property string lockQuery: "qdbus6 org.freedesktop.ScreenSaver /ScreenSaver org.freedesktop.ScreenSaver.GetActive"
+    P5Support.DataSource {
+        id: shell
+
+        engine: "executable"
+        onNewData: (source, data) => {
+            root.locked = data.stdout.trim() === "true"
+            disconnectSource(source)
+        }
+    }
+    Timer {
+        interval: 5000
+        repeat: true
+        running: root.configuration.PauseOnLock !== "0"
+        triggeredOnStart: true
+        onTriggered: shell.connectSource(root.lockQuery)
+        onRunningChanged: if (!running) root.locked = false
+    }
+
+    // Everything that plays stops together.
+    readonly property bool paused: watcher.covered
+        || (root.configuration.PauseOnBattery !== "0" && root.onBattery)
+        || (root.configuration.PauseOnLock !== "0" && root.locked)
+
     readonly property bool liveShown: live.item !== null && live.item.running
 
     VideoView {
@@ -88,7 +124,7 @@ WallpaperItem {
         visible: root.page === "" && !root.liveShown
         source: root.configuration.VideoUrl
         // Under a live scene the video only waits, in case the scene fails.
-        paused: watcher.covered || root.liveShown
+        paused: root.paused || root.liveShown
         volume: root.volume
         output: root.configuration.SoundOutput
     }
@@ -103,7 +139,7 @@ WallpaperItem {
         onLoaded: {
             item.program = Qt.binding(() => root.configuration.LiveProgram)
             item.folder = Qt.binding(() => root.configuration.LiveScene)
-            item.paused = Qt.binding(() => watcher.covered)
+            item.paused = Qt.binding(() => root.paused)
         }
         onStatusChanged: if (status === Loader.Error) console.warn("WallKiln live: the org.wallkiln.live module is not available, showing the video")
     }
@@ -115,14 +151,14 @@ WallpaperItem {
             description: root.configuration.Sound
             volume: root.volume
             output: root.configuration.SoundOutput
-            paused: watcher.covered
+            paused: root.paused
         }
     }
 
     ClockOverlay {
         anchors.fill: parent
         description: root.configuration.Overlay
-        paused: watcher.covered
+        paused: root.paused
     }
 
     // A new engine view for every page: moving a running one from page to page
@@ -143,7 +179,7 @@ WallpaperItem {
             item.store = "wallkiln-" + screen.x + "-" + screen.y
             item.source = Qt.binding(() => root.page)
             item.properties = Qt.binding(() => root.configuration.WebProperties)
-            item.paused = Qt.binding(() => watcher.covered)
+            item.paused = Qt.binding(() => root.paused)
         }
     }
 }

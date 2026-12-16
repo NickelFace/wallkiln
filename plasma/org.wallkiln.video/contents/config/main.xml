@@ -32,5 +32,11 @@
     <entry name="WebProperties" type="String">
       <default></default>
     </entry>
+    <entry name="PauseOnBattery" type="String">
+      <default>1</default>
+    </entry>
+    <entry name="PauseOnLock" type="String">
+      <default>1</default>
+    </entry>
   </group>
 </kcfg>
