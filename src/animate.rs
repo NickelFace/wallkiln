@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 /// Bump when the rendering changes, so cached videos are made again.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 /// Scenes with 3D models were drawn without them (or without reflections) before this version.
 const MODELS_VERSION: u32 = 6;
 const MAX_SIDE: f32 = 1920.0;
@@ -602,8 +602,17 @@ impl Renderer {
         for p in sprites.iter() {
             let (x, y) = (p.pos[0] * c.scale[0], p.pos[1] * c.scale[1]);
             gpu.set(program, "u_center", &[c.origin[0] + x * cos - y * sin, c.origin[1] - (x * sin + y * cos)]);
-            gpu.set(program, "u_size", &[p.size[0] * c.scale[0].abs(), p.size[1] * c.scale[1].abs()]);
-            gpu.set(program, "u_angle", &[p.angle + c.angle]);
+            // The object's scale acts after the particle's turn: a turned quad
+            // under an uneven scale is squashed, not just resized. The quad
+            // keeps its width along the turned side and its area (no shear).
+            let (sx, sy) = (c.scale[0].abs(), c.scale[1].abs());
+            let (s, co) = p.angle.sin_cos();
+            let along = [sx * p.size[0] * co, sy * p.size[0] * s];
+            let across = [-sx * p.size[1] * s, sy * p.size[1] * co];
+            let width = along[0].hypot(along[1]).max(1e-6);
+            let height = (along[0] * across[1] - along[1] * across[0]).abs() / width;
+            gpu.set(program, "u_size", &[width, height]);
+            gpu.set(program, "u_angle", &[along[1].atan2(along[0]) + c.angle]);
             gpu.set(program, "u_uv", &p.v);
             let [r, g, b, a] = p.color;
             let o = c.overbright;

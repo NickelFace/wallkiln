@@ -234,7 +234,8 @@ impl System {
         let emitter = &self.def["emitter"][0];
         let mut pos = vec3(&emitter["origin"], 0.0);
         if emitter["name"] == "boxrandom" {
-            let (lo, hi) = (vec3(&emitter["distancemin"], 0.0), vec3(&emitter["distancemax"], 0.0));
+            // Without a distance the emitter spreads 256 units each way.
+            let (lo, hi) = (vec3(&emitter["distancemin"], 0.0), vec3(&emitter["distancemax"], 256.0));
             for (i, p) in pos.iter_mut().enumerate() {
                 let sign = if r(10 + i as u64) < 0.5 { -1.0 } else { 1.0 };
                 *p += sign * mix(lo[i], hi[i], r(13 + i as u64));
@@ -242,7 +243,7 @@ impl System {
         } else {
             let mask = vec3(&emitter["directions"], 1.0);
             let angle = r(10) * TAU;
-            let far = mix(num(&emitter["distancemin"], 0.0), num(&emitter["distancemax"], 0.0), r(11).sqrt());
+            let far = mix(num(&emitter["distancemin"], 0.0), num(&emitter["distancemax"], 256.0), r(11).sqrt());
             pos[0] += angle.cos() * far * mask[0];
             pos[1] += angle.sin() * far * mask[1];
         }
