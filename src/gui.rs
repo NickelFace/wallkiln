@@ -32,6 +32,8 @@ struct GuiState {
     library_paths: Vec<PathBuf>,
     settings:      GuiSettings,
     last_applied:  Option<PathBuf>,
+    /// Screen chosen for Apply: "all" or a screen index; absent until the user picks one.
+    target_screen: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -163,9 +165,16 @@ impl WallkilnApp {
             export_percent: Default::default(),
             state:          state.clone(),
         };
-        // Screen 1 by default; "All screens" stays a choice in the list.
+        // The screen chosen last time; Screen 1 at first or when that screen is gone.
         if app.screens.len() > 1 {
-            app.target_screen = app.screens.first().map(|s| s.index);
+            let saved = state.target_screen.as_deref();
+            app.target_screen = match saved {
+                Some("all") => None,
+                _ => saved
+                    .and_then(|n| n.parse().ok())
+                    .filter(|n| app.screens.iter().any(|s| s.index == *n))
+                    .or(app.screens.first().map(|s| s.index)),
+            };
         }
 
         // Rewrite the entry so that it points at this program.
@@ -721,6 +730,7 @@ impl WallkilnApp {
                     .find(|s| Some(s.index) == self.target_screen)
                     .map_or("All screens", |s| s.label.as_str())
                     .to_owned();
+                let before = self.target_screen;
                 egui::ComboBox::from_id_salt("screen")
                     .selected_text(current)
                     .show_ui(ui, |ui| {
@@ -729,6 +739,12 @@ impl WallkilnApp {
                             ui.selectable_value(&mut self.target_screen, Some(s.index), &s.label);
                         }
                     });
+                if self.target_screen != before {
+                    self.state.target_screen = Some(
+                        self.target_screen.map_or("all".to_owned(), |n| n.to_string()),
+                    );
+                    save_gui_state(&self.state);
+                }
             }
 
             // Only scenes on Plasma are played from a rendered video.
