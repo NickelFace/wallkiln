@@ -17,7 +17,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// Bump when the rendering changes, so cached videos are made again.
 const VERSION: u32 = 3;
@@ -42,10 +42,10 @@ fn builtin_header(name: &str) -> Option<&'static str> {
 }
 
 fn assets_dir() -> Option<PathBuf> {
-    let p = std::env::var_os("WALLKILN_ASSETS").map(PathBuf::from).or_else(|| {
-        dirs::data_dir().map(|d| d.join("Steam/steamapps/common/wallpaper_engine/assets"))
-    })?;
-    p.is_dir().then_some(p)
+    match std::env::var_os("WALLKILN_ASSETS") {
+        Some(p) => Some(PathBuf::from(p)).filter(|p| p.is_dir()),
+        None => crate::library::wallpaper_engine_assets(),
+    }
 }
 
 struct Files {
@@ -1258,7 +1258,7 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
 
     // Own name per process: a cancelled render may still be flushing its file.
     let part = out.with_extension(format!("{}.part.mp4", std::process::id()));
-    let mut ffmpeg = Command::new("ffmpeg")
+    let mut ffmpeg = crate::desktop::tool("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba"])
         .args(["-s", &format!("{w}x{h}"), "-r", &FPS.to_string(), "-i", "-"])
         .args(["-vf", &format!("crop='min(iw,trunc(ih*{WIDEST}/2)*2)':ih,scale=out_color_matrix=bt709,format=yuv420p"), "-colorspace", "bt709"])
@@ -1328,9 +1328,11 @@ fn is_video_of(name: &str, id: &str) -> bool {
 /// so whatever Plasma's configuration mentions stays.
 fn remove_outdated(dir: &Path, id: &str, current: &Path) {
     // Without the configuration there is no telling what is in use.
-    let Some(used) = dirs::config_dir()
-        .and_then(|d| std::fs::read_to_string(d.join("plasma-org.kde.plasma.desktop-appletsrc")).ok())
-    else {
+    #[cfg(target_os = "linux")]
+    let used = dirs::config_dir().and_then(|d| std::fs::read_to_string(d.join("plasma-org.kde.plasma.desktop-appletsrc")).ok());
+    #[cfg(windows)]
+    let used = crate::win::shown_text();
+    let Some(used) = used else {
         return;
     };
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {

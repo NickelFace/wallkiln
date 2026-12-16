@@ -8,6 +8,7 @@
 
 use anyhow::{anyhow, Result};
 use glow::HasContext;
+#[cfg(target_os = "linux")]
 use khronos_egl as egl;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -62,28 +63,68 @@ pub enum Blend {
     Additive,
 }
 
+/// An OpenGL context without a window, current on this thread.
+#[cfg(target_os = "linux")]
+unsafe fn context() -> Result<glow::Context> {
+    let egl = egl::DynamicInstance::<egl::EGL1_5>::load_required().map_err(|e| anyhow!("loading EGL: {e}"))?;
+    let display = egl.get_display(egl::DEFAULT_DISPLAY).ok_or_else(|| anyhow!("no EGL display"))?;
+    egl.initialize(display)?;
+    egl.bind_api(egl::OPENGL_API)?;
+    let config = egl
+        .choose_first_config(display, &[egl::RENDERABLE_TYPE, egl::OPENGL_BIT, egl::SURFACE_TYPE, egl::PBUFFER_BIT, egl::NONE])?
+        .ok_or_else(|| anyhow!("no EGL config"))?;
+    let context = egl.create_context(display, config, None, &[egl::NONE])?;
+    egl.make_current(display, None, None, Some(context))?;
+    let gl = glow::Context::from_loader_function(|n| egl.get_proc_address(n).map_or(std::ptr::null(), |p| p as *const _));
+    // The library must outlive the context.
+    std::mem::forget(egl);
+    Ok(gl)
+}
+
+/// An OpenGL context without a window, current on this thread. Windows gives
+/// one only for a window, so a hidden window of our own holds it; everything is
+/// drawn into framebuffers anyway.
+#[cfg(windows)]
+unsafe fn context() -> Result<glow::Context> {
+    use windows_sys::Win32::Graphics::Gdi::GetDC;
+    use windows_sys::Win32::Graphics::OpenGL::*;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_OVERLAPPEDWINDOW};
+
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    let window = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_OVERLAPPEDWINDOW, 0, 0, 16, 16, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+    anyhow::ensure!(!window.is_null(), "no window for OpenGL");
+    let dc = GetDC(window);
+    let wanted = PIXELFORMATDESCRIPTOR {
+        nSize: std::mem::size_of::<PIXELFORMATDESCRIPTOR>() as u16,
+        nVersion: 1,
+        dwFlags: PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
+        iPixelType: PFD_TYPE_RGBA,
+        cColorBits: 32,
+        cDepthBits: 24,
+        cStencilBits: 8,
+        ..std::mem::zeroed()
+    };
+    let format = ChoosePixelFormat(dc, &wanted);
+    anyhow::ensure!(format != 0 && SetPixelFormat(dc, format, &wanted) != 0, "no OpenGL pixel format");
+    let rc = wglCreateContext(dc);
+    anyhow::ensure!(!rc.is_null() && wglMakeCurrent(dc, rc) != 0, "no OpenGL context");
+    let library = LoadLibraryA(c"opengl32.dll".as_ptr().cast());
+    Ok(glow::Context::from_loader_function_cstr(|name| {
+        // Old functions come from the library, newer ones from the driver.
+        match wglGetProcAddress(name.as_ptr().cast()) {
+            Some(f) if !matches!(f as usize, 1 | 2 | 3 | usize::MAX) => f as *const _,
+            _ => GetProcAddress(library, name.as_ptr().cast()).map_or(std::ptr::null(), |f| f as *const _),
+        }
+    }))
+}
+
 impl Gpu {
     pub fn new() -> Result<Self> {
-        // SAFETY: plain EGL/GL initialisation; the context stays current on
-        // this thread for the rest of the process.
+        // SAFETY: plain GL initialisation; the context stays current on this
+        // thread for the rest of the process.
         unsafe {
-            let egl = egl::DynamicInstance::<egl::EGL1_5>::load_required()
-                .map_err(|e| anyhow!("loading EGL: {e}"))?;
-            let display = egl
-                .get_display(egl::DEFAULT_DISPLAY)
-                .ok_or_else(|| anyhow!("no EGL display"))?;
-            egl.initialize(display)?;
-            egl.bind_api(egl::OPENGL_API)?;
-            let config = egl
-                .choose_first_config(display, &[egl::RENDERABLE_TYPE, egl::OPENGL_BIT, egl::SURFACE_TYPE, egl::PBUFFER_BIT, egl::NONE])?
-                .ok_or_else(|| anyhow!("no EGL config"))?;
-            let context = egl.create_context(display, config, None, &[egl::NONE])?;
-            egl.make_current(display, None, None, Some(context))?;
-            let gl = glow::Context::from_loader_function(|n| {
-                egl.get_proc_address(n).map_or(std::ptr::null(), |p| p as *const _)
-            });
-            // The library must outlive the context.
-            std::mem::forget(egl);
+            let gl = context()?;
             let vao = gl.create_vertex_array().map_err(|e| anyhow!(e))?;
             gl.bind_vertex_array(Some(vao));
             let vbo = gl.create_buffer().map_err(|e| anyhow!(e))?;

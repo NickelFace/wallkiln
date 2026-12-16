@@ -1,6 +1,6 @@
 # WallKiln
 
-Live wallpapers for KDE Plasma 6 on Wayland, written in Rust. It runs without Steam and can show
+Live wallpapers for KDE Plasma 6 on Wayland and for Windows, written in Rust. It runs without Steam and can show
 wallpapers you already have on disk, including ones made for Wallpaper Engine.
 
 This is a learning project and still early. It works on one machine (KDE Plasma 6, Wayland, two monitors)
@@ -55,6 +55,30 @@ Plasma caches plugin QML. After the plugin changes, apply a wallpaper once and r
 `systemctl --user restart plasma-plasmashell`.
 
 The widget installs with `kpackagetool6 -t Plasma/Applet -i plasma/org.wallkiln.widgets`.
+
+## Windows
+
+WallKiln also builds for Windows 10 and 11. There it puts a window behind the desktop icons on every
+monitor (the `WorkerW` window Explorer makes for wallpapers) and plays the wallpaper in it with mpv.
+Scenes are rendered to video the same way as on Linux.
+
+- Put `mpv.exe` and `ffmpeg.exe` next to `wallkiln.exe`, or install them so they are on `PATH`.
+  mpv plays the wallpapers; ffmpeg is needed to render scenes and to import GIFs.
+- `wallkiln.exe gui` opens the library. The first wallpaper you apply starts the tray process,
+  which keeps the wallpapers on screen and pauses a monitor while a maximized or fullscreen window covers it.
+- Settings, Start at login adds the tray process to the `Run` key of the current user, and it
+  restores the wallpapers at login.
+- Wallpaper Engine wallpapers are found through the Steam path in the registry.
+
+Not on Windows yet: web wallpapers, the clock overlay of Future Clock-like scenes, and the desktop widget.
+This port has been built and checked under Wine (scene rendering, the window, applying a wallpaper),
+but not yet on a real Windows desktop.
+
+To build it from Linux with Docker:
+
+```bash
+windows/build.sh
+```
 
 ## Wallpapers and rights
 

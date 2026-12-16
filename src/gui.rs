@@ -305,15 +305,10 @@ impl WallkilnApp {
         self.picking = Some(receive);
         std::thread::spawn(move || {
             let start = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
-            let mut dialog = std::process::Command::new("kdialog");
-            if many {
-                dialog.args(["--title", "Export wallpapers to a folder", "--getexistingdirectory"]).arg(start);
+            let _ = send.send(if many {
+                ask_path("Export wallpapers to a folder", Pick::Folder, &start)
             } else {
-                dialog.args(["--title", "Export wallpaper", "--getsavefilename"]).arg(start.join(format!("{name}.zip"))).arg("ZIP archive (*.zip)");
-            }
-            let _ = send.send(match dialog.output() {
-                Ok(out) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
-                Err(_) => Err(()),
+                ask_path("Export wallpaper", Pick::SaveZip, &start.join(format!("{name}.zip")))
             });
         });
     }
@@ -408,19 +403,7 @@ impl WallkilnApp {
         self.picking = Some(receive);
         std::thread::spawn(move || {
             let start = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
-            let mut dialog = std::process::Command::new("kdialog");
-            dialog.args(["--title", "Import wallpaper"]);
-            if folder {
-                dialog.arg("--getexistingdirectory").arg(start);
-            } else {
-                dialog.arg("--getopenfilename").arg(start).arg(
-                    "Wallpapers (*.mp4 *.webm *.mkv *.mov *.avi *.gif *.png *.jpg *.jpeg *.bmp *.webp *.html *.htm *.zip *.pkg)",
-                );
-            }
-            let _ = send.send(match dialog.output() {
-                Ok(out) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
-                Err(_) => Err(()),
-            });
+            let _ = send.send(ask_path("Import wallpaper", if folder { Pick::Folder } else { Pick::OpenWallpaper }, &start));
         });
     }
 
@@ -1169,9 +1152,61 @@ fn workshop_folders() -> Vec<PathBuf> {
         .collect()
 }
 
+/// What a file dialog asks for.
+#[derive(Clone, Copy)]
+enum Pick {
+    Folder,
+    OpenWallpaper,
+    SaveZip,
+}
+
+const WALLPAPER_FILES: [&str; 15] = ["mp4", "webm", "mkv", "mov", "avi", "gif", "png", "jpg", "jpeg", "bmp", "webp", "html", "htm", "zip", "pkg"];
+
+/// Ask for a file or folder. An empty answer means the user cancelled;
+/// `Err` that there is no dialog.
+#[cfg(target_os = "linux")]
+fn ask_path(title: &str, pick: Pick, start: &Path) -> Result<String, ()> {
+    let mut dialog = std::process::Command::new("kdialog");
+    dialog.args(["--title", title]);
+    match pick {
+        Pick::Folder => dialog.arg("--getexistingdirectory").arg(start),
+        Pick::SaveZip => dialog.arg("--getsavefilename").arg(start).arg("ZIP archive (*.zip)"),
+        Pick::OpenWallpaper => {
+            let patterns: Vec<String> = WALLPAPER_FILES.iter().map(|e| format!("*.{e}")).collect();
+            dialog.arg("--getopenfilename").arg(start).arg(format!("Wallpapers ({})", patterns.join(" ")))
+        }
+    };
+    match dialog.output() {
+        Ok(out) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
+        Err(_) => Err(()),
+    }
+}
+
+#[cfg(windows)]
+fn ask_path(title: &str, pick: Pick, start: &Path) -> Result<String, ()> {
+    let dialog = rfd::FileDialog::new().set_title(title);
+    let chosen = match pick {
+        Pick::Folder => dialog.set_directory(start).pick_folder(),
+        Pick::OpenWallpaper => dialog.set_directory(start).add_filter("Wallpapers", &WALLPAPER_FILES).pick_file(),
+        Pick::SaveZip => {
+            let dialog = dialog.add_filter("ZIP archive", &["zip"]);
+            let dialog = match start.parent() {
+                Some(dir) => dialog.set_directory(dir),
+                None => dialog,
+            };
+            dialog.set_file_name(start.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).save_file()
+        }
+    };
+    Ok(chosen.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
+}
+
 /// Many Workshop titles are Chinese or Japanese, which the built-in fonts lack.
 fn add_cjk_font(ctx: &egui::Context) {
-    let Ok(data) = std::fs::read("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc") else { return };
+    #[cfg(target_os = "linux")]
+    const CJK: &[&str] = &["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"];
+    #[cfg(windows)]
+    const CJK: &[&str] = &["C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\YuGothM.ttc", "C:\\Windows\\Fonts\\malgun.ttf"];
+    let Some(data) = CJK.iter().find_map(|f| std::fs::read(f).ok()) else { return };
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert("cjk".into(), egui::FontData::from_owned(data));
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
@@ -1278,6 +1313,16 @@ fn kind_color(kind: &str) -> Color32 {
 
 // ── Socket communication ──────────────────────────────────────────────────────
 
+#[cfg(windows)]
+fn send_socket_cmd(_cmd: &str) -> bool {
+    // On Windows `run` hands the wallpaper to the tray process and ends.
+    false
+}
+
+#[cfg(windows)]
+pub fn start_daemon_socket() {}
+
+#[cfg(target_os = "linux")]
 fn send_socket_cmd(cmd: &str) -> bool {
     let xdg = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
     let sock = format!("{xdg}/wallkiln.sock");
@@ -1286,10 +1331,12 @@ fn send_socket_cmd(cmd: &str) -> bool {
     writeln!(stream, "{cmd}").is_ok()
 }
 
+#[cfg(target_os = "linux")]
 extern "C" {
     fn _exit(status: i32) -> !;
 }
 
+#[cfg(target_os = "linux")]
 /// Start a socket listener for the daemon process.
 /// Call this once when `wallkiln run` starts.
 /// Only handles "stop" for now — "apply" requires wallpaper hotswap support.
@@ -1356,6 +1403,12 @@ fn apply_settings_to_config(settings: &GuiSettings) {
     }
 }
 
+#[cfg(windows)]
+fn set_autostart(enable: bool) {
+    crate::win::set_autostart(enable);
+}
+
+#[cfg(target_os = "linux")]
 fn set_autostart(enable: bool) {
     let dir = dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("~/.config"))
@@ -1373,6 +1426,7 @@ fn set_autostart(enable: bool) {
 
 /// Plasma keeps the wallpaper of every screen by itself, so at login only the
 /// tray icon is needed; elsewhere the last wallpaper has to be restored.
+#[cfg(target_os = "linux")]
 fn autostart_entry(exe: &Path) -> String {
     let args = if crate::plasma::is_plasma() { "tray" } else { "gui --minimized --restore" };
     format!(
@@ -1386,11 +1440,20 @@ fn autostart_entry(exe: &Path) -> String {
 
 /// Make this the only window: an older one, maybe of an older build, is asked
 /// to close. Returns once this process owns the instance socket.
+#[cfg(windows)]
+pub(crate) fn take_over(name: &str) {
+    crate::win::take_over(name);
+}
+
+/// Make this the only window: an older one, maybe of an older build, is asked
+/// to close. Returns once this process owns the instance socket.
+#[cfg(target_os = "linux")]
 pub(crate) fn take_over(name: &str) {
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
     take_socket(&Path::new(&runtime).join(name));
 }
 
+#[cfg(target_os = "linux")]
 fn take_socket(socket: &Path) {
     use std::io::{BufRead, Write};
     use std::os::unix::net::{UnixListener, UnixStream};

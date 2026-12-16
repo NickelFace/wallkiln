@@ -9,6 +9,7 @@
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
 pub const VIDEOS: [&str; 5] = ["mp4", "webm", "mkv", "mov", "avi"];
@@ -59,7 +60,14 @@ pub const WE_FOLDER: &str = "wallpaper-engine";
 /// Every Steam library on this computer: the main one and those it lists.
 fn steam_libraries() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
-    let homes = [dirs::data_dir().map(|d| d.join("Steam")), dirs::home_dir().map(|h| h.join(".steam/steam"))];
+    #[cfg(target_os = "linux")]
+    let homes = vec![dirs::data_dir().map(|d| d.join("Steam")), dirs::home_dir().map(|h| h.join(".steam/steam"))];
+    #[cfg(windows)]
+    let homes = vec![
+        crate::win::steam_path(),
+        std::env::var_os("ProgramFiles(x86)").map(|p| PathBuf::from(p).join("Steam")),
+        std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("Steam")),
+    ];
     for steam in homes.into_iter().flatten() {
         let listed = std::fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
         let others = listed.lines().filter_map(|l| {
@@ -78,6 +86,11 @@ fn steam_libraries() -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// The shared files (shader headers and so on) of an installed Wallpaper Engine.
+pub fn wallpaper_engine_assets() -> Option<PathBuf> {
+    steam_libraries().into_iter().map(|apps| apps.join("common/wallpaper_engine/assets")).find(|p| p.is_dir())
 }
 
 /// Wallpaper folders of Wallpaper Engine: from the Workshop, the ones it comes
@@ -260,7 +273,7 @@ fn describe(folder: &Path, title: &str, kind: &str, file: &str, preview: Option<
 
 /// A small picture for the grid. Without ffmpeg the entry only lacks it.
 fn preview(folder: &Path, file: &str, seek: &str) -> Option<&'static str> {
-    let made = Command::new("ffmpeg")
+    let made = crate::desktop::tool("ffmpeg")
         .args(["-loglevel", "error", "-y", "-ss", seek, "-i"])
         .arg(folder.join(file))
         .args(["-frames:v", "1", "-vf", "scale=480:-2"])
@@ -290,7 +303,7 @@ fn single(path: &Path, root: &Path, kind: &str) -> Result<PathBuf> {
 fn gif(path: &Path, root: &Path) -> Result<PathBuf> {
     let title = stem(path);
     let folder = slot(root, &title, path)?;
-    let converted = Command::new("ffmpeg")
+    let converted = crate::desktop::tool("ffmpeg")
         .args(["-loglevel", "error", "-y", "-i"])
         .arg(path)
         .args(["-an", "-movflags", "+faststart", "-pix_fmt", "yuv420p"])
@@ -376,15 +389,16 @@ pub fn export(folder: &Path, out: &Path, scene_as_video: bool) -> Result<bool> {
 
         let _ = std::fs::remove_file(&out);
         let out = if out.is_absolute() { out.clone() } else { std::env::current_dir()?.join(&out) };
-        let status = Command::new("zip").args(["-q", "-r"]).arg(&out).arg(".").current_dir(&stage).status().context("running zip")?;
-        anyhow::ensure!(status.success(), "zip failed");
+        zip_folder(&stage, &out)?;
         Ok(as_video)
     })();
     let _ = std::fs::remove_dir_all(&stage);
     result
 }
 
-fn archive(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
+/// Number of files and their unpacked size.
+#[cfg(target_os = "linux")]
+fn zip_size(path: &Path) -> Result<(usize, u64)> {
     let listing = Command::new("unzip").arg("-Zt").arg(path).output().context("running unzip")?;
     anyhow::ensure!(listing.status.success(), "not a readable ZIP: {}", path.display());
     // "12 files, 3456 bytes uncompressed, ..."
@@ -392,6 +406,67 @@ fn archive(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let files: usize = words.first().and_then(|n| n.parse().ok()).context("unknown unzip answer")?;
     let bytes: u64 = words.get(2).and_then(|n| n.parse().ok()).context("unknown unzip answer")?;
+    Ok((files, bytes))
+}
+
+#[cfg(target_os = "linux")]
+fn unzip(path: &Path, into: &Path) -> Result<()> {
+    let status = Command::new("unzip").args(["-q", "-o"]).arg(path).arg("-d").arg(into).status()?;
+    anyhow::ensure!(status.success(), "could not unpack {}", path.display());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn zip_folder(folder: &Path, out: &Path) -> Result<()> {
+    let status = Command::new("zip").args(["-q", "-r"]).arg(out).arg(".").current_dir(folder).status().context("running zip")?;
+    anyhow::ensure!(status.success(), "zip failed");
+    Ok(())
+}
+
+// Windows has no zip and unzip programs, so the archive is read here.
+#[cfg(windows)]
+fn zip_size(path: &Path) -> Result<(usize, u64)> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?).with_context(|| format!("not a readable ZIP: {}", path.display()))?;
+    let mut bytes = 0;
+    for i in 0..zip.len() {
+        bytes += zip.by_index_raw(i)?.size();
+    }
+    Ok((zip.len(), bytes))
+}
+
+#[cfg(windows)]
+fn unzip(path: &Path, into: &Path) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    // Entries whose names would leave the folder are refused by `extract`.
+    zip.extract(into).with_context(|| format!("could not unpack {}", path.display()))
+}
+
+#[cfg(windows)]
+fn zip_folder(folder: &Path, out: &Path) -> Result<()> {
+    fn add(zip: &mut zip::ZipWriter<std::fs::File>, root: &Path, dir: &Path) -> Result<()> {
+        let options = zip::write::SimpleFileOptions::default().large_file(true);
+        for entry in std::fs::read_dir(dir)?.flatten() {
+            let path = entry.path();
+            let name = path.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                zip.add_directory(name, options)?;
+                add(zip, root, &path)?;
+            } else if kind.is_file() {
+                zip.start_file(name, options)?;
+                std::io::copy(&mut std::fs::File::open(&path)?, zip)?;
+            }
+        }
+        Ok(())
+    }
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(out)?);
+    add(&mut zip, folder, folder)?;
+    zip.finish()?;
+    Ok(())
+}
+
+fn archive(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
+    let (files, bytes) = zip_size(path)?;
     anyhow::ensure!(files <= MAX_FILES && bytes <= MAX_BYTES, "the archive is too large");
 
     let name = stem(path);
@@ -399,8 +474,7 @@ fn archive(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     let unpacked = folder.join("unpacked");
     let result = (|| {
         std::fs::create_dir_all(&unpacked)?;
-        let status = Command::new("unzip").args(["-q", "-o"]).arg(path).arg("-d").arg(&unpacked).status()?;
-        anyhow::ensure!(status.success(), "could not unpack {}", path.display());
+        unzip(path, &unpacked)?;
 
         // Archives often hold one folder with everything inside.
         let mut inner = unpacked.clone();

@@ -12,6 +12,10 @@
 //!   wallkiln self-test <REPORT>                 Run internal tests, write JSON report
 //!   wallkiln gui [--restore]                     Open the graphical library picker
 
+// On Windows the program is a window program, so starting it from the menu
+// opens no console; `main` attaches to the console it was started from, if any.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod animate;
 mod check;
 mod clock;
@@ -19,6 +23,7 @@ mod compose;
 mod config;
 mod desktop;
 mod format;
+#[cfg(target_os = "linux")]
 mod fullscreen;
 mod fx;
 mod glsl_headers;
@@ -26,14 +31,33 @@ mod gui;
 mod import;
 mod particles;
 mod pkg;
+#[cfg(target_os = "linux")]
 mod plasma;
+// On Windows the same calls show wallpapers through windows behind the desktop
+// icons, so the rest of the program does not need to know which system it runs on.
+#[cfg(windows)]
+#[path = "win_plasma.rs"]
+mod plasma;
+#[cfg(windows)]
+mod win;
 mod scene;
 mod tex;
 mod web;
 mod library;
 mod model;
+#[cfg(target_os = "linux")]
 mod video;
+#[cfg(target_os = "linux")]
 mod wallpaper;
+
+/// The Wayland wallpaper engine has no counterpart on Windows: everything is
+/// shown as a video or a picture there.
+#[cfg(windows)]
+mod wallpaper {
+    pub fn run(_: crate::config::Config) -> anyhow::Result<()> {
+        anyhow::bail!("this kind of wallpaper cannot be shown on Windows yet")
+    }
+}
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -45,7 +69,7 @@ use std::path::PathBuf;
 #[command(
     name    = "wallkiln",
     version = env!("CARGO_PKG_VERSION"),
-    about   = "WallKiln — live wallpaper engine for Linux (Wayland / KDE Plasma 6)",
+    about   = "WallKiln — live wallpapers for KDE Plasma 6 (Wayland) and Windows",
     long_about = None
 )]
 struct Cli {
@@ -156,6 +180,8 @@ enum Command {
 // ── Entry point ───────────────────────────────────────────────────────────────
 
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    win::attach_console();
     // wgpu emits a "Device::maintain" trace line every frame at debug level.
     // With the default "info" filter that line still appears because wgpu_core
     // logs it at INFO on some versions.  Lock wgpu crates to WARN so play.log
@@ -405,14 +431,14 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
         "scene" => {
             match animate::apply_to_plasma(path) {
                 Ok(true) => {
-                    log::info!("Scene set as an animated Plasma wallpaper");
+                    log::info!("Scene set as an animated wallpaper");
                     return Ok(());
                 }
                 Ok(false) => {}
                 Err(e) => log::warn!("animation failed, using a still picture: {e:#}"),
             }
             if compose::apply_to_plasma(path)? {
-                log::info!("Scene set as the Plasma wallpaper");
+                log::info!("Scene set as the wallpaper");
                 return Ok(());
             }
             let mut cfg = config::Config::load(&config::Config::system_path())?;
@@ -438,7 +464,7 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
             if !plasma::apply_web(&page, &properties)? {
                 anyhow::bail!("web wallpapers need KDE Plasma");
             }
-            log::info!("Web page set as the Plasma wallpaper");
+            log::info!("Web page set as the wallpaper");
             Ok(())
         }
         "image" => {
@@ -447,7 +473,7 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
                 anyhow::bail!("picture wallpapers need KDE Plasma");
             }
             plasma::apply_image(&path.join(file).canonicalize()?)?;
-            log::info!("Picture set as the Plasma wallpaper");
+            log::info!("Picture set as the wallpaper");
             Ok(())
         }
         // Refuse instead of covering the desktop with a placeholder.
@@ -457,7 +483,7 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
 
 fn run_video(path: &std::path::Path) -> Result<()> {
     if plasma::apply_video(path, None)? {
-        log::info!("Video set as the Plasma wallpaper");
+        log::info!("Video set as the wallpaper");
         return Ok(());
     }
     // Video is rendered via libmpv's SW render API inside the wallpaper loop.
@@ -770,6 +796,12 @@ fn test_pkg_parsing() -> Result<String, String> {
 /// 3. We spin for up to 500 ms waiting for mpv to deliver the first frame.
 /// 4. `render_frame` calls mpv_render_context_render + eglSwapBuffers into the
 ///    pbuffer (not visible, but exercises the full EGL/GL/mpv code path).
+#[cfg(windows)]
+fn test_video_player() -> Result<String, String> {
+    Err("video: the libmpv player is only built for Linux; Windows plays videos with mpv.exe".into())
+}
+
+#[cfg(target_os = "linux")]
 fn test_video_player() -> Result<String, String> {
     // ── Generate a minimal test video with ffmpeg ────────────────────────────
     let tmp_video = std::env::temp_dir().join("wallkiln-test-video.mp4");

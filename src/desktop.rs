@@ -3,12 +3,18 @@
 
 //! desktop.rs — menu entry (which makes pinning possible) and the tray icon.
 
-use anyhow::{Context, Result};
+#[cfg(target_os = "linux")]
+use anyhow::Context;
+use anyhow::Result;
+#[cfg(target_os = "linux")]
 use ksni::blocking::TrayMethods;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 
 pub const APP_ID: &str = "wallkiln";
+#[cfg(target_os = "linux")]
 const ICON: &str = include_str!("../assets/wallkiln.svg");
 
 /// This program, also after it has been rebuilt while running.
@@ -21,6 +27,24 @@ pub fn executable() -> PathBuf {
     }
 }
 
+/// A helper program (ffmpeg, mpv) as a command that opens no console window.
+/// On Windows a copy next to WallKiln is preferred, so the programs can be
+/// shipped together in one folder.
+pub fn tool(name: &str) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let beside = executable().with_file_name(format!("{name}.exe"));
+        let mut command = Command::new(if beside.is_file() { beside } else { PathBuf::from(name) });
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+    #[cfg(not(windows))]
+    Command::new(name)
+}
+
+#[cfg(target_os = "linux")]
 /// A path as the `Exec=` key of a desktop entry wants it.
 pub fn quoted(exe: &Path) -> String {
     let mut out = String::from("\"");
@@ -38,6 +62,7 @@ pub fn quoted(exe: &Path) -> String {
     out
 }
 
+#[cfg(target_os = "linux")]
 fn write_if_changed(path: &Path, body: &str) -> Result<()> {
     if std::fs::read_to_string(path).is_ok_and(|old| old == body) {
         return Ok(());
@@ -46,7 +71,14 @@ fn write_if_changed(path: &Path, body: &str) -> Result<()> {
     std::fs::write(path, body).with_context(|| format!("writing {}", path.display()))
 }
 
+/// Add WallKiln to the Start menu of the current user.
+#[cfg(windows)]
+pub fn install_launcher() -> Result<()> {
+    crate::win::install_launcher()
+}
+
 /// Add WallKiln to the application menu of the current user.
+#[cfg(target_os = "linux")]
 pub fn install_launcher() -> Result<()> {
     let data = dirs::data_dir().context("no data directory")?;
     write_if_changed(&data.join("icons/hicolor/scalable/apps/wallkiln.svg"), ICON)?;
@@ -60,14 +92,15 @@ pub fn install_launcher() -> Result<()> {
 
 /// Start the tray icon as its own process, so that it outlives the window.
 pub fn spawn_tray() {
-    use std::os::unix::process::CommandExt;
-    let child = Command::new(executable())
+    let mut command = Command::new(executable());
+    // Not stopped by Ctrl+C in the terminal the window was started from.
+    #[cfg(target_os = "linux")]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let child = command
         .arg("tray")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        // Not stopped by Ctrl+C in the terminal the window was started from.
-        .process_group(0)
         .spawn();
     match child {
         // Collect it when it ends, instead of leaving a zombie.
@@ -78,7 +111,7 @@ pub fn spawn_tray() {
     }
 }
 
-fn open_window() {
+pub(crate) fn open_window() {
     match Command::new(executable()).arg("gui").spawn() {
         Ok(mut c) => {
             std::thread::spawn(move || c.wait());
@@ -87,8 +120,10 @@ fn open_window() {
     }
 }
 
+#[cfg(target_os = "linux")]
 struct Tray;
 
+#[cfg(target_os = "linux")]
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
         APP_ID.into()
@@ -127,7 +162,18 @@ impl ksni::Tray for Tray {
     }
 }
 
+/// Show the tray icon and the wallpapers until the user quits.
+#[cfg(windows)]
+pub fn run_tray() -> Result<()> {
+    crate::gui::take_over("wallkiln-tray.sock");
+    if let Err(e) = install_launcher() {
+        log::warn!("no Start menu shortcut: {e:#}");
+    }
+    crate::win::run_host()
+}
+
 /// Show the tray icon until the user quits it or a newer one takes over.
+#[cfg(target_os = "linux")]
 pub fn run_tray() -> Result<()> {
     crate::gui::take_over("wallkiln-tray.sock");
     install_launcher()?;
