@@ -356,7 +356,7 @@ pub fn export(folder: &Path, out: &Path, scene_as_video: bool) -> Result<bool> {
         .with_context(|| format!("{} has no project.json", folder.display()))?;
     let mut project: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
     anyhow::ensure!(project.is_object(), "bad project.json");
-    let kind = project["type"].as_str().unwrap_or("").to_ascii_lowercase();
+    let kind = project_kind(&project);
     let out = if extension(out) == "zip" { out.to_path_buf() } else { out.with_extension("zip") };
 
     let stage = dirs::data_dir().context("no data directory")?.join(format!("wallkiln/export-{}", std::process::id()));
@@ -602,6 +602,24 @@ mod tests {
     }
 }
 
+/// The kind of a Wallpaper Engine wallpaper: its `type`, or, when that is
+/// missing (some that come with Wallpaper Engine), what its `file` is.
+pub fn project_kind(project: &serde_json::Value) -> String {
+    if let Some(kind) = project["type"].as_str().filter(|t| !t.is_empty()) {
+        return kind.to_ascii_lowercase();
+    }
+    let file = project["file"].as_str().unwrap_or("");
+    match extension(Path::new(file)).as_str() {
+        "json" => "scene",
+        "html" | "htm" => "web",
+        "mp4" | "webm" | "mkv" | "avi" | "mov" => "video",
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" => "image",
+        "exe" => "application",
+        _ => "",
+    }
+    .to_owned()
+}
+
 /// A Wallpaper Engine preset has no files of its own: it names the wallpaper it
 /// is made from (`dependency`, a sibling Workshop folder) and changes some of its
 /// settings (`preset`). Gives that wallpaper's folder and the changed values;
@@ -611,7 +629,7 @@ pub fn resolve_preset(folder: &Path) -> (PathBuf, serde_json::Map<String, serde_
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok());
     let Some(project) = project else { return (folder.to_path_buf(), Default::default()) };
-    let has_type = project["type"].as_str().is_some_and(|t| !t.is_empty());
+    let has_type = !project_kind(&project).is_empty();
     let dependency = project["dependency"].as_str().filter(|d| !d.is_empty() && !d.contains(['/', '\\', '.']));
     match (has_type, dependency, folder.parent()) {
         (false, Some(id), Some(parent)) if parent.join(id).join("project.json").is_file() => {

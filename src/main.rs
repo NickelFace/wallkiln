@@ -408,13 +408,12 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
 
     #[derive(serde::Deserialize)]
     struct Proj {
-        #[serde(rename = "type")] kind: Option<String>,
         file: Option<String>,
     }
     let proj: Proj = serde_json::from_str(&text)
         .context("parsing project.json")?;
 
-    let we_type = proj.kind.as_deref().unwrap_or("").to_lowercase();
+    let we_type = library::project_kind(&serde_json::from_str(text.trim_start_matches('\u{feff}'))?);
     match we_type.as_str() {
         "video" => {
             if let Some(f) = &proj.file {

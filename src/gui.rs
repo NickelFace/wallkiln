@@ -1159,8 +1159,11 @@ impl eframe::App for WallkilnApp {
 
 // ── Status checking ───────────────────────────────────────────────────────────
 
-fn check_status(path: &Path) -> WallpaperStatus {
+fn check_status(original: &Path) -> WallpaperStatus {
     // ── Wallpaper Engine folder ───────────────────────────────────────────────
+    // A preset is as good as the wallpaper it is made from.
+    let (base, _) = crate::library::resolve_preset(original);
+    let path = base.as_path();
     let proj_path = path.join("project.json");
     if proj_path.exists() {
         let text = match std::fs::read_to_string(&proj_path) {
@@ -1171,7 +1174,14 @@ fn check_status(path: &Path) -> WallpaperStatus {
             Ok(v) => v,
             Err(_) => return WallpaperStatus::NotSupported("Invalid project.json".into()),
         };
-        let kind = proj.get("type").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+        let kind = crate::library::project_kind(&proj);
+        if kind.is_empty() {
+            if let Some(id) = proj["dependency"].as_str().filter(|d| !d.is_empty()) {
+                return WallpaperStatus::NotSupported(format!(
+                    "a preset of Workshop wallpaper {id}, which is not downloaded"
+                ));
+            }
+        }
 
         return match kind.as_str() {
             "video" => {
@@ -1200,6 +1210,10 @@ fn check_status(path: &Path) -> WallpaperStatus {
             "web" => WallpaperStatus::Partial(vec![
                 "web page: no network, sound reaction or media info".into()
             ]),
+            "application" => WallpaperStatus::NotSupported(
+                "a Windows program, which cannot run here".into()
+            ),
+            "" => WallpaperStatus::NotSupported("project.json does not say what kind of wallpaper it is".into()),
             other => WallpaperStatus::NotSupported(format!("Unsupported WE type: {other}")),
         };
     }
@@ -1334,7 +1348,7 @@ fn folder_info(path: &Path) -> (String, String) {
             // A preset is shown as the kind of wallpaper it is made from.
             let base = crate::library::resolve_preset(path).0;
             let kind = if base != path { folder_info(&base).1 } else {
-                proj.get("type").and_then(|v| v.as_str()).unwrap_or("unknown").to_owned()
+                Some(crate::library::project_kind(&proj)).filter(|k| !k.is_empty()).unwrap_or_else(|| "unknown".into())
             };
             return (title, kind.to_lowercase());
         }

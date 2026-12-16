@@ -94,7 +94,11 @@ pub fn scene_gaps(folder: &Path) -> Vec<String> {
         if !shown(&object["visible"]) {
             continue;
         }
-        let name = object["name"].as_str().filter(|n| !n.trim().is_empty()).map(str::to_owned).unwrap_or_else(|| format!("layer {}", index + 1));
+        // A layer without a name goes by its file.
+        let file = ["image", "particle", "model", "sound"].iter().find_map(|k| object[*k].as_str()).map(|f| {
+            Path::new(f).file_stem().map_or(f.to_owned(), |s| s.to_string_lossy().into_owned())
+        });
+        let name = object["name"].as_str().filter(|n| !n.trim().is_empty()).map(str::to_owned).or(file).unwrap_or_else(|| format!("layer {}", index + 1));
 
         // A clock is drawn by the plugin, and its scripts (time, dragging) are
         // replaced by that.

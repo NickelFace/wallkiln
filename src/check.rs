@@ -110,8 +110,13 @@ fn check_wallkiln_folder(path: &Path) {
 
 // ── Wallpaper Engine folder ───────────────────────────────────────────────────
 
-fn check_we_folder(path: &Path) {
+fn check_we_folder(original: &Path) {
     println!("  Format: Wallpaper Engine (project.json)");
+    let (base, _) = crate::library::resolve_preset(original);
+    if base != original {
+        println!("  ✓  preset of {}", base.display());
+    }
+    let path = base.as_path();
 
     let pj_path = path.join("project.json");
     let text = match std::fs::read_to_string(&pj_path) {
@@ -124,7 +129,6 @@ fn check_we_folder(path: &Path) {
 
     #[derive(Deserialize)]
     struct Proj {
-        #[serde(rename = "type")] kind: Option<String>,
         title: Option<String>,
         file:  Option<String>,
     }
@@ -138,7 +142,8 @@ fn check_we_folder(path: &Path) {
 
     println!("  ✓  project.json");
     println!("  ✓  title: \"{}\"", proj.title.as_deref().unwrap_or("(none)"));
-    let we_type = proj.kind.as_deref().unwrap_or("unknown").to_lowercase();
+    let we_type = serde_json::from_str(&text).map(|v| crate::library::project_kind(&v)).unwrap_or_default();
+    let we_type = if we_type.is_empty() { "unknown".to_owned() } else { we_type };
     println!("  ✓  type: {we_type}");
 
     match we_type.as_str() {
