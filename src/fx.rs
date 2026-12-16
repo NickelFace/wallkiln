@@ -66,6 +66,12 @@ pub enum Blend {
 /// An OpenGL context without a window, current on this thread.
 #[cfg(target_os = "linux")]
 unsafe fn context() -> Result<glow::Context> {
+    // Without a platform named, the default display of EGL can be one that
+    // only Mesa's software renderer serves (it was, started from Plasma),
+    // while the Wayland one reaches the graphics card's driver.
+    if std::env::var_os("EGL_PLATFORM").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        std::env::set_var("EGL_PLATFORM", "wayland");
+    }
     let egl = egl::DynamicInstance::<egl::EGL1_5>::load_required().map_err(|e| anyhow!("loading EGL: {e}"))?;
     let display = egl.get_display(egl::DEFAULT_DISPLAY).ok_or_else(|| anyhow!("no EGL display"))?;
     egl.initialize(display)?;
@@ -125,6 +131,12 @@ impl Gpu {
         // thread for the rest of the process.
         unsafe {
             let gl = context()?;
+            let renderer = gl.get_parameter_string(glow::RENDERER);
+            if renderer.contains("llvmpipe") || renderer.contains("softpipe") {
+                log::warn!("drawing without the graphics card ({renderer}): slow");
+            } else {
+                log::info!("drawing with {renderer}");
+            }
             let vao = gl.create_vertex_array().map_err(|e| anyhow!(e))?;
             gl.bind_vertex_array(Some(vao));
             let vbo = gl.create_buffer().map_err(|e| anyhow!(e))?;
