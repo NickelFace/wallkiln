@@ -267,10 +267,15 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
 
     println!();
     let gaps = crate::support::scene_gaps(path);
-    if gaps.is_empty() {
-        println!("  run:     ✓  Works (effects and particles baked into a video loop)");
+    let how = if crate::plasma::live_ready() && crate::support::reacts_to_sound(path) {
+        "drawn live, reacting to the sound that plays"
     } else {
-        println!("  run:     ⚠  Partial (effects and particles baked into a video loop)");
+        "effects and particles baked into a video loop"
+    };
+    if gaps.is_empty() {
+        println!("  run:     ✓  Works ({how})");
+    } else {
+        println!("  run:     ⚠  Partial ({how})");
         for gap in gaps {
             println!("           ⚠  {gap}");
         }
