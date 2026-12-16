@@ -4,8 +4,8 @@
 //! model.rs — Wallpaper Engine 3D models (`.mdl`) and the matrices to place them.
 //!
 //! A model file starts with `MDLV` and a four digit version, then a flags word
-//! that says what each vertex holds, a word that is always 1 and the number of
-//! meshes. Every mesh names its material, then gives its vertices (floats) and
+//! that says what each vertex holds, the number of skins and the number of
+//! meshes. Every mesh names one material a skin, then gives its vertices (floats) and
 //! its triangles (16-bit indices), each preceded by its size in bytes.
 //! Skeletons (`MDLS`) and animations (`MDLA`) may follow; they are not read.
 
@@ -42,6 +42,8 @@ impl Layout {
 #[derive(Debug, Clone)]
 pub struct Mesh {
     pub material: String,
+    /// The material of each skin, the first being `material`; a scene object picks one (`skin`).
+    pub skins: Vec<String>,
     pub layout: Layout,
     pub vertices: Vec<f32>,
     pub indices: Vec<u16>,
@@ -80,15 +82,19 @@ pub fn parse(data: &[u8]) -> Result<Vec<Mesh>> {
     }
     let mut r = Reader { data, at: 9 };
     let flags = r.u32()?;
-    let _ = r.u32()?;
+    let skins = r.u32()?.max(1);
     let count = r.u32()?;
+    if skins > 64 {
+        bail!("implausible number of skins ({skins})");
+    }
     if count > 4096 {
         bail!("implausible number of meshes ({count})");
     }
     let layout = Layout::from_flags(flags);
     let mut meshes = Vec::new();
     for _ in 0..count {
-        let material = r.text()?;
+        let skins = (0..skins).map(|_| r.text()).collect::<Result<Vec<_>>>()?;
+        let material = skins[0].clone();
         let _ = r.u32()?;
         let size = r.u32()? as usize;
         if size % (layout.stride * 4) != 0 {
@@ -101,7 +107,7 @@ pub fn parse(data: &[u8]) -> Result<Vec<Mesh>> {
         if indices.iter().any(|&i| i as usize >= n) {
             bail!("triangles of {material} point past its vertices");
         }
-        meshes.push(Mesh { material, layout, vertices, indices });
+        meshes.push(Mesh { material, skins, layout, vertices, indices });
     }
     Ok(meshes)
 }
@@ -245,6 +251,26 @@ mod tests {
         assert_eq!(meshes[0].layout, Layout { stride: 5, normal: None, tangent: None, uv: Some(3), uv2: None });
         assert_eq!(meshes[0].vertices.len(), 20);
         assert_eq!(meshes[0].indices, [0, 1, 2, 0, 2, 3]);
+    }
+
+    #[test]
+    fn reads_every_skin_of_a_mesh() {
+        // The floor of Audiophile: two skins, so each mesh names two materials.
+        let v: Vec<f32> = (0..4).flat_map(|i| [i as f32, 0.0, 0.0, 0.5, 1.0]).collect();
+        let mut d = b"MDLV0004\0".to_vec();
+        for w in [0x9u32, 2, 1] {
+            d.extend(w.to_le_bytes());
+        }
+        d.extend(b"materials/grid.json\0materials/grid2.json\0");
+        d.extend(0u32.to_le_bytes());
+        d.extend(((v.len() * 4) as u32).to_le_bytes());
+        v.iter().for_each(|x| d.extend(x.to_le_bytes()));
+        d.extend(12u32.to_le_bytes());
+        [0u16, 1, 2, 0, 2, 3].iter().for_each(|i| d.extend(i.to_le_bytes()));
+        let meshes = parse(&d).unwrap();
+        assert_eq!(meshes[0].material, "materials/grid.json");
+        assert_eq!(meshes[0].skins, ["materials/grid.json", "materials/grid2.json"]);
+        assert_eq!(meshes[0].vertices.len(), 20);
     }
 
     #[test]

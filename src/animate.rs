@@ -504,8 +504,9 @@ impl Loader<'_> {
     }
 
     /// A mesh of a model, ready to draw with its material.
-    fn piece(&mut self, mesh: &model::Mesh) -> Result<Piece> {
-        let material = self.files.json(&mesh.material).with_context(|| format!("missing {}", mesh.material))?;
+    fn piece(&mut self, mesh: &model::Mesh, skin: usize) -> Result<Piece> {
+        let name = mesh.skins.get(skin).unwrap_or(&mesh.material);
+        let material = self.files.json(name).with_context(|| format!("missing {name}"))?;
         let def = &material["passes"][0];
         let pass = self.pass(def, &Value::Null, &[])?;
         // Models draw straight onto the canvas: there is no picture before them,
@@ -1139,8 +1140,9 @@ void main() {
             }
         };
         let mut pieces = Vec::new();
+        let skin = object["skin"].as_u64().unwrap_or(0) as usize;
         for mesh in &meshes {
-            match loader.piece(mesh) {
+            match loader.piece(mesh, skin) {
                 Ok(p) => pieces.push(p),
                 Err(err) => skipped.push(format!("{name}: {}: {}", mesh.material, format!("{err:#}").lines().next().unwrap_or(""))),
             }
