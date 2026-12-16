@@ -21,7 +21,8 @@ jobs:
   deb:
     runs-on: ubuntu-24.04
     # Kubuntu's own Qt: the live module needs Qt 6.5 or newer.
-    container: ubuntu:26.04
+    # Canonical's image from ECR Public: Docker Hub limits pulls from shared runners.
+    container: public.ecr.aws/ubuntu/ubuntu:26.04
     steps:
       - name: Tools
         run: |
