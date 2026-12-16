@@ -1,7 +1,8 @@
 # WallKiln
 
 Live wallpapers for KDE Plasma 6 on Wayland and for Windows, written in Rust. It runs without Steam and can show
-wallpapers you already have on disk, including ones made for Wallpaper Engine.
+wallpapers you already have on disk, including ones made for Wallpaper Engine. On Linux it needs KDE Plasma 6:
+other desktops are not supported.
 
 This is a learning project and still early. It works on one machine (KDE Plasma 6, Wayland, two monitors)
 and has not been tested elsewhere.

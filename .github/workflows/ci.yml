@@ -18,7 +18,7 @@ jobs:
   fmt:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -27,19 +27,12 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      # libmpv, libEGL and libwayland-egl are linked at build time.
-      # mesa-vulkan-drivers gives the software Vulkan device the wgpu test renders on.
-      - name: System libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libmpv-dev libegl-dev libwayland-dev mesa-vulkan-drivers
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked
       - run: cargo test --locked
-      # Warnings do not fail the job yet: most are dead code of the old engine (PLAN.md, T5).
+      # Warnings do not fail the job yet: the window still has a few (PLAN.md, T6).
       - run: cargo clippy --locked --all-targets

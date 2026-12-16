@@ -1127,38 +1127,6 @@ fn check_status(original: &Path) -> WallpaperStatus {
         };
     }
 
-    // ── WallKiln native folder ────────────────────────────────────────────────
-    if path.join("manifest.json").exists() {
-        return match crate::format::load_manifest(path) {
-            Err(e) => WallpaperStatus::NotSupported(format!("manifest.json: {e}")),
-            Ok(m) => {
-                use crate::format::WallpaperType;
-                match m.kind {
-                    WallpaperType::Video => {
-                        let ok = m.video.as_ref().map(|v| path.join(&v.source).exists()).unwrap_or(false);
-                        if ok {
-                            WallpaperStatus::Works
-                        } else {
-                            WallpaperStatus::NotSupported("Video file missing".into())
-                        }
-                    }
-                    WallpaperType::Image => {
-                        let ok = m.image.as_ref().map(|i| path.join(&i.source).exists()).unwrap_or(false);
-                        if ok {
-                            WallpaperStatus::Works
-                        } else {
-                            WallpaperStatus::NotSupported("Image file missing".into())
-                        }
-                    }
-                    WallpaperType::Scene => {
-                        // Scene live-rendering not yet wired up
-                        WallpaperStatus::Partial(vec!["scene live rendering: planned".into()])
-                    }
-                }
-            }
-        };
-    }
-
     WallpaperStatus::NotSupported("Not a recognized wallpaper folder".into())
 }
 
@@ -1261,11 +1229,6 @@ fn folder_info(path: &Path) -> (String, String) {
         };
         return (title, kind.to_lowercase());
     }
-    if let Ok(m) = crate::format::load_manifest(path) {
-        let title = if m.name.is_empty() { fallback_name() } else { m.name };
-        let kind = format!("{:?}", m.kind).to_lowercase();
-        return (title, kind);
-    }
     (fallback_name(), "unknown".to_owned())
 }
 
@@ -1281,15 +1244,6 @@ fn find_preview(folder: &Path) -> Option<PathBuf> {
         let p = folder.join(name);
         if p.exists() {
             return Some(p);
-        }
-    }
-    // WallKiln manifest preview field
-    if let Ok(m) = crate::format::load_manifest(folder) {
-        if let Some(p_name) = m.preview {
-            let p = folder.join(&p_name);
-            if p.exists() {
-                return Some(p);
-            }
         }
     }
     None

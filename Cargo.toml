@@ -18,12 +18,12 @@ path = "src/main.rs"
 
 [dependencies]
 # ── CLI ──────────────────────────────────────────────────────────────────────
-# Parses --screenshot, --self-test and other flags with minimal boilerplate.
+# Parses the subcommands and their flags.
 clap = { version = "4", features = ["derive"] }
 
 # ── Config / serialization ───────────────────────────────────────────────────
 # serde drives derive macros; toml encodes the user config file; serde_json
-# writes the self-test JSON output.
+# reads Wallpaper Engine's JSON files.
 serde       = { version = "1", features = ["derive"] }
 serde_json  = "1"
 toml        = "1"
@@ -40,55 +40,20 @@ env_logger  = "0.11"
 # Pure-Rust PNG encoder — no C headers needed.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 
-# ── GPU rendering ─────────────────────────────────────────────────────────────
-# wgpu is a safe Rust GPU abstraction.  On Linux it loads the Vulkan driver at
-# *runtime* via libloading, so we do NOT need libvulkan-dev at build time.
-wgpu = "22"
-
-# Tiny blocking executor to await wgpu's async device-creation calls without
-# pulling in the full tokio machinery.
-pollster = "0.3"
-
-# Lets us safely cast a plain-data Rust struct to raw bytes for GPU upload.
+# Lets us safely cast plain-data vertex arrays to raw bytes for GPU upload.
 bytemuck = { version = "1", features = ["derive"] }
-
-# Type-safe raw-pointer handles that wgpu uses to talk to Wayland surfaces.
-raw-window-handle = "0.6"
-
-# ── Wayland ───────────────────────────────────────────────────────────────────
-# The "dlopen" feature loads libwayland-client.so.0 at *runtime* via libloading.
-# This means we do NOT need the libwayland-dev package at build time — only the
-# runtime library (already present) is required.
-# "dlopen"  → load libwayland-client.so.0 at runtime (no -dev package needed)
-# "system"  → use the C-backed sys implementation, which exposes raw pointers
-#              via ObjectId::as_ptr() and Backend::display_ptr() — required for
-#              creating wgpu surfaces from Wayland handles.
-
-# Protocol definitions for the wlr-layer-shell extension.
-# This is the protocol that lets a Wayland client draw behind the desktop shell
-# (backgrounds, docks, notification banners …).
-
-# ── Async / subprocess ────────────────────────────────────────────────────────
-# Used to spawn and control the mpv process for video wallpapers.
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "sync", "net", "io-util"] }
 
 # ── Utilities ─────────────────────────────────────────────────────────────────
 # XDG standard directories (~/.config, ~/.local/share, …)
 dirs = "5"
 
-# zlib decompression — used by the .tex importer to decompress texture data
-# that some Wallpaper Engine versions store with zlib compression.
-flate2 = "1"
+# LZ4 decompression of Wallpaper Engine textures.
 lz4_flex = "0.11"
 # Headless OpenGL: runs the effect shaders that scenes bring with them.
 glow = "0.14"
-# Tray icon (StatusNotifierItem) over D-Bus, without C libraries.
 
-# Pixel loops are far too slow without optimisation.
-# ── Linux: Wayland, the tray over D-Bus and headless EGL ─────────────────────
+# ── Linux: the tray over D-Bus and headless EGL ──────────────────────────────
 [target.'cfg(target_os = "linux")'.dependencies]
-wayland-client = { version = "0.31", features = ["dlopen", "system"] }
-wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 ksni = { version = "0.3", features = ["blocking"] }
 khronos-egl = { version = "6", features = ["dynamic"] }
 eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
@@ -97,6 +62,8 @@ eframe = { version = "0.29", default-features = false, features = ["default_font
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
 tray-icon = "0.19"
+# Unpacks the gzip-compressed mpv and ffmpeg bundled into wallkiln.exe.
+flate2 = "1"
 rfd = { version = "0.15", default-features = false }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.59", features = [
@@ -114,5 +81,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Pixel loops are far too slow without optimisation.
 [profile.dev]
 opt-level = 2

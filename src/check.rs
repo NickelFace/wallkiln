@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: WallKiln Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! check.rs — Analyse a wallpaper folder and report what `run` and `convert`
-//! support for it.
+//! check.rs — Analyse a wallpaper folder and report what of it `run` can show.
 //!
 //! Output is plain text, one line per finding, prefixed with:
 //!   ✓  supported / found
@@ -16,93 +15,15 @@ pub fn check_folder(path: &Path) {
     println!("\nAnalysing: {}", path.display());
     println!("{}", "─".repeat(60));
 
-    // ── Detect folder type ────────────────────────────────────────────────────
-    let manifest_json = path.join("manifest.json");
-    let project_json = path.join("project.json");
-
-    if manifest_json.exists() {
-        check_wallkiln_folder(path);
-    } else if project_json.exists() {
+    if path.join("project.json").exists() {
         check_we_folder(path);
     } else {
-        println!("  ✗  No manifest.json or project.json found.");
-        println!("     This does not look like a WallKiln or Wallpaper Engine folder.");
+        println!("  ✗  No project.json found.");
+        println!("     This does not look like a wallpaper folder.");
         return;
     }
 
     println!();
-}
-
-// ── WallKiln native folder ────────────────────────────────────────────────────
-
-fn check_wallkiln_folder(path: &Path) {
-    println!("  Format: WallKiln native (manifest.json)");
-
-    match crate::format::load_manifest(path) {
-        Err(e) => {
-            println!("  ✗  manifest.json could not be parsed: {e}");
-            return;
-        }
-        Ok(m) => {
-            println!("  ✓  manifest.json  version={}", m.version);
-            println!("  ✓  name: \"{}\"", m.name);
-            println!("  ✓  type: {:?}", m.kind);
-
-            use crate::format::WallpaperType;
-            match m.kind {
-                WallpaperType::Video => {
-                    if let Some(v) = &m.video {
-                        let vp = path.join(&v.source);
-                        if vp.exists() {
-                            println!("  ✓  video: {}", v.source);
-                            println!("  ✓  run: fully supported (mpv required at runtime)");
-                        } else {
-                            println!("  ✗  video file missing: {}", v.source);
-                        }
-                    } else {
-                        println!("  ✗  manifest type=video but no [video] section");
-                    }
-                }
-                WallpaperType::Image => {
-                    if let Some(img) = &m.image {
-                        let ip = path.join(&img.source);
-                        if ip.exists() {
-                            println!("  ✓  image: {}", img.source);
-                            println!("  ✓  run: fully supported");
-                        } else {
-                            println!("  ✗  image file missing: {}", img.source);
-                        }
-                    } else {
-                        println!("  ✗  manifest type=image but no [image] section");
-                    }
-                }
-                WallpaperType::Scene => {
-                    if let Some(s) = &m.scene {
-                        println!("  ✓  scene: {} layer(s), {} fps", s.layers.len(), s.fps);
-                        for (i, layer) in s.layers.iter().enumerate() {
-                            let asset_ok = if layer.source.is_empty() {
-                                true // procedural / color layer
-                            } else {
-                                path.join(&layer.source).exists()
-                            };
-                            let mark = if asset_ok { "✓" } else { "✗" };
-                            println!("    {mark}  layer {i}: \"{}\" ({:?}) → {}", layer.name, layer.kind, layer.source);
-                            for eff in &layer.effects {
-                                use crate::format::EffectDef;
-                                if matches!(eff, EffectDef::Unknown) {
-                                    println!("      ⚠  unknown effect in manifest (skipped at render)");
-                                }
-                            }
-                        }
-                        println!("  ✓  run: supported (image layers, procedural shaders)");
-                        println!("  ⚠  GLSL custom shaders: planned (naga integration)");
-                    } else {
-                        println!("  ✗  manifest type=scene but no [scene] section");
-                    }
-                }
-            }
-        }
-    }
 }
 
 // ── Wallpaper Engine folder ───────────────────────────────────────────────────
@@ -147,12 +68,10 @@ fn check_we_video(path: &Path, file_hint: Option<&str>) {
     if let Some(f) = found {
         println!("  ✓  video file: {}", f.display());
         println!();
-        println!("  run:     ✓  Supported (direct mpv playback)");
-        println!("  convert: ✓  Supported (copy video + write manifest.json)");
+        println!("  run:     ✓  Supported (played as the wallpaper video)");
     } else {
         println!("  ✗  No video file found (expected mp4/webm/mkv)");
         println!("  run:     ✗  Missing video file");
-        println!("  convert: ✗  Missing video file");
     }
 }
 
@@ -162,11 +81,9 @@ fn check_we_image(path: &Path, file_hint: Option<&str>) {
         println!("  ✓  image file: {}", f.display());
         println!();
         println!("  run:     ✓  Supported");
-        println!("  convert: ✓  Supported (copy image + write manifest.json)");
     } else {
         println!("  ✗  No image file found");
         println!("  run:     ✗  Missing image file");
-        println!("  convert: ✗  Missing image file");
     }
 }
 
@@ -211,10 +128,7 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
                         );
                     }
                     if !scene.shaders.is_empty() {
-                        println!(
-                            "  ⚠  Custom GLSL shaders found \
-                                   (GLSL→SPIR-V via naga: planned)"
-                        );
+                        println!("  ✓  custom shaders: run through OpenGL");
                     }
                 }
                 Err(e) => {
@@ -242,7 +156,7 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
         println!("  ⚠  No .tex files found");
     } else {
         let mut convertible = 0usize;
-        let mut dxt_count = 0usize;
+        let mut failed = 0usize;
         for entry in &tex_files {
             let p = entry.path();
             match crate::tex::decode_tex(&p) {
@@ -251,18 +165,12 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
                     println!("  ✓  {}: decodable", p.file_name().unwrap_or_default().to_string_lossy());
                 }
                 Err(e) => {
-                    dxt_count += 1;
+                    failed += 1;
                     println!("  ⚠  {}: {e}", p.file_name().unwrap_or_default().to_string_lossy());
                 }
             }
         }
-        println!(
-            "  {}  {}/{} textures decodable{}",
-            if dxt_count == 0 { "✓" } else { "⚠" },
-            convertible,
-            tex_files.len(),
-            if dxt_count > 0 { " (DXT block compression not yet supported)" } else { "" }
-        );
+        println!("  {}  {}/{} textures decodable", if failed == 0 { "✓" } else { "⚠" }, convertible, tex_files.len());
     }
 
     println!();
@@ -280,7 +188,6 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
             println!("           ⚠  {gap}");
         }
     }
-    println!("  convert: ⚠  Partial (textures + manifest; shader effects need GLSL compiler)");
 }
 
 fn check_we_web(path: &Path, file_hint: Option<&str>) {
@@ -290,7 +197,6 @@ fn check_we_web(path: &Path, file_hint: Option<&str>) {
         println!("  ✓  web entry point: {}", index.display());
         println!();
         println!("  run:     ⚠  KDE Plasma only; no network, sound reaction or media info");
-        println!("  convert: ✓  Supported (copy web files + write manifest.json)");
     } else {
         println!("  ✗  No index.html found");
     }

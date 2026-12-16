@@ -250,7 +250,8 @@ fn decode_dxt(format: u32, w: u32, h: u32, p: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Build a minimal single-image TEXB0003 file holding a PNG (used by tests).
-pub fn wrap_png(png: &[u8], w: u32, h: u32) -> Vec<u8> {
+#[cfg(test)]
+fn wrap_png(png: &[u8], w: u32, h: u32) -> Vec<u8> {
     let mut d = b"TEXV0005\0TEXI0001\0".to_vec();
     for v in [0, 0, w, h, w, h, 0] {
         d.extend_from_slice(&u32::to_le_bytes(v));
@@ -261,4 +262,17 @@ pub fn wrap_png(png: &[u8], w: u32, h: u32) -> Vec<u8> {
     }
     d.extend_from_slice(png);
     d
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_picture_stored_as_png_is_decoded() {
+        let img = image::RgbaImage::from_fn(4, 4, |_, _| image::Rgba([255, 0, 0, 255]));
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let decoded = super::decode_tex_bytes(&super::wrap_png(&png, 4, 4)).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (4, 4));
+        assert_eq!(decoded.to_rgba8().get_pixel(1, 1).0, [255, 0, 0, 255]);
+    }
 }
