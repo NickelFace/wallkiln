@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 /// Bump when the rendering changes, so cached videos are made again.
-const VERSION: u32 = 3;
+const VERSION: u32 = 7;
 /// Scenes with 3D models were drawn without them (or without reflections) before this version.
 const MODELS_VERSION: u32 = 6;
 const MAX_SIDE: f32 = 1920.0;
@@ -221,6 +221,8 @@ struct Layer {
 struct Cloud {
     system: System,
     texture: Tex,
+    /// Frames of a sprite sheet picture, empty for a single picture.
+    sheet: Vec<Tex>,
     /// Pictures of the systems that follow these particles.
     followers: Vec<Tex>,
     additive: bool,
@@ -319,6 +321,17 @@ impl Loader<'_> {
         let t = made.unwrap_or_else(|| self.texture(name));
         self.textures.insert(key, t);
         t
+    }
+
+    /// Every frame of a sprite sheet texture; empty when it has only one.
+    fn sheet(&mut self, name: &str) -> Vec<Tex> {
+        let Some(frames) = self.files.get(&format!("materials/{name}.tex")).and_then(|d| tex::decode_tex_frames(&d).ok()) else {
+            return Vec::new();
+        };
+        if frames.len() < 2 {
+            return Vec::new();
+        }
+        frames.iter().filter_map(|f| self.gpu.texture(f.image.width(), f.image.height(), Some(f.image.as_raw()), true).ok()).collect()
     }
 
     fn texture(&mut self, name: &str) -> Tex {
@@ -596,7 +609,7 @@ impl Renderer {
             let o = c.overbright;
             gpu.set(program, "u_tint", &[r * o, g * o, b * o, a]);
             textures[0] = match p.picture {
-                0 => c.texture,
+                0 => c.sheet.get(p.frame).copied().unwrap_or(c.texture),
                 i => c.followers[i - 1],
             };
             gpu.draw(program, self.canvas, &textures, if c.additive { Blend::Additive } else { Blend::Alpha });
@@ -980,11 +993,15 @@ void main() {
                 d.contains("v_Blur") && d.contains("smoothstep")
             })
         });
-        let texture = material["passes"][0]["textures"][0]
-            .as_str()
+        let picture = material["passes"][0]["textures"][0].as_str();
+        let texture = picture
             .map(|t| if bokeh { loader.bokeh_texture(t) } else { loader.texture(t) })
             .filter(|t| t.id != white.id)
             .unwrap_or(dot);
+        let sheet = match picture {
+            Some(t) if !bokeh && texture.id != dot.id => loader.sheet(t),
+            _ => Vec::new(),
+        };
         let additive = material["passes"][0]["blending"] == "additive";
         if def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0 {
             skipped.push(format!("{name}: follows the mouse pointer"));
@@ -1021,6 +1038,7 @@ void main() {
             continue;
         };
         system.aspect = texture.h as f32 / texture.w as f32;
+        system.frames = sheet.len().max(1);
         if pass["combos"]["USERCOLORBLEND"].as_i64() == Some(1) {
             // `usershadervalues` names the setting that gives each colour.
             let user = |key: &str| {
@@ -1055,6 +1073,7 @@ void main() {
         items.push((index, Item::Cloud(Cloud {
             system,
             texture,
+            sheet,
             followers,
             additive,
             overbright,

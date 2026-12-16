@@ -20,6 +20,8 @@ pub struct Sprite {
     pub v: [f32; 2],
     /// Whose picture to use: 0 for the system itself, `i + 1` for follower `i`.
     pub picture: usize,
+    /// Frame of a sprite sheet picture.
+    pub frame: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -49,7 +51,14 @@ pub struct System {
     speed_scale: f32,
     life_scale: f32,
     alpha_scale: f32,
+    /// The scene's `rate` override: how fast the whole system runs.
+    time_scale: f32,
     color: Option<[f32; 3]>,
+    /// Frames in the picture's sprite sheet; set by whoever loads the picture.
+    pub frames: usize,
+    /// One random frame per particle instead of playing them over its life.
+    random_frame: bool,
+    sequence: f32,
     /// The two colours a particle shader mixes by the particle's red channel
     /// (`USERCOLORBLEND`), instead of using the particle's own colour.
     pub blend: Option<([f32; 3], [f32; 3])>,
@@ -103,10 +112,11 @@ impl System {
             .map_or((1.0, 1.0), |l| (num(&l["min"], 0.0), num(&l["max"], 1.0)));
         let life_scale = num(&o["lifetime"], 1.0);
         let count = num(&o["count"], 1.0);
-        let mut rate = num(&def["emitter"][0]["rate"], 5.0) * num(&o["rate"], 1.0);
+        // The scene's `count` scales how many are born a second.
+        let mut rate = num(&def["emitter"][0]["rate"], 5.0) * count;
         let longest = (life.0.max(life.1) * life_scale).max(0.01);
         // Never more alive at once than the system allows.
-        let most = (num(&def["maxcount"], 100.0) * count).clamp(1.0, 4000.0);
+        let most = num(&def["maxcount"], 100.0).clamp(1.0, 4000.0);
         rate = rate.min(most / longest);
         let color = if o["colorn"].is_null() {
             (!o["color"].is_null()).then(|| vec3(&o["color"], 255.0).map(|c| c / 255.0))
@@ -124,7 +134,11 @@ impl System {
             speed_scale: num(&o["speed"], 1.0),
             life_scale,
             alpha_scale: num(&o["alpha"], 1.0),
+            time_scale: num(&o["rate"], 1.0).max(0.0),
             color,
+            frames: 1,
+            random_frame: def["animationmode"] == "randomframe",
+            sequence: num(&def["sequencemultiplier"], 1.0),
             blend: None,
             def,
         })
@@ -157,6 +171,7 @@ impl System {
 
     pub fn sprites(&self, time: f32, out: &mut Vec<Sprite>) {
         out.clear();
+        let time = time * self.time_scale;
         let alive = self.alive(time);
         for &(n, age, life) in &alive {
             let mut p = self.sprite(n, age, age / life);
@@ -278,8 +293,9 @@ impl System {
             if done < fade_in {
                 alpha *= done / fade_in;
             }
-            if done > 1.0 - fade_out {
-                alpha *= (1.0 - done) / fade_out;
+            // Fading out starts at that part of the life and lasts to its end.
+            if done > fade_out {
+                alpha *= (1.0 - done) / (1.0 - fade_out).max(0.001);
             }
         }
         if let Some(o) = op("oscillatealpha") {
@@ -301,17 +317,29 @@ impl System {
             color = std::array::from_fn(|i| mix(one[i], two[i], t));
             alpha *= 0.5;
         }
-        let mut angle = init("rotationrandom").map_or(0.0, |_| r(4) * TAU);
+        // Every rotation initializer adds its own turn; z is the turn on screen.
+        let mut angle = 0.0;
+        for (i, rot) in self.def["initializer"].as_array().into_iter().flatten().filter(|x| x["name"] == "rotationrandom").enumerate() {
+            let z = |v: &Value, or: f32| list(v).last().copied().unwrap_or(or);
+            angle += mix(z(&rot["min"], 0.0), z(&rot["max"], TAU), r(4 + 100 * i as u64));
+        }
         if let Some(a) = init("angularvelocityrandom") {
             let lo = list(&a["min"]).last().copied().unwrap_or(-5.0);
             let hi = list(&a["max"]).last().copied().unwrap_or(5.0);
             angle += mix(lo, hi, r(5)) * age;
         }
+        let frames = self.frames.max(1);
+        let frame = if self.random_frame {
+            (r(6) * frames as f32) as usize
+        } else {
+            ((done * self.sequence).fract() * frames as f32) as usize
+        };
         Sprite {
             pos,
             size: [size, size * self.aspect],
             v: [0.0, 1.0],
             picture: 0,
+            frame: frame.min(frames - 1),
             angle,
             color: [color[0], color[1], color[2], (alpha * self.alpha_scale).clamp(0.0, 1.0)],
         }
@@ -335,6 +363,7 @@ fn ribbon(points: &[[f32; 2]], width: f32, color: [f32; 4], out: &mut Vec<Sprite
             color: [color[0], color[1], color[2], color[3] * fade],
             v: [i as f32 / count as f32, 1.0 / count as f32],
             picture: 0,
+            frame: 0,
         });
     }
 }
