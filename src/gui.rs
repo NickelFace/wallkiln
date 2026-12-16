@@ -559,19 +559,24 @@ impl WallkilnApp {
                 }
             }
 
-            if ui.button("Import file…").clicked() {
-                self.pick(false);
-            }
-            if ui.button("Import folder…").clicked() {
-                self.pick(true);
-            }
-            if ui
-                .button("Import from Wallpaper Engine")
-                .on_hover_text("Copy the Wallpaper Engine wallpapers the library does not have yet, so they stay without Steam")
-                .clicked()
-            {
-                self.import_wallpaper_engine();
-            }
+            ui.menu_button("Import ⏷", |ui| {
+                if ui.button("File…").clicked() {
+                    ui.close_menu();
+                    self.pick(false);
+                }
+                if ui.button("Folder…").clicked() {
+                    ui.close_menu();
+                    self.pick(true);
+                }
+                if ui
+                    .button("From Wallpaper Engine")
+                    .on_hover_text("Copy the Wallpaper Engine wallpapers the library does not have yet, so they stay without Steam")
+                    .clicked()
+                {
+                    ui.close_menu();
+                    self.import_wallpaper_engine();
+                }
+            });
 
             ui.separator();
 
