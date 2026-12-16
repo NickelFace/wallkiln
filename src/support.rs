@@ -52,23 +52,25 @@ fn shown(v: &Value) -> bool {
 }
 
 /// What the scene in `folder` uses that WallKiln leaves out, one line per
-/// kind. Empty when everything is shown. Sound reaction is shown when Plasma
-/// can draw the scene live.
+/// kind. Empty when everything is shown. Reaction to sound and to the mouse
+/// is shown when Plasma can draw the scene live.
 pub fn scene_gaps(folder: &Path) -> Vec<String> {
     let (mut gaps, _) = analyse(folder);
     #[cfg(target_os = "linux")]
     if crate::plasma::live_ready() {
-        gaps.retain(|g| !g.starts_with(SOUND));
+        gaps.retain(|g| !g.starts_with(SOUND) && !g.starts_with(MOUSE));
     }
     gaps
 }
 
-/// Whether the scene in `folder` changes with the sound that is playing.
-pub fn reacts_to_sound(folder: &Path) -> bool {
+/// Whether the scene in `folder` changes with the sound that is playing or
+/// with the mouse, so that it is better drawn live than as a video.
+pub fn drawn_live(folder: &Path) -> bool {
     analyse(folder).1
 }
 
 const SOUND: &str = "reacts to sound";
+const MOUSE: &str = "follows the mouse:";
 
 fn analyse(folder: &Path) -> (Vec<String>, bool) {
     // Pictures and sounds are not needed, and they are most of a package. Headers are, for `#include`.
@@ -83,6 +85,8 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
 
     let mut sound = BTreeSet::new();
     let mut mouse = BTreeSet::new();
+    // Scripts are not run, so what they do with the mouse is not drawn live either.
+    let mut script_mouse = BTreeSet::new();
     let mut scripts = BTreeSet::new();
     let mut texts = BTreeSet::new();
     let mut motions = BTreeSet::new();
@@ -119,7 +123,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
             find_scripts(object, &mut found);
             for script in found {
                 if script.contains("cursor") || script.contains("input.cursorWorldPosition") {
-                    mouse.insert(name.clone());
+                    script_mouse.insert(name.clone());
                 } else if script.contains("export function") {
                     scripts.insert(name.clone());
                 }
@@ -184,7 +188,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
         }
     }
 
-    let reacts = !sound.is_empty();
+    let reacts = !sound.is_empty() || !mouse.is_empty();
     let mut gaps = Vec::new();
     let mut line = |what: &str, names: BTreeSet<String>| {
         if !names.is_empty() {
@@ -192,7 +196,8 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
         }
     };
     line(SOUND, sound);
-    line("follows the mouse", mouse);
+    line(MOUSE.trim_end_matches(':'), mouse);
+    line("follows the mouse in a script", script_mouse);
     line("scripts not run", scripts);
     line("text not drawn", texts);
     line("particle motions left out", motions);

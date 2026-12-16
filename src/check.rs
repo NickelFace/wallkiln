@@ -175,8 +175,8 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
 
     println!();
     let gaps = crate::support::scene_gaps(path);
-    let how = if crate::plasma::live_ready() && crate::support::reacts_to_sound(path) {
-        "drawn live, reacting to the sound that plays"
+    let how = if crate::plasma::live_ready() && crate::support::drawn_live(path) {
+        "drawn live, reacting to sound and the mouse"
     } else {
         "effects and particles baked into a video loop"
     };

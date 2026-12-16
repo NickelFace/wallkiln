@@ -23,6 +23,8 @@ class LiveScene : public QQuickItem
     Q_PROPERTY(bool paused READ paused WRITE setPaused NOTIFY pausedChanged)
     // Frames are arriving: until then (or after a failure) show something else.
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
+    // Where the mouse is over the item, for scenes that follow it.
+    Q_PROPERTY(QPointF pointer READ pointer WRITE setPointer NOTIFY pointerChanged)
 
 public:
     explicit LiveScene(QQuickItem *parent = nullptr);
@@ -35,12 +37,15 @@ public:
     bool paused() const { return m_paused; }
     void setPaused(bool paused);
     bool running() const { return m_running; }
+    QPointF pointer() const { return m_pointer; }
+    void setPointer(const QPointF &pointer);
 
 Q_SIGNALS:
     void folderChanged();
     void programChanged();
     void pausedChanged();
     void runningChanged();
+    void pointerChanged();
 
 protected:
     void componentComplete() override;
@@ -53,11 +58,13 @@ private:
     bool map();
     void control(quint32 value);
     void setRunning(bool running);
+    void writePointer();
 
     QString m_folder;
     QString m_program;
     bool m_paused = false;
     bool m_running = false;
+    QPointF m_pointer {-1, -1};
 
     QPointer<QProcess> m_process;
     QString m_path;

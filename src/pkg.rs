@@ -109,6 +109,8 @@ pub struct PkgLayer {
     pub texture: Option<String>,
     /// Shader name from the layer's material pass, e.g. `"genericimage2"`.
     pub shader: Option<String>,
+    /// How far camera parallax moves the layer with the mouse.
+    pub parallax_depth: [f32; 2],
 }
 
 impl Default for PkgLayer {
@@ -128,6 +130,7 @@ impl Default for PkgLayer {
             alignment: String::new(),
             additive: false,
             opacity: 1.0,
+            parallax_depth: [0.0; 2],
             visible: true,
             texture: None,
             shader: None,
@@ -436,6 +439,7 @@ fn parse_scene_json(payload: &[u8], entries: &HashMap<String, &[u8]>, scene: &mu
             }
         }
         let additive = mat_val.as_ref().and_then(|m| m.pointer("/passes/0/blending")).and_then(|v| v.as_str()) == Some("additive");
+        let depth = text(obj, "parallaxDepth").map(|s| parse_vec3_xy(Some(s))).unwrap_or((0.0, 0.0));
 
         scene.layers.push(PkgLayer {
             id: obj.get("id").and_then(|v| v.as_i64()).unwrap_or(-1),
@@ -450,6 +454,7 @@ fn parse_scene_json(payload: &[u8], entries: &HashMap<String, &[u8]>, scene: &mu
             visible,
             texture,
             shader,
+            parallax_depth: [depth.0, depth.1],
             parent,
             size,
             color,

@@ -99,6 +99,15 @@ enum Command {
         shm: PathBuf,
     },
 
+    /// Write the spectrum of the sound that is playing for a web wallpaper
+    /// (the Plasma plugin starts this itself, when the page asks for it).
+    #[command(hide = true)]
+    Spectrum {
+        /// File to write, under /dev/shm
+        #[arg(long)]
+        shm: PathBuf,
+    },
+
     /// Save a frame of a scene as PNG, then exit.
     Screenshot {
         /// Output PNG file path
@@ -201,6 +210,10 @@ fn main() -> Result<()> {
         Command::Live { path, shm } => animate::live(&path, &shm)?,
         #[cfg(not(unix))]
         Command::Live { .. } => anyhow::bail!("live scenes are drawn only in KDE Plasma"),
+        #[cfg(unix)]
+        Command::Spectrum { shm } => audio::share(&shm)?,
+        #[cfg(not(unix))]
+        Command::Spectrum { .. } => anyhow::bail!("the spectrum is shared only in KDE Plasma"),
 
         Command::Screenshot { out, wallpaper: folder, time } => {
             {

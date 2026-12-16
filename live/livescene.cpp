@@ -14,11 +14,12 @@
 namespace
 {
 // Must match `animate::shared` in the Rust renderer.
-constexpr quint32 Magic = 0x314c4b57; // "WKL1"
+constexpr quint32 Magic = 0x324c4b57; // "WKL2"
 constexpr int WidthAt = 4;
 constexpr int HeightAt = 8;
 constexpr int ControlAt = 12;
 constexpr int SeqAt = 16;
+constexpr int PointerAt = 24;
 constexpr int DataAt = 64;
 
 template<typename T>
@@ -74,6 +75,28 @@ void LiveScene::setPaused(bool paused)
         else
             m_timer.start();
     }
+}
+
+// The frame fills the item cut as in updatePaintNode, so the point is
+// mapped back through that cut to a place on the scene's picture.
+void LiveScene::setPointer(const QPointF &pointer)
+{
+    if (pointer == m_pointer)
+        return;
+    m_pointer = pointer;
+    Q_EMIT pointerChanged();
+    writePointer();
+}
+
+void LiveScene::writePointer()
+{
+    if (!m_map || m_width == 0 || m_height == 0 || width() <= 0 || height() <= 0 || m_pointer.x() < 0)
+        return;
+    const qreal scale = qMax(width() / m_width, height() / m_height);
+    const qreal x = ((m_width - width() / scale) / 2 + m_pointer.x() / scale) / m_width;
+    const qreal y = ((m_height - height() / scale) / 2 + m_pointer.y() / scale) / m_height;
+    reinterpret_cast<std::atomic<float> *>(m_map + PointerAt)->store(float(qBound(0.0, x, 1.0)), std::memory_order_relaxed);
+    reinterpret_cast<std::atomic<float> *>(m_map + PointerAt + 4)->store(float(qBound(0.0, y, 1.0)), std::memory_order_relaxed);
 }
 
 void LiveScene::componentComplete()
@@ -180,6 +203,7 @@ bool LiveScene::map()
     m_width = head[1];
     m_height = head[2];
     control(m_paused ? 1 : 0);
+    writePointer();
     return true;
 }
 

@@ -215,8 +215,82 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
     }
 }
 
+/// Layout of the file `share` writes, read by the live module's AudioSpectrum.
+pub mod shared {
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"WKS1");
+    pub const MAGIC_AT: u64 = 0;
+    /// Written by the reader: 0 run, 1 pause, 2 stop.
+    pub const CONTROL_AT: u64 = 4;
+    /// Count of spectra written, u64.
+    pub const SEQ_AT: u64 = 8;
+    /// 128 f32: 64 bands of the left channel, then 64 of the right (as Wallpaper Engine gives pages).
+    pub const DATA_AT: u64 = 16;
+    pub const VALUES: usize = 128;
+}
+
+/// The 128 values a web page gets: 64 bands left, then 64 right.
+pub fn for_pages(values: &[f32]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(shared::VALUES);
+    out.extend_from_slice(Spectrum::bands(values, 64, false));
+    out.extend_from_slice(Spectrum::bands(values, 64, true));
+    out.resize(shared::VALUES, 0.0);
+    out
+}
+
+/// Write the spectrum of what is playing into `out` 30 times a second, until
+/// told to stop or the process that started this is gone.
+#[cfg(unix)]
+pub fn share(out: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::os::unix::fs::FileExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(out)
+        .with_context(|| format!("creating {}", out.display()))?;
+    file.set_len(shared::DATA_AT + 4 * shared::VALUES as u64)?;
+    file.write_at(&shared::MAGIC.to_le_bytes(), shared::MAGIC_AT)?;
+    let spectrum = Spectrum::start();
+    let parent = std::os::unix::process::parent_id();
+    let mut seq = 0u64;
+    let mut word = [0u8; 4];
+    loop {
+        if std::os::unix::process::parent_id() != parent {
+            break;
+        }
+        file.read_exact_at(&mut word, shared::CONTROL_AT)?;
+        match u32::from_le_bytes(word) {
+            2 => break,
+            1 => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+            _ => {}
+        }
+        let values = spectrum.as_ref().map_or_else(|| vec![0.0; VALUES], |s| s.now());
+        let bytes: Vec<u8> = for_pages(&values).iter().flat_map(|v| v.to_le_bytes()).collect();
+        file.write_all_at(&bytes, shared::DATA_AT)?;
+        seq += 1;
+        file.write_all_at(&seq.to_le_bytes(), shared::SEQ_AT)?;
+        std::thread::sleep(std::time::Duration::from_millis(33));
+    }
+    let _ = std::fs::remove_file(out);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pages_get_64_bands_of_each_channel() {
+        let values: Vec<f32> = (0..super::VALUES).map(|i| i as f32).collect();
+        let out = super::for_pages(&values);
+        assert_eq!(out.len(), 128);
+        assert_eq!(&out[..64], super::Spectrum::bands(&values, 64, false));
+        assert_eq!(&out[64..], super::Spectrum::bands(&values, 64, true));
+    }
+
     use super::*;
 
     #[test]

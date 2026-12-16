@@ -5,7 +5,8 @@
 # Build the org.wallkiln.live QML module and put it where WallKiln tells
 # Plasma to look (~/.local/lib/qt6/qml). Needs cmake, qt6-base-dev and
 # qt6-declarative-dev. After the first install, applying a scene that reacts
-# to sound asks for one restart of Plasma.
+# to sound or the mouse (or a web page) asks for one restart of Plasma.
+# Rebuild it after updating WallKiln: the frame file changes between versions.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 build="$here/../target/live"

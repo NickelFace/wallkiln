@@ -10,7 +10,7 @@
 
 use crate::we::numbers;
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
@@ -112,6 +112,8 @@ struct Turbulence {
 /// A pull towards (negative `scale`: a push away from) a control point.
 struct Attract {
     at: [f32; 2],
+    /// The point is the mouse: `at` is then only an offset from it.
+    mouse: bool,
     scale: f32,
     threshold: f32,
 }
@@ -154,6 +156,12 @@ pub struct System {
     field: Option<Field>,
     /// Stepped paths by particle number: position and velocity every `STEP`.
     paths: RefCell<HashMap<i64, Vec<[f32; 4]>>>,
+    /// The mouse in the system's own units, while a live scene knows it.
+    mouse: Cell<Option<[f32; 2]>>,
+    /// The emitter sits under the mouse (live scenes only).
+    follows_mouse: bool,
+    /// Where the mouse was when each particle of such an emitter was born.
+    starts: RefCell<HashMap<i64, [f32; 2]>>,
 }
 
 fn num(v: &Value, or: f32) -> f32 {
@@ -235,7 +243,8 @@ fn curl(p: [f64; 3]) -> [f64; 3] {
 
 impl Field {
     /// The forces of `def` that need stepping; `None` when there are none.
-    fn new(def: &Value, seed: u64) -> Option<Self> {
+    /// Control points held by the mouse pull only in a live scene (`live`).
+    fn new(def: &Value, seed: u64, live: bool) -> Option<Self> {
         let op = |name: &str| named(def, "operator", name);
         let turbulence = op("turbulence").map(|t| {
             let mask = vec3(&t["mask"], 1.0);
@@ -258,13 +267,15 @@ impl Field {
             .filter_map(|o| {
                 let id = num(&o["controlpoint"], 0.0) as i64;
                 let point = points.into_iter().flatten().find(|c| c["id"].as_i64().unwrap_or(0) == id);
-                if point.is_some_and(|c| c["flags"].as_i64().unwrap_or(0) & 1 != 0) {
+                let mouse = point.is_some_and(|c| c["flags"].as_i64().unwrap_or(0) & 1 != 0);
+                if mouse && !live {
                     return None;
                 }
-                let offset = point.map_or([0.0; 3], |c| vec3(&c["offset"], 0.0));
+                let offset = if mouse { [0.0; 3] } else { point.map_or([0.0; 3], |c| vec3(&c["offset"], 0.0)) };
                 let origin = vec3(&o["origin"], 0.0);
                 Some(Attract {
                     at: [offset[0] + origin[0], offset[1] + origin[1]],
+                    mouse,
                     scale: num(&o["scale"], 512.0),
                     threshold: num(&o["threshold"], 512.0),
                 })
@@ -286,7 +297,7 @@ impl Field {
     }
 
     /// Acceleration at `pos` and system time `time`, besides gravity and drag.
-    fn push(&self, pos: [f32; 2], time: f32) -> [f32; 2] {
+    fn push(&self, pos: [f32; 2], time: f32, mouse: Option<[f32; 2]>) -> [f32; 2] {
         let mut a = [0.0f32; 2];
         if let Some(t) = &self.turbulence {
             let k = (t.scale * 2.0) as f64;
@@ -302,7 +313,12 @@ impl Field {
             }
         }
         for c in &self.attract {
-            let d = [c.at[0] - pos[0], c.at[1] - pos[1]];
+            let at = match (c.mouse, mouse) {
+                (false, _) => c.at,
+                (true, Some(m)) => [m[0] + c.at[0], m[1] + c.at[1]],
+                (true, None) => continue,
+            };
+            let d = [at[0] - pos[0], at[1] - pos[1]];
             let distance = d[0].hypot(d[1]);
             if distance < c.threshold && distance > 1e-3 {
                 a[0] += d[0] / distance * c.scale;
@@ -325,8 +341,9 @@ impl System {
         self.children.push(Child { system: child, spawn, origin, probability });
     }
 
-    /// `None` for renderers that are not known.
-    pub fn new(def: Value, object: &Value, seed: u64) -> Option<Self> {
+    /// `None` for renderers that are not known. `live`: the scene is drawn
+    /// live and knows the mouse.
+    pub fn new(def: Value, object: &Value, seed: u64, live: bool) -> Option<Self> {
         let r = &def["renderer"][0];
         let shape = match r["name"].as_str().unwrap_or("sprite") {
             "sprite" => Shape::Sprite,
@@ -369,10 +386,21 @@ impl System {
             random_frame: def["animationmode"] == "randomframe",
             sequence: num(&def["sequencemultiplier"], 1.0),
             blend: None,
-            field: Field::new(&def, seed),
+            field: Field::new(&def, seed, live),
             paths: RefCell::new(HashMap::new()),
+            mouse: Cell::new(None),
+            follows_mouse: live && def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0,
+            starts: RefCell::new(HashMap::new()),
             def,
         })
+    }
+
+    /// Tell the system (and those attached to it) where the mouse is, in its own units.
+    pub fn set_mouse(&self, at: Option<[f32; 2]>) {
+        self.mouse.set(at);
+        for c in &self.children {
+            c.system.set_mouse(at.map(|m| [m[0] - c.origin[0], m[1] - c.origin[1]]));
+        }
     }
 
     /// A repeatable random number in 0..1 for property `k` of particle `n`.
@@ -418,7 +446,9 @@ impl System {
     fn forget(&self, from: f32, to: f32) {
         let burst = self.burst > 0 && from <= 0.0 && to >= 0.0;
         let range = (from * self.rate).floor() as i64..=(to * self.rate).floor() as i64;
-        self.paths.borrow_mut().retain(|n, _| if *n >= BURST { burst } else { self.rate > 0.0 && range.contains(n) });
+        let keep = |n: &i64| if *n >= BURST { burst } else { self.rate > 0.0 && range.contains(n) };
+        self.paths.borrow_mut().retain(|n, _| keep(n));
+        self.starts.borrow_mut().retain(|n, _| keep(n));
     }
 
     /// Particles alive at `time` as (number, age, lifetime), oldest first.
@@ -529,6 +559,12 @@ impl System {
         // Where it starts.
         let emitter = &self.def["emitter"][0];
         let mut pos = vec3(&emitter["origin"], 0.0);
+        if self.follows_mouse {
+            let here = self.mouse.get().unwrap_or([0.0; 2]);
+            let at = *self.starts.borrow_mut().entry(n).or_insert(here);
+            pos[0] += at[0];
+            pos[1] += at[1];
+        }
         // Direction of the push away from the emitter.
         let mut away = [(r(10) * TAU).cos(), (r(10) * TAU).sin()];
         if emitter["name"] == "boxrandom" {
@@ -619,7 +655,7 @@ impl System {
         let fade = (-field.drag * STEP).exp();
         while path.len() <= want {
             let [x, y, vx, vy] = *path.last().unwrap();
-            let push = field.push([x, y], born + (path.len() - 1) as f32 * STEP);
+            let push = field.push([x, y], born + (path.len() - 1) as f32 * STEP, self.mouse.get());
             let a = [gravity[0] + push[0], gravity[1] + push[1]];
             // Exact for a constant push over the step, so strong drag stays stable.
             let next = |v: f32, a: f32| if field.drag > 0.001 { v * fade + a * (1.0 - fade) / field.drag } else { v + a * STEP };
@@ -756,7 +792,7 @@ mod tests {
             "initializer": [{"name": "lifetimerandom", "min": 9, "max": 9}, {"name": "velocityrandom", "min": "100 0 0", "max": "100 0 0"}],
             "operator": []});
         let mut out = Vec::new();
-        System::new(def, &json!({}), 1).unwrap().sprites(2.0, &mut out);
+        System::new(def, &json!({}), 1, false).unwrap().sprites(2.0, &mut out);
         assert_eq!(out.len(), SEGMENTS as usize);
         // 100 units a second for half a second, pointing to the right.
         let total: f32 = out.iter().map(|s| s.size[1]).sum();
@@ -768,7 +804,7 @@ mod tests {
     fn same_time_gives_same_particles_within_the_limit() {
         let def = json!({"maxcount": 10, "emitter": [{"rate": 100}],
             "initializer": [{"name": "lifetimerandom", "min": 2, "max": 2}], "operator": [], "renderer": [{"name": "sprite"}]});
-        let system = System::new(def, &json!({}), 7).unwrap();
+        let system = System::new(def, &json!({}), 7, false).unwrap();
         let (mut a, mut b) = (Vec::new(), Vec::new());
         system.sprites(5.0, &mut a);
         system.sprites(5.0, &mut b);
@@ -782,7 +818,7 @@ mod tests {
         initializer.extend(init.as_array().cloned().unwrap_or_default());
         let def = json!({"maxcount": 1, "emitter": [{"rate": 0.1, "distancemax": 0}], "renderer": [{"name": "sprite"}],
             "initializer": initializer, "operator": ops});
-        System::new(def, &json!({}), 3).unwrap()
+        System::new(def, &json!({}), 3, false).unwrap()
     }
 
     #[test]
@@ -820,7 +856,7 @@ mod tests {
         assert!((x - 50.0).abs() < 1.0, "{x}");
         let mut def = s.def.clone();
         def["controlpoint"] = json!([{"id": 0, "flags": 1}]);
-        assert!(System::new(def, &json!({}), 3).unwrap().field.is_none());
+        assert!(System::new(def, &json!({}), 3, false).unwrap().field.is_none());
     }
 
     #[test]
@@ -834,10 +870,43 @@ mod tests {
         assert_eq!(b.position(0, 3.0), late);
     }
 
+    #[test]
+    fn in_a_live_scene_the_mouse_holds_the_control_point() {
+        let mut def = one(json!([]), json!([])).def.clone();
+        def["operator"] = json!([{"name": "controlpointattract", "controlpoint": 1, "origin": "0 0 0", "scale": 100, "threshold": 512}]);
+        def["controlpoint"] = json!([{"id": 1, "flags": 1}]);
+        let s = System::new(def, &json!({}), 3, true).unwrap();
+        // Without a mouse it does not pull; with one, towards it.
+        assert!(s.position(0, 1.0)[0].abs() < 0.01);
+        let s2 = System::new(s.def.clone(), &json!({}), 3, true).unwrap();
+        s2.set_mouse(Some([100.0, 0.0]));
+        let x = s2.position(0, 1.0)[0];
+        assert!((x - 50.0).abs() < 1.0, "{x}");
+    }
+
+    #[test]
+    fn an_emitter_under_the_mouse_leaves_its_particles_where_they_were_born() {
+        let def = json!({"maxcount": 50, "emitter": [{"rate": 10, "distancemax": 0, "flags": 2}], "renderer": [{"name": "sprite"}],
+            "initializer": [{"name": "lifetimerandom", "min": 5, "max": 5}], "operator": []});
+        let s = System::new(def.clone(), &json!({}), 3, true).unwrap();
+        s.set_mouse(Some([100.0, 0.0]));
+        let mut out = Vec::new();
+        s.sprites(1.0, &mut out);
+        s.set_mouse(Some([-100.0, 0.0]));
+        s.sprites(2.0, &mut out);
+        let (old, new): (Vec<_>, Vec<_>) = out.iter().map(|p| p.pos[0]).partition(|x| *x > 0.0);
+        assert!(old.len() >= 9 && new.len() >= 9 && old.iter().all(|x| (x - 100.0).abs() < 0.1), "{old:?} {new:?}");
+        // A video keeps it at its origin.
+        let video = System::new(def, &json!({}), 3, false).unwrap();
+        video.set_mouse(Some([100.0, 0.0]));
+        video.sprites(1.0, &mut out);
+        assert!(out.iter().all(|p| p.pos[0].abs() < 0.01));
+    }
+
     fn burst(count: u32, life: f32) -> System {
         let def = json!({"maxcount": 500, "emitter": [{"rate": 0, "instantaneous": count, "distancemax": 0}], "renderer": [{"name": "sprite"}],
             "initializer": [{"name": "lifetimerandom", "min": life, "max": life}], "operator": []});
-        System::new(def, &json!({}), 5).unwrap()
+        System::new(def, &json!({}), 5, false).unwrap()
     }
 
     #[test]
@@ -857,7 +926,7 @@ mod tests {
             let def = json!({"maxcount": 10, "emitter": [{"rate": 1, "distancemax": 0}], "renderer": [{"name": "sprite"}],
                 "initializer": [{"name": "lifetimerandom", "min": 0.5, "max": 0.5}, {"name": "velocityrandom", "min": "100 0 0", "max": "100 0 0"}],
                 "operator": []});
-            System::new(def, &json!({}), 9).unwrap()
+            System::new(def, &json!({}), 9, false).unwrap()
         };
         let mut out = Vec::new();
 
@@ -885,7 +954,7 @@ mod tests {
         let def = json!({"maxcount": 100, "emitter": [{"rate": 0, "instantaneous": 100, "distancemin": 16, "distancemax": 32,
             "directions": "0.1 1 0", "sign": "0 1 0", "speedmin": 1000, "speedmax": 1000}], "renderer": [{"name": "sprite"}],
             "initializer": [{"name": "lifetimerandom", "min": 5, "max": 5}], "operator": []});
-        let s = System::new(def, &json!({}), 2).unwrap();
+        let s = System::new(def, &json!({}), 2, false).unwrap();
         let mut out = Vec::new();
         s.sprites(0.5, &mut out);
         // All above the emitter, mostly straight up.
@@ -899,7 +968,7 @@ mod tests {
         let def = json!({"maxcount": 1000, "emitter": [{"rate": rate, "instantaneous": burst, "distancemax": 50}], "renderer": [{"name": "sprite"}],
             "initializer": [{"name": "lifetimerandom", "min": 2, "max": 2}, {"name": "velocityrandom", "min": "-20 -20 0", "max": "20 20 0"}],
             "operator": [{"name": "movement", "drag": 1}, {"name": "turbulence", "speedmin": 300, "speedmax": 600, "scale": 0.005}]});
-        System::new(def, &json!({}), 11).unwrap()
+        System::new(def, &json!({}), 11, false).unwrap()
     }
 
     /// Every position drawn, as one number.

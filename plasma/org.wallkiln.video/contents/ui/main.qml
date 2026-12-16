@@ -55,8 +55,15 @@ WallpaperItem {
         z: 1000000
 
         HoverHandler {
-            enabled: web.item !== null
-            onPointChanged: if (hovered && web.item) web.item.pointerMoved(web.item.mapFromItem(parent, point.position.x, point.position.y))
+            enabled: web.item !== null || live.item !== null
+            onPointChanged: {
+                if (!hovered)
+                    return
+                if (web.item)
+                    web.item.pointerMoved(web.item.mapFromItem(parent, point.position.x, point.position.y))
+                else if (live.item)
+                    live.item.pointer = live.item.mapFromItem(parent, point.position.x, point.position.y)
+            }
         }
 
         // It only watches the button: icons and widgets get the click as usual.
@@ -179,6 +186,7 @@ WallpaperItem {
             item.store = "wallkiln-" + screen.x + "-" + screen.y
             item.source = Qt.binding(() => root.page)
             item.properties = Qt.binding(() => root.configuration.WebProperties)
+            item.program = Qt.binding(() => root.configuration.LiveProgram)
             item.paused = Qt.binding(() => root.paused)
         }
     }

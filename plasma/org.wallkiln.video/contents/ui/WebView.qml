@@ -23,18 +23,33 @@ Item {
         id: saved
     }
 
-    // What Wallpaper Engine offers to a page, reduced to silence and defaults.
-    // The network is closed by a policy written into the copied pages; this
-    // only removes WebRTC, which such a policy does not cover.
+    // The wallkiln program, which measures the sound for pages that ask for
+    // it; empty (no live module) leaves them silence.
+    property string program: ""
+    // The page registered an audio listener.
+    property bool wantsAudio: false
+
+    // What Wallpaper Engine offers to a page, reduced to defaults. The page
+    // cannot reach the network because localContentCanAccessRemoteUrls stays
+    // false below. The policy written into copied pages is not enough: it
+    // does not act on SVG and XHTML documents, and with remote access on
+    // such a page has sent a local file to a server. WebRTC is removed here,
+    // which neither covers.
     readonly property string shim: `
         (function () {
             delete window.RTCPeerConnection;
             delete window.webkitRTCPeerConnection;
 
-            const silence = new Array(128).fill(0);
+            let levels = new Array(128).fill(0);
+            const listeners = [];
             window.wallkilnPaused = false;
+            window.wallkilnWantsAudio = false;
+            window.wallkilnAudio = function (values) { levels = values; };
             window.wallpaperRegisterAudioListener = function (listener) {
-                setInterval(function () { if (!window.wallkilnPaused) listener(silence); }, 33);
+                window.wallkilnWantsAudio = true;
+                listeners.push(listener);
+                if (listeners.length === 1)
+                    setInterval(function () { if (!window.wallkilnPaused) for (const l of listeners) l(levels); }, 33);
             };
             for (const name of ['MediaStatus', 'MediaProperties', 'MediaThumbnail', 'MediaPlayback', 'MediaTimeline'])
                 window['wallpaperRegister' + name + 'Listener'] = function () {};
@@ -164,7 +179,35 @@ Item {
         id: again
 
         interval: 700
-        onTriggered: web.configure()
+        onTriggered: {
+            web.configure()
+            web.askAudio()
+        }
+    }
+
+    function askAudio() {
+        view.runJavaScript("!!window.wallkilnWantsAudio", wants => web.wantsAudio = wants === true)
+    }
+
+    // Started only for a page that listens, and only with the live module.
+    Loader {
+        id: audio
+
+        active: web.wantsAudio && web.program !== ""
+        source: "WebAudio.qml"
+        onLoaded: {
+            item.program = Qt.binding(() => web.program)
+            item.paused = Qt.binding(() => web.paused)
+        }
+        onStatusChanged: if (status === Loader.Error) console.warn("WallKiln web: the org.wallkiln.live module is not available, the page hears silence")
+    }
+
+    Connections {
+        target: audio.item
+        function onLevelsChanged() {
+            const values = audio.item.levels.map(v => Math.round(v * 1000) / 1000)
+            view.runJavaScript("if (window.wallkilnAudio) window.wallkilnAudio(" + JSON.stringify(values) + ")")
+        }
     }
 
     WebEngineView {
@@ -176,6 +219,7 @@ Item {
         audioMuted: true
 
         settings.localContentCanAccessFileUrls: true
+        // Never true: see the shim above.
         settings.localContentCanAccessRemoteUrls: false
         settings.javascriptCanOpenWindows: false
         settings.javascriptCanAccessClipboard: false
@@ -207,7 +251,9 @@ Item {
         }
         onLoadingChanged: info => {
             if (info.status === WebEngineView.LoadSucceededStatus) {
+                web.wantsAudio = false
                 web.configure()
+                web.askAudio()
                 again.restart()
                 web.pause()
             }

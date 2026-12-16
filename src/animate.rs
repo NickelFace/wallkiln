@@ -12,7 +12,7 @@ use crate::model::{self, Mat};
 use crate::particles::{Spawn, Sprite, System};
 use crate::pkg::{Node, PkgLayer, ScenePkg};
 use crate::tex;
-use crate::we::{numbers, vec3, Files};
+use crate::we::{numbers, plain, vec3, Files};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -126,6 +126,8 @@ struct Layer {
     angle: f32,
     tint: [f32; 4],
     additive: bool,
+    /// How far the layer moves with the mouse (`parallaxDepth`).
+    depth: [f32; 2],
 }
 
 /// How the particles of one system are drawn: their material.
@@ -147,6 +149,14 @@ struct Cloud {
     origin: [f32; 2],
     scale: [f32; 2],
     angle: f32,
+    depth: [f32; 2],
+}
+
+/// Camera parallax: layers move against the mouse, each by its depth.
+#[derive(Clone, Copy)]
+struct Parallax {
+    amount: f32,
+    influence: f32,
 }
 
 /// A particle that bends the picture behind it.
@@ -508,6 +518,13 @@ vec2 place(vec2 uv) {
 struct Renderer {
     gpu: Gpu,
     fps: u32,
+    /// The mouse over the picture (0..1 from the top left), eased; the middle without one.
+    pointer: std::cell::Cell<[f32; 2]>,
+    /// A live scene has seen the mouse.
+    has_pointer: std::cell::Cell<bool>,
+    parallax: Option<Parallax>,
+    /// Seconds the eased mouse takes to catch up with the real one.
+    delay: f32,
     items: Vec<Item>,
     canvas: Target,
     background: [f32; 4],
@@ -535,17 +552,56 @@ impl Renderer {
         }
     }
 
+    /// How far something at `depth` moves with the mouse, in canvas pixels.
+    fn shift(&self, depth: [f32; 2]) -> [f32; 2] {
+        let Some(p) = self.parallax.filter(|_| self.has_pointer.get()) else { return [0.0; 2] };
+        let [mx, my] = self.pointer.get();
+        let k = p.amount * p.influence;
+        [(0.5 - mx) * self.canvas.tex.w as f32 * k * depth[0], (0.5 - my) * self.canvas.tex.h as f32 * k * depth[1]]
+    }
+
+    /// Ease the mouse towards `to` (`None`: not known) over `dt` seconds.
+    fn set_pointer(&self, to: Option<[f32; 2]>, dt: f32) {
+        let Some(to) = to else { return };
+        if !self.has_pointer.get() {
+            self.has_pointer.set(true);
+            self.pointer.set(to);
+            return;
+        }
+        let t = if self.delay > 0.0 { (dt / self.delay).min(1.0) } else { 1.0 };
+        let p = self.pointer.get();
+        self.pointer.set([p[0] + (to[0] - p[0]) * t, p[1] + (to[1] - p[1]) * t]);
+    }
+
+    fn pointer_uniforms(&self, program: glow::Program) {
+        let [mx, my] = self.pointer.get();
+        let influence = self.parallax.map_or(1.0, |p| p.influence);
+        self.gpu.set(program, "g_PointerPosition", &[mx, my]);
+        self.gpu.set(program, "g_ParallaxPosition", &[0.5 + (mx - 0.5) * influence, 0.5 + (0.5 - my) * influence]);
+    }
+
     fn place(&self, program: glow::Program, l: &Layer) {
-        self.gpu.set(program, "u_center", &l.center);
+        let s = self.shift(l.depth);
+        self.gpu.set(program, "u_center", &[l.center[0] + s[0], l.center[1] + s[1]]);
         self.gpu.set(program, "u_size", &l.size);
         self.gpu.set(program, "u_angle", &[l.angle]);
         self.gpu.set(program, "u_canvas", &[self.canvas.tex.w as f32, self.canvas.tex.h as f32]);
     }
 
     fn cloud(&self, c: &Cloud, time: f32, sprites: &mut Vec<Sprite>) {
-        c.system.sprites(time, sprites);
         let gpu = &self.gpu;
         let (sin, cos) = c.angle.sin_cos();
+        let s = self.shift(c.depth);
+        let origin = [c.origin[0] + s[0], c.origin[1] + s[1]];
+        // The mouse in the system's own units: the inverse of the placing below.
+        let mouse = self.has_pointer.get().then(|| {
+            let [mx, my] = self.pointer.get();
+            let (dx, dy) = (mx * self.canvas.tex.w as f32 - origin[0], origin[1] - my * self.canvas.tex.h as f32);
+            let (x, y) = (dx * cos + dy * sin, -dx * sin + dy * cos);
+            [x / c.scale[0].abs().max(1e-6) * c.scale[0].signum(), y / c.scale[1].abs().max(1e-6) * c.scale[1].signum()]
+        });
+        c.system.set_mouse(mouse);
+        c.system.sprites(time, sprites);
         let canvas = [self.canvas.tex.w as f32, self.canvas.tex.h as f32];
         // Plain particles first; those that bend the picture see them.
         for bending in [false, true] {
@@ -575,7 +631,7 @@ impl Renderer {
                     gpu.set(program, "u_two_channel", &[r.two_channel as u8 as f32]);
                 }
                 let (x, y) = (p.pos[0] * c.scale[0], p.pos[1] * c.scale[1]);
-                gpu.set(program, "u_center", &[c.origin[0] + x * cos - y * sin, c.origin[1] - (x * sin + y * cos)]);
+                gpu.set(program, "u_center", &[origin[0] + x * cos - y * sin, origin[1] - (x * sin + y * cos)]);
                 // The object's scale acts after the particle's turn: a turned quad
                 // under an uneven scale is squashed, not just resized. The quad
                 // keeps its width along the turned side and its area (no shear).
@@ -624,8 +680,7 @@ impl Renderer {
             self.listen(program);
             gpu.set(program, "g_Frametime", &[1.0 / self.fps as f32]);
             gpu.set(program, "g_Daytime", &[0.5]);
-            gpu.set(program, "g_PointerPosition", &[0.5, 0.5]);
-            gpu.set(program, "g_ParallaxPosition", &[0.5, 0.5]);
+            self.pointer_uniforms(program);
             gpu.set(program, "g_TexelSize", &[1.0 / w, 1.0 / h]);
             gpu.set(program, "g_TexelSizeHalf", &[0.5 / w, 0.5 / h]);
             gpu.set(program, "g_ModelMatrix", &world);
@@ -726,8 +781,7 @@ impl Renderer {
                     self.listen(pass.program);
                     gpu.set(pass.program, "g_Frametime", &[1.0 / self.fps as f32]);
                     gpu.set(pass.program, "g_Daytime", &[0.5]);
-                    gpu.set(pass.program, "g_PointerPosition", &[0.5, 0.5]);
-                    gpu.set(pass.program, "g_ParallaxPosition", &[0.5, 0.5]);
+                    self.pointer_uniforms(pass.program);
                     gpu.set(pass.program, "g_TexelSize", &[1.0 / out.tex.w as f32, 1.0 / out.tex.h as f32]);
                     gpu.set(pass.program, "g_TexelSizeHalf", &[0.5 / out.tex.w as f32, 0.5 / out.tex.h as f32]);
                     for m in [
@@ -763,7 +817,8 @@ struct Built {
     skipped: Vec<String>,
 }
 
-fn build(original: &Path, quality: Quality) -> Result<Built> {
+/// `live`: drawn live, so what follows the mouse is drawn too.
+fn build(original: &Path, quality: Quality, live: bool) -> Result<Built> {
     let max_side = quality.max_side;
     let (folder, settings) = crate::we::Settings::of(original);
     let path = package_path(&folder);
@@ -947,6 +1002,7 @@ void main() {
                 angle: world.angle,
                 tint: [layer.color[0], layer.color[1], layer.color[2], layer.opacity],
                 additive: layer.additive,
+                depth: layer.parallax_depth,
             }),
         ));
     }
@@ -984,7 +1040,7 @@ void main() {
             continue;
         };
         let material = def["material"].as_str().and_then(|m| loader.files.json(m)).unwrap_or(Value::Null);
-        if def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0 {
+        if !live && def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0 {
             skipped.push(format!("{name}: follows the mouse pointer"));
             continue;
         }
@@ -1001,7 +1057,7 @@ void main() {
             .flatten()
             .filter_map(|c| Some((loader.files.json(c["name"].as_str()?)?, Spawn::from_type(c["type"].as_str())?, c.clone())))
             .collect();
-        let Some(mut system) = System::new(def, object, id as u64) else {
+        let Some(mut system) = System::new(def, object, id as u64, live) else {
             skipped.push(format!("{name}: unknown kind of particle"));
             continue;
         };
@@ -1038,7 +1094,7 @@ void main() {
             if let Some(o) = inherited["instanceoverride"].as_object_mut() {
                 o.remove("rate");
             }
-            if let Some(mut c) = System::new(child, &inherited, id as u64 + 1000 + i as u64) {
+            if let Some(mut c) = System::new(child, &inherited, id as u64 + 1000 + i as u64, live) {
                 c.aspect = style.texture.h as f32 / style.texture.w as f32;
                 c.frames = style.sheet.len().max(1);
                 let origin = vec3(&link["origin"], [0.0; 3]);
@@ -1057,6 +1113,10 @@ void main() {
                 origin: [world.x * k, canvas.tex.h as f32 - world.y * k],
                 scale: [world.scale_x * k, world.scale_y * k],
                 angle: world.angle,
+                depth: {
+                    let d = numbers(&object["parallaxDepth"]);
+                    [d.first().copied().unwrap_or(0.0), d.get(1).copied().unwrap_or(0.0)]
+                },
             }),
         ));
     }
@@ -1111,6 +1171,13 @@ void main() {
     Ok(Built {
         renderer: Renderer {
             fps: quality.fps,
+            pointer: std::cell::Cell::new([0.5, 0.5]),
+            has_pointer: std::cell::Cell::new(false),
+            parallax: (plain(&root["general"]["cameraparallax"]).as_bool() == Some(true)).then(|| Parallax {
+                amount: plain(&root["general"]["cameraparallaxamount"]).as_f64().unwrap_or(0.5) as f32,
+                influence: plain(&root["general"]["cameraparallaxmouseinfluence"]).as_f64().unwrap_or(0.5) as f32,
+            }),
+            delay: plain(&root["general"]["cameraparallaxdelay"]).as_f64().unwrap_or(0.1) as f32,
             gpu,
             items,
             canvas,
@@ -1240,7 +1307,7 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
     let quality = Quality::from_config();
     let fps = quality.fps;
     let fade = (FADE_SECONDS * fps as f32) as u32;
-    let built = build(folder, quality)?;
+    let built = build(folder, quality, false)?;
     if built.animated == 0 {
         return Ok(None);
     }
@@ -1307,7 +1374,7 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
 /// Header of the shared frame file `live` writes, before two frame buffers.
 /// All numbers little-endian.
 pub mod shared {
-    pub const MAGIC: u32 = u32::from_le_bytes(*b"WKL1");
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"WKL2");
     pub const MAGIC_AT: u64 = 0;
     pub const WIDTH_AT: u64 = 4;
     pub const HEIGHT_AT: u64 = 8;
@@ -1315,6 +1382,8 @@ pub mod shared {
     pub const CONTROL_AT: u64 = 12;
     /// Frames finished so far; the newest is in buffer `seq % 2`.
     pub const SEQ_AT: u64 = 16;
+    /// The mouse over the picture: two f32, 0..1 from the top left; below 0 while unknown.
+    pub const POINTER_AT: u64 = 24;
     pub const DATA_AT: u64 = 64;
 }
 
@@ -1325,7 +1394,7 @@ pub mod shared {
 pub fn live(folder: &Path, out: &Path) -> Result<()> {
     use std::os::unix::fs::FileExt;
     let quality = Quality::from_config();
-    let built = build(folder, quality)?;
+    let built = build(folder, quality, true)?;
     let r = &built.renderer;
     let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
     let frame_len = (w * h * 4) as u64;
@@ -1339,6 +1408,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
     file.set_len(shared::DATA_AT + 2 * frame_len)?;
     file.write_at(&w.to_le_bytes(), shared::WIDTH_AT)?;
     file.write_at(&h.to_le_bytes(), shared::HEIGHT_AT)?;
+    file.write_at(&[(-1.0f32).to_le_bytes(), (-1.0f32).to_le_bytes()].concat(), shared::POINTER_AT)?;
     file.write_at(&shared::MAGIC.to_le_bytes(), shared::MAGIC_AT)?;
     let spectrum = crate::audio::Spectrum::start();
     let parent = std::os::unix::process::parent_id();
@@ -1364,6 +1434,10 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         if let Some(s) = &spectrum {
             *r.audio.borrow_mut() = s.now();
         }
+        let mut xy = [0u8; 8];
+        file.read_exact_at(&mut xy, shared::POINTER_AT)?;
+        let (x, y) = (f32::from_le_bytes([xy[0], xy[1], xy[2], xy[3]]), f32::from_le_bytes([xy[4], xy[5], xy[6], xy[7]]));
+        r.set_pointer((x >= 0.0 && y >= 0.0).then_some([x.min(1.0), y.min(1.0)]), 1.0 / quality.fps as f32);
         // Particle numbers grow with time and lose precision in f32 after
         // about an hour of a busy system: start over every half hour.
         r.frame(start.elapsed().as_secs_f32() % 1800.0);
@@ -1381,7 +1455,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
 
 /// One frame at the given time, for checking the picture.
 pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
-    let built = build(folder, Quality::from_config())?;
+    let built = build(folder, Quality::from_config(), false)?;
     let r = &built.renderer;
     let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
     r.frame(time);
@@ -1546,11 +1620,15 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
         log::warn!("the sounds cannot be played: {e:#}");
         None
     });
-    // A scene that reacts to sound is drawn live, when Plasma can.
-    let live = crate::plasma::live_ready() && crate::support::reacts_to_sound(&crate::we::Settings::of(folder).0);
+    // A scene that reacts to sound or to the mouse is drawn live, when Plasma can.
+    let live = crate::plasma::live_ready() && crate::support::drawn_live(&crate::we::Settings::of(folder).0);
     if live {
         match crate::plasma::use_live_module() {
-            Ok(true) => println!("This scene reacts to sound. Restart Plasma once to see it: systemctl --user restart plasma-plasmashell"),
+            Ok(true) => {
+                println!(
+                    "This scene reacts to sound or the mouse. Restart Plasma once to see it: systemctl --user restart plasma-plasmashell"
+                )
+            }
             Ok(false) => {}
             Err(e) => log::warn!("Plasma cannot be told where the live module is: {e:#}"),
         }

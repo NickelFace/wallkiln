@@ -13,12 +13,13 @@ use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 11] = [
+const FILES: [(&str, &str); 12] = [
     ("contents/ui/LiveView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/LiveView.qml")),
     ("contents/ui/SoundDevice.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundDevice.qml")),
     ("contents/ui/SoundPlayer.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundPlayer.qml")),
     ("contents/ui/CrashGuard.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/CrashGuard.qml")),
     ("contents/ui/WebView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebView.qml")),
+    ("contents/ui/WebAudio.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebAudio.qml")),
     ("contents/ui/ClockOverlay.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/ClockOverlay.qml")),
     ("contents/ui/WindowWatcher.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WindowWatcher.qml")),
     ("metadata.json", include_str!("../plasma/org.wallkiln.video/metadata.json")),
@@ -334,9 +335,19 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
     install()?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis().to_string();
     let (battery, lock) = pause_settings();
+    // With the live module a page that asks for the sound spectrum gets it.
+    let program = if live_ready() {
+        if let Ok(true) = use_live_module() {
+            println!("Restart Plasma once for web wallpapers to hear the sound: systemctl --user restart plasma-plasmashell");
+        }
+        std::env::current_exe()?.to_string_lossy().into_owned()
+    } else {
+        String::new()
+    };
     show(&[
         ("VideoUrl", ""),
         ("LiveScene", ""),
+        ("LiveProgram", &program),
         ("Overlay", ""),
         ("Sound", ""),
         ("WebProperties", properties),
@@ -472,5 +483,20 @@ mod tests {
     #[test]
     fn url_escapes_quotes_and_spaces() {
         assert_eq!(file_url(Path::new("/a b/it's#1.mp4")), "file:///a%20b/it%27s%231.mp4");
+    }
+}
+
+#[cfg(test)]
+mod web_safety {
+    /// Web wallpapers are somebody else's code. The policy written into their
+    /// pages does not act on SVG and XHTML documents, so this setting is what
+    /// keeps them off the network: with it on, such a page has sent a local
+    /// file to a server.
+    #[test]
+    fn web_pages_never_reach_remote_urls() {
+        let (_, view) = super::FILES.iter().find(|(name, _)| name.ends_with("WebView.qml")).unwrap();
+        let settings: Vec<&str> =
+            view.lines().map(str::trim).filter(|l| l.starts_with("settings.localContentCanAccessRemoteUrls")).collect();
+        assert_eq!(settings, ["settings.localContentCanAccessRemoteUrls: false"]);
     }
 }
