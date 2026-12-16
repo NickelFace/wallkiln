@@ -35,11 +35,14 @@ struct GuiState {
 }
 
 #[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
 struct GuiSettings {
     fps_cap:            u32,
     pause_on_fullscreen: bool,
     pause_on_battery:   bool,
-    mute:               bool,
+    // `mute` of earlier versions did nothing; sound now starts off for everyone.
+    sound:              bool,
+    sound_output:       String,
     render_scale:       f32,
     start_at_login:     bool,
 }
@@ -50,7 +53,8 @@ impl Default for GuiSettings {
             fps_cap:            60,
             pause_on_fullscreen: true,
             pause_on_battery:   true,
-            mute:               false,
+            sound:              false,
+            sound_output:       String::new(),
             render_scale:       1.0,
             start_at_login:     false,
         }
@@ -103,6 +107,7 @@ pub struct WallkilnApp {
     library:        Vec<LibEntry>,
     selected:       Option<usize>,
     settings_open:  bool,
+    sound_outputs:  Vec<(String, String)>, // read when Settings opens
     add_folder_buf: String,          // text field for Add Folder
     daemon_process: Option<Child>,   // child `wallkiln run` process
     preparing:      Option<(Child, String)>, // child `wallkiln convert` and its title
@@ -135,6 +140,7 @@ impl WallkilnApp {
             library:        Vec::new(),
             selected:       None,
             settings_open:  false,
+            sound_outputs:  Vec::new(),
             add_folder_buf: String::new(),
             daemon_process: None,
             preparing:      None,
@@ -575,6 +581,9 @@ impl WallkilnApp {
 
             if ui.button("⚙ Settings").clicked() {
                 self.settings_open = !self.settings_open;
+                if self.settings_open {
+                    self.sound_outputs = crate::plasma::sound_outputs();
+                }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -970,8 +979,28 @@ impl WallkilnApp {
                         ui.checkbox(&mut self.state.settings.pause_on_battery, "");
                         ui.end_row();
 
-                        ui.label("Mute audio:");
-                        ui.checkbox(&mut self.state.settings.mute, "");
+                        ui.label("Play sound:");
+                        ui.checkbox(&mut self.state.settings.sound, "");
+                        ui.end_row();
+
+                        ui.label("Sound output:");
+                        let chosen = &self.state.settings.sound_output;
+                        let shown = if chosen.is_empty() {
+                            "Default".to_owned()
+                        } else {
+                            self.sound_outputs.iter().find(|(n, _)| n == chosen).map_or_else(|| chosen.clone(), |(_, d)| d.clone())
+                        };
+                        ui.add_enabled_ui(self.state.settings.sound, |ui| {
+                            egui::ComboBox::from_id_source("sound_output_cb")
+                                .selected_text(shown)
+                                .width(220.0)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.state.settings.sound_output, String::new(), "Default");
+                                    for (name, description) in &self.sound_outputs {
+                                        ui.selectable_value(&mut self.state.settings.sound_output, name.clone(), description);
+                                    }
+                                });
+                        });
                         ui.end_row();
 
                         ui.label("Start at login:");
@@ -1440,7 +1469,16 @@ fn apply_settings_to_config(settings: &GuiSettings) {
     if let Ok(mut cfg) = crate::config::Config::load(&cfg_path) {
         cfg.fps               = settings.fps_cap;
         cfg.pause_on_fullscreen = settings.pause_on_fullscreen;
+        let changed = cfg.sound != settings.sound || cfg.sound_output != settings.sound_output;
+        cfg.sound             = settings.sound;
+        cfg.sound_output      = settings.sound_output.clone();
         let _ = cfg.save(&cfg_path);
+        // Wallpapers already shown change without another Apply.
+        if changed {
+            if let Err(e) = crate::plasma::set_sound(settings.sound, &settings.sound_output) {
+                log::warn!("the sound cannot be changed: {e:#}");
+            }
+        }
     }
 }
 

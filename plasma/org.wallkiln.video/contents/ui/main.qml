@@ -8,6 +8,10 @@ WallpaperItem {
     id: root
 
     readonly property string page: root.configuration.WebUrl
+    readonly property real volume: {
+        const v = parseFloat(root.configuration.Volume)
+        return isNaN(v) ? 1 : Math.max(0, Math.min(1, v))
+    }
     // New on every Apply, so choosing a wallpaper again gives it another try.
     readonly property string attempt: page + " " + root.configuration.WebStamp
 
@@ -82,6 +86,19 @@ WallpaperItem {
         visible: root.page === ""
         source: root.configuration.VideoUrl
         paused: watcher.covered
+        volume: root.volume
+        output: root.configuration.SoundOutput
+    }
+
+    // A new player for every scene, so nothing of the last one keeps playing.
+    Loader {
+        active: root.page === "" && root.configuration.Sound !== "" && root.volume > 0
+        sourceComponent: SoundPlayer {
+            description: root.configuration.Sound
+            volume: root.volume
+            output: root.configuration.SoundOutput
+            paused: watcher.covered
+        }
     }
 
     ClockOverlay {

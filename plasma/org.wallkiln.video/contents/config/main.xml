@@ -11,6 +11,15 @@
     <entry name="WebStamp" type="String">
       <default></default>
     </entry>
+    <entry name="Sound" type="String">
+      <default></default>
+    </entry>
+    <entry name="Volume" type="String">
+      <default>0</default>
+    </entry>
+    <entry name="SoundOutput" type="String">
+      <default></default>
+    </entry>
     <entry name="WebUrl" type="String">
       <default></default>
     </entry>

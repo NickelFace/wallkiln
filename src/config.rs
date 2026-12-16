@@ -83,6 +83,15 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub pause_on_fullscreen: bool,
 
+    /// Play scene sounds and the sound track of videos. Off unless the user
+    /// turns it on: a wallpaper that starts playing music surprises.
+    #[serde(default)]
+    pub sound: bool,
+
+    /// PipeWire name of the output to play sound on; empty for the default one.
+    #[serde(default)]
+    pub sound_output: String,
+
     /// Per-monitor overrides (may be empty).
     #[serde(default)]
     pub monitors: Vec<MonitorConfig>,
@@ -101,6 +110,8 @@ impl Default for Config {
             wallpaper: WallpaperKind::default(),
             fps: default_fps(),
             pause_on_fullscreen: true,
+            sound: false,
+            sound_output: String::new(),
             monitors: Vec::new(),
         }
     }

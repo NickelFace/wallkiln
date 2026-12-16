@@ -46,12 +46,24 @@ pub fn apply_image(image: &Path) -> Result<()> {
 }
 
 /// Play a video.
-pub fn apply_video(video: &Path, overlay: Option<&str>) -> Result<bool> {
+pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>) -> Result<bool> {
     if overlay.is_some() {
         log::info!("the clock of this scene is not drawn on Windows yet");
     }
+    if sound.is_some() {
+        log::info!("the sounds of this scene are not played on Windows yet");
+    }
     show(video)?;
     Ok(true)
+}
+
+/// Sounds are not played on Windows yet, so there is nothing to change.
+pub fn set_sound(_on: bool, _output: &str) -> Result<()> {
+    Ok(())
+}
+
+pub fn sound_outputs() -> Vec<(String, String)> {
+    Vec::new()
 }
 
 pub fn apply_web(_page: &Path, _properties: &str) -> Result<bool> {

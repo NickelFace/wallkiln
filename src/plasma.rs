@@ -13,7 +13,9 @@ use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 8] = [
+const FILES: [(&str, &str); 10] = [
+    ("contents/ui/SoundDevice.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundDevice.qml")),
+    ("contents/ui/SoundPlayer.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundPlayer.qml")),
     ("contents/ui/CrashGuard.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/CrashGuard.qml")),
     ("contents/ui/WebView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebView.qml")),
     ("contents/ui/ClockOverlay.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/ClockOverlay.qml")),
@@ -103,17 +105,56 @@ pub fn apply_image(image: &Path) -> Result<()> {
     set_wallpaper("org.kde.image", "Image", image)
 }
 
-/// Play a video. Returns `false` when this is not a Plasma session.
-pub fn apply_video(video: &Path, overlay: Option<&str>) -> Result<bool> {
+/// Volume of every sound the plugin plays and the output to play it on.
+fn sound_settings() -> (&'static str, String) {
+    let cfg = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+    (if cfg.sound { "1" } else { "0" }, output_description(&cfg.sound_output))
+}
+
+/// The plugin finds an output by its description: Qt hands QML the name in
+/// a form it cannot read. Empty (the default output) when it is not there.
+fn output_description(name: &str) -> String {
+    if name.is_empty() {
+        return String::new();
+    }
+    sound_outputs().into_iter().find(|(n, _)| n == name).map(|(_, d)| d).unwrap_or_default()
+}
+
+/// Outputs to play sound on, as PipeWire name and description. Only sound
+/// cards: Qt in Plasma offers no others (a Bluetooth output is reached by
+/// making it the default one).
+pub fn sound_outputs() -> Vec<(String, String)> {
+    let Ok(out) = Command::new("pactl").args(["-f", "json", "list", "sinks"]).output() else { return Vec::new() };
+    let sinks: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    sinks
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["properties"]["device.class"] == "sound")
+        .filter_map(|s| {
+            let name = s["name"].as_str()?.to_owned();
+            let description = s["description"].as_str().unwrap_or(&name).to_owned();
+            Some((name, description))
+        })
+        .collect()
+}
+
+/// Play a video, with the sounds of its scene (`sound::tracks`).
+/// Returns `false` when this is not a Plasma session.
+pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>) -> Result<bool> {
     if !is_plasma() {
         return Ok(false);
     }
     let video = video.canonicalize().with_context(|| format!("no video at {}", video.display()))?;
     install()?;
+    let (volume, output) = sound_settings();
     // Every key is written, so nothing of the previous wallpaper stays on top.
     show(&[
         ("VideoUrl", &file_url(&video)),
         ("Overlay", overlay.unwrap_or("")),
+        ("Sound", sound.unwrap_or("")),
+        ("Volume", volume),
+        ("SoundOutput", &output),
         ("WebUrl", ""),
     ])?;
     Ok(true)
@@ -133,11 +174,30 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
     show(&[
         ("VideoUrl", ""),
         ("Overlay", ""),
+        ("Sound", ""),
         ("WebProperties", properties),
         ("WebStamp", &stamp),
         ("WebUrl", &file_url(&page)),
     ])?;
     Ok(true)
+}
+
+/// Turn sound on or off and choose its output on every desktop that shows
+/// our plugin, at once.
+pub fn set_sound(on: bool, output: &str) -> Result<()> {
+    if !is_plasma() {
+        return Ok(());
+    }
+    let volume = if on { "1" } else { "0" };
+    // A JSON string is also a safe JavaScript string literal.
+    let output = serde_json::to_string(&output_description(output))?;
+    evaluate(&format!(
+        "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           d.writeConfig('SoundOutput', {output}); \
+           d.writeConfig('Volume', '{volume}'); }}"
+    ))?;
+    Ok(())
 }
 
 /// Switch to our plugin and write its settings.

@@ -41,6 +41,7 @@ mod plasma;
 #[cfg(windows)]
 mod win;
 mod scene;
+mod sound;
 mod tex;
 mod web;
 mod library;
@@ -482,7 +483,7 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
 }
 
 fn run_video(path: &std::path::Path) -> Result<()> {
-    if plasma::apply_video(path, None)? {
+    if plasma::apply_video(path, None, None)? {
         log::info!("Video set as the wallpaper");
         return Ok(());
     }

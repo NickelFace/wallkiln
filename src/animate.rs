@@ -1377,6 +1377,10 @@ fn videos_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+fn sounds_dir() -> Result<PathBuf> {
+    Ok(dirs::data_dir().context("no data directory")?.join("wallkiln/sounds"))
+}
+
 /// Whether the scene places 3D models (`.mdl`).
 fn uses_models(folder: &Path) -> bool {
     let path = package_path(folder);
@@ -1422,7 +1426,13 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
         log::warn!("the clock cannot be shown: {e:#}");
         None
     });
-    crate::plasma::apply_video(&out, clock.as_deref())?;
+    let id = out.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('-').next()).unwrap_or("scene").to_owned();
+    let sounds = sounds_dir()?.join(id);
+    let sound = crate::sound::tracks(folder, &sounds).unwrap_or_else(|e| {
+        log::warn!("the sounds cannot be played: {e:#}");
+        None
+    });
+    crate::plasma::apply_video(&out, clock.as_deref(), sound.as_deref())?;
     Ok(true)
 }
 
