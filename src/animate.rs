@@ -1534,6 +1534,12 @@ fn videos_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// The name of the scene's folder, which identifies the wallpaper.
+fn scene_id(folder: &Path) -> String {
+    let real = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+    real.file_name().and_then(|n| n.to_str()).unwrap_or("scene").to_owned()
+}
+
 fn sounds_dir() -> Result<PathBuf> {
     Ok(dirs::data_dir().context("no data directory")?.join("wallkiln/sounds"))
 }
@@ -1551,8 +1557,8 @@ fn uses_models(folder: &Path) -> bool {
 /// `Ok(None)` when nothing in the scene moves.
 pub fn prepare(folder: &Path) -> Result<Option<PathBuf>> {
     let dir = videos_dir()?;
-    let id = folder.canonicalize()?;
-    let id = id.file_name().and_then(|n| n.to_str()).unwrap_or("scene");
+    let id = scene_id(folder);
+    let id = id.as_str();
     let source = package_path(folder);
     // An unpacked scene changes with its scene.json.
     let source = if source.exists() { source } else { source.with_extension("json") };
@@ -1580,8 +1586,7 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
         log::warn!("the clock cannot be shown: {e:#}");
         None
     });
-    let id = out.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('-').next()).unwrap_or("scene").to_owned();
-    let sounds = sounds_dir()?.join(id);
+    let sounds = sounds_dir()?.join(scene_id(folder));
     let sound = crate::sound::tracks(folder, &sounds).unwrap_or_else(|e| {
         log::warn!("the sounds cannot be played: {e:#}");
         None
@@ -1601,7 +1606,19 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_video_of, relaxed, uses_models};
+    use super::{is_video_of, relaxed, scene_id, sounds_dir, uses_models};
+
+    #[test]
+    fn scenes_with_dashes_get_their_own_sounds_folder() {
+        let root = std::env::temp_dir().join(format!("wallkiln-sid-{}", std::process::id()));
+        let (a, b) = (root.join("my-a"), root.join("my-b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        assert_eq!(scene_id(&a), "my-a");
+        let base = sounds_dir().unwrap();
+        assert_ne!(base.join(scene_id(&a)), base.join(scene_id(&b)));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn reads_json_with_comments_and_trailing_commas() {

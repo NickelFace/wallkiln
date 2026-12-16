@@ -139,8 +139,11 @@ fn font(folder: &Path, name: &str, entries: &std::collections::HashMap<String, V
     if name.contains("..") {
         return None;
     }
-    // .../steamapps/workshop/content/431960/<id> -> .../steamapps
-    let steamapps = folder.canonicalize().ok()?.ancestors().nth(4)?.to_path_buf();
-    let path = steamapps.join("common/wallpaper_engine/assets").join(name);
+    // The scene may sit in the library, so ask Steam where the assets are.
+    // Fall back to .../steamapps/workshop/content/431960/<id> -> .../steamapps.
+    let path = match crate::library::wallpaper_engine_assets() {
+        Some(assets) => assets.join(name),
+        None => folder.canonicalize().ok()?.ancestors().nth(4)?.join("common/wallpaper_engine/assets").join(name),
+    };
     path.is_file().then_some(path)
 }
