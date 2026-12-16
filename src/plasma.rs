@@ -156,11 +156,9 @@ pub fn use_live_module() -> Result<bool> {
         .join("systemd/user/plasma-plasmashell.service.d/wallkiln-live.conf");
     let setting = format!("QML_IMPORT_PATH={}", root.display());
     let body = format!(
-        "# Written by WallKiln: Plasma finds the module that shows scenes reacting to
-         # sound here. Delete this file to undo.
-         [Service]
-Environment={setting}
-"
+        "# Written by WallKiln: Plasma finds the module that shows scenes reacting to\n\
+         # sound here. Delete this file to undo.\n\
+         [Service]\nEnvironment={setting}\n"
     );
     if std::fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
         std::fs::create_dir_all(path.parent().context("bad path")?)?;
