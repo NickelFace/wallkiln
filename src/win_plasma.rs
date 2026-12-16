@@ -45,8 +45,17 @@ pub fn apply_image(image: &Path) -> Result<()> {
     show(image)
 }
 
-/// Play a video.
-pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>) -> Result<bool> {
+/// Scenes are not drawn live on Windows: they always play as videos.
+pub fn live_ready() -> bool {
+    false
+}
+
+pub fn use_live_module() -> Result<bool> {
+    Ok(false)
+}
+
+/// Play a video. A scene that reacts to sound (`_live`) plays as its video.
+pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, _live: Option<&Path>) -> Result<bool> {
     if overlay.is_some() {
         log::info!("the clock of this scene is not drawn on Windows yet");
     }

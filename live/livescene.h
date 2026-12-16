@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <QImage>
+#include <QPointer>
+#include <QProcess>
+#include <QQuickItem>
+#include <QTimer>
+
+// Shows a scene that `wallkiln live` draws in its own process: it starts that
+// process, reads finished frames from the shared file and pauses or stops it.
+// A crash of the renderer leaves Plasma alone.
+class LiveScene : public QQuickItem
+{
+    Q_OBJECT
+    QML_ELEMENT
+    // Scene folder; empty shows nothing.
+    Q_PROPERTY(QString folder READ folder WRITE setFolder NOTIFY folderChanged)
+    // The wallkiln program to start.
+    Q_PROPERTY(QString program READ program WRITE setProgram NOTIFY programChanged)
+    // A paused scene keeps its last frame and its renderer sleeps.
+    Q_PROPERTY(bool paused READ paused WRITE setPaused NOTIFY pausedChanged)
+    // Frames are arriving: until then (or after a failure) show something else.
+    Q_PROPERTY(bool running READ running NOTIFY runningChanged)
+
+public:
+    explicit LiveScene(QQuickItem *parent = nullptr);
+    ~LiveScene() override;
+
+    QString folder() const { return m_folder; }
+    void setFolder(const QString &folder);
+    QString program() const { return m_program; }
+    void setProgram(const QString &program);
+    bool paused() const { return m_paused; }
+    void setPaused(bool paused);
+    bool running() const { return m_running; }
+
+Q_SIGNALS:
+    void folderChanged();
+    void programChanged();
+    void pausedChanged();
+    void runningChanged();
+
+protected:
+    void componentComplete() override;
+    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
+
+private:
+    void restart();
+    void stop();
+    void poll();
+    bool map();
+    void control(quint32 value);
+    void setRunning(bool running);
+
+    QString m_folder;
+    QString m_program;
+    bool m_paused = false;
+    bool m_running = false;
+
+    QPointer<QProcess> m_process;
+    QString m_path;
+    uchar *m_map = nullptr;
+    qint64 m_mapSize = 0;
+    int m_fd = -1;
+    quint32 m_width = 0;
+    quint32 m_height = 0;
+    quint64 m_seq = 0;
+    QImage m_frame;
+    bool m_dirty = false;
+    QTimer m_timer;
+};

@@ -67,16 +67,33 @@ fn shown(v: &Value) -> bool {
 }
 
 /// What the scene in `folder` uses that WallKiln leaves out, one line per
-/// kind. Empty when everything is shown.
+/// kind. Empty when everything is shown. Sound reaction is shown when Plasma
+/// can draw the scene live.
 pub fn scene_gaps(folder: &Path) -> Vec<String> {
+    let (mut gaps, _) = analyse(folder);
+    #[cfg(target_os = "linux")]
+    if crate::plasma::live_ready() {
+        gaps.retain(|g| !g.starts_with(SOUND));
+    }
+    gaps
+}
+
+/// Whether the scene in `folder` changes with the sound that is playing.
+pub fn reacts_to_sound(folder: &Path) -> bool {
+    analyse(folder).1
+}
+
+const SOUND: &str = "reacts to sound";
+
+fn analyse(folder: &Path) -> (Vec<String>, bool) {
     // Pictures and sounds are not needed, and they are most of a package.
     let wanted = |name: &str| [".json", ".frag", ".vert", ".mdl"].iter().any(|e| name.ends_with(e));
     let Ok(pkg) = crate::pkg::read_entries_where(&package_path(folder), wanted) else {
-        return vec!["the scene package cannot be read".into()];
+        return (vec!["the scene package cannot be read".into()], false);
     };
     let files = Files { pkg, assets: crate::library::wallpaper_engine_assets() };
     let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else {
-        return vec!["scene.json cannot be read".into()];
+        return (vec!["scene.json cannot be read".into()], false);
     };
 
     let mut sound = BTreeSet::new();
@@ -175,19 +192,20 @@ pub fn scene_gaps(folder: &Path) -> Vec<String> {
         }
     }
 
+    let reacts = !sound.is_empty();
     let mut gaps = Vec::new();
     let mut line = |what: &str, names: BTreeSet<String>| {
         if !names.is_empty() {
             gaps.push(format!("{what}: {}", short_list(&names)));
         }
     };
-    line("reacts to sound", sound);
+    line(SOUND, sound);
     line("follows the mouse", mouse);
     line("scripts not run", scripts);
     line("text not drawn", texts);
     line("particle motions left out", motions);
     line("child particle systems left out", children);
-    gaps
+    (gaps, reacts)
 }
 
 /// At most three names, then how many more.

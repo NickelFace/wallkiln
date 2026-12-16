@@ -16,7 +16,7 @@ use std::collections::HashMap;
 pub struct Gpu {
     pub gl: glow::Context,
     /// Uniform locations and types, looked up once per program.
-    uniforms: RefCell<HashMap<(glow::Program, String), Option<(glow::UniformLocation, u32)>>>,
+    uniforms: RefCell<HashMap<(glow::Program, String), Option<(glow::UniformLocation, u32, i32)>>>,
     /// Vertices of the full quad that most drawing uses.
     quad: glow::VertexArray,
 }
@@ -228,11 +228,19 @@ impl Gpu {
                 let kind = (0..gl.get_active_uniforms(program))
                     .filter_map(|i| gl.get_active_uniform(program, i))
                     .find(|u| u.name.trim_end_matches("[0]") == name.split('[').next().unwrap_or(name))?;
-                Some((loc, kind.utype))
+                // An element named on its own (`a[2]`) is one value.
+                let size = if name.contains('[') { 1 } else { kind.size };
+                Some((loc, kind.utype, size))
             });
-            let Some((loc, kind)) = found else { return };
-            let (loc, kind) = (Some(&*loc), Some(*kind));
+            let Some((loc, kind, size)) = found else { return };
+            let (loc, kind, size) = (Some(&*loc), Some(*kind), *size);
             let v = |i: usize| value.get(i).or_else(|| value.last()).copied().unwrap_or(0.0);
+            // A whole array of numbers at once, missing ones 0.
+            if size > 1 && kind == Some(glow::FLOAT) {
+                let all: Vec<f32> = (0..size as usize).map(|i| value.get(i).copied().unwrap_or(0.0)).collect();
+                gl.uniform_1_f32_slice(loc, &all);
+                return;
+            }
             match kind {
                 Some(glow::FLOAT) => gl.uniform_1_f32(loc, v(0)),
                 Some(glow::FLOAT_VEC2) => gl.uniform_2_f32(loc, v(0), v(1)),

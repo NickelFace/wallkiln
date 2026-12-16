@@ -7,13 +7,14 @@
 //! is drawn underneath them, and Plasma keeps it running after we exit.
 
 use anyhow::{Context, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 10] = [
+const FILES: [(&str, &str); 11] = [
+    ("contents/ui/LiveView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/LiveView.qml")),
     ("contents/ui/SoundDevice.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundDevice.qml")),
     ("contents/ui/SoundPlayer.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundPlayer.qml")),
     ("contents/ui/CrashGuard.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/CrashGuard.qml")),
@@ -136,18 +137,60 @@ pub fn sound_outputs() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Play a video, with the sounds of its scene (`sound::tracks`).
-/// Returns `false` when this is not a Plasma session.
-pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>) -> Result<bool> {
+/// Where the org.wallkiln.live QML module is put (`live/install.sh`).
+pub fn live_module_root() -> Option<PathBuf> {
+    Some(dirs::home_dir()?.join(".local/lib/qt6/qml"))
+}
+
+/// Whether scenes can be drawn live in Plasma: the QML module is installed.
+pub fn live_ready() -> bool {
+    is_plasma() && live_module_root().is_some_and(|r| r.join("org/wallkiln/live/qmldir").is_file())
+}
+
+/// Let plasmashell find the org.wallkiln.live module. `true` when Plasma
+/// must restart for it.
+pub fn use_live_module() -> Result<bool> {
+    let root = live_module_root().context("no home directory")?;
+    let path = dirs::config_dir()
+        .context("no config directory")?
+        .join("systemd/user/plasma-plasmashell.service.d/wallkiln-live.conf");
+    let setting = format!("QML_IMPORT_PATH={}", root.display());
+    let body = format!(
+        "# Written by WallKiln: Plasma finds the module that shows scenes reacting to
+         # sound here. Delete this file to undo.
+         [Service]
+Environment={setting}
+"
+    );
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
+        std::fs::create_dir_all(path.parent().context("bad path")?)?;
+        std::fs::write(&path, &body).with_context(|| format!("writing {}", path.display()))?;
+        let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
+    }
+    let running = Command::new("pgrep").args(["-x", "plasmashell"]).output().ok().and_then(|o| {
+        let pid = String::from_utf8_lossy(&o.stdout).lines().next()?.trim().to_owned();
+        std::fs::read(format!("/proc/{pid}/environ")).ok()
+    });
+    Ok(!running.is_some_and(|env| env.split(|&b| b == 0).any(|v| v == setting.as_bytes())))
+}
+
+/// Play a video, with the sounds of its scene (`sound::tracks`). With `live`
+/// (a scene folder) the plugin draws that scene live instead, keeping the
+/// video for when it cannot. Returns `false` when this is not a Plasma session.
+pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, live: Option<&Path>) -> Result<bool> {
     if !is_plasma() {
         return Ok(false);
     }
     let video = video.canonicalize().with_context(|| format!("no video at {}", video.display()))?;
     install()?;
     let (volume, output) = sound_settings();
+    let live_scene = live.map(|f| f.canonicalize()).transpose()?.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let program = if live.is_some() { std::env::current_exe()?.to_string_lossy().into_owned() } else { String::new() };
     // Every key is written, so nothing of the previous wallpaper stays on top.
     show(&[
         ("VideoUrl", &file_url(&video)),
+        ("LiveScene", &live_scene),
+        ("LiveProgram", &program),
         ("Overlay", overlay.unwrap_or("")),
         ("Sound", sound.unwrap_or("")),
         ("Volume", volume),
@@ -170,6 +213,7 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
         .to_string();
     show(&[
         ("VideoUrl", ""),
+        ("LiveScene", ""),
         ("Overlay", ""),
         ("Sound", ""),
         ("WebProperties", properties),

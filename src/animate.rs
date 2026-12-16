@@ -14,6 +14,7 @@ use crate::pkg::{Node, PkgLayer, ScenePkg};
 use crate::tex;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -605,9 +606,21 @@ struct Renderer {
     camera: Option<Camera>,
     /// The reflected models seen in a mirror at the floor (height 0).
     reflection: Option<Target>,
+    /// What is playing, as `audio::Spectrum` gives it; silence in a video.
+    audio: RefCell<Vec<f32>>,
 }
 
 impl Renderer {
+    /// Hand the spectrum of what is playing to a shader.
+    fn listen(&self, program: glow::Program) {
+        let audio = self.audio.borrow();
+        for count in crate::audio::COUNTS {
+            for (side, right) in [("Left", false), ("Right", true)] {
+                self.gpu.set(program, &format!("g_AudioSpectrum{count}{side}"), crate::audio::Spectrum::bands(&audio, count, right));
+            }
+        }
+    }
+
     fn place(&self, program: glow::Program, l: &Layer) {
         self.gpu.set(program, "u_center", &l.center);
         self.gpu.set(program, "u_size", &l.size);
@@ -694,6 +707,7 @@ impl Renderer {
                 gpu.set(program, &format!("g_Texture{i}Resolution"), &[tw, th, tw, th]);
             }
             gpu.set(program, "g_Time", &[time]);
+            self.listen(program);
             gpu.set(program, "g_Frametime", &[1.0 / FPS as f32]);
             gpu.set(program, "g_Daytime", &[0.5]);
             gpu.set(program, "g_PointerPosition", &[0.5, 0.5]);
@@ -795,6 +809,7 @@ impl Renderer {
                         gpu.set(pass.program, &format!("g_Texture{i}Resolution"), &[w, h, w, h]);
                     }
                     gpu.set(pass.program, "g_Time", &[time]);
+                    self.listen(pass.program);
                     gpu.set(pass.program, "g_Frametime", &[1.0 / FPS as f32]);
                     gpu.set(pass.program, "g_Daytime", &[0.5]);
                     gpu.set(pass.program, "g_PointerPosition", &[0.5, 0.5]);
@@ -1158,7 +1173,7 @@ void main() {
     }
     drop(loader);
     let background = [scene.background[0], scene.background[1], scene.background[2], 1.0];
-    Ok(Built { renderer: Renderer { gpu, items, canvas, background, put, grab, bend, behind, camera, reflection }, animated, loop_period, skipped })
+    Ok(Built { renderer: Renderer { gpu, items, canvas, background, put, grab, bend, behind, camera, reflection, audio: RefCell::new(vec![0.0; crate::audio::VALUES]) }, animated, loop_period, skipped })
 }
 
 /// Three numbers of a scene value ("1 2 3", or a setting holding that), with defaults.
@@ -1341,6 +1356,75 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
     Ok(Some(Report { effects: built.animated, skipped: built.skipped }))
 }
 
+/// Header of the shared frame file `live` writes, before two frame buffers.
+/// All numbers little-endian.
+pub mod shared {
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"WKL1");
+    pub const MAGIC_AT: u64 = 0;
+    pub const WIDTH_AT: u64 = 4;
+    pub const HEIGHT_AT: u64 = 8;
+    /// Written by the viewer: 0 draw, 1 pause, 2 stop.
+    pub const CONTROL_AT: u64 = 12;
+    /// Frames finished so far; the newest is in buffer `seq % 2`.
+    pub const SEQ_AT: u64 = 16;
+    pub const DATA_AT: u64 = 64;
+}
+
+/// Draw a scene live into the file `out` (best under /dev/shm), RGBA top row
+/// first, for the Plasma plugin to show; with the spectrum of what is playing.
+/// Ends when told to, or when the process that started it is gone.
+#[cfg(unix)]
+pub fn live(folder: &Path, out: &Path) -> Result<()> {
+    use std::os::unix::fs::FileExt;
+    let built = build(folder)?;
+    let r = &built.renderer;
+    let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
+    let frame_len = (w * h * 4) as u64;
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(out)
+        .with_context(|| format!("creating {}", out.display()))?;
+    file.set_len(shared::DATA_AT + 2 * frame_len)?;
+    file.write_at(&w.to_le_bytes(), shared::WIDTH_AT)?;
+    file.write_at(&h.to_le_bytes(), shared::HEIGHT_AT)?;
+    file.write_at(&shared::MAGIC.to_le_bytes(), shared::MAGIC_AT)?;
+    let spectrum = crate::audio::Spectrum::start();
+    let parent = std::os::unix::process::parent_id();
+    let start = std::time::Instant::now();
+    let step = std::time::Duration::from_secs_f32(1.0 / FPS as f32);
+    let mut px = vec![0u8; frame_len as usize];
+    let mut seq = 0u64;
+    let mut word = [0u8; 4];
+    loop {
+        let began = std::time::Instant::now();
+        if std::os::unix::process::parent_id() != parent {
+            break;
+        }
+        file.read_exact_at(&mut word, shared::CONTROL_AT)?;
+        match u32::from_le_bytes(word) {
+            2 => break,
+            1 => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(s) = &spectrum {
+            *r.audio.borrow_mut() = s.now();
+        }
+        // Particle numbers grow with time and lose precision in f32 after
+        // about an hour of a busy system: start over every half hour.
+        r.frame(start.elapsed().as_secs_f32() % 1800.0);
+        r.gpu.read(r.canvas, &mut px);
+        seq += 1;
+        file.write_all_at(&px, shared::DATA_AT + (seq % 2) * frame_len)?;
+        file.write_all_at(&seq.to_le_bytes(), shared::SEQ_AT)?;
+        if let Some(rest) = step.checked_sub(began.elapsed()) {
+            std::thread::sleep(rest);
+        }
+    }
+    let _ = std::fs::remove_file(out);
+    Ok(())
+}
+
 /// One frame at the given time, for checking the picture.
 pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
     let built = build(folder)?;
@@ -1460,7 +1544,16 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
         log::warn!("the sounds cannot be played: {e:#}");
         None
     });
-    crate::plasma::apply_video(&out, clock.as_deref(), sound.as_deref())?;
+    // A scene that reacts to sound is drawn live, when Plasma can.
+    let live = crate::plasma::live_ready() && crate::support::reacts_to_sound(folder);
+    if live {
+        match crate::plasma::use_live_module() {
+            Ok(true) => println!("This scene reacts to sound. Restart Plasma once to see it: systemctl --user restart plasma-plasmashell"),
+            Ok(false) => {}
+            Err(e) => log::warn!("Plasma cannot be told where the live module is: {e:#}"),
+        }
+    }
+    crate::plasma::apply_video(&out, clock.as_deref(), sound.as_deref(), live.then_some(folder))?;
     Ok(true)
 }
 

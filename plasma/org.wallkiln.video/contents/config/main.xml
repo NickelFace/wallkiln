@@ -23,6 +23,12 @@
     <entry name="WebUrl" type="String">
       <default></default>
     </entry>
+    <entry name="LiveScene" type="String">
+      <default></default>
+    </entry>
+    <entry name="LiveProgram" type="String">
+      <default></default>
+    </entry>
     <entry name="WebProperties" type="String">
       <default></default>
     </entry>

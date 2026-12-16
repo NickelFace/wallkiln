@@ -17,6 +17,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod animate;
+mod audio;
 mod check;
 mod clock;
 mod compose;
@@ -124,6 +125,17 @@ enum Command {
     Check {
         /// Path to a wallpaper folder
         path: PathBuf,
+    },
+
+    /// Draw a scene live into a shared frame file, for the Plasma plugin
+    /// (it starts this itself), reacting to the sound that is playing.
+    #[command(hide = true)]
+    Live {
+        /// Wallpaper Engine scene folder
+        path: PathBuf,
+        /// Frame file to write, under /dev/shm
+        #[arg(long)]
+        shm: PathBuf,
     },
 
     /// Render an offscreen screenshot and save it as PNG, then exit.
@@ -261,6 +273,11 @@ fn main() -> Result<()> {
         Command::Check { path } => {
             check::check_folder(&path);
         }
+
+        #[cfg(unix)]
+        Command::Live { path, shm } => animate::live(&path, &shm)?,
+        #[cfg(not(unix))]
+        Command::Live { .. } => anyhow::bail!("live scenes are drawn only in KDE Plasma"),
 
         Command::Screenshot { out, scene, wallpaper, time } => {
             if let Some(folder) = wallpaper {
@@ -483,7 +500,7 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
 }
 
 fn run_video(path: &std::path::Path) -> Result<()> {
-    if plasma::apply_video(path, None, None)? {
+    if plasma::apply_video(path, None, None, None)? {
         log::info!("Video set as the wallpaper");
         return Ok(());
     }

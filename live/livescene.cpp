@@ -1,0 +1,229 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "livescene.h"
+
+#include <QQuickWindow>
+#include <QSGSimpleTextureNode>
+#include <atomic>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace
+{
+// Must match `animate::shared` in the Rust renderer.
+constexpr quint32 Magic = 0x314c4b57; // "WKL1"
+constexpr int WidthAt = 4;
+constexpr int HeightAt = 8;
+constexpr int ControlAt = 12;
+constexpr int SeqAt = 16;
+constexpr int DataAt = 64;
+
+template<typename T>
+T load(const uchar *at)
+{
+    return reinterpret_cast<const std::atomic<T> *>(at)->load(std::memory_order_acquire);
+}
+}
+
+LiveScene::LiveScene(QQuickItem *parent)
+    : QQuickItem(parent)
+{
+    setFlag(ItemHasContents, true);
+    m_timer.setInterval(10);
+    connect(&m_timer, &QTimer::timeout, this, &LiveScene::poll);
+}
+
+LiveScene::~LiveScene()
+{
+    stop();
+}
+
+void LiveScene::setFolder(const QString &folder)
+{
+    if (folder == m_folder)
+        return;
+    m_folder = folder;
+    Q_EMIT folderChanged();
+    if (isComponentComplete())
+        restart();
+}
+
+void LiveScene::setProgram(const QString &program)
+{
+    if (program == m_program)
+        return;
+    m_program = program;
+    Q_EMIT programChanged();
+    if (isComponentComplete())
+        restart();
+}
+
+void LiveScene::setPaused(bool paused)
+{
+    if (paused == m_paused)
+        return;
+    m_paused = paused;
+    Q_EMIT pausedChanged();
+    control(paused ? 1 : 0);
+    if (m_process) {
+        if (paused)
+            m_timer.stop();
+        else
+            m_timer.start();
+    }
+}
+
+void LiveScene::componentComplete()
+{
+    QQuickItem::componentComplete();
+    restart();
+}
+
+void LiveScene::setRunning(bool running)
+{
+    if (running == m_running)
+        return;
+    m_running = running;
+    Q_EMIT runningChanged();
+}
+
+void LiveScene::restart()
+{
+    stop();
+    if (m_folder.isEmpty() || m_program.isEmpty())
+        return;
+    static int count = 0;
+    m_path = QStringLiteral("/dev/shm/wallkiln-live-%1-%2").arg(getpid()).arg(++count);
+    auto *process = new QProcess(this);
+    process->setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    process->setStandardOutputFile(QProcess::nullDevice());
+    connect(process, &QProcess::finished, this, [this, process](int code) {
+        if (process != m_process)
+            return;
+        qWarning("WallKiln live: the renderer stopped (%d)", code);
+        setRunning(false);
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        if (process != m_process)
+            return;
+        qWarning("WallKiln live: cannot run the renderer (%d)", int(error));
+        setRunning(false);
+    });
+    m_process = process;
+    process->start(m_program, {QStringLiteral("live"), m_folder, QStringLiteral("--shm"), m_path});
+    if (!m_paused)
+        m_timer.start();
+}
+
+void LiveScene::control(quint32 value)
+{
+    if (m_map)
+        reinterpret_cast<std::atomic<quint32> *>(m_map + ControlAt)->store(value, std::memory_order_release);
+}
+
+void LiveScene::stop()
+{
+    m_timer.stop();
+    control(2);
+    if (m_map) {
+        munmap(m_map, m_mapSize);
+        m_map = nullptr;
+    }
+    if (m_fd >= 0) {
+        close(m_fd);
+        m_fd = -1;
+    }
+    if (m_process) {
+        QProcess *process = m_process;
+        m_process = nullptr;
+        process->disconnect(this);
+        if (!process->waitForFinished(1000)) {
+            process->kill();
+            process->waitForFinished(1000);
+        }
+        process->deleteLater();
+    }
+    if (!m_path.isEmpty())
+        unlink(m_path.toLocal8Bit().constData());
+    m_path.clear();
+    m_seq = 0;
+    setRunning(false);
+}
+
+// The renderer writes the header last, so a valid magic means a full file.
+bool LiveScene::map()
+{
+    if (m_map)
+        return true;
+    if (m_fd < 0) {
+        m_fd = open(m_path.toLocal8Bit().constData(), O_RDWR | O_CLOEXEC);
+        if (m_fd < 0)
+            return false;
+    }
+    struct stat st {};
+    if (fstat(m_fd, &st) != 0 || st.st_size < DataAt)
+        return false;
+    quint32 head[3] = {};
+    if (pread(m_fd, head, sizeof head, 0) != sizeof head || head[0] != Magic)
+        return false;
+    const qint64 size = DataAt + 2 * qint64(head[1]) * head[2] * 4;
+    if (head[1] == 0 || head[2] == 0 || st.st_size < size)
+        return false;
+    void *at = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, m_fd, 0);
+    if (at == MAP_FAILED)
+        return false;
+    m_map = static_cast<uchar *>(at);
+    m_mapSize = size;
+    m_width = head[1];
+    m_height = head[2];
+    control(m_paused ? 1 : 0);
+    return true;
+}
+
+void LiveScene::poll()
+{
+    if (!m_process || !map())
+        return;
+    const quint64 seq = load<quint64>(m_map + SeqAt);
+    if (seq == 0 || seq == m_seq)
+        return;
+    const qint64 frame = qint64(m_width) * m_height * 4;
+    QImage image(int(m_width), int(m_height), QImage::Format_RGBA8888);
+    std::memcpy(image.bits(), m_map + DataAt + (seq % 2) * frame, size_t(frame));
+    // The renderer may have gone round to this buffer again meanwhile.
+    if (load<quint64>(m_map + SeqAt) > seq + 1)
+        return;
+    m_seq = seq;
+    m_frame = std::move(image);
+    m_dirty = true;
+    setRunning(true);
+    update();
+}
+
+QSGNode *LiveScene::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
+{
+    auto *node = static_cast<QSGSimpleTextureNode *>(old);
+    if (m_frame.isNull() || width() <= 0 || height() <= 0) {
+        delete node;
+        return nullptr;
+    }
+    if (!node) {
+        node = new QSGSimpleTextureNode;
+        node->setOwnsTexture(true);
+        node->setFiltering(QSGTexture::Linear);
+        m_dirty = true;
+    }
+    if (m_dirty) {
+        node->setTexture(window()->createTextureFromImage(m_frame));
+        m_dirty = false;
+    }
+    // Fill the item, cutting off what sticks out (as PreserveAspectCrop).
+    const qreal scale = qMax(width() / m_frame.width(), height() / m_frame.height());
+    const QSizeF shown(width() / scale, height() / scale);
+    node->setSourceRect(QRectF((m_frame.width() - shown.width()) / 2, (m_frame.height() - shown.height()) / 2, shown.width(), shown.height()));
+    node->setRect(boundingRect());
+    return node;
+}

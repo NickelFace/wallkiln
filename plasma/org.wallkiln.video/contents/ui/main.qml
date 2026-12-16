@@ -81,13 +81,31 @@ WallpaperItem {
         screenGeometry: root.parent.screenGeometry
     }
 
+    readonly property bool liveShown: live.item !== null && live.item.running
+
     VideoView {
         anchors.fill: parent
-        visible: root.page === ""
+        visible: root.page === "" && !root.liveShown
         source: root.configuration.VideoUrl
-        paused: watcher.covered
+        // Under a live scene the video only waits, in case the scene fails.
+        paused: watcher.covered || root.liveShown
         volume: root.volume
         output: root.configuration.SoundOutput
+    }
+
+    // A scene that reacts to sound, drawn live over the video it replaces.
+    Loader {
+        id: live
+
+        anchors.fill: parent
+        active: root.page === "" && root.configuration.LiveScene !== ""
+        source: "LiveView.qml"
+        onLoaded: {
+            item.program = Qt.binding(() => root.configuration.LiveProgram)
+            item.folder = Qt.binding(() => root.configuration.LiveScene)
+            item.paused = Qt.binding(() => watcher.covered)
+        }
+        onStatusChanged: if (status === Loader.Error) console.warn("WallKiln live: the org.wallkiln.live module is not available, showing the video")
     }
 
     // A new player for every scene, so nothing of the last one keeps playing.
