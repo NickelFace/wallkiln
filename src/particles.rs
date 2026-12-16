@@ -5,8 +5,12 @@
 //!
 //! Particle number `n` is born at `n / rate`; everything about it follows from
 //! `n` and its age, so any moment can be drawn without simulating the past.
+//! Forces that depend on where a particle is (turbulence, control points)
+//! have no closed form: such paths are stepped from birth and remembered.
 
 use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::f32::consts::TAU;
 
 /// One sprite, in the particle system's own coordinates (y points up).
@@ -47,6 +51,34 @@ enum Shape {
 
 const SEGMENTS: u32 = 16;
 
+/// Step of a path through a force field, in seconds of the system's time.
+const STEP: f32 = 1.0 / 60.0;
+
+/// A push along a curl-noise field (`turbulence`): the field drifts along x
+/// with time, so particles swirl instead of following fixed lines.
+struct Turbulence {
+    speed: f32,
+    phase: f32,
+    timescale: f32,
+    scale: f32,
+    mask: [bool; 2],
+}
+
+/// A pull towards (negative `scale`: a push away from) a control point.
+struct Attract {
+    at: [f32; 2],
+    scale: f32,
+    threshold: f32,
+}
+
+/// Forces that need a stepped path.
+struct Field {
+    gravity: [f32; 2],
+    drag: f32,
+    turbulence: Option<Turbulence>,
+    attract: Vec<Attract>,
+}
+
 pub struct System {
     def: Value,
     shape: Shape,
@@ -72,6 +104,9 @@ pub struct System {
     /// The two colours a particle shader mixes by the particle's red channel
     /// (`USERCOLORBLEND`), instead of using the particle's own colour.
     pub blend: Option<([f32; 3], [f32; 3])>,
+    field: Option<Field>,
+    /// Stepped paths by particle number: position and velocity every `STEP`.
+    paths: RefCell<HashMap<i64, Vec<[f32; 4]>>>,
 }
 
 /// Numbers from a JSON number, "x y z" string or {"value": ...} wrapper.
@@ -99,6 +134,153 @@ fn named<'a>(def: &'a Value, group: &str, name: &str) -> Option<&'a Value> {
 
 fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+/// `startvalue` before `starttime`, `endvalue` after `endtime`, a straight
+/// line between (`alphachange`, `colorchange`, as Wallpaper Engine does).
+fn change(done: f32, from: f32, to: f32, start: f32, end: f32) -> f32 {
+    if done <= from {
+        start
+    } else if done > to {
+        end
+    } else {
+        mix(start, end, (done - from) / (to - from))
+    }
+}
+
+/// A repeatable random number in 0..1 for property `k` of particle `n`.
+fn random(seed: u64, n: i64, k: u64) -> f32 {
+    let mut x = seed ^ (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ k.wrapping_mul(0xD1B5_4A32_D192_ED03);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((x ^ (x >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// Gradient noise in three dimensions (Perlin's improved noise), about -1..1.
+fn noise(p: [f64; 3]) -> f64 {
+    fn fade(t: f64) -> f64 {
+        t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+    }
+    fn grad(c: [i64; 3], d: [f64; 3]) -> f64 {
+        let mut h = (c[0].wrapping_mul(73_856_093) ^ c[1].wrapping_mul(19_349_663) ^ c[2].wrapping_mul(83_492_791)) as u64;
+        h = (h ^ (h >> 16)).wrapping_mul(0x45D9_F3B3_7197_344D);
+        h ^= h >> 29;
+        // The twelve edges of a cube.
+        let (u, v) = match h % 12 {
+            0..=3 => (d[0], d[1]),
+            4..=7 => (d[0], d[2]),
+            _ => (d[1], d[2]),
+        };
+        (if h & 1 == 0 { u } else { -u }) + (if h & 2 == 0 { v } else { -v })
+    }
+    let base = p.map(|x| x.floor());
+    let d = [p[0] - base[0], p[1] - base[1], p[2] - base[2]];
+    let c = base.map(|x| x as i64);
+    let corner = |i: i64, j: i64, k: i64| {
+        grad([c[0] + i, c[1] + j, c[2] + k], [d[0] - i as f64, d[1] - j as f64, d[2] - k as f64])
+    };
+    let (u, v, w) = (fade(d[0]), fade(d[1]), fade(d[2]));
+    let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    lerp(
+        lerp(lerp(corner(0, 0, 0), corner(1, 0, 0), u), lerp(corner(0, 1, 0), corner(1, 1, 0), u), v),
+        lerp(lerp(corner(0, 0, 1), corner(1, 0, 1), u), lerp(corner(0, 1, 1), corner(1, 1, 1), u), v),
+        w,
+    )
+}
+
+/// Curl of a vector noise field: swirls without sources or sinks.
+fn curl(p: [f64; 3]) -> [f64; 3] {
+    let field = |p: [f64; 3]| {
+        [noise(p), noise([p[0] + 89.2, p[1] + 33.1, p[2] + 57.3]), noise([p[0] + 100.3, p[1] + 120.1, p[2] + 142.2])]
+    };
+    let e = 1e-4;
+    let at = |dx: f64, dy: f64, dz: f64| field([p[0] + dx, p[1] + dy, p[2] + dz]);
+    let (x0, x1, y0, y1, z0, z1) = (at(-e, 0.0, 0.0), at(e, 0.0, 0.0), at(0.0, -e, 0.0), at(0.0, e, 0.0), at(0.0, 0.0, -e), at(0.0, 0.0, e));
+    [
+        (y1[2] - y0[2] - z1[1] + z0[1]) / (2.0 * e),
+        (z1[0] - z0[0] - x1[2] + x0[2]) / (2.0 * e),
+        (x1[1] - x0[1] - y1[0] + y0[0]) / (2.0 * e),
+    ]
+}
+
+impl Field {
+    /// The forces of `def` that need stepping; `None` when there are none.
+    fn new(def: &Value, seed: u64) -> Option<Self> {
+        let op = |name: &str| named(def, "operator", name);
+        let turbulence = op("turbulence").map(|t| {
+            let mask = vec3(&t["mask"], 1.0);
+            // One speed and phase for the whole system.
+            Turbulence {
+                speed: mix(num(&t["speedmin"], 500.0), num(&t["speedmax"], 1000.0), random(seed, -1, 900)),
+                phase: mix(num(&t["phasemin"], 0.0), num(&t["phasemax"], 0.0), random(seed, -1, 901)),
+                timescale: num(&t["timescale"], 20.0),
+                scale: num(&t["scale"], 0.01),
+                mask: [mask[0] != 0.0, mask[1] != 0.0],
+            }
+        });
+        // A control point tied to the mouse is not there in a video.
+        let points = def["controlpoint"].as_array();
+        let attract: Vec<Attract> = def["operator"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["name"] == "controlpointattract" && num(&o["scale"], 512.0) != 0.0)
+            .filter_map(|o| {
+                let id = num(&o["controlpoint"], 0.0) as i64;
+                let point = points.into_iter().flatten().find(|c| c["id"].as_i64().unwrap_or(0) == id);
+                if point.is_some_and(|c| c["flags"].as_i64().unwrap_or(0) & 1 != 0) {
+                    return None;
+                }
+                let offset = point.map_or([0.0; 3], |c| vec3(&c["offset"], 0.0));
+                let origin = vec3(&o["origin"], 0.0);
+                Some(Attract {
+                    at: [offset[0] + origin[0], offset[1] + origin[1]],
+                    scale: num(&o["scale"], 512.0),
+                    threshold: num(&o["threshold"], 512.0),
+                })
+            })
+            .collect();
+        if turbulence.is_none() && attract.is_empty() {
+            return None;
+        }
+        let movement = op("movement");
+        Some(Field {
+            gravity: movement.map_or([0.0; 2], |m| {
+                let g = vec3(&m["gravity"], 0.0);
+                [g[0], g[1]]
+            }),
+            drag: movement.map_or(0.0, |m| num(&m["drag"], 0.0)),
+            turbulence,
+            attract,
+        })
+    }
+
+    /// Acceleration at `pos` and system time `time`, besides gravity and drag.
+    fn push(&self, pos: [f32; 2], time: f32) -> [f32; 2] {
+        let mut a = [0.0f32; 2];
+        if let Some(t) = &self.turbulence {
+            let k = (t.scale * 2.0) as f64;
+            let p = [(pos[0] + t.phase + t.timescale * time) as f64 * k, pos[1] as f64 * k, 0.0];
+            let c = curl(p);
+            let length = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+            if length > 1e-9 {
+                for i in 0..2 {
+                    if t.mask[i] {
+                        a[i] += (c[i] / length) as f32 * t.speed;
+                    }
+                }
+            }
+        }
+        for c in &self.attract {
+            let d = [c.at[0] - pos[0], c.at[1] - pos[1]];
+            let distance = d[0].hypot(d[1]);
+            if distance < c.threshold && distance > 1e-3 {
+                a[0] += d[0] / distance * c.scale;
+                a[1] += d[1] / distance * c.scale;
+            }
+        }
+        a
+    }
 }
 
 impl System {
@@ -150,16 +332,15 @@ impl System {
             random_frame: def["animationmode"] == "randomframe",
             sequence: num(&def["sequencemultiplier"], 1.0),
             blend: None,
+            field: Field::new(&def, seed),
+            paths: RefCell::new(HashMap::new()),
             def,
         })
     }
 
     /// A repeatable random number in 0..1 for property `k` of particle `n`.
     fn random(&self, n: i64, k: u64) -> f32 {
-        let mut x = self.seed ^ (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ k.wrapping_mul(0xD1B5_4A32_D192_ED03);
-        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((x ^ (x >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+        random(self.seed, n, k)
     }
 
     /// Particles alive at `time` as (number, age, lifetime), oldest first.
@@ -183,6 +364,10 @@ impl System {
         out.clear();
         let time = time * self.time_scale;
         let alive = self.alive(time);
+        // Paths of particles that died are not needed again.
+        if let Some(&(first, _, _)) = alive.first() {
+            self.paths.borrow_mut().retain(|&n, _| n >= first);
+        }
         for &(n, age, life) in &alive {
             let mut p = self.sprite(n, age, age / life);
             match self.shape {
@@ -273,11 +458,17 @@ impl System {
         let (cos, sin) = ((r(10) * TAU).cos(), (r(10) * TAU).sin());
         velocity[0] += cos * outward;
         velocity[1] += sin * outward;
-        let (gravity, drag) = op("movement").map_or(([0.0; 3], 0.0), |m| (vec3(&m["gravity"], 0.0), num(&m["drag"], 0.0)));
-        // Time travelled, shortened by drag.
-        let travelled = if drag > 0.001 { (1.0 - (-drag * age).exp()) / drag } else { age };
-        for i in 0..2 {
-            pos[i] += (velocity[i] * travelled + 0.5 * gravity[i] * age * age) * self.speed_scale;
+        if let Some(field) = &self.field {
+            let at = self.stepped(n, age.max(0.0), field, [pos[0], pos[1]], [velocity[0] * self.speed_scale, velocity[1] * self.speed_scale]);
+            pos[0] = at[0];
+            pos[1] = at[1];
+        } else {
+            let (gravity, drag) = op("movement").map_or(([0.0; 3], 0.0), |m| (vec3(&m["gravity"], 0.0), num(&m["drag"], 0.0)));
+            // Time travelled, shortened by drag.
+            let travelled = if drag > 0.001 { (1.0 - (-drag * age).exp()) / drag } else { age };
+            for i in 0..2 {
+                pos[i] += (velocity[i] * travelled + 0.5 * gravity[i] * age * age) * self.speed_scale;
+            }
         }
         if let Some(o) = op("oscillateposition") {
             let mask = vec3(&o["mask"], 1.0);
@@ -290,6 +481,30 @@ impl System {
         }
 
         [pos[0], pos[1]]
+    }
+
+    /// Where particle `n` is at `age` on a path stepped through `field` from
+    /// `start` with `velocity`. Drag acts as in the closed form of `movement`.
+    fn stepped(&self, n: i64, age: f32, field: &Field, start: [f32; 2], velocity: [f32; 2]) -> [f32; 2] {
+        let born = n as f32 / self.rate;
+        let mut paths = self.paths.borrow_mut();
+        let path = paths.entry(n).or_insert_with(|| vec![[start[0], start[1], velocity[0], velocity[1]]]);
+        let want = (age / STEP).floor() as usize + 1;
+        let gravity = field.gravity.map(|g| g * self.speed_scale);
+        let fade = (-field.drag * STEP).exp();
+        while path.len() <= want {
+            let [x, y, vx, vy] = *path.last().unwrap();
+            let push = field.push([x, y], born + (path.len() - 1) as f32 * STEP);
+            let a = [gravity[0] + push[0], gravity[1] + push[1]];
+            // Exact for a constant push over the step, so strong drag stays stable.
+            let next = |v: f32, a: f32| if field.drag > 0.001 { v * fade + a * (1.0 - fade) / field.drag } else { v + a * STEP };
+            let (nx, ny) = (next(vx, a[0]), next(vy, a[1]));
+            path.push([x + (vx + nx) * 0.5 * STEP, y + (vy + ny) * 0.5 * STEP, nx, ny]);
+        }
+        let i = ((age / STEP).floor() as usize).min(path.len() - 2);
+        let t = (age / STEP - i as f32).clamp(0.0, 1.0);
+        let (a, b) = (path[i], path[i + 1]);
+        [mix(a[0], b[0], t), mix(a[1], b[1], t)]
     }
 
     fn sprite(&self, n: i64, age: f32, done: f32) -> Sprite {
@@ -322,6 +537,9 @@ impl System {
             let (lo, hi) = (num(&o["scalemin"], 0.0), num(&o["scalemax"], 1.0));
             alpha *= mix(lo, hi, 0.5 + 0.5 * (age * speed + r(41) * TAU).sin());
         }
+        if let Some(c) = op("alphachange") {
+            alpha *= change(done, num(&c["starttime"], 0.0), num(&c["endtime"], 1.0), num(&c["startvalue"], 1.0), num(&c["endvalue"], 0.0));
+        }
         let mut color = init("colorrandom").map_or([1.0; 3], |c| {
             let (lo, hi) = (vec3(&c["min"], 255.0), vec3(&c["max"], 255.0));
             let t = r(3);
@@ -330,6 +548,12 @@ impl System {
         // The scene's colour override tints the system's own colours.
         if let Some(tint) = self.color {
             color = std::array::from_fn(|i| color[i] * tint[i]);
+        }
+        // Over its life the colour is multiplied by one that changes.
+        if let Some(c) = op("colorchange") {
+            let (from, to) = (num(&c["starttime"], 0.0), num(&c["endtime"], 1.0));
+            let (start, end) = (vec3(&c["startvalue"], 0.0), vec3(&c["endvalue"], 0.0));
+            color = std::array::from_fn(|i| color[i] * change(done, from, to, start[i], end[i]));
         }
         if let Some((one, two)) = self.blend {
             let t = color[0];
@@ -342,10 +566,22 @@ impl System {
             let z = |v: &Value, or: f32| list(v).last().copied().unwrap_or(or);
             angle += mix(z(&rot["min"], 0.0), z(&rot["max"], TAU), r(4 + 100 * i as u64));
         }
-        if let Some(a) = init("angularvelocityrandom") {
-            let lo = list(&a["min"]).last().copied().unwrap_or(-5.0);
-            let hi = list(&a["max"]).last().copied().unwrap_or(5.0);
-            angle += mix(lo, hi, r(5)) * age;
+        // A particle only spins under `angularmovement`; its force turns it
+        // faster and faster, its drag slows it down as in `movement`.
+        if let Some(m) = op("angularmovement") {
+            let spin = init("angularvelocityrandom").map_or(0.0, |a| {
+                let lo = list(&a["min"]).last().copied().unwrap_or(-5.0);
+                let hi = list(&a["max"]).last().copied().unwrap_or(5.0);
+                mix(lo, hi, r(5))
+            });
+            let force = list(&m["force"]).get(2).copied().unwrap_or(0.0);
+            let drag = num(&m["drag"], 0.0);
+            angle += if drag > 0.001 {
+                let end = force / drag;
+                end * age + (spin - end) * (1.0 - (-drag * age).exp()) / drag
+            } else {
+                spin * age + 0.5 * force * age * age
+            };
         }
         let frames = self.frames.max(1);
         let frame = if self.random_frame {
@@ -417,4 +653,59 @@ mod tests {
         assert!(!a.is_empty() && a.len() <= 11);
         assert_eq!(a.iter().map(|s| s.pos).collect::<Vec<_>>(), b.iter().map(|s| s.pos).collect::<Vec<_>>());
     }
+
+    fn one(ops: Value, init: Value) -> System {
+        let mut initializer = vec![json!({"name": "lifetimerandom", "min": 10, "max": 10}), json!({"name": "sizerandom", "min": 20, "max": 20})];
+        initializer.extend(init.as_array().cloned().unwrap_or_default());
+        let def = json!({"maxcount": 1, "emitter": [{"rate": 0.1, "distancemax": 0}], "renderer": [{"name": "sprite"}],
+            "initializer": initializer, "operator": ops});
+        System::new(def, &json!({}), 3).unwrap()
+    }
+
+    #[test]
+    fn colour_and_alpha_change_over_life() {
+        let s = one(json!([{"name": "colorchange", "startvalue": "1 1 1", "endvalue": "1 0 0", "starttime": 0.2, "endtime": 0.8},
+            {"name": "alphachange", "starttime": 0.5}]), json!([]));
+        let early = s.sprite(0, 1.0, 0.1);
+        assert_eq!(early.color, [1.0, 1.0, 1.0, 1.0]);
+        let middle = s.sprite(0, 5.0, 0.5);
+        assert!((middle.color[1] - 0.5).abs() < 1e-5 && (middle.color[3] - 1.0).abs() < 1e-5);
+        let late = s.sprite(0, 9.0, 0.9);
+        assert!(late.color[1].abs() < 1e-5 && (late.color[3] - 0.2).abs() < 1e-5, "{:?}", late.color);
+    }
+
+    #[test]
+    fn spin_needs_angular_movement() {
+        let spin = json!([{"name": "angularvelocityrandom", "min": "0 0 2", "max": "0 0 2"}]);
+        assert_eq!(one(json!([]), spin.clone()).sprite(0, 1.0, 0.1).angle, 0.0);
+        let free = one(json!([{"name": "angularmovement"}]), spin.clone()).sprite(0, 1.0, 0.1).angle;
+        assert!((free - 2.0).abs() < 1e-5);
+        // A force against the spin stops it and turns it back.
+        let pushed = one(json!([{"name": "angularmovement", "force": "0 0 -4"}]), spin).sprite(0, 1.0, 0.1).angle;
+        assert!(pushed.abs() < 1e-5, "{pushed}");
+    }
+
+    #[test]
+    fn a_control_point_pulls_unless_the_mouse_holds_it() {
+        let pull = json!([{"name": "controlpointattract", "controlpoint": 0, "origin": "100 0 0", "scale": 100, "threshold": 512}]);
+        let s = one(pull.clone(), json!([]));
+        // From rest, 100 units/s² for one second: about 50 units.
+        let x = s.position(0, 1.0)[0];
+        assert!((x - 50.0).abs() < 1.0, "{x}");
+        let mut def = s.def.clone();
+        def["controlpoint"] = json!([{"id": 0, "flags": 1}]);
+        assert!(System::new(def, &json!({}), 3).unwrap().field.is_none());
+    }
+
+    #[test]
+    fn turbulence_moves_particles_the_same_way_every_time() {
+        let ops = json!([{"name": "movement", "drag": 2}, {"name": "turbulence", "speedmin": 500, "speedmax": 500, "scale": 0.005}]);
+        let (a, b) = (one(ops.clone(), json!([])), one(ops, json!([])));
+        let late = a.position(0, 3.0);
+        assert!(late[0].hypot(late[1]) > 10.0, "{late:?}");
+        // Stepping in one go or in pieces gives the same path.
+        b.position(0, 1.0);
+        assert_eq!(b.position(0, 3.0), late);
+    }
 }
+

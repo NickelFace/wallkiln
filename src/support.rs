@@ -5,9 +5,10 @@
 //!
 //! The library marks a scene "partial" only when it uses something the video
 //! loop cannot have: reaction to sound or to the mouse, authors' scripts, text
-//! other than a clock, particle motions the simulation does not know. This is
-//! read from the scene's files without drawing anything, so it is cheap
-//! enough for every card of the library.
+//! other than a clock, particle motions the simulation does not know, child
+//! systems other than those following each particle. This is read from the
+//! scene's files without drawing anything, so it is cheap enough for every
+//! card of the library.
 
 use crate::compose::package_path;
 use serde_json::Value;
@@ -23,6 +24,7 @@ const PARTICLE_STEPS: &[&str] = &[
     "rotationrandom", "angularvelocityrandom", "turbulentvelocityrandom",
     // operators
     "movement", "alphafade", "sizechange", "oscillatealpha", "oscillateposition",
+    "angularmovement", "alphachange", "colorchange", "turbulence", "controlpointattract",
     // renderers
     "sprite", "spritetrail", "ropetrail", "rope",
 ];
@@ -83,6 +85,7 @@ pub fn scene_gaps(folder: &Path) -> Vec<String> {
     let mut scripts = BTreeSet::new();
     let mut texts = BTreeSet::new();
     let mut motions = BTreeSet::new();
+    let mut children = BTreeSet::new();
 
     if plain(&root["general"]["cameraparallax"]).as_bool() == Some(true) {
         mouse.insert("camera parallax".to_owned());
@@ -146,6 +149,10 @@ pub fn scene_gaps(folder: &Path) -> Vec<String> {
             if def["controlpoint"].as_array().into_iter().flatten().any(|c| c["flags"].as_i64().unwrap_or(0) & 1 != 0) {
                 mouse.insert(name.clone());
             }
+            // Only systems that follow each particle are drawn.
+            if def["children"].as_array().into_iter().flatten().any(|c| c["type"] != "eventfollow") {
+                children.insert(name.clone());
+            }
             for group in ["emitter", "initializer", "operator", "renderer"] {
                 for step in def[group].as_array().into_iter().flatten() {
                     if let Some(s) = step["name"].as_str().filter(|s| !PARTICLE_STEPS.contains(s)) {
@@ -176,6 +183,7 @@ pub fn scene_gaps(folder: &Path) -> Vec<String> {
     line("scripts not run", scripts);
     line("text not drawn", texts);
     line("particle motions left out", motions);
+    line("child particle systems left out", children);
     gaps
 }
 
