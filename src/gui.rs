@@ -20,6 +20,7 @@
 //! ```
 
 mod properties;
+mod theme;
 
 use eframe::egui;
 use egui::{Color32, RichText, TextureHandle, Vec2};
@@ -81,17 +82,17 @@ enum WallpaperStatus {
 impl WallpaperStatus {
     fn badge_text(&self) -> &str {
         match self {
-            Self::Works => "● works",
-            Self::Partial(_) => "● partial",
-            Self::NotSupported(_) => "● unsupported",
+            Self::Works => "works",
+            Self::Partial(_) => "partial",
+            Self::NotSupported(_) => "unsupported",
         }
     }
 
     fn badge_color(&self) -> Color32 {
         match self {
-            Self::Works => Color32::from_rgb(80, 200, 100),
-            Self::Partial(_) => Color32::from_rgb(220, 180, 50),
-            Self::NotSupported(_) => Color32::from_rgb(200, 70, 70),
+            Self::Works => Color32::from_rgb(0x7c, 0xc9, 0x8a),
+            Self::Partial(_) => theme::FLAME,
+            Self::NotSupported(_) => theme::ERROR,
         }
     }
 }
@@ -137,6 +138,8 @@ pub struct WallkilnApp {
     previews: Previews,                                           // pictures decoded off the drawing thread
     plugin_updated: bool,                                         // Plasma still runs an older copy of the plugin
     props: Option<properties::Panel>,                             // settings of the selected wallpaper
+    logo: Option<TextureHandle>,                                  // for the top bar and the empty library
+    hovered: Option<usize>,                                       // card under the mouse in the last frame
 }
 
 /// Preview pictures are decoded on a thread of their own: reading dozens of
@@ -165,7 +168,11 @@ impl Previews {
 
 impl WallkilnApp {
     pub fn new(cc: &eframe::CreationContext<'_>, restore: bool) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        theme::apply(&cc.egui_ctx);
+        let logo = crate::desktop::icon_rgba(crate::desktop::ICON_256).map(|(rgba, w, h)| {
+            let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            cc.egui_ctx.load_texture("wallkiln-logo", image, Default::default())
+        });
         add_cjk_font(&cc.egui_ctx);
 
         let state = load_gui_state();
@@ -198,6 +205,8 @@ impl WallkilnApp {
             previews: Previews::start(cc.egui_ctx.clone()),
             plugin_updated: crate::plasma::plugin_waits_for_restart(),
             props: None,
+            logo,
+            hovered: None,
             state: state.clone(),
         };
         // The screen chosen last time; Screen 1 at first or when that screen is gone.
@@ -649,22 +658,31 @@ impl WallkilnApp {
 
     fn draw_top_bar(&mut self, ui: &mut egui::Ui) {
         if self.plugin_updated {
-            ui.horizontal(|ui| {
-                ui.colored_label(
-                    Color32::from_rgb(220, 180, 50),
-                    "WallKiln's Plasma plugin was updated. Plasma shows the new one after a restart.",
-                );
-                if ui.button("Restart Plasma").clicked() {
-                    self.plugin_updated = false;
-                    self.status_msg = match crate::plasma::restart_plasma() {
-                        Ok(()) => "Plasma is restarting.".into(),
-                        Err(e) => format!("Plasma could not be restarted: {e:#}"),
-                    };
-                }
-            });
+            egui::Frame::none()
+                .fill(theme::FLAME.gamma_multiply(0.12))
+                .rounding(6.0)
+                .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(theme::FLAME, "WallKiln's Plasma plugin was updated. Plasma shows the new one after a restart.");
+                        if ui.add(theme::primary("Restart Plasma")).clicked() {
+                            self.plugin_updated = false;
+                            self.status_msg = match crate::plasma::restart_plasma() {
+                                Ok(()) => "Plasma is restarting.".into(),
+                                Err(e) => format!("Plasma could not be restarted: {e:#}"),
+                            };
+                        }
+                    });
+                });
+            ui.add_space(4.0);
         }
         ui.horizontal(|ui| {
             ui.add_space(4.0);
+            if let Some(logo) = &self.logo {
+                ui.add(egui::Image::new(egui::load::SizedTexture::new(logo.id(), Vec2::splat(24.0))));
+            }
+            ui.label(RichText::new("WallKiln").strong().size(16.0).color(theme::TEXT));
+            ui.add_space(12.0);
 
             // Add folder text field
             let re = ui.add(egui::TextEdit::singleline(&mut self.add_folder_buf).hint_text("File or folder path…").desired_width(320.0));
@@ -707,10 +725,6 @@ impl WallkilnApp {
                     self.sound_outputs = crate::plasma::sound_outputs();
                 }
             }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("WallKiln").strong().size(14.0).color(Color32::from_rgb(120, 160, 230)));
-            });
         });
     }
 
@@ -767,6 +781,10 @@ impl WallkilnApp {
 
     fn draw_library_list(&mut self, ui: &mut egui::Ui) {
         let shown = self.shown();
+        if shown.is_empty() {
+            self.draw_empty(ui);
+            return;
+        }
         egui::ScrollArea::vertical().id_salt("library_list").auto_shrink([false; 2]).show(ui, |ui| {
             let mut apply = None;
             for idx in shown {
@@ -806,7 +824,7 @@ impl WallkilnApp {
         ui.horizontal(|ui| {
             let can_act = self.selected.is_some();
 
-            if ui.add_enabled(can_act, egui::Button::new("▶ Apply")).clicked() {
+            if ui.add_enabled(can_act, theme::primary("▶  Apply")).clicked() {
                 if let Some(path) = self.selected.and_then(|i| self.library.get(i)).map(|e| e.path.clone()) {
                     self.apply_wallpaper(&path);
                 }
@@ -876,7 +894,7 @@ impl WallkilnApp {
                     }
                 }
                 if !self.status_msg.is_empty() {
-                    ui.label(RichText::new(&self.status_msg).size(11.0).color(Color32::from_gray(170)));
+                    ui.label(RichText::new(&self.status_msg).size(11.5).color(theme::message_color(&self.status_msg)));
                 }
             });
         });
@@ -896,13 +914,10 @@ impl WallkilnApp {
             let shown = self.shown();
             let entries_len = shown.len();
             let mut new_selected = self.selected;
+            let mut now_hovered = None;
 
             if entries_len == 0 {
-                ui.add_space(60.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("No wallpapers of this type.").color(Color32::from_gray(140)));
-                    ui.label(RichText::new("Type a folder path above and click '+ Add'.").color(Color32::from_gray(100)).size(11.0));
-                });
+                self.draw_empty(ui);
                 return;
             }
 
@@ -913,12 +928,25 @@ impl WallkilnApp {
                         let entry = &self.library[idx];
                         let selected = new_selected == Some(idx) || self.marked.contains(&entry.path);
 
-                        let bg_color = if selected { Color32::from_rgb(40, 70, 130) } else { Color32::from_rgb(32, 32, 42) };
-                        let border_color = if selected { Color32::from_rgb(80, 130, 230) } else { Color32::from_rgb(55, 55, 70) };
+                        let hovered = self.hovered == Some(idx);
+                        let bg_color = if selected {
+                            Color32::from_rgb(0x3a, 0x2c, 0x2e)
+                        } else if hovered {
+                            theme::CARD_HOVER
+                        } else {
+                            theme::CARD
+                        };
+                        let border_color = if selected {
+                            theme::EMBER
+                        } else if hovered {
+                            theme::FAINT
+                        } else {
+                            theme::LINE
+                        };
 
                         let inner = egui::Frame::none()
                             .fill(bg_color)
-                            .rounding(6.0)
+                            .rounding(8.0)
                             .stroke(egui::Stroke::new(if selected { 2.0_f32 } else { 1.0 }, border_color))
                             .inner_margin(egui::Margin::same(6.0))
                             .show(ui, |ui| {
@@ -935,17 +963,25 @@ impl WallkilnApp {
                                             Vec2::new(s[0] as f32, s[1] as f32)
                                         };
                                         let img_src = egui::load::SizedTexture::new(tex.id(), tex_size);
-                                        ui.add(egui::Image::new(img_src).max_size(preview_size).maintain_aspect_ratio(false).rounding(3.0));
+                                        ui.add(egui::Image::new(img_src).max_size(preview_size).maintain_aspect_ratio(false).rounding(5.0));
                                     } else {
                                         let (rect, _) = ui.allocate_exact_size(preview_size, egui::Sense::hover());
-                                        ui.painter().rect_filled(rect, 3.0, Color32::from_rgb(45, 45, 58));
-                                        ui.painter().text(
-                                            rect.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            "No preview",
-                                            egui::FontId::proportional(10.0),
-                                            Color32::from_gray(90),
-                                        );
+                                        ui.painter().rect_filled(rect, 5.0, theme::DEEP);
+                                        if entry.preview_path.is_some() {
+                                            // Still being decoded on its thread.
+                                            egui::Spinner::new()
+                                                .size(18.0)
+                                                .color(theme::FAINT)
+                                                .paint_at(ui, egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)));
+                                        } else {
+                                            ui.painter().text(
+                                                rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                "No preview",
+                                                egui::FontId::proportional(11.0),
+                                                theme::FAINT,
+                                            );
+                                        }
                                     }
 
                                     ui.add_space(5.0);
@@ -958,18 +994,20 @@ impl WallkilnApp {
                                     } else {
                                         title.to_owned()
                                     };
-                                    ui.label(RichText::new(title_disp).strong().size(12.0).color(Color32::WHITE));
-
-                                    // Type badge
-                                    let type_color = kind_color(&entry.kind);
-                                    ui.label(RichText::new(format!("🏷 {}", entry.kind)).size(10.0).color(type_color));
-
-                                    // Status badge
-                                    ui.label(RichText::new(entry.status.badge_text()).size(10.0).color(entry.status.badge_color()));
+                                    ui.label(RichText::new(title_disp).strong().size(12.5).color(theme::TEXT));
+                                    ui.add_space(2.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        theme::pill(ui, &entry.kind, kind_color(&entry.kind));
+                                        theme::pill(ui, entry.status.badge_text(), entry.status.badge_color());
+                                    });
                                 });
                             });
 
                         let mut card_response = inner.response.interact(egui::Sense::click());
+                        if card_response.hovered() {
+                            now_hovered = Some(idx);
+                        }
                         let note = match &self.library[idx].status {
                             WallpaperStatus::Partial(msgs) => Some(msgs.join("\n")),
                             WallpaperStatus::NotSupported(msg) => Some(msg.clone()),
@@ -1005,6 +1043,53 @@ impl WallkilnApp {
             }
 
             self.selected = new_selected;
+            if now_hovered != self.hovered {
+                self.hovered = now_hovered;
+                ui.ctx().request_repaint();
+            }
+        });
+    }
+
+    /// What the library shows when nothing is in it, or nothing matches.
+    fn draw_empty(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(70.0);
+        ui.vertical_centered(|ui| {
+            if self.library.is_empty() {
+                if let Some(logo) = &self.logo {
+                    ui.add(egui::Image::new(egui::load::SizedTexture::new(logo.id(), Vec2::splat(96.0))));
+                }
+                ui.add_space(10.0);
+                ui.label(RichText::new("Your library is empty").size(20.0).strong());
+                ui.label(RichText::new("Add a video, a picture, a web page or a Wallpaper Engine wallpaper.").color(theme::MUTED));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    // Centre the three buttons.
+                    let width = 360.0;
+                    ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+                    if ui.add(theme::primary("Import file…")).clicked() {
+                        self.pick(false);
+                    }
+                    if ui.button("Import folder…").clicked() {
+                        self.pick(true);
+                    }
+                    if ui.button("From Wallpaper Engine").clicked() {
+                        self.import_wallpaper_engine();
+                    }
+                });
+            } else if !self.search.is_empty() {
+                ui.label(RichText::new("Nothing matches your search").size(17.0).strong());
+                ui.label(RichText::new(format!("No wallpaper has every word of \"{}\".", self.search.trim())).color(theme::MUTED));
+                ui.add_space(8.0);
+                if ui.button("Clear the search").clicked() {
+                    self.search.clear();
+                }
+            } else {
+                ui.label(RichText::new("No wallpapers of this type").size(17.0).strong());
+                ui.add_space(8.0);
+                if ui.button("Show all").clicked() {
+                    self.filter = "all";
+                }
+            }
         });
     }
 
@@ -1079,7 +1164,7 @@ impl WallkilnApp {
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Apply").clicked() {
+                    if ui.add(theme::primary("Apply")).clicked() {
                         // Write settings to config.toml so daemon picks them up
                         if let Some(m) = apply_settings_to_config(&self.state.settings) {
                             self.status_msg = m;

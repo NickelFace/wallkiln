@@ -116,7 +116,7 @@ impl Panel {
                 changed = true;
             }
             if self.is_scene() {
-                let apply = ui.add_enabled(self.stale, egui::Button::new("Apply to desktop"));
+                let apply = ui.add_enabled(self.stale, super::theme::primary("Apply to desktop"));
                 if apply.on_hover_text("A scene is rendered again with these values").clicked() {
                     action = Action::Apply;
                     self.stale = false;
