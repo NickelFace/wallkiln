@@ -24,6 +24,16 @@ pub struct Sprite {
     pub frame: usize,
 }
 
+impl Sprite {
+    /// `size` of a sprite particle is twice its width on screen: the
+    /// Wallpaper Engine KDE renderer hands half of it to the particle shader,
+    /// which spans the quad over that number.
+    fn halved(mut self) -> Self {
+        self.size = [self.size[0] / 2.0, self.size[1] / 2.0];
+        self
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Shape {
     Sprite,
@@ -176,13 +186,13 @@ impl System {
         for &(n, age, life) in &alive {
             let mut p = self.sprite(n, age, age / life);
             match self.shape {
-                Shape::Sprite => out.push(p),
+                Shape::Sprite => out.push(p.halved()),
                 Shape::Streak { factor, longest } => {
                     let (now, before) = (self.position(n, age), self.position(n, age - 0.01));
                     let (dx, dy) = ((now[0] - before[0]) / 0.01, (now[1] - before[1]) / 0.01);
                     p.size[1] *= (dx.hypot(dy) * factor).min(longest);
                     p.angle = dy.atan2(dx) - TAU / 4.0;
-                    out.push(p);
+                    out.push(p.halved());
                 }
                 Shape::Tail { seconds } => {
                     let step = seconds.min(age) / SEGMENTS as f32;
@@ -208,7 +218,7 @@ impl System {
                     let mut p = child.sprite(m, child_age, child_age / child_life);
                     p.pos = [p.pos[0] + at[0], p.pos[1] + at[1]];
                     p.picture = i + 1;
-                    near.push(p);
+                    near.push(p.halved());
                 }
             }
         }
@@ -246,8 +256,16 @@ impl System {
             velocity = std::array::from_fn(|i| mix(lo[i], hi[i], r(20 + i as u64)));
         }
         if let Some(v) = init("turbulentvelocityrandom") {
-            let speed = mix(num(&v["speedmin"], 50.0), num(&v["speedmax"], 100.0), r(23));
-            let a = r(24) * TAU;
+            // A push inside a cone around `forward` turned by `offset`;
+            // `scale` 1 opens the cone to half a turn, 0 closes it.
+            let speed = mix(num(&v["speedmin"], 100.0), num(&v["speedmax"], 250.0), r(23));
+            let forward = vec3(&v["forward"], 0.0);
+            let forward = if forward[0] == 0.0 && forward[1] == 0.0 { [0.0, 1.0] } else { [forward[0], forward[1]] };
+            let open = (num(&v["scale"], 1.0) / 2.0).clamp(0.0, 1.0);
+            let part = r(24);
+            let off = if part > open { part * open } else { part } * std::f32::consts::PI;
+            let side = if r(25) < 0.5 { -1.0 } else { 1.0 };
+            let a = forward[1].atan2(forward[0]) + num(&v["offset"], 0.0) + side * off;
             velocity[0] += a.cos() * speed;
             velocity[1] += a.sin() * speed;
         }

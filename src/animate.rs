@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 /// Bump when the rendering changes, so cached videos are made again.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 /// Scenes with 3D models were drawn without them (or without reflections) before this version.
 const MODELS_VERSION: u32 = 6;
 const MAX_SIDE: f32 = 1920.0;
