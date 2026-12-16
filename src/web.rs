@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn policy_comes_before_anything_that_can_load() {
-        for page in ["<!DOCTYPE html>\n<html><script src=x></script>", "\u{feff}<script></script>", "Привет"] {
+        for page in ["<!DOCTYPE html>\n<html><script src=x></script>", "\u{feff}<script></script>", "Grüße"] {
             let out = with_policy(page);
             let at = out.find("Content-Security-Policy").unwrap();
             assert!(out.find("<script").is_none_or(|s| at < s), "{out}");

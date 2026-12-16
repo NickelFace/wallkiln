@@ -4,7 +4,7 @@
         "Id": "org.wallkiln.widgets",
         "Name": "WallKiln Widgets",
         "Description": "Humidity, water, timer, music, open windows and games",
-        "Icon": "preferences-desktop-wallpaper",
+        "Icon": "wallkiln",
         "Category": "Utilities",
         "License": "GPL-3.0-or-later",
         "Version": "0.1"

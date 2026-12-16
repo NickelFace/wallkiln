@@ -1,0 +1,126 @@
+<p align="center"><img src="../assets/wallkiln.svg" width="96" alt="WallKiln logo"></p>
+
+# WallKiln Plasma plugins
+
+WallKiln shows wallpapers in KDE Plasma 6 through three parts that live in this repository:
+
+| Part | Folder | What it is |
+|------|--------|------------|
+| `org.wallkiln.video` | `plasma/org.wallkiln.video` | the wallpaper plugin: video, live scene, web page, clock, sounds |
+| `org.wallkiln.live` | `live/` | a C++ QML module the plugin loads for live scenes and for sound in web pages |
+| `org.wallkiln.widgets` | `plasma/org.wallkiln.widgets` | an optional desktop widget |
+
+The `wallkiln` program drives the wallpaper plugin. You do not set it up by hand.
+
+## org.wallkiln.video: the wallpaper plugin
+
+### Installing
+
+`wallkiln` keeps a copy of the plugin inside its binary. Every time you apply a wallpaper it writes the
+plugin to `~/.local/share/plasma/wallpapers/org.wallkiln.video`. When those files change, Plasma keeps
+running the old copy from its cache until it restarts. The library window then shows a "Restart
+Plasma" banner. From a terminal, run:
+
+```bash
+systemctl --user restart plasma-plasmashell
+```
+
+### How wallkiln drives it
+
+`wallkiln` calls `org.kde.PlasmaShell.evaluateScript` over D-Bus (`qdbus6`). The script it sends
+switches the chosen desktops (one screen, or all) to `org.wallkiln.video` and writes the plugin's
+settings into the `Wallpaper/org.wallkiln.video/General` group. The plugin reacts to every key at once,
+so no restart is needed for a new wallpaper. Each apply writes all the keys, so nothing from the
+previous wallpaper is left behind.
+
+Before switching, it saves the plugin and image each screen had into
+`~/.local/share/wallkiln/previous.json`. **Stop** in the window puts them back.
+
+### Configuration keys
+
+All keys are strings (`contents/config/main.xml`).
+
+| Key | Meaning |
+|-----|---------|
+| `VideoUrl` | `file://` URL of the video to loop. For a scene, this is its rendered video. |
+| `LiveScene` | Folder of a scene to draw live over the video. Empty plays the video only. |
+| `LiveProgram` | Path of the `wallkiln` program, which the live module starts for live scenes and for sound in web pages. |
+| `WebUrl` | `file://` URL of a web wallpaper's page. When set, it is shown instead of the video. |
+| `WebProperties` | JSON of the page's user properties, given to `wallpaperPropertyListener.applyUserProperties`. |
+| `WebStamp` | Changes on every apply, so applying the same page again gives it another try after a crash. |
+| `Overlay` | JSON description of a clock drawn over the wallpaper. Empty means no clock. |
+| `Sound` | JSON description of the scene's sounds (files, volume, loop). Empty means none. |
+| `Volume` | `0` mutes the sound; `1` plays it. |
+| `SoundOutput` | Description of the sound output to play on. Empty means the default output. |
+| `PauseOnBattery` | `1` pauses everything while the computer runs on battery. |
+| `PauseOnLock` | `1` pauses everything while the screen is locked. |
+
+Playback pauses on its own while a maximized or full-screen window covers the screen.
+
+### Web pages
+
+A web wallpaper runs in QtWebEngine and gets the parts of Wallpaper Engine's page API that make sense
+on a desktop: `wallpaperPropertyListener`, `wallpaperRegisterAudioListener` and the media listener
+stubs. Because desktop icons sit above the page and take the real mouse, the plugin replays the
+cursor and the left button into the page.
+
+A page is somebody else's code, so it gets no network, no windows, no permissions and no navigation
+outside its folder. `localContentCanAccessRemoteUrls` stays `false`, and a test checks that. The
+content policy written into copied pages does not apply to SVG and XHTML documents. With remote access
+switched on, such a page has managed to send a local file to a server.
+
+## org.wallkiln.live: the live module
+
+### Installing
+
+The `.deb` package puts the module where Qt looks for QML modules. To build it from source, run
+`live/install.sh` instead. It needs cmake, `qt6-base-dev` and `qt6-declarative-dev`, and installs to
+`~/.local/lib/qt6/qml`. `wallkiln` then tells Plasma to look there: it writes `QML_IMPORT_PATH` into
+`~/.config/systemd/user/plasma-plasmashell.service.d/wallkiln-live.conf`, and Plasma needs one restart
+afterwards. Without the module, live scenes play as videos and web pages hear silence.
+
+The module and `wallkiln` share file layouts that change between versions. Rebuild the module whenever
+you update WallKiln.
+
+### LiveScene
+
+`LiveScene` shows a scene that `wallkiln live <folder> --shm <file>` draws in its own process, so a
+crash in the renderer cannot take Plasma down with it. The two sides share a file under `/dev/shm`:
+
+| Offset | Type | Content |
+|--------|------|---------|
+| 0 | u32 | magic `WKL2`, written last |
+| 4, 8 | u32 | width and height of a frame |
+| 12 | u32 | control, written by the module: 0 run, 1 pause, 2 stop |
+| 16 | u64 | number of the last finished frame |
+| 24 | 2 × f32 | the mouse over the picture, 0..1 from the top left, below 0 while unknown |
+| 64 | 2 frames | RGBA, top row first. Frame *n* is in slot *n* mod 2. |
+
+The plugin sends the cursor to `LiveScene.pointer`. The module maps it back through the crop that fits
+the picture to the screen. The renderer uses it for pointer shaders, camera parallax, control points
+held by the mouse, and emitters that sit under the mouse.
+
+### AudioSpectrum
+
+`AudioSpectrum` gives web pages the sound spectrum. It starts `wallkiln spectrum --shm <file>` only
+for pages that register an audio listener, and pauses it together with the wallpaper.
+
+| Offset | Type | Content |
+|--------|------|---------|
+| 0 | u32 | magic `WKS1` |
+| 4 | u32 | control: 0 run, 1 pause, 2 stop |
+| 8 | u64 | number of spectra written |
+| 16 | 128 × f32 | 64 bands of the left channel, then 64 of the right, each 0..1 |
+
+## org.wallkiln.widgets: the desktop widget
+
+This optional widget shows humidity for a city (data from open-meteo.com), a water counter, a timer,
+music from a folder, open windows and installed games. Install it with:
+
+```bash
+kpackagetool6 -t Plasma/Applet -i plasma/org.wallkiln.widgets
+```
+
+Then add "WallKiln Widgets" from the desktop's widget list. Its settings (`city`, `latitude`,
+`longitude`, `musicFolder`, `waterMl`, `waterDay`) are stored by Plasma and changed in the widget
+itself.

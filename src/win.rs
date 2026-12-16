@@ -476,28 +476,10 @@ impl Host {
 
 // ── Tray icon ─────────────────────────────────────────────────────────────────
 
-/// A small drawn icon: a kiln arch with a glow inside.
+/// The logo, for the tray.
 fn icon() -> Option<tray_icon::Icon> {
-    const S: u32 = 32;
-    let mut rgba = Vec::with_capacity((S * S * 4) as usize);
-    for y in 0..S {
-        for x in 0..S {
-            let (fx, fy) = (x as f32 + 0.5 - 16.0, y as f32 + 0.5);
-            // Arch: a half disc on top of a rectangle.
-            let outer = if fy < 16.0 { (fx * fx + (fy - 16.0).powi(2)).sqrt() < 15.0 } else { fx.abs() < 15.0 && fy < 30.0 };
-            let inner = if fy < 18.0 { (fx * fx + (fy - 18.0).powi(2)).sqrt() < 8.0 } else { fx.abs() < 8.0 && fy < 30.0 };
-            let px = if inner {
-                let t = ((fy - 10.0) / 20.0).clamp(0.0, 1.0);
-                [255, (120.0 + 100.0 * t) as u8, 40, 255]
-            } else if outer {
-                [70, 60, 66, 255]
-            } else {
-                [0, 0, 0, 0]
-            };
-            rgba.extend_from_slice(&px);
-        }
-    }
-    tray_icon::Icon::from_rgba(rgba, S, S).ok()
+    let (rgba, w, h) = crate::desktop::icon_rgba(crate::desktop::ICON_32)?;
+    tray_icon::Icon::from_rgba(rgba, w, h).ok()
 }
 
 /// Show the wallpapers and the tray icon until the user quits.

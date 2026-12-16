@@ -77,7 +77,7 @@ Item {
             if (request.readyState !== XMLHttpRequest.DONE)
                 return
             if (request.status !== 200) {
-                weatherError = "Нет связи с open-meteo.com"
+                weatherError = "Cannot reach open-meteo.com"
                 return
             }
             done(JSON.parse(request.responseText))
@@ -90,7 +90,7 @@ Item {
         weatherError = ""
         get("https://geocoding-api.open-meteo.com/v1/search?count=1&language=ru&name=" + encodeURIComponent(name), answer => {
             if (!answer.results) {
-                weatherError = "Город не найден"
+                weatherError = "City not found"
                 return
             }
             settings.city = answer.results[0].name
@@ -152,7 +152,7 @@ Item {
             root.remaining = Math.max(0, Math.ceil((root.until - Date.now()) / 1000))
             if (root.remaining === 0) {
                 root.until = 0
-                shell.run("notify-send -a WallKiln -u critical 'Таймер' 'Время вышло'")
+                shell.run("notify-send -a WallKiln -u critical 'Timer' 'Time is up'")
             }
         }
     }
@@ -221,13 +221,13 @@ Item {
                 color: "white"
                 font.pixelSize: 15
                 text: root.settings.city
-                      ? root.settings.city + ": влажность " + (root.humidity || "…") + ", " + (root.temperature || "…")
-                      : "Введите город и нажмите Enter"
+                      ? root.settings.city + ": humidity " + (root.humidity || "…") + ", " + (root.temperature || "…")
+                      : "Type a city and press Enter"
             }
 
             QQC2.TextField {
                 width: parent.width
-                placeholderText: "Город"
+                placeholderText: "City"
                 onAccepted: {
                     root.findCity(text.trim())
                     text = ""
@@ -237,7 +237,7 @@ Item {
             Text {
                 color: root.weatherError ? "#ff9a9a" : "#99ffffff"
                 font.pixelSize: 11
-                text: root.weatherError || "Данные: open-meteo.com"
+                text: root.weatherError || "Data: open-meteo.com"
             }
         }
 
@@ -312,7 +312,7 @@ Item {
                 anchors.centerIn: parent
                 visible: list.count === 0
                 color: "#99ffffff"
-                text: root.open === "music" ? "В папке нет музыки" : root.open === "games" ? "Игры не найдены" : "Нет открытых окон"
+                text: root.open === "music" ? "No music in the folder" : root.open === "games" ? "No games found" : "No open windows"
             }
         }
     }

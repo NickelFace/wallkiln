@@ -1656,6 +1656,10 @@ pub fn run_gui(restore: bool, minimized: bool) -> anyhow::Result<()> {
             .with_title("WallKiln")
             // Ties the window to wallkiln.desktop, so it can be pinned.
             .with_app_id(crate::desktop::APP_ID)
+            .with_icon(std::sync::Arc::new(
+                crate::desktop::icon_rgba(crate::desktop::ICON_256)
+                    .map_or_else(egui::IconData::default, |(rgba, width, height)| egui::IconData { rgba, width, height }),
+            ))
             .with_inner_size([1024.0, 650.0])
             .with_min_inner_size([640.0, 420.0]),
         ..Default::default()
@@ -1697,7 +1701,8 @@ mod tests {
         assert!(matches_search("aesthetic CITY", "Aesthetic City", "843532366"));
         assert!(matches_search("8435", "Aesthetic City", "843532366"));
         assert!(!matches_search("city night", "Aesthetic City", "843532366"));
-        assert!(matches_search("麻匪", "麻匪 Dock2", "3599498791"));
+        // Titles outside ASCII are matched too, in any case.
+        assert!(matches_search("ÉCRAN", "Écran Dock2", "3599498791"));
     }
 
     #[test]

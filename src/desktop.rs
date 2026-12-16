@@ -16,6 +16,17 @@ use std::process::Command;
 pub const APP_ID: &str = "wallkiln";
 #[cfg(target_os = "linux")]
 const ICON: &str = include_str!("../assets/wallkiln.svg");
+/// The logo drawn at sizes for window and tray icons (made from the SVG).
+pub const ICON_256: &[u8] = include_bytes!("../assets/png/wallkiln-256.png");
+pub const ICON_32: &[u8] = include_bytes!("../assets/png/wallkiln-32.png");
+pub const ICON_64: &[u8] = include_bytes!("../assets/png/wallkiln-64.png");
+
+/// RGBA pixels, width and height of one of the PNG logos above.
+pub fn icon_rgba(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.to_rgba8();
+    let (w, h) = image.dimensions();
+    Some((image.into_raw(), w, h))
+}
 
 /// This program, also after it has been rebuilt while running.
 pub fn executable() -> PathBuf {
@@ -136,6 +147,20 @@ impl ksni::Tray for Tray {
 
     fn icon_name(&self) -> String {
         APP_ID.into()
+    }
+
+    // Shown when the themed icon is not installed (before the window first ran).
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        [ICON_32, ICON_64]
+            .iter()
+            .filter_map(|png| icon_rgba(png))
+            .map(|(rgba, w, h)| ksni::Icon {
+                width: w as i32,
+                height: h as i32,
+                // ARGB in network byte order.
+                data: rgba.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| [a, r, g, b]).collect(),
+            })
+            .collect()
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {

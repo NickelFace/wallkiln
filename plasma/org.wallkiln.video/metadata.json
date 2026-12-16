@@ -3,6 +3,7 @@
     "KPlugin": {
         "Id": "org.wallkiln.video",
         "Name": "WallKiln Video",
+        "Icon": "wallkiln",
         "Description": "Looping video wallpaper set by WallKiln",
         "License": "GPL-3.0-or-later",
         "Version": "0.1.0"
