@@ -422,6 +422,14 @@ impl System {
         list
     }
 
+    /// Drop the stepped paths of all particles not born from `from` to `to`
+    /// (the numbers `born` would look at).
+    fn forget(&self, from: f32, to: f32) {
+        let burst = self.burst > 0 && from <= 0.0 && to >= 0.0;
+        let range = (from * self.rate).floor() as i64..=(to * self.rate).floor() as i64;
+        self.paths.borrow_mut().retain(|n, _| if *n >= BURST { burst } else { self.rate > 0.0 && range.contains(n) });
+    }
+
     /// Particles alive at `time` as (number, age, lifetime), oldest first.
     fn alive(&self, time: f32) -> Vec<(i64, f32, f32)> {
         self.born(time - self.longest(), time)
@@ -435,10 +443,11 @@ impl System {
         out.clear();
         let time = time * self.time_scale;
         let alive = self.alive(time);
-        // Paths of particles that died are not needed again.
-        if let Some(&(first, _, _)) = alive.first() {
-            self.paths.borrow_mut().retain(|&n, _| n >= first);
-        }
+        // Paths of particles that died are not needed again, unless a child
+        // still starts where such a particle was (eventspawn, eventdeath).
+        let after =
+            self.children.iter().filter(|c| matches!(c.spawn, Spawn::Birth | Spawn::Death)).map(|c| c.system.longest()).fold(0.0, f32::max);
+        self.forget(time - self.longest() - after, time);
         for &(n, age, life) in &alive {
             let mut p = self.sprite(n, age, age / life);
             match self.shape {
@@ -482,7 +491,13 @@ impl System {
             let fresh = |list: Vec<(i64, f32, f32)>| list.into_iter().filter(|c| c.0 >= 0).collect::<Vec<_>>();
             let chance = |n: i64| c.probability >= 1.0 || self.random(n, 7000 + i as u64) < c.probability;
             match c.spawn {
-                Spawn::Static => put(child.alive(time), [0.0, 0.0]),
+                Spawn::Static => {
+                    // Its `sprites` is never called, so its paths are dropped
+                    // here. Instances of the other kinds share paths by number
+                    // and only ever use the first few numbers, so they keep them.
+                    child.forget(time - child.longest(), time);
+                    put(child.alive(time), [0.0, 0.0]);
+                }
                 Spawn::Follow => {
                     for &(n, age, _) in alive.iter().filter(|a| chance(a.0)) {
                         put(fresh(child.alive(age)), self.position(n, age));
@@ -886,5 +901,85 @@ mod tests {
         assert!(out.iter().all(|p| p.pos[1] >= 0.0));
         let (x, y): (f32, f32) = out.iter().fold((0.0, 0.0), |(x, y), p| (x + p.pos[0].abs(), y + p.pos[1]));
         assert!(y > 2.0 * x, "{x} {y}");
+    }
+
+    /// Rate `rate`, `burst` at once, two-second lives and turbulence.
+    fn swirl(rate: f32, burst: u32) -> System {
+        let def = json!({"maxcount": 1000, "emitter": [{"rate": rate, "instantaneous": burst, "distancemax": 50}], "renderer": [{"name": "sprite"}],
+            "initializer": [{"name": "lifetimerandom", "min": 2, "max": 2}, {"name": "velocityrandom", "min": "-20 -20 0", "max": "20 20 0"}],
+            "operator": [{"name": "movement", "drag": 1}, {"name": "turbulence", "speedmin": 300, "speedmax": 600, "scale": 0.005}]});
+        System::new(def, &json!({}), 11).unwrap()
+    }
+
+    /// Every position drawn, as one number.
+    fn hash(out: &[Sprite]) -> u64 {
+        out.iter()
+            .flat_map(|p| [p.pos[0].to_bits(), p.pos[1].to_bits(), p.picture as u32])
+            .fold(0xcbf2_9ce4_8422_2325, |h, x| (h ^ x as u64).wrapping_mul(0x100_0000_01b3))
+    }
+
+    // The hashes below were taken before paths of children were dropped:
+    // dropping a path only means stepping it again, to the same positions.
+
+    #[test]
+    fn a_static_child_keeps_only_paths_of_living_particles() {
+        let mut parent = swirl(50.0, 0);
+        parent.attach(swirl(50.0, 0), Spawn::Static, [0.0, 100.0], 1.0);
+        let mut out = Vec::new();
+        let mut most = 0;
+        // Five minutes at 30 frames a second, as the live renderer draws them.
+        for f in 0..=9000u32 {
+            parent.sprites(f as f32 / 30.0, &mut out);
+            most = most.max(parent.children[0].system.paths.borrow().len());
+            let want = match f {
+                300 => 0xd18f_df5d_c2b9_a3ae,
+                1800 => 0xa7ce_721e_b199_7598,
+                9000 => 0x2e62_2033_8405_047c,
+                _ => continue,
+            };
+            assert_eq!((out.len(), hash(&out)), (200, want), "frame {f}");
+        }
+        assert!(parent.paths.borrow().len() <= 102 && most <= 102, "{} {most}", parent.paths.borrow().len());
+    }
+
+    #[test]
+    fn children_of_particles_move_as_before() {
+        let mut events = swirl(5.0, 0);
+        events.attach(swirl(10.0, 3), Spawn::Birth, [0.0, 0.0], 1.0);
+        events.attach(swirl(0.0, 6), Spawn::Death, [0.0, 0.0], 1.0);
+        events.attach(swirl(10.0, 2), Spawn::Follow, [0.0, 0.0], 1.0);
+        let want = [
+            (446, 0xa14b_5444_b490_aec8),
+            (430, 0x95d8_83c4_ab67_4559),
+            (440, 0x689f_4336_c021_0841),
+            (440, 0x5c0b_783e_264b_1675),
+            (430, 0x7725_395c_532e_d6a5),
+            (440, 0x5fe3_2b1c_8eaf_a8a6),
+        ];
+        let mut out = Vec::new();
+        for f in 0..=600u32 {
+            events.sprites(f as f32 / 30.0, &mut out);
+            if f % 100 == 3 {
+                assert_eq!((out.len(), hash(&out)), want[f as usize / 100], "frame {f}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_burst_does_not_drop_paths_of_other_particles() {
+        let s = swirl(1.0, 20);
+        let want = [(22, 0xee87_9848_35d9_6cfc), (22, 0xee03_77c3_ffdb_2d47), (2, 0xd017_875d_a9ff_845a)];
+        let mut out = Vec::new();
+        for f in 0..=90u32 {
+            s.sprites(f as f32 / 30.0, &mut out);
+            if f % 30 == 28 {
+                assert_eq!((out.len(), hash(&out)), want[f as usize / 30], "frame {f}");
+            }
+        }
+        // At 1.5 s the oldest living particles are the burst; particle 0,
+        // born with them, keeps its path into the next frame.
+        s.sprites(1.5, &mut out);
+        s.forget(1.5 + 1.0 / 30.0 - 2.0, 1.5 + 1.0 / 30.0);
+        assert!(s.paths.borrow().contains_key(&0) && s.paths.borrow().contains_key(&BURST));
     }
 }
