@@ -412,23 +412,14 @@ fn run_native_wallpaper(path: &std::path::Path, fallback_scene: &str) -> Result<
 fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
     let (path, preset) = library::resolve_preset(original);
     let path = path.as_path();
-    let pj_path = path.join("project.json");
-    let text = std::fs::read_to_string(&pj_path).with_context(|| format!("reading {}", pj_path.display()))?;
+    let mut project = library::read_project(path)?;
+    let file = project["file"].as_str().map(str::to_owned);
 
-    #[derive(serde::Deserialize)]
-    struct Proj {
-        file: Option<String>,
-    }
-    let proj: Proj = serde_json::from_str(&text).context("parsing project.json")?;
-
-    let we_type = library::project_kind(&serde_json::from_str(text.trim_start_matches('\u{feff}'))?);
+    let we_type = library::project_kind(&project);
     match we_type.as_str() {
         "video" => {
-            if let Some(f) = &proj.file {
-                let vp = path.join(f);
-                if vp.exists() {
-                    return run_video(&vp);
-                }
+            if let Some(vp) = file.as_deref().and_then(|f| library::inside(path, f)) {
+                return run_video(&vp);
             }
             for entry in std::fs::read_dir(path)?.flatten() {
                 let p = entry.path();
@@ -457,8 +448,7 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
             wallpaper::run(cfg)
         }
         "web" => {
-            let mut properties =
-                serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))?["general"]["properties"].take();
+            let mut properties = project["general"]["properties"].take();
             for (name, value) in preset {
                 if let Some(property) = properties.get_mut(&name).and_then(|p| p.as_object_mut()) {
                     property.insert("value".into(), value);
@@ -470,7 +460,7 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
             }
             let properties = properties.to_string();
             let root = dirs::data_dir().context("no data directory")?.join("wallkiln/web");
-            let page = web::prepare(path, proj.file.as_deref().unwrap_or("index.html"), &root)?;
+            let page = web::prepare(path, file.as_deref().unwrap_or("index.html"), &root)?;
             if !plasma::apply_web(&page, &properties)? {
                 anyhow::bail!("web wallpapers need KDE Plasma");
             }
@@ -478,11 +468,12 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
             Ok(())
         }
         "image" => {
-            let file = proj.file.context("project.json names no picture")?;
+            let file = file.context("project.json names no picture")?;
+            let picture = library::inside(path, &file).context("the picture is missing or lies outside the wallpaper folder")?;
             if !plasma::is_plasma() {
                 anyhow::bail!("picture wallpapers need KDE Plasma");
             }
-            plasma::apply_image(&path.join(file).canonicalize()?)?;
+            plasma::apply_image(&picture.canonicalize()?)?;
             log::info!("Picture set as the wallpaper");
             Ok(())
         }

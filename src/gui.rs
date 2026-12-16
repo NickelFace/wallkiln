@@ -1075,13 +1075,9 @@ fn check_status(original: &Path) -> WallpaperStatus {
     let path = base.as_path();
     let proj_path = path.join("project.json");
     if proj_path.exists() {
-        let text = match std::fs::read_to_string(&proj_path) {
-            Ok(t) => t,
-            Err(_) => return WallpaperStatus::NotSupported("Cannot read project.json".into()),
-        };
-        let proj: serde_json::Value = match serde_json::from_str(&text) {
+        let proj = match crate::library::read_project(path) {
             Ok(v) => v,
-            Err(_) => return WallpaperStatus::NotSupported("Invalid project.json".into()),
+            Err(_) => return WallpaperStatus::NotSupported("Cannot read project.json".into()),
         };
         let kind = crate::library::project_kind(&proj);
         if kind.is_empty() {
@@ -1093,8 +1089,8 @@ fn check_status(original: &Path) -> WallpaperStatus {
         return match kind.as_str() {
             "video" => {
                 let file = proj.get("file").and_then(|v| v.as_str());
-                let found =
-                    file.map(|f| path.join(f).exists()).unwrap_or(false) || find_ext(path, &["mp4", "webm", "mkv", "avi"]).is_some();
+                let found = file.is_some_and(|f| crate::library::inside(path, f).is_some())
+                    || find_ext(path, &["mp4", "webm", "mkv", "avi"]).is_some();
                 if found {
                     WallpaperStatus::Works
                 } else {
@@ -1103,8 +1099,8 @@ fn check_status(original: &Path) -> WallpaperStatus {
             }
             "image" => {
                 let file = proj.get("file").and_then(|v| v.as_str());
-                let found =
-                    file.map(|f| path.join(f).exists()).unwrap_or(false) || find_ext(path, &["png", "jpg", "jpeg", "bmp"]).is_some();
+                let found = file.is_some_and(|f| crate::library::inside(path, f).is_some())
+                    || find_ext(path, &["png", "jpg", "jpeg", "bmp"]).is_some();
                 if found {
                     WallpaperStatus::Works
                 } else {
@@ -1253,19 +1249,17 @@ fn file_name(title: &str) -> String {
 fn folder_info(path: &Path) -> (String, String) {
     let fallback_name = || path.file_name().unwrap_or_default().to_string_lossy().to_string();
 
-    if let Ok(text) = std::fs::read_to_string(path.join("project.json")) {
-        if let Ok(proj) = serde_json::from_str::<serde_json::Value>(&text) {
-            let title =
-                proj.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_owned()).unwrap_or_else(fallback_name);
-            // A preset is shown as the kind of wallpaper it is made from.
-            let base = crate::library::resolve_preset(path).0;
-            let kind = if base != path {
-                folder_info(&base).1
-            } else {
-                Some(crate::library::project_kind(&proj)).filter(|k| !k.is_empty()).unwrap_or_else(|| "unknown".into())
-            };
-            return (title, kind.to_lowercase());
-        }
+    if let Ok(proj) = crate::library::read_project(path) {
+        let title =
+            proj.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_owned()).unwrap_or_else(fallback_name);
+        // A preset is shown as the kind of wallpaper it is made from.
+        let base = crate::library::resolve_preset(path).0;
+        let kind = if base != path {
+            folder_info(&base).1
+        } else {
+            Some(crate::library::project_kind(&proj)).filter(|k| !k.is_empty()).unwrap_or_else(|| "unknown".into())
+        };
+        return (title, kind.to_lowercase());
     }
     if let Ok(m) = crate::format::load_manifest(path) {
         let title = if m.name.is_empty() { fallback_name() } else { m.name };
@@ -1277,14 +1271,9 @@ fn folder_info(path: &Path) -> (String, String) {
 
 fn find_preview(folder: &Path) -> Option<PathBuf> {
     // Check project.json preview field
-    if let Ok(text) = std::fs::read_to_string(folder.join("project.json")) {
-        if let Ok(proj) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(name) = proj.get("preview").and_then(|v| v.as_str()) {
-                let p = folder.join(name);
-                if p.exists() {
-                    return Some(p);
-                }
-            }
+    if let Ok(proj) = crate::library::read_project(folder) {
+        if let Some(p) = proj.get("preview").and_then(|v| v.as_str()).and_then(|name| crate::library::inside(folder, name)) {
+            return Some(p);
         }
     }
     // Scan common names
@@ -1597,6 +1586,17 @@ mod tests {
         assert!(matches_search("8435", "Aesthetic City", "843532366"));
         assert!(!matches_search("city night", "Aesthetic City", "843532366"));
         assert!(matches_search("麻匪", "麻匪 Dock2", "3599498791"));
+    }
+
+    #[test]
+    fn a_video_with_a_byte_order_mark_is_recognised() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-bom-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("project.json"), "\u{feff}{\"title\":\"Rain\",\"type\":\"video\",\"file\":\"rain.webm\"}").unwrap();
+        std::fs::write(dir.join("rain.webm"), b"v").unwrap();
+        assert!(matches!(check_status(&dir), WallpaperStatus::Works));
+        assert_eq!(folder_info(&dir), ("Rain".to_string(), "video".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

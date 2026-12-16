@@ -9,7 +9,6 @@
 //!   ⚠  partial support or warning
 //!   ✗  not supported / missing
 
-use serde::Deserialize;
 use std::path::Path;
 
 /// Run the check and print results to stdout.
@@ -116,39 +115,26 @@ fn check_we_folder(original: &Path) {
     }
     let path = base.as_path();
 
-    let pj_path = path.join("project.json");
-    let text = match std::fs::read_to_string(&pj_path) {
-        Ok(t) => t,
-        Err(e) => {
-            println!("  ✗  Could not read project.json: {e}");
-            return;
-        }
-    };
-
-    #[derive(Deserialize)]
-    struct Proj {
-        title: Option<String>,
-        file: Option<String>,
-    }
-    let proj: Proj = match serde_json::from_str(&text) {
+    let project = match crate::library::read_project(path) {
         Ok(p) => p,
         Err(e) => {
-            println!("  ✗  project.json parse error: {e}");
+            println!("  ✗  {e:#}");
             return;
         }
     };
+    let file = project["file"].as_str();
 
     println!("  ✓  project.json");
-    println!("  ✓  title: \"{}\"", proj.title.as_deref().unwrap_or("(none)"));
-    let we_type = serde_json::from_str(&text).map(|v| crate::library::project_kind(&v)).unwrap_or_default();
+    println!("  ✓  title: \"{}\"", project["title"].as_str().unwrap_or("(none)"));
+    let we_type = crate::library::project_kind(&project);
     let we_type = if we_type.is_empty() { "unknown".to_owned() } else { we_type };
     println!("  ✓  type: {we_type}");
 
     match we_type.as_str() {
-        "video" => check_we_video(path, proj.file.as_deref()),
-        "image" => check_we_image(path, proj.file.as_deref()),
-        "scene" => check_we_scene(path, proj.file.as_deref()),
-        "web" => check_we_web(path, proj.file.as_deref()),
+        "video" => check_we_video(path, file),
+        "image" => check_we_image(path, file),
+        "scene" => check_we_scene(path, file),
+        "web" => check_we_web(path, file),
         other => {
             println!("  ✗  WallKiln does not support WE type '{other}'.");
             println!("     Supported: video, image, scene, web.");
@@ -298,7 +284,7 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
 }
 
 fn check_we_web(path: &Path, file_hint: Option<&str>) {
-    let index = file_hint.map(|f| path.join(f)).unwrap_or_else(|| path.join("index.html"));
+    let index = file_hint.and_then(|f| crate::library::inside(path, f)).unwrap_or_else(|| path.join("index.html"));
 
     if index.exists() {
         println!("  ✓  web entry point: {}", index.display());
@@ -313,11 +299,8 @@ fn check_we_web(path: &Path, file_hint: Option<&str>) {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn find_file(dir: &Path, hint: Option<&str>, exts: &[&str]) -> Option<std::path::PathBuf> {
-    if let Some(name) = hint {
-        let p = dir.join(name);
-        if p.exists() {
-            return Some(p);
-        }
+    if let Some(p) = hint.and_then(|name| crate::library::inside(dir, name)) {
+        return Some(p);
     }
     std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
         let p = e.path();

@@ -24,6 +24,27 @@ pub fn root() -> Option<PathBuf> {
     Some(dirs::data_dir()?.join("wallkiln/library"))
 }
 
+/// The `project.json` of a wallpaper folder. Some are saved with a byte order
+/// mark, which the JSON reader does not accept.
+pub fn read_project(folder: &Path) -> Result<serde_json::Value> {
+    let path = folder.join("project.json");
+    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).with_context(|| format!("parsing {}", path.display()))
+}
+
+/// A file that `project.json` names, if it exists inside `folder`. Absolute
+/// names, `..` and links that lead out of the folder give `None`.
+pub fn inside(folder: &Path, name: &str) -> Option<PathBuf> {
+    let relative = Path::new(name);
+    use std::path::Component::{CurDir, Normal};
+    let names = relative.components().all(|c| matches!(c, Normal(_) | CurDir));
+    if !names || !relative.components().any(|c| matches!(c, Normal(_))) {
+        return None;
+    }
+    let path = folder.join(relative);
+    path.canonicalize().ok()?.starts_with(folder.canonicalize().ok()?).then_some(path)
+}
+
 fn extension(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
@@ -41,6 +62,8 @@ pub fn folders() -> Vec<PathBuf> {
     for dir in [root.join(WE_FOLDER), root] {
         let mut here: Vec<PathBuf> =
             std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join("project.json").is_file()).collect();
+        // Unfinished imports (".name.part") are not wallpapers yet.
+        here.retain(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')));
         here.sort();
         found.extend(here);
     }
@@ -141,8 +164,7 @@ pub fn import_wallpaper_engine(root: &Path) -> Result<WeImport> {
         let part = target.join(format!(".{}.part", name.to_string_lossy()));
         let _ = std::fs::remove_dir_all(&part);
         let copied = copy_tree(&source, &part, &mut (0, 0), 0).and_then(|_| {
-            let text = std::fs::read_to_string(part.join("project.json"))?;
-            let mut project: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+            let mut project = read_project(&part)?;
             if let Some(o) = project.as_object_mut() {
                 o.insert("source".into(), source.to_string_lossy().into());
             }
@@ -175,10 +197,10 @@ pub fn import(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
         "gif" => Ok(vec![gif(&path, root)?]),
         "html" | "htm" => {
             // Only the page: its neighbours may be any files of the user.
-            let folder = slot(root, &name, &path)?;
-            std::fs::copy(&path, folder.join("index.html"))?;
-            describe(&folder, &name, "web", "index.html", None, &path)?;
-            Ok(vec![folder])
+            let slot = slot(root, &name, &path)?;
+            std::fs::copy(&path, slot.part.join("index.html"))?;
+            describe(&slot.part, &name, "web", "index.html", None, &path)?;
+            Ok(vec![slot.commit()?])
         }
         "zip" => archive(&path, root),
         "pkg" => scene(&path, root),
@@ -193,10 +215,10 @@ fn folder(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     }
     if path.join("index.html").is_file() {
         let name = stem(path);
-        let folder = slot(root, &name, path)?;
-        copy_tree(path, &folder, &mut (0, 0), 0)?;
-        describe(&folder, &name, "web", "index.html", None, path)?;
-        return Ok(vec![folder]);
+        let slot = slot(root, &name, path)?;
+        copy_tree(path, &slot.part, &mut (0, 0), 0)?;
+        describe(&slot.part, &name, "web", "index.html", None, path)?;
+        return Ok(vec![slot.commit()?]);
     }
     let mut found = Vec::new();
     let mut entries: Vec<PathBuf> = std::fs::read_dir(path)?.flatten().map(|e| e.path()).collect();
@@ -226,14 +248,49 @@ fn stem(path: &Path) -> String {
     }
 }
 
+/// Where an import is made: `part`, beside its library folder, becomes that
+/// folder on `commit`. Until then a former import of the same source stays as
+/// it was, and dropping the slot removes `part`.
+struct Slot {
+    folder: PathBuf,
+    part: PathBuf,
+}
+
+impl Slot {
+    /// Put the new import in place of the old one.
+    fn commit(self) -> Result<PathBuf> {
+        let old = self.part.with_extension("old");
+        let _ = std::fs::remove_dir_all(&old);
+        let replacing = self.folder.exists();
+        if replacing {
+            std::fs::rename(&self.folder, &old)?;
+        }
+        if let Err(e) = std::fs::rename(&self.part, &self.folder) {
+            if replacing {
+                let _ = std::fs::rename(&old, &self.folder);
+            }
+            return Err(e.into());
+        }
+        let _ = std::fs::remove_dir_all(&old);
+        Ok(self.folder.clone())
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.part);
+    }
+}
+
 /// The library folder for `source`: the one it was imported into before, or a
 /// new one with a free name.
-fn slot(root: &Path, name: &str, source: &Path) -> Result<PathBuf> {
+fn slot(root: &Path, name: &str, source: &Path) -> Result<Slot> {
     let mut number = 1;
     loop {
-        let folder = root.join(if number == 1 { name.to_string() } else { format!("{name}-{number}") });
-        let old =
-            std::fs::read_to_string(folder.join("project.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let name = if number == 1 { name.to_string() } else { format!("{name}-{number}") };
+        let folder = root.join(&name);
+        let part = root.join(format!(".{name}.part"));
+        let old = read_project(&folder).ok();
         let same = old.is_some_and(|p| {
             p["source"].as_str() == Some(&source.to_string_lossy())
                 // Entries made before the source was recorded.
@@ -242,12 +299,12 @@ fn slot(root: &Path, name: &str, source: &Path) -> Result<PathBuf> {
                         && folder.join(f).metadata().ok().map(|m| m.len()) == source.metadata().ok().map(|m| m.len())
                 }))
         });
-        if same {
-            std::fs::remove_dir_all(&folder)?;
-        }
-        if !folder.exists() {
-            std::fs::create_dir_all(&folder)?;
-            return Ok(folder);
+        // A name whose part is there is being imported now (a file of an
+        // archive that is being unpacked) or was left by a crash.
+        if same || (!folder.exists() && !part.exists()) {
+            let _ = std::fs::remove_dir_all(&part);
+            std::fs::create_dir_all(&part)?;
+            return Ok(Slot { folder, part });
         }
         number += 1;
     }
@@ -286,32 +343,31 @@ fn single(path: &Path, root: &Path, kind: &str) -> Result<PathBuf> {
     let file = path.file_name().context("no file name")?.to_string_lossy().to_string();
     // The preview must not overwrite the wallpaper itself.
     let file_in_library = if file == "preview.jpg" { "wallpaper.jpg".to_string() } else { file };
-    let folder = slot(root, &title, path)?;
-    std::fs::copy(path, folder.join(&file_in_library)).with_context(|| format!("copying {}", path.display()))?;
+    let slot = slot(root, &title, path)?;
+    std::fs::copy(path, slot.part.join(&file_in_library)).with_context(|| format!("copying {}", path.display()))?;
     let seek = if kind == "video" { "1" } else { "0" };
-    let picture = preview(&folder, &file_in_library, seek).or_else(|| preview(&folder, &file_in_library, "0"));
-    describe(&folder, &title, kind, &file_in_library, picture, path)?;
-    Ok(folder)
+    let picture = preview(&slot.part, &file_in_library, seek).or_else(|| preview(&slot.part, &file_in_library, "0"));
+    describe(&slot.part, &title, kind, &file_in_library, picture, path)?;
+    slot.commit()
 }
 
 /// A GIF becomes a video: far cheaper to play, and it pauses like one.
 fn gif(path: &Path, root: &Path) -> Result<PathBuf> {
     let title = stem(path);
-    let folder = slot(root, &title, path)?;
+    let slot = slot(root, &title, path)?;
     let converted = crate::desktop::tool("ffmpeg")
         .args(["-loglevel", "error", "-y", "-i"])
         .arg(path)
         .args(["-an", "-movflags", "+faststart", "-pix_fmt", "yuv420p"])
         .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
-        .arg(folder.join("video.mp4"))
+        .arg(slot.part.join("video.mp4"))
         .status();
     if !converted.is_ok_and(|s| s.success()) {
-        let _ = std::fs::remove_dir_all(&folder);
         anyhow::bail!("ffmpeg could not convert {}", path.display());
     }
-    let picture = preview(&folder, "video.mp4", "0");
-    describe(&folder, &title, "video", "video.mp4", picture, path)?;
-    Ok(folder)
+    let picture = preview(&slot.part, "video.mp4", "0");
+    describe(&slot.part, &title, "video", "video.mp4", picture, path)?;
+    slot.commit()
 }
 
 /// A scene package without the folder it came in.
@@ -322,16 +378,16 @@ fn scene(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     }
     anyhow::ensure!(crate::pkg::is_valid_pkg(path), "not a scene package: {}", path.display());
     let title = stem(path);
-    let folder = slot(root, &title, path)?;
-    std::fs::copy(path, folder.join("scene.pkg"))?;
+    let slot = slot(root, &title, path)?;
+    std::fs::copy(path, slot.part.join("scene.pkg"))?;
     // The scene reader finds the package by the stem of "file".
-    describe(&folder, &title, "scene", "scene.json", None, path)?;
-    Ok(vec![folder])
+    describe(&slot.part, &title, "scene", "scene.json", None, path)?;
+    Ok(vec![slot.commit()?])
 }
 
 /// Why a wallpaper may not be passed on freely, if it came from somewhere else.
 pub fn rights_note(folder: &Path) -> Option<&'static str> {
-    let project: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("project.json")).ok()?).ok()?;
+    let project = read_project(folder).ok()?;
     let from_workshop = !project["workshopid"].is_null()
         || !project["workshopurl"].is_null()
         || folder.to_string_lossy().contains("workshop/content")
@@ -344,8 +400,7 @@ pub fn rights_note(folder: &Path) -> Option<&'static str> {
 /// when it was packed as it is (nothing in it moves).
 pub fn export(folder: &Path, out: &Path, scene_as_video: bool) -> Result<bool> {
     let folder = folder.canonicalize().with_context(|| format!("not found: {}", folder.display()))?;
-    let text = std::fs::read_to_string(folder.join("project.json")).with_context(|| format!("{} has no project.json", folder.display()))?;
-    let mut project: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+    let mut project = read_project(&folder)?;
     anyhow::ensure!(project.is_object(), "bad project.json");
     let kind = project_kind(&project);
     let out = if extension(out) == "zip" { out.to_path_buf() } else { out.with_extension("zip") };
@@ -358,10 +413,7 @@ pub fn export(folder: &Path, out: &Path, scene_as_video: bool) -> Result<bool> {
         if kind == "scene" && scene_as_video {
             if let Some(video) = crate::animate::prepare(&folder)? {
                 std::fs::copy(&video, stage.join("video.mp4"))?;
-                let preview = project["preview"].as_str().filter(|p| folder.join(p).is_file());
-                if let Some(preview) = preview {
-                    std::fs::copy(folder.join(preview), stage.join(preview))?;
-                }
+                let preview = copy_preview(&folder, &stage, project["preview"].as_str())?;
                 let mut baked = serde_json::json!({
                     "title": project["title"], "type": "video", "file": "video.mp4",
                 });
@@ -385,6 +437,18 @@ pub fn export(folder: &Path, out: &Path, scene_as_video: bool) -> Result<bool> {
     })();
     let _ = std::fs::remove_dir_all(&stage);
     result
+}
+
+/// Copy the preview that `project.json` names into the export stage and give
+/// its name there. One that lies outside the wallpaper folder is left out.
+fn copy_preview(folder: &Path, stage: &Path, name: Option<&str>) -> Result<Option<String>> {
+    let Some(name) = name.filter(|n| inside(folder, n).is_some_and(|p| p.is_file())) else { return Ok(None) };
+    let target = stage.join(name);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(folder.join(name), target)?;
+    Ok(Some(name.to_string()))
 }
 
 /// Number of files and their unpacked size.
@@ -461,7 +525,8 @@ fn archive(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     anyhow::ensure!(files <= MAX_FILES && bytes <= MAX_BYTES, "the archive is too large");
 
     let name = stem(path);
-    let folder = slot(root, &name, path)?;
+    let slot = slot(root, &name, path)?;
+    let folder = slot.part.clone();
     let unpacked = folder.join("unpacked");
     let result = (|| {
         std::fs::create_dir_all(&unpacked)?;
@@ -481,15 +546,14 @@ fn archive(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
             // copy_tree leaves links behind.
             copy_tree(&inner, &folder, &mut (0, 0), 0)?;
             if inner.join("project.json").is_file() {
-                let text = std::fs::read_to_string(folder.join("project.json"))?;
-                let mut project: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+                let mut project = read_project(&folder)?;
                 anyhow::ensure!(project.is_object(), "bad project.json");
                 project["source"] = path.to_string_lossy().as_ref().into();
                 std::fs::write(folder.join("project.json"), serde_json::to_string_pretty(&project)?)?;
             } else {
                 describe(&folder, &name, "web", "index.html", None, path)?;
             }
-            return Ok(vec![folder.clone()]);
+            return Ok(vec![slot.folder.clone()]);
         }
 
         // Loose media: each file becomes its own wallpaper.
@@ -505,11 +569,20 @@ fn archive(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
         Ok(found)
     })();
     let _ = std::fs::remove_dir_all(&unpacked);
-    // Nothing of the archive itself was kept here.
-    if !folder.join("project.json").is_file() {
-        let _ = std::fs::remove_dir_all(&folder);
+    match result {
+        Ok(found) if folder.join("project.json").is_file() => {
+            slot.commit()?;
+            Ok(found)
+        }
+        Ok(found) => {
+            // Loose media became wallpapers of their own: a former import of
+            // the archive as one wallpaper is gone, as before.
+            let _ = std::fs::remove_dir_all(&slot.folder);
+            Ok(found)
+        }
+        // Dropping the slot removes what was unpacked; the old copy stays.
+        Err(e) => Err(e),
     }
-    result
 }
 
 /// Copy plain files and folders. Links are left out: they could point at any
@@ -591,6 +664,80 @@ mod tests {
         assert!(import(&tmp.join("secret.txt"), &tmp.join("lib")).is_err());
         let _ = std::fs::remove_dir_all(tmp);
     }
+
+    #[test]
+    fn only_files_inside_the_wallpaper_are_named() {
+        let tmp = temp("inside");
+        std::fs::create_dir_all(tmp.join("in/sub")).unwrap();
+        std::fs::write(tmp.join("in/sub/a.jpg"), b"a").unwrap();
+        std::fs::write(tmp.join("secret.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(tmp.join("secret.txt"), tmp.join("in/link")).unwrap();
+        let folder = tmp.join("in");
+        assert_eq!(inside(&folder, "sub/a.jpg"), Some(folder.join("sub/a.jpg")));
+        assert_eq!(inside(&folder, "./sub/a.jpg"), Some(folder.join("./sub/a.jpg")));
+        for name in ["../secret.txt", "sub/../../secret.txt", "link", "missing.jpg", "", "."] {
+            assert_eq!(inside(&folder, name), None, "{name}");
+        }
+        assert_eq!(inside(&folder, &tmp.join("secret.txt").to_string_lossy()), None);
+        assert_eq!(inside(&folder, &folder.join("sub/a.jpg").to_string_lossy()), None);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn an_export_never_copies_a_preview_from_outside() {
+        let tmp = temp("preview");
+        let (folder, stage) = (tmp.join("in"), tmp.join("stage"));
+        std::fs::create_dir_all(&stage).unwrap();
+        let outside = tmp.join("outside.jpg");
+        std::fs::write(&outside, b"not yours").unwrap();
+        for name in [outside.to_string_lossy().to_string(), "../outside.jpg".into()] {
+            assert_eq!(copy_preview(&folder, &stage, Some(&name)).unwrap(), None, "{name}");
+            assert_eq!(std::fs::read(&outside).unwrap(), b"not yours");
+        }
+        assert!(std::fs::read_dir(&stage).unwrap().next().is_none());
+
+        std::fs::create_dir_all(folder.join("shots")).unwrap();
+        std::fs::write(folder.join("shots/p.jpg"), b"p").unwrap();
+        assert_eq!(copy_preview(&folder, &stage, Some("shots/p.jpg")).unwrap().as_deref(), Some("shots/p.jpg"));
+        assert_eq!(std::fs::read(stage.join("shots/p.jpg")).unwrap(), b"p");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_project_with_a_byte_order_mark_is_read() {
+        let tmp = temp("bom");
+        std::fs::write(tmp.join("in/project.json"), "\u{feff}{\"type\":\"video\",\"file\":\"v.mp4\"}").unwrap();
+        let project = read_project(&tmp.join("in")).unwrap();
+        assert_eq!(project_kind(&project), "video");
+        assert_eq!(project["file"], "v.mp4");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_broken_archive_keeps_the_former_import() {
+        let tmp = temp("reimport");
+        std::fs::write(tmp.join("in/index.html"), b"<p>").unwrap();
+        std::fs::write(tmp.join("in/data.txt"), "A".repeat(4096)).unwrap();
+        let zip = tmp.join("site.zip");
+        let made = Command::new("zip").args(["-q", "-0", "-r"]).arg(&zip).arg(".").current_dir(tmp.join("in")).status().unwrap();
+        assert!(made.success());
+        let lib = tmp.join("lib");
+        let first = import(&zip, &lib).unwrap().remove(0);
+        assert!(first.join("data.txt").is_file());
+
+        // Same archive, damaged contents: the listing still reads, unpacking fails.
+        let mut bytes = std::fs::read(&zip).unwrap();
+        let at = bytes.windows(64).position(|w| w.iter().all(|&b| b == b'A')).unwrap();
+        bytes[at..at + 64].fill(b'B');
+        std::fs::write(&zip, bytes).unwrap();
+        assert!(import(&zip, &lib).is_err());
+
+        assert_eq!(std::fs::read_to_string(first.join("data.txt")).unwrap(), "A".repeat(4096));
+        assert!(first.join("index.html").is_file() && first.join("project.json").is_file());
+        let names: Vec<_> = std::fs::read_dir(&lib).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names, [first.file_name().unwrap()], "no unfinished import is left");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
 }
 
 /// The kind of a Wallpaper Engine wallpaper: its `type`, or, when that is
@@ -616,10 +763,7 @@ pub fn project_kind(project: &serde_json::Value) -> String {
 /// settings (`preset`). Gives that wallpaper's folder and the changed values;
 /// an ordinary wallpaper gives itself and no values.
 pub fn resolve_preset(folder: &Path) -> (PathBuf, serde_json::Map<String, serde_json::Value>) {
-    let project = std::fs::read_to_string(folder.join("project.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok());
-    let Some(project) = project else { return (folder.to_path_buf(), Default::default()) };
+    let Some(project) = read_project(folder).ok() else { return (folder.to_path_buf(), Default::default()) };
     let has_type = !project_kind(&project).is_empty();
     let dependency = project["dependency"].as_str().filter(|d| !d.is_empty() && !d.contains(['/', '\\', '.']));
     match (has_type, dependency, folder.parent()) {

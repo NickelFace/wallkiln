@@ -73,8 +73,8 @@ pub fn import_wallpaper(src: &Path, dst: &Path) -> Result<()> {
         bail!("No project.json found in {}", src.display());
     }
 
-    let text = std::fs::read_to_string(&project_json).with_context(|| format!("reading {}", project_json.display()))?;
-    let project: WeProject = serde_json::from_str(&text).with_context(|| format!("parsing {}", project_json.display()))?;
+    let project: WeProject =
+        serde_json::from_value(crate::library::read_project(src)?).with_context(|| format!("parsing {}", project_json.display()))?;
 
     println!("Importing:  {}", project.title.as_deref().unwrap_or("(untitled)"));
     println!("WE type:    {}", project.kind.as_deref().unwrap_or("unknown"));
@@ -412,12 +412,9 @@ fn extract_strings_from_binary(data: &[u8]) -> Vec<String> {
 /// First tries the explicit `hint` filename, then scans for any file with
 /// one of the given extensions.
 fn find_media_file(src_dir: &Path, hint: Option<&str>, exts: &[&str]) -> Result<PathBuf> {
-    if let Some(name) = hint {
-        let p = src_dir.join(name);
-        if p.exists() {
-            return Ok(p);
-        }
-        // Hint given but file not found — scan anyway
+    // A hint that is missing or lies outside the folder: scan anyway.
+    if let Some(p) = hint.and_then(|name| crate::library::inside(src_dir, name)) {
+        return Ok(p);
     }
 
     for entry in std::fs::read_dir(src_dir).with_context(|| format!("reading {}", src_dir.display()))?.flatten() {
