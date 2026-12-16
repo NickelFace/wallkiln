@@ -136,9 +136,7 @@ pub(crate) fn relaxed(text: &str) -> String {
                 in_string = true;
                 out.push(c);
             }
-            ('/', Some('/')) => {
-                while chars.next_if(|&n| n != '\n').is_some() {}
-            }
+            ('/', Some('/')) => while chars.next_if(|&n| n != '\n').is_some() {},
             ('/', Some('*')) => {
                 chars.next();
                 let mut last = ' ';
@@ -310,20 +308,16 @@ impl Loader<'_> {
         if let Some(t) = self.textures.get(&key) {
             return *t;
         }
-        let made = self
-            .files
-            .get(&format!("materials/{name}.tex"))
-            .and_then(|d| tex::decode_tex_bytes(&d).ok())
-            .and_then(|img| {
-                let mut img = img.to_rgba8();
-                for p in img.pixels_mut() {
-                    // Edges of the shader's smoothstep at a middle depth.
-                    let x = ((p[0] as f32 / 255.0 - 0.25) / 0.5).clamp(0.0, 1.0);
-                    let v = (x * x * (3.0 - 2.0 * x) * 255.0) as u8;
-                    p.0 = [v, v, v, v];
-                }
-                self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), false).ok()
-            });
+        let made = self.files.get(&format!("materials/{name}.tex")).and_then(|d| tex::decode_tex_bytes(&d).ok()).and_then(|img| {
+            let mut img = img.to_rgba8();
+            for p in img.pixels_mut() {
+                // Edges of the shader's smoothstep at a middle depth.
+                let x = ((p[0] as f32 / 255.0 - 0.25) / 0.5).clamp(0.0, 1.0);
+                let v = (x * x * (3.0 - 2.0 * x) * 255.0) as u8;
+                p.0 = [v, v, v, v];
+            }
+            self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), false).ok()
+        });
         let t = made.unwrap_or_else(|| self.texture(name));
         self.textures.insert(key, t);
         t
@@ -353,10 +347,8 @@ impl Loader<'_> {
             })
         });
         let picture = pass["textures"][0].as_str();
-        let texture = picture
-            .map(|t| if bokeh { self.bokeh_texture(t) } else { self.texture(t) })
-            .filter(|t| t.id != self.white.id)
-            .unwrap_or(dot);
+        let texture =
+            picture.map(|t| if bokeh { self.bokeh_texture(t) } else { self.texture(t) }).filter(|t| t.id != self.white.id).unwrap_or(dot);
         let sheet = match picture {
             Some(t) if !bokeh && texture.id != dot.id => self.sheet(t),
             _ => Vec::new(),
@@ -365,7 +357,8 @@ impl Loader<'_> {
         let refract = if pass["combos"]["REFRACT"].as_i64() == Some(1) {
             let normal = pass["textures"][1].as_str().unwrap_or("util/flatnormal");
             // The pixel format is the first number after the header tags.
-            let format = self.files.get(&format!("materials/{normal}.tex")).and_then(|d| Some(u32::from_le_bytes(d.get(18..22)?.try_into().ok()?)));
+            let format =
+                self.files.get(&format!("materials/{normal}.tex")).and_then(|d| Some(u32::from_le_bytes(d.get(18..22)?.try_into().ok()?)));
             let amount = numbers(&pass["constantshadervalues"]["ui_editor_properties_refract_amount"]).first().copied().unwrap_or(0.05);
             // Without its normal map a refracting particle cannot be drawn.
             let format = format.ok_or_else(|| format!("missing normal map {normal}"))?;
@@ -380,14 +373,10 @@ impl Loader<'_> {
         if let Some(t) = self.textures.get(name) {
             return *t;
         }
-        let loaded = self
-            .files
-            .get(&format!("materials/{name}.tex"))
-            .and_then(|d| tex::decode_tex_bytes(&d).ok())
-            .and_then(|img| {
-                let img = img.to_rgba8();
-                self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), true).ok()
-            });
+        let loaded = self.files.get(&format!("materials/{name}.tex")).and_then(|d| tex::decode_tex_bytes(&d).ok()).and_then(|img| {
+            let img = img.to_rgba8();
+            self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), true).ok()
+        });
         if loaded.is_none() && name != "util/white" {
             log::warn!("texture {name} is not available, using white");
         }
@@ -448,12 +437,14 @@ impl Loader<'_> {
             // A value tied to a setting (`{"user": name, "value": …}`) follows the setting.
             let follow = |v: &'_ Value| -> Value {
                 let name = v["user"].as_str().or_else(|| v["user"]["name"].as_str());
-                name.and_then(|n| self.files.properties.get(n))
-                    .map_or_else(|| v.clone(), |p| p.get("value").unwrap_or(p).clone())
+                name.and_then(|n| self.files.properties.get(n)).map_or_else(|| v.clone(), |p| p.get("value").unwrap_or(p).clone())
             };
-            let given = a["material"]
-                .as_str()
-                .and_then(|k| from_settings(k).cloned().or_else(|| instance["constantshadervalues"].get(k).map(follow)).or_else(|| material["constantshadervalues"].get(k).map(follow)));
+            let given = a["material"].as_str().and_then(|k| {
+                from_settings(k)
+                    .cloned()
+                    .or_else(|| instance["constantshadervalues"].get(k).map(follow))
+                    .or_else(|| material["constantshadervalues"].get(k).map(follow))
+            });
             let value = numbers(given.as_ref().unwrap_or(&a["default"]));
             if !value.is_empty() {
                 uniforms.push((name.to_owned(), value));
@@ -538,7 +529,8 @@ impl Loader<'_> {
         let mut parts = vec![(0, 3, 0)];
         // The second pair follows the first, so shaders can read both as one vec4.
         let uv_size = if l.uv2 == l.uv.map(|u| u + 2) { 4 } else { 2 };
-        let optional = [(1, uv_size, l.uv), (crate::fx::NORMAL, 3, l.normal), (crate::fx::TANGENT, 4, l.tangent), (crate::fx::UV2, 2, l.uv2)];
+        let optional =
+            [(1, uv_size, l.uv), (crate::fx::NORMAL, 3, l.normal), (crate::fx::TANGENT, 4, l.tangent), (crate::fx::UV2, 2, l.uv2)];
         parts.extend(optional.into_iter().filter_map(|(at, n, o)| Some((at, n, o?))));
         let buf = self.gpu.mesh(&mesh.vertices, l.stride, &parts, &mesh.indices)?;
         Ok(Piece { buf, pass, textures, reflection, blend, depth })
@@ -575,8 +567,20 @@ impl Loader<'_> {
 fn placement(layer: &PkgLayer, t: &Node, size: (f32, f32), k: f32, canvas_h: f32) -> ([f32; 2], [f32; 2]) {
     let (dw, dh) = (size.0 * t.scale_x * k, size.1 * t.scale_y * k);
     let a = layer.alignment.as_str();
-    let ax = if a.contains("left") { 0.5 } else if a.contains("right") { -0.5 } else { 0.0 };
-    let ay = if a.contains("top") { -0.5 } else if a.contains("bottom") { 0.5 } else { 0.0 };
+    let ax = if a.contains("left") {
+        0.5
+    } else if a.contains("right") {
+        -0.5
+    } else {
+        0.0
+    };
+    let ay = if a.contains("top") {
+        -0.5
+    } else if a.contains("bottom") {
+        0.5
+    } else {
+        0.0
+    };
     let (s, c) = t.angle.sin_cos();
     let (ox, oy) = (ax * dw.abs(), ay * dh.abs());
     let cx = t.x * k + ox * c - oy * s;
@@ -817,7 +821,14 @@ impl Renderer {
                     gpu.set(pass.program, "g_ParallaxPosition", &[0.5, 0.5]);
                     gpu.set(pass.program, "g_TexelSize", &[1.0 / out.tex.w as f32, 1.0 / out.tex.h as f32]);
                     gpu.set(pass.program, "g_TexelSizeHalf", &[0.5 / out.tex.w as f32, 0.5 / out.tex.h as f32]);
-                    for m in ["g_ModelViewProjectionMatrix", "g_ModelViewProjectionMatrixInverse", "g_EffectTextureProjectionMatrix", "g_EffectTextureProjectionMatrixInverse", "g_ModelMatrix", "g_EffectModelViewProjectionMatrix"] {
+                    for m in [
+                        "g_ModelViewProjectionMatrix",
+                        "g_ModelViewProjectionMatrixInverse",
+                        "g_EffectTextureProjectionMatrix",
+                        "g_EffectTextureProjectionMatrixInverse",
+                        "g_ModelMatrix",
+                        "g_EffectModelViewProjectionMatrix",
+                    ] {
                         gpu.set(pass.program, m, &[1.0]);
                     }
                     gpu.draw(pass.program, out, &inputs, Blend::Replace);
@@ -852,12 +863,8 @@ fn build(folder: &Path) -> Result<Built> {
         .map_or(Value::Null, |p| p["general"]["properties"].clone());
     let files = Files { pkg: crate::pkg::read_entries(&path)?, assets: assets_dir(), properties };
     let root = files.json("scene.json").or_else(|| files.json("gifscene.json")).context("no scene.json")?;
-    let objects: HashMap<i64, Value> = root["objects"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|o| Some((o["id"].as_i64()?, o.clone())))
-        .collect();
+    let objects: HashMap<i64, Value> =
+        root["objects"].as_array().into_iter().flatten().filter_map(|o| Some((o["id"].as_i64()?, o.clone()))).collect();
 
     let (cw, ch) = match (scene.canvas_width, scene.canvas_height) {
         (0, _) | (_, 0) => match scene.layers.first() {
@@ -906,13 +913,8 @@ void main() {
     let black = gpu.texture(1, 1, Some(&[0, 0, 0, 255]), true)?;
     let mut loader = Loader { gpu: &gpu, files, textures: HashMap::new(), white, black };
     // Keyed by position in the scene, which is the drawing order.
-    let order: HashMap<i64, usize> = root["objects"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(i, o)| Some((o["id"].as_i64()?, i)))
-        .collect();
+    let order: HashMap<i64, usize> =
+        root["objects"].as_array().into_iter().flatten().enumerate().filter_map(|(i, o)| Some((o["id"].as_i64()?, i))).collect();
     let mut items: Vec<(usize, Item)> = Vec::new();
     let mut skipped = Vec::new();
     let mut animated = 0;
@@ -935,7 +937,10 @@ void main() {
 
         // A picture whose model says `fullscreen` covers the canvas and draws it with its own shader.
         let fullscreen = loader.files.json(&layer.model).is_some_and(|m| m["fullscreen"] == true) && layer.shader.is_some();
-        let on_canvas = fullscreen || layer.model.contains("util/composelayer") || layer.model.contains("util/projectlayer") || layer.model.contains("util/fullscreenlayer");
+        let on_canvas = fullscreen
+            || layer.model.contains("util/composelayer")
+            || layer.model.contains("util/projectlayer")
+            || layer.model.contains("util/fullscreenlayer");
         let (source, size, buffer) = if on_canvas {
             if wanted.is_empty() && !fullscreen {
                 continue;
@@ -983,7 +988,8 @@ void main() {
         // A picture drawn with its own shader (flowing water, waving flags…)
         // runs that shader first, as if it were the first effect.
         if let Some(shader) = layer.shader.as_deref().filter(|s| !s.starts_with("genericimage") && (!on_canvas || fullscreen)) {
-            let material = loader.files.json(&layer.model).and_then(|m| Some(m["material"].as_str()?.to_owned())).and_then(|m| loader.files.json(&m));
+            let material =
+                loader.files.json(&layer.model).and_then(|m| Some(m["material"].as_str()?.to_owned())).and_then(|m| loader.files.json(&m));
             let moves = ["vert", "frag"].iter().any(|ext| {
                 loader.files.get(&format!("shaders/{shader}.{ext}")).is_some_and(|d| String::from_utf8_lossy(&d).contains("g_Time"))
             });
@@ -994,7 +1000,9 @@ void main() {
                         animated += 1;
                     }
                 }
-                Some(Err(err)) => skipped.push(format!("{}: shader {shader}: {}", layer.name, format!("{err:#}").lines().next().unwrap_or(""))),
+                Some(Err(err)) => {
+                    skipped.push(format!("{}: shader {shader}: {}", layer.name, format!("{err:#}").lines().next().unwrap_or("")))
+                }
                 None => skipped.push(format!("{}: material of shader {shader} is missing", layer.name)),
             }
         }
@@ -1004,7 +1012,11 @@ void main() {
                 Err(err) => {
                     let name = e["file"].as_str().unwrap_or("?");
                     let why = format!("{err:#}");
-                    skipped.push(format!("{}: {name}: {}", layer.name, why.lines().filter(|l| l.contains("error")).chain(why.lines()).take(2).collect::<Vec<_>>().join(" ")));
+                    skipped.push(format!(
+                        "{}: {name}: {}",
+                        layer.name,
+                        why.lines().filter(|l| l.contains("error")).chain(why.lines()).take(2).collect::<Vec<_>>().join(" ")
+                    ));
                 }
             }
         }
@@ -1017,16 +1029,19 @@ void main() {
             center = [canvas.tex.w as f32 / 2.0, canvas.tex.h as f32 / 2.0];
             extent = [canvas.tex.w as f32, canvas.tex.h as f32];
         }
-        items.push((order.get(&layer.id).copied().unwrap_or(0), Item::Layer(Layer {
-            source,
-            effects,
-            ping: [gpu.target(buffer.0, buffer.1)?, gpu.target(buffer.0, buffer.1)?],
-            center,
-            size: extent,
-            angle: world.angle,
-            tint: [layer.color[0], layer.color[1], layer.color[2], layer.opacity],
-            additive: layer.additive,
-        })));
+        items.push((
+            order.get(&layer.id).copied().unwrap_or(0),
+            Item::Layer(Layer {
+                source,
+                effects,
+                ping: [gpu.target(buffer.0, buffer.1)?, gpu.target(buffer.0, buffer.1)?],
+                center,
+                size: extent,
+                angle: world.angle,
+                tint: [layer.color[0], layer.color[1], layer.color[2], layer.opacity],
+                additive: layer.additive,
+            }),
+        ));
     }
 
     // Soft round dot, for particle pictures that are not available.
@@ -1047,7 +1062,15 @@ void main() {
             continue;
         }
         // Reuse the parent chain logic of image layers.
-        let place = PkgLayer { x: node.x, y: node.y, scale_x: node.scale_x, scale_y: node.scale_y, angle_z: node.angle, parent: node.parent, ..PkgLayer::default() };
+        let place = PkgLayer {
+            x: node.x,
+            y: node.y,
+            scale_x: node.scale_x,
+            scale_y: node.scale_y,
+            angle_z: node.angle,
+            parent: node.parent,
+            ..PkgLayer::default()
+        };
         let Some(world) = world_transform(&scene, &place) else { continue };
         let Some(def) = loader.files.json(file) else {
             skipped.push(format!("{name}: missing {file}"));
@@ -1119,13 +1142,16 @@ void main() {
             }
         }
         animated += 1;
-        items.push((index, Item::Cloud(Cloud {
-            system,
-            styles,
-            origin: [world.x * k, canvas.tex.h as f32 - world.y * k],
-            scale: [world.scale_x * k, world.scale_y * k],
-            angle: world.angle,
-        })));
+        items.push((
+            index,
+            Item::Cloud(Cloud {
+                system,
+                styles,
+                origin: [world.x * k, canvas.tex.h as f32 - world.y * k],
+                scale: [world.scale_x * k, world.scale_y * k],
+                angle: world.angle,
+            }),
+        ));
     }
     let mut camera = None;
     for (index, object) in root["objects"].as_array().into_iter().flatten().enumerate() {
@@ -1175,7 +1201,24 @@ void main() {
     }
     drop(loader);
     let background = [scene.background[0], scene.background[1], scene.background[2], 1.0];
-    Ok(Built { renderer: Renderer { gpu, items, canvas, background, put, grab, bend, behind, camera, reflection, audio: RefCell::new(vec![0.0; crate::audio::VALUES]) }, animated, loop_period, skipped })
+    Ok(Built {
+        renderer: Renderer {
+            gpu,
+            items,
+            canvas,
+            background,
+            put,
+            grab,
+            bend,
+            behind,
+            camera,
+            reflection,
+            audio: RefCell::new(vec![0.0; crate::audio::VALUES]),
+        },
+        animated,
+        loop_period,
+        skipped,
+    })
 }
 
 /// Three numbers of a scene value ("1 2 3", or a setting holding that), with defaults.
@@ -1237,12 +1280,8 @@ fn camera_path(files: &Files, camera: &Value) -> Vec<Look> {
         center: vec3(&t["center"], [0.0; 3]),
         up: vec3(&t["up"], [0.0, 1.0, 0.0]),
     };
-    let flight = camera["paths"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| files.json(p.as_str()?))
-        .find_map(|f| f["paths"].get(0).cloned());
+    let flight =
+        camera["paths"].as_array().into_iter().flatten().filter_map(|p| files.json(p.as_str()?)).find_map(|f| f["paths"].get(0).cloned());
     let path: Vec<Look> = flight
         .iter()
         .flat_map(|p| p["transforms"].as_array().cloned().unwrap_or_default())
@@ -1264,7 +1303,10 @@ fn scene_camera(root: &Value, files: &Files, objects: &HashMap<i64, Value>, scen
     let (proj, path) = if flat {
         (model::ortho(0.0, w, 0.0, h, -10000.0, 10000.0), None)
     } else {
-        (model::perspective(number("fov", 50.0), w / h, number("nearz", 0.01), number("farz", 10000.0)), Some(camera_path(files, &root["camera"])))
+        (
+            model::perspective(number("fov", 50.0), w / h, number("nearz", 0.01), number("farz", 10000.0)),
+            Some(camera_path(files, &root["camera"])),
+        )
     };
     // Pictures are stored top row first, so the world is drawn upside down.
     let proj = model::mul(&model::scale(1.0, -1.0, 1.0), &proj);
@@ -1282,13 +1324,7 @@ fn scene_camera(root: &Value, files: &Files, objects: &HashMap<i64, Value>, scen
         })
         .take(4)
         .collect();
-    Camera {
-        proj,
-        path,
-        ambient: vec3(&general["ambientcolor"], [0.3; 3]),
-        skylight: vec3(&general["skylightcolor"], [0.3; 3]),
-        lights,
-    }
+    Camera { proj, path, ambient: vec3(&general["ambientcolor"], [0.3; 3]), skylight: vec3(&general["skylightcolor"], [0.3; 3]), lights }
 }
 
 /// What `render` produced.
@@ -1325,7 +1361,12 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
     let mut ffmpeg = crate::desktop::tool("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba"])
         .args(["-s", &format!("{w}x{h}"), "-r", &FPS.to_string(), "-i", "-"])
-        .args(["-vf", &format!("crop='min(iw,trunc(ih*{WIDEST}/2)*2)':ih,scale=out_color_matrix=bt709,format=yuv420p"), "-colorspace", "bt709"])
+        .args([
+            "-vf",
+            &format!("crop='min(iw,trunc(ih*{WIDEST}/2)*2)':ih,scale=out_color_matrix=bt709,format=yuv420p"),
+            "-colorspace",
+            "bt709",
+        ])
         .args(["-c:v", "libx264", "-preset", "medium", "-crf", "21", "-movflags", "+faststart"])
         .arg(&part)
         .stdin(Stdio::piped())
@@ -1382,7 +1423,12 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
     let r = &built.renderer;
     let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
     let frame_len = (w * h * 4) as u64;
-    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(out)
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(out)
         .with_context(|| format!("creating {}", out.display()))?;
     file.set_len(shared::DATA_AT + 2 * frame_len)?;
     file.write_at(&w.to_le_bytes(), shared::WIDTH_AT)?;
@@ -1445,10 +1491,7 @@ pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
 /// Unfinished videos of renders that were cancelled a while ago.
 fn remove_leftovers(dir: &Path) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 600));
+        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 600));
         if old && entry.file_name().to_string_lossy().ends_with(".part.mp4") {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -1513,10 +1556,7 @@ pub fn prepare(folder: &Path) -> Result<Option<PathBuf>> {
     let source = package_path(folder);
     // An unpacked scene changes with its scene.json.
     let source = if source.exists() { source } else { source.with_extension("json") };
-    let changed = std::fs::metadata(source)?
-        .modified()?
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs();
+    let changed = std::fs::metadata(source)?.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_secs();
     let version = if uses_models(folder) { VERSION.max(MODELS_VERSION) } else { VERSION };
     let out = dir.join(format!("{id}-{changed}-v{version}.mp4"));
     remove_leftovers(&dir);

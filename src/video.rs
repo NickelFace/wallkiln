@@ -26,7 +26,7 @@
 //! * `libwayland-egl` via `#[link(name = "wayland-egl")]`
 
 use anyhow::{bail, Context, Result};
-use std::ffi::{CStr, CString, c_void};
+use std::ffi::{c_void, CStr, CString};
 use std::os::raw::{c_char, c_int};
 use std::path::Path;
 use std::ptr;
@@ -37,10 +37,10 @@ use wayland_client::Connection;
 type EGLDisplay = *mut c_void;
 type EGLSurface = *mut c_void;
 type EGLContext = *mut c_void;
-type EGLConfig  = *mut c_void;
+type EGLConfig = *mut c_void;
 type EGLBoolean = u32;
-type EGLenum    = u32;
-type EGLint     = i32;
+type EGLenum = u32;
+type EGLint = i32;
 
 const EGL_NO_DISPLAY: EGLDisplay = ptr::null_mut();
 const EGL_NO_SURFACE: EGLSurface = ptr::null_mut();
@@ -48,36 +48,36 @@ const EGL_NO_CONTEXT: EGLContext = ptr::null_mut();
 const EGL_FALSE: EGLBoolean = 0;
 
 // EGL constants (from <EGL/egl.h>)
-const EGL_OPENGL_API:            EGLenum = 0x30A2;
-const EGL_OPENGL_BIT:            EGLint  = 0x0008;
-const EGL_WINDOW_BIT:            EGLint  = 0x0004;
-const EGL_PBUFFER_BIT:           EGLint  = 0x0001;
-const EGL_SURFACE_TYPE:          EGLint  = 0x3033;
-const EGL_RENDERABLE_TYPE:       EGLint  = 0x3040;
-const EGL_NONE:                  EGLint  = 0x3038;
-const EGL_WIDTH:                 EGLint  = 0x3057;
-const EGL_HEIGHT:                EGLint  = 0x3056;
-const EGL_CONTEXT_MAJOR_VERSION: EGLint  = 0x3098;
-const EGL_CONTEXT_MINOR_VERSION: EGLint  = 0x30FB;
+const EGL_OPENGL_API: EGLenum = 0x30A2;
+const EGL_OPENGL_BIT: EGLint = 0x0008;
+const EGL_WINDOW_BIT: EGLint = 0x0004;
+const EGL_PBUFFER_BIT: EGLint = 0x0001;
+const EGL_SURFACE_TYPE: EGLint = 0x3033;
+const EGL_RENDERABLE_TYPE: EGLint = 0x3040;
+const EGL_NONE: EGLint = 0x3038;
+const EGL_WIDTH: EGLint = 0x3057;
+const EGL_HEIGHT: EGLint = 0x3056;
+const EGL_CONTEXT_MAJOR_VERSION: EGLint = 0x3098;
+const EGL_CONTEXT_MINOR_VERSION: EGLint = 0x30FB;
 
 // ── EGL FFI ───────────────────────────────────────────────────────────────────
 
 #[link(name = "EGL")]
 extern "C" {
-    fn eglGetDisplay(native_display: *mut c_void)                                                              -> EGLDisplay;
-    fn eglInitialize(disp: EGLDisplay, maj: *mut EGLint, min: *mut EGLint)                                     -> EGLBoolean;
-    fn eglBindAPI(api: EGLenum)                                                                                 -> EGLBoolean;
+    fn eglGetDisplay(native_display: *mut c_void) -> EGLDisplay;
+    fn eglInitialize(disp: EGLDisplay, maj: *mut EGLint, min: *mut EGLint) -> EGLBoolean;
+    fn eglBindAPI(api: EGLenum) -> EGLBoolean;
     fn eglChooseConfig(disp: EGLDisplay, attrs: *const EGLint, configs: *mut EGLConfig, max: EGLint, n: *mut EGLint) -> EGLBoolean;
-    fn eglCreateWindowSurface(disp: EGLDisplay, cfg: EGLConfig, win: *mut c_void, attrs: *const EGLint)        -> EGLSurface;
-    fn eglCreatePbufferSurface(disp: EGLDisplay, cfg: EGLConfig, attrs: *const EGLint)                         -> EGLSurface;
-    fn eglCreateContext(disp: EGLDisplay, cfg: EGLConfig, share: EGLContext, attrs: *const EGLint)             -> EGLContext;
-    fn eglMakeCurrent(disp: EGLDisplay, draw: EGLSurface, read: EGLSurface, ctx: EGLContext)                   -> EGLBoolean;
-    fn eglSwapBuffers(disp: EGLDisplay, surf: EGLSurface)                                                      -> EGLBoolean;
-    fn eglDestroyContext(disp: EGLDisplay, ctx: EGLContext)                                                     -> EGLBoolean;
-    fn eglDestroySurface(disp: EGLDisplay, surf: EGLSurface)                                                   -> EGLBoolean;
-    fn eglTerminate(disp: EGLDisplay)                                                                           -> EGLBoolean;
-    fn eglGetError()                                                                                            -> EGLint;
-    fn eglGetProcAddress(name: *const c_char)                                                                   -> *mut c_void;
+    fn eglCreateWindowSurface(disp: EGLDisplay, cfg: EGLConfig, win: *mut c_void, attrs: *const EGLint) -> EGLSurface;
+    fn eglCreatePbufferSurface(disp: EGLDisplay, cfg: EGLConfig, attrs: *const EGLint) -> EGLSurface;
+    fn eglCreateContext(disp: EGLDisplay, cfg: EGLConfig, share: EGLContext, attrs: *const EGLint) -> EGLContext;
+    fn eglMakeCurrent(disp: EGLDisplay, draw: EGLSurface, read: EGLSurface, ctx: EGLContext) -> EGLBoolean;
+    fn eglSwapBuffers(disp: EGLDisplay, surf: EGLSurface) -> EGLBoolean;
+    fn eglDestroyContext(disp: EGLDisplay, ctx: EGLContext) -> EGLBoolean;
+    fn eglDestroySurface(disp: EGLDisplay, surf: EGLSurface) -> EGLBoolean;
+    fn eglTerminate(disp: EGLDisplay) -> EGLBoolean;
+    fn eglGetError() -> EGLint;
+    fn eglGetProcAddress(name: *const c_char) -> *mut c_void;
 }
 
 // ── wayland-egl FFI ───────────────────────────────────────────────────────────
@@ -98,49 +98,45 @@ enum MpvRenderCtx {}
 #[repr(C)]
 struct MpvRenderParam {
     type_: c_int,
-    data:  *mut c_void,
+    data: *mut c_void,
 }
 
-const MPV_RENDER_PARAM_API_TYPE:           c_int = 1;
+const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
 const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
-const MPV_RENDER_PARAM_OPENGL_FBO:         c_int = 3;
-const MPV_RENDER_PARAM_FLIP_Y:             c_int = 4;
-const MPV_RENDER_PARAM_WL_DISPLAY:         c_int = 9;
-const MPV_RENDER_UPDATE_FRAME:             u64   = 1 << 0;
+const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
+const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
+const MPV_RENDER_PARAM_WL_DISPLAY: c_int = 9;
+const MPV_RENDER_UPDATE_FRAME: u64 = 1 << 0;
 
 /// Must match `mpv_opengl_init_params` in `<mpv/render_gl.h>`.
 #[repr(C)]
 struct MpvOpenGLInitParams {
-    get_proc_address:     unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
     get_proc_address_ctx: *mut c_void,
 }
 
 /// Must match `mpv_opengl_fbo` in `<mpv/render_gl.h>`.
 #[repr(C)]
 struct MpvOpenGLFbo {
-    fbo:             c_int,  // 0 = default framebuffer (the EGL surface)
-    w:               c_int,
-    h:               c_int,
-    internal_format: c_int,  // 0 = default (GL_RGBA8)
+    fbo: c_int, // 0 = default framebuffer (the EGL surface)
+    w: c_int,
+    h: c_int,
+    internal_format: c_int, // 0 = default (GL_RGBA8)
 }
 
 // ── mpv FFI ───────────────────────────────────────────────────────────────────
 
 #[link(name = "mpv")]
 extern "C" {
-    fn mpv_create()                                                                    -> *mut MpvHandle;
+    fn mpv_create() -> *mut MpvHandle;
     fn mpv_set_option_string(ctx: *mut MpvHandle, n: *const c_char, v: *const c_char) -> c_int;
-    fn mpv_initialize(ctx: *mut MpvHandle)                                             -> c_int;
-    fn mpv_command_string(ctx: *mut MpvHandle, s: *const c_char)                       -> c_int;
+    fn mpv_initialize(ctx: *mut MpvHandle) -> c_int;
+    fn mpv_command_string(ctx: *mut MpvHandle, s: *const c_char) -> c_int;
     fn mpv_terminate_destroy(ctx: *mut MpvHandle);
-    fn mpv_error_string(err: c_int)                                                    -> *const c_char;
-    fn mpv_render_context_create(
-        out: *mut *mut MpvRenderCtx,
-        mpv: *mut MpvHandle,
-        p:   *const MpvRenderParam,
-    ) -> c_int;
-    fn mpv_render_context_update(ctx: *mut MpvRenderCtx)                              -> u64;
-    fn mpv_render_context_render(ctx: *mut MpvRenderCtx, p: *const MpvRenderParam)    -> c_int;
+    fn mpv_error_string(err: c_int) -> *const c_char;
+    fn mpv_render_context_create(out: *mut *mut MpvRenderCtx, mpv: *mut MpvHandle, p: *const MpvRenderParam) -> c_int;
+    fn mpv_render_context_update(ctx: *mut MpvRenderCtx) -> u64;
+    fn mpv_render_context_render(ctx: *mut MpvRenderCtx, p: *const MpvRenderParam) -> c_int;
     fn mpv_render_context_free(ctx: *mut MpvRenderCtx);
 }
 
@@ -154,11 +150,7 @@ unsafe extern "C" fn egl_get_proc_addr(_ctx: *mut c_void, name: *const c_char) -
 // ── EGL helpers ───────────────────────────────────────────────────────────────
 
 fn egl_choose_config(disp: EGLDisplay, surface_bit: EGLint) -> Result<EGLConfig> {
-    let attrs = [
-        EGL_SURFACE_TYPE,    surface_bit,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
-        EGL_NONE,
-    ];
+    let attrs = [EGL_SURFACE_TYPE, surface_bit, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE];
     let mut cfg: EGLConfig = ptr::null_mut();
     let mut n = 0i32;
     let ok = unsafe { eglChooseConfig(disp, attrs.as_ptr(), &mut cfg, 1, &mut n) };
@@ -196,14 +188,14 @@ fn egl_make_context(disp: EGLDisplay, cfg: EGLConfig) -> Result<EGLContext> {
 ///    frame was rendered and presented to the compositor.
 /// 3. The player is cleaned up automatically on drop.
 pub struct VideoPlayer {
-    mpv:         *mut MpvHandle,
-    rctx:        *mut MpvRenderCtx,
+    mpv: *mut MpvHandle,
+    rctx: *mut MpvRenderCtx,
     egl_display: EGLDisplay,
     egl_surface: EGLSurface,
     egl_context: EGLContext,
-    egl_window:  *mut WlEglWindowOpaque, // null in pbuffer (offscreen) mode
-    pub width:   u32,
-    pub height:  u32,
+    egl_window: *mut WlEglWindowOpaque, // null in pbuffer (offscreen) mode
+    pub width: u32,
+    pub height: u32,
     // Keeps the Wayland connection alive in offscreen mode so the wl_display*
     // that the EGLDisplay was created from stays valid until after eglTerminate.
     // None in production mode (the caller's Connection outlives us).
@@ -228,13 +220,7 @@ impl VideoPlayer {
     /// let surf = proxy.id().as_ptr() as *mut c_void;
     /// ```
     /// Both must remain valid until the player is dropped.
-    pub fn new_on_surface(
-        path:           &Path,
-        wl_display_ptr: *mut c_void,
-        wl_surface_ptr: *mut c_void,
-        width:          u32,
-        height:         u32,
-    ) -> Result<Self> {
+    pub fn new_on_surface(path: &Path, wl_display_ptr: *mut c_void, wl_surface_ptr: *mut c_void, width: u32, height: u32) -> Result<Self> {
         let egl_display = unsafe { eglGetDisplay(wl_display_ptr) };
         if egl_display == EGL_NO_DISPLAY {
             bail!("eglGetDisplay returned EGL_NO_DISPLAY for Wayland display");
@@ -251,16 +237,12 @@ impl VideoPlayer {
 
         let cfg = egl_choose_config(egl_display, EGL_WINDOW_BIT)?;
 
-        let egl_window = unsafe {
-            wl_egl_window_create(wl_surface_ptr, width as c_int, height as c_int)
-        };
+        let egl_window = unsafe { wl_egl_window_create(wl_surface_ptr, width as c_int, height as c_int) };
         if egl_window.is_null() {
             bail!("wl_egl_window_create failed");
         }
 
-        let egl_surface = unsafe {
-            eglCreateWindowSurface(egl_display, cfg, egl_window as *mut c_void, ptr::null())
-        };
+        let egl_surface = unsafe { eglCreateWindowSurface(egl_display, cfg, egl_window as *mut c_void, ptr::null()) };
         if egl_surface == EGL_NO_SURFACE {
             unsafe { wl_egl_window_destroy(egl_window) };
             bail!("eglCreateWindowSurface failed: EGL error 0x{:x}", unsafe { eglGetError() });
@@ -272,10 +254,7 @@ impl VideoPlayer {
             bail!("eglMakeCurrent failed: EGL error 0x{:x}", unsafe { eglGetError() });
         }
 
-        Self::init_mpv(
-            path, egl_display, egl_surface, egl_context, egl_window,
-            width, height, Some(wl_display_ptr), None,
-        )
+        Self::init_mpv(path, egl_display, egl_surface, egl_context, egl_window, width, height, Some(wl_display_ptr), None)
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -287,8 +266,7 @@ impl VideoPlayer {
     /// Connects to `WAYLAND_DISPLAY` to obtain an EGLDisplay; mpv renders to
     /// FBO 0 of the pbuffer.  The result is not presented on screen.
     pub fn new_offscreen(path: &Path, width: u32, height: u32) -> Result<Self> {
-        let conn = Connection::connect_to_env()
-            .context("WAYLAND_DISPLAY not set — cannot create offscreen EGL context")?;
+        let conn = Connection::connect_to_env().context("WAYLAND_DISPLAY not set — cannot create offscreen EGL context")?;
         let wl_display_ptr = conn.backend().display_ptr() as *mut c_void;
 
         let egl_display = unsafe { eglGetDisplay(wl_display_ptr) };
@@ -319,10 +297,7 @@ impl VideoPlayer {
             bail!("eglMakeCurrent failed: EGL error 0x{:x}", unsafe { eglGetError() });
         }
 
-        Self::init_mpv(
-            path, egl_display, egl_surface, egl_context, ptr::null_mut(),
-            width, height, None, Some(conn),
-        )
+        Self::init_mpv(path, egl_display, egl_surface, egl_context, ptr::null_mut(), width, height, None, Some(conn))
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -330,15 +305,15 @@ impl VideoPlayer {
     // ─────────────────────────────────────────────────────────────────────────
 
     fn init_mpv(
-        path:          &Path,
-        egl_display:   EGLDisplay,
-        egl_surface:   EGLSurface,
-        egl_context:   EGLContext,
-        egl_window:    *mut WlEglWindowOpaque,
-        width:         u32,
-        height:        u32,
-        wl_display:    Option<*mut c_void>,  // passed to MPV_RENDER_PARAM_WL_DISPLAY
-        wayland_conn:  Option<Connection>,
+        path: &Path,
+        egl_display: EGLDisplay,
+        egl_surface: EGLSurface,
+        egl_context: EGLContext,
+        egl_window: *mut WlEglWindowOpaque,
+        width: u32,
+        height: u32,
+        wl_display: Option<*mut c_void>, // passed to MPV_RENDER_PARAM_WL_DISPLAY
+        wayland_conn: Option<Connection>,
     ) -> Result<Self> {
         // ── Create mpv handle ────────────────────────────────────────────────
         let mpv = unsafe { mpv_create() };
@@ -347,26 +322,20 @@ impl VideoPlayer {
         }
 
         let opts: &[(&str, &str)] = &[
-            ("terminal",               "no"),
-            ("audio",                  "no"),
-            ("loop-file",              "inf"),
-            ("osc",                    "no"),
+            ("terminal", "no"),
+            ("audio", "no"),
+            ("loop-file", "inf"),
+            ("osc", "no"),
             ("input-default-bindings", "no"),
             // "null" VO: mpv does not create its own window; we drive rendering
             // via the OpenGL render API.
-            ("vo",                     "null"),
+            ("vo", "null"),
             // Hardware video decoding — GPU decodes, CPU does nothing heavy.
             // "auto-safe" silently falls back to software if hwdec is unavailable.
-            ("hwdec",                  "auto-safe"),
+            ("hwdec", "auto-safe"),
         ];
         for (k, v) in opts {
-            let err = unsafe {
-                mpv_set_option_string(
-                    mpv,
-                    CString::new(*k).unwrap().as_ptr(),
-                    CString::new(*v).unwrap().as_ptr(),
-                )
-            };
+            let err = unsafe { mpv_set_option_string(mpv, CString::new(*k).unwrap().as_ptr(), CString::new(*v).unwrap().as_ptr()) };
             if err < 0 {
                 unsafe { mpv_terminate_destroy(mpv) };
                 bail!("mpv_set_option_string({k}={v}): {}", mpv_err(err));
@@ -382,10 +351,7 @@ impl VideoPlayer {
         // ── Create OpenGL render context ─────────────────────────────────────
         // The EGL context MUST be current when calling mpv_render_context_create.
         let api_type = b"opengl\0";
-        let mut init_params = MpvOpenGLInitParams {
-            get_proc_address:     egl_get_proc_addr,
-            get_proc_address_ctx: ptr::null_mut(),
-        };
+        let mut init_params = MpvOpenGLInitParams { get_proc_address: egl_get_proc_addr, get_proc_address_ctx: ptr::null_mut() };
 
         let mut rctx: *mut MpvRenderCtx = ptr::null_mut();
         let err = match wl_display {
@@ -393,18 +359,9 @@ impl VideoPlayer {
                 // Pass WL_DISPLAY so mpv can use Wayland EGL DMA-BUF interop
                 // for hardware-decoded frames (zero-copy GPU path).
                 let params = [
-                    MpvRenderParam {
-                        type_: MPV_RENDER_PARAM_API_TYPE,
-                        data:  api_type.as_ptr() as *mut c_void,
-                    },
-                    MpvRenderParam {
-                        type_: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
-                        data:  &mut init_params as *mut _ as *mut c_void,
-                    },
-                    MpvRenderParam {
-                        type_: MPV_RENDER_PARAM_WL_DISPLAY,
-                        data:  wl_disp,
-                    },
+                    MpvRenderParam { type_: MPV_RENDER_PARAM_API_TYPE, data: api_type.as_ptr() as *mut c_void },
+                    MpvRenderParam { type_: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, data: &mut init_params as *mut _ as *mut c_void },
+                    MpvRenderParam { type_: MPV_RENDER_PARAM_WL_DISPLAY, data: wl_disp },
                     MpvRenderParam { type_: 0, data: ptr::null_mut() },
                 ];
                 unsafe { mpv_render_context_create(&mut rctx, mpv, params.as_ptr()) }
@@ -412,14 +369,8 @@ impl VideoPlayer {
             None => {
                 // Offscreen: no Wayland display interop needed
                 let params = [
-                    MpvRenderParam {
-                        type_: MPV_RENDER_PARAM_API_TYPE,
-                        data:  api_type.as_ptr() as *mut c_void,
-                    },
-                    MpvRenderParam {
-                        type_: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
-                        data:  &mut init_params as *mut _ as *mut c_void,
-                    },
+                    MpvRenderParam { type_: MPV_RENDER_PARAM_API_TYPE, data: api_type.as_ptr() as *mut c_void },
+                    MpvRenderParam { type_: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, data: &mut init_params as *mut _ as *mut c_void },
                     MpvRenderParam { type_: 0, data: ptr::null_mut() },
                 ];
                 unsafe { mpv_render_context_create(&mut rctx, mpv, params.as_ptr()) }
@@ -432,18 +383,12 @@ impl VideoPlayer {
 
         // ── Queue loadfile ────────────────────────────────────────────────────
         let path_str = path.to_string_lossy();
-        let load_cmd = CString::new(format!("loadfile {path_str}"))
-            .context("video path contains null byte")?;
+        let load_cmd = CString::new(format!("loadfile {path_str}")).context("video path contains null byte")?;
         unsafe { mpv_command_string(mpv, load_cmd.as_ptr()) };
 
         log::info!("VideoPlayer GL started: {} {}×{}", path.display(), width, height);
 
-        Ok(Self {
-            mpv, rctx,
-            egl_display, egl_surface, egl_context, egl_window,
-            width, height,
-            _wayland_conn: wayland_conn,
-        })
+        Ok(Self { mpv, rctx, egl_display, egl_surface, egl_context, egl_window, width, height, _wayland_conn: wayland_conn })
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -466,22 +411,16 @@ impl VideoPlayer {
         }
 
         let mut fbo = MpvOpenGLFbo {
-            fbo:             0, // FBO 0 = the EGL surface's default framebuffer
-            w:               self.width  as c_int,
-            h:               self.height as c_int,
+            fbo: 0, // FBO 0 = the EGL surface's default framebuffer
+            w: self.width as c_int,
+            h: self.height as c_int,
             internal_format: 0, // 0 = GL_RGBA8 default
         };
         let mut flip_y: c_int = 1; // flip Y so the image is right-side up
 
         let render_params = [
-            MpvRenderParam {
-                type_: MPV_RENDER_PARAM_OPENGL_FBO,
-                data:  &mut fbo    as *mut _ as *mut c_void,
-            },
-            MpvRenderParam {
-                type_: MPV_RENDER_PARAM_FLIP_Y,
-                data:  &mut flip_y as *mut _ as *mut c_void,
-            },
+            MpvRenderParam { type_: MPV_RENDER_PARAM_OPENGL_FBO, data: &mut fbo as *mut _ as *mut c_void },
+            MpvRenderParam { type_: MPV_RENDER_PARAM_FLIP_Y, data: &mut flip_y as *mut _ as *mut c_void },
             MpvRenderParam { type_: 0, data: ptr::null_mut() },
         ];
 
@@ -505,10 +444,7 @@ impl VideoPlayer {
         // 1. Free mpv render context (requires current GL context)
         if !self.rctx.is_null() {
             unsafe {
-                eglMakeCurrent(
-                    self.egl_display, self.egl_surface,
-                    self.egl_surface, self.egl_context,
-                );
+                eglMakeCurrent(self.egl_display, self.egl_surface, self.egl_surface, self.egl_context);
                 mpv_render_context_free(self.rctx);
             }
             self.rctx = ptr::null_mut();
@@ -556,7 +492,9 @@ impl Drop for VideoPlayer {
 fn mpv_err(err: c_int) -> String {
     unsafe {
         let p = mpv_error_string(err);
-        if p.is_null() { return format!("code {err}"); }
+        if p.is_null() {
+            return format!("code {err}");
+        }
         CStr::from_ptr(p).to_string_lossy().into_owned()
     }
 }
@@ -565,10 +503,16 @@ fn mpv_err(err: c_int) -> String {
 
 /// Return `true` if `mpv` is in PATH (used to gate self-test messages).
 pub fn mpv_available() -> bool {
-    std::env::var_os("PATH").and_then(|p| {
-        std::env::split_paths(&p).find_map(|d| {
-            let c = d.join("mpv");
-            if c.exists() { Some(c) } else { None }
+    std::env::var_os("PATH")
+        .and_then(|p| {
+            std::env::split_paths(&p).find_map(|d| {
+                let c = d.join("mpv");
+                if c.exists() {
+                    Some(c)
+                } else {
+                    None
+                }
+            })
         })
-    }).is_some()
+        .is_some()
 }

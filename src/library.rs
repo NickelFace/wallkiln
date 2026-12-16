@@ -31,8 +31,7 @@ fn extension(path: &Path) -> String {
 fn importable(path: &Path) -> bool {
     let e = extension(path);
     let e = e.as_str();
-    path.is_file()
-        && (VIDEOS.contains(&e) || IMAGES.contains(&e) || PAGES.contains(&e) || matches!(e, "gif" | "zip" | "pkg"))
+    path.is_file() && (VIDEOS.contains(&e) || IMAGES.contains(&e) || PAGES.contains(&e) || matches!(e, "gif" | "zip" | "pkg"))
 }
 
 /// Folders of everything imported so far.
@@ -40,13 +39,8 @@ pub fn folders() -> Vec<PathBuf> {
     let Some(root) = root() else { return Vec::new() };
     let mut found = Vec::new();
     for dir in [root.join(WE_FOLDER), root] {
-        let mut here: Vec<PathBuf> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.join("project.json").is_file())
-            .collect();
+        let mut here: Vec<PathBuf> =
+            std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join("project.json").is_file()).collect();
         here.sort();
         found.extend(here);
     }
@@ -98,7 +92,9 @@ pub fn wallpaper_engine_assets() -> Option<PathBuf> {
 pub fn wallpaper_engine_folders() -> Vec<PathBuf> {
     let mut found = Vec::new();
     for apps in steam_libraries() {
-        for place in ["workshop/content/431960", "common/wallpaper_engine/projects/defaultprojects", "common/wallpaper_engine/projects/myprojects"] {
+        for place in
+            ["workshop/content/431960", "common/wallpaper_engine/projects/defaultprojects", "common/wallpaper_engine/projects/myprojects"]
+        {
             let mut here: Vec<PathBuf> = std::fs::read_dir(apps.join(place))
                 .into_iter()
                 .flatten()
@@ -186,10 +182,7 @@ pub fn import(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
         }
         "zip" => archive(&path, root),
         "pkg" => scene(&path, root),
-        _ => anyhow::bail!(
-            "cannot import {}: use a video, picture, GIF, HTML page, ZIP, scene.pkg or a folder",
-            path.display()
-        ),
+        _ => anyhow::bail!("cannot import {}: use a video, picture, GIF, HTML page, ZIP, scene.pkg or a folder", path.display()),
     }
 }
 
@@ -226,7 +219,11 @@ fn folder(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
 fn stem(path: &Path) -> String {
     let name = if path.is_dir() { path.file_name() } else { path.file_stem() };
     let name = name.map(|n| n.to_string_lossy().trim_start_matches('.').to_string()).unwrap_or_default();
-    if name.is_empty() { "wallpaper".into() } else { name }
+    if name.is_empty() {
+        "wallpaper".into()
+    } else {
+        name
+    }
 }
 
 /// The library folder for `source`: the one it was imported into before, or a
@@ -235,9 +232,8 @@ fn slot(root: &Path, name: &str, source: &Path) -> Result<PathBuf> {
     let mut number = 1;
     loop {
         let folder = root.join(if number == 1 { name.to_string() } else { format!("{name}-{number}") });
-        let old = std::fs::read_to_string(folder.join("project.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let old =
+            std::fs::read_to_string(folder.join("project.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
         let same = old.is_some_and(|p| {
             p["source"].as_str() == Some(&source.to_string_lossy())
                 // Entries made before the source was recorded.
@@ -293,8 +289,7 @@ fn single(path: &Path, root: &Path, kind: &str) -> Result<PathBuf> {
     let folder = slot(root, &title, path)?;
     std::fs::copy(path, folder.join(&file_in_library)).with_context(|| format!("copying {}", path.display()))?;
     let seek = if kind == "video" { "1" } else { "0" };
-    let picture = preview(&folder, &file_in_library, seek)
-        .or_else(|| preview(&folder, &file_in_library, "0"));
+    let picture = preview(&folder, &file_in_library, seek).or_else(|| preview(&folder, &file_in_library, "0"));
     describe(&folder, &title, kind, &file_in_library, picture, path)?;
     Ok(folder)
 }
@@ -336,15 +331,12 @@ fn scene(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
 
 /// Why a wallpaper may not be passed on freely, if it came from somewhere else.
 pub fn rights_note(folder: &Path) -> Option<&'static str> {
-    let project: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(folder.join("project.json")).ok()?).ok()?;
+    let project: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("project.json")).ok()?).ok()?;
     let from_workshop = !project["workshopid"].is_null()
         || !project["workshopurl"].is_null()
         || folder.to_string_lossy().contains("workshop/content")
         || project["source"].as_str().is_some_and(|s| s.contains("workshop/content") || s.contains("wallpaper_engine"));
-    from_workshop.then_some(
-        "Made with Wallpaper Engine content: pass it on only with the author's permission.",
-    )
+    from_workshop.then_some("Made with Wallpaper Engine content: pass it on only with the author's permission.")
 }
 
 /// Pack a wallpaper into a ZIP that WallKiln imports again. Your own paths are
@@ -352,8 +344,7 @@ pub fn rights_note(folder: &Path) -> Option<&'static str> {
 /// when it was packed as it is (nothing in it moves).
 pub fn export(folder: &Path, out: &Path, scene_as_video: bool) -> Result<bool> {
     let folder = folder.canonicalize().with_context(|| format!("not found: {}", folder.display()))?;
-    let text = std::fs::read_to_string(folder.join("project.json"))
-        .with_context(|| format!("{} has no project.json", folder.display()))?;
+    let text = std::fs::read_to_string(folder.join("project.json")).with_context(|| format!("{} has no project.json", folder.display()))?;
     let mut project: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
     anyhow::ensure!(project.is_object(), "bad project.json");
     let kind = project_kind(&project);

@@ -72,9 +72,7 @@ pub fn decode_tex_frames(data: &[u8]) -> Result<Vec<Frame>> {
 /// Whether the texture asks for sharp pixels instead of smoothing.
 pub fn wants_point_filter(data: &[u8]) -> bool {
     const FLAG_NO_INTERPOLATION: u32 = 1;
-    data.get(22..26)
-        .and_then(|b| b.try_into().ok())
-        .is_some_and(|b| u32::from_le_bytes(b) & FLAG_NO_INTERPOLATION != 0)
+    data.get(22..26).and_then(|b| b.try_into().ok()).is_some_and(|b| u32::from_le_bytes(b) & FLAG_NO_INTERPOLATION != 0)
 }
 
 fn decode(data: &[u8], all_frames: bool) -> Result<Vec<Frame>> {
@@ -113,8 +111,7 @@ fn decode(data: &[u8], all_frames: bool) -> Result<Vec<Frame>> {
             let raw;
             let pixels: &[u8] = if lz4 {
                 ensure!(raw_size <= MAX_SIDE * MAX_SIDE, "implausible size");
-                raw = lz4_flex::block::decompress(payload, raw_size as usize)
-                    .context("LZ4 decompression")?;
+                raw = lz4_flex::block::decompress(payload, raw_size as usize).context("LZ4 decompression")?;
                 &raw
             } else {
                 payload

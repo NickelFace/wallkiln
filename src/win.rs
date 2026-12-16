@@ -621,7 +621,9 @@ fn read_registry(root: windows_sys::Win32::System::Registry::HKEY, key: &str, na
     let mut buffer = [0u16; 1024];
     let mut size = (buffer.len() * 2) as u32;
     // SAFETY: the buffer and its size in bytes are passed together.
-    let status = unsafe { RegGetValueW(root, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buffer.as_mut_ptr().cast(), &mut size) };
+    let status = unsafe {
+        RegGetValueW(root, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buffer.as_mut_ptr().cast(), &mut size)
+    };
     if status != 0 {
         return None;
     }

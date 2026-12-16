@@ -42,9 +42,14 @@ impl Sprite {
 enum Shape {
     Sprite,
     /// A sprite stretched along its velocity.
-    Streak { factor: f32, longest: f32 },
+    Streak {
+        factor: f32,
+        longest: f32,
+    },
     /// A ribbon along the path a particle took during the last `seconds`.
-    Tail { seconds: f32 },
+    Tail {
+        seconds: f32,
+    },
     /// A ribbon through all particles, oldest to newest.
     Rope,
 }
@@ -217,9 +222,7 @@ fn noise(p: [f64; 3]) -> f64 {
     let base = p.map(|x| x.floor());
     let d = [p[0] - base[0], p[1] - base[1], p[2] - base[2]];
     let c = base.map(|x| x as i64);
-    let corner = |i: i64, j: i64, k: i64| {
-        grad([c[0] + i, c[1] + j, c[2] + k], [d[0] - i as f64, d[1] - j as f64, d[2] - k as f64])
-    };
+    let corner = |i: i64, j: i64, k: i64| grad([c[0] + i, c[1] + j, c[2] + k], [d[0] - i as f64, d[1] - j as f64, d[2] - k as f64]);
     let (u, v, w) = (fade(d[0]), fade(d[1]), fade(d[2]));
     let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
     lerp(
@@ -231,17 +234,12 @@ fn noise(p: [f64; 3]) -> f64 {
 
 /// Curl of a vector noise field: swirls without sources or sinks.
 fn curl(p: [f64; 3]) -> [f64; 3] {
-    let field = |p: [f64; 3]| {
-        [noise(p), noise([p[0] + 89.2, p[1] + 33.1, p[2] + 57.3]), noise([p[0] + 100.3, p[1] + 120.1, p[2] + 142.2])]
-    };
+    let field = |p: [f64; 3]| [noise(p), noise([p[0] + 89.2, p[1] + 33.1, p[2] + 57.3]), noise([p[0] + 100.3, p[1] + 120.1, p[2] + 142.2])];
     let e = 1e-4;
     let at = |dx: f64, dy: f64, dz: f64| field([p[0] + dx, p[1] + dy, p[2] + dz]);
-    let (x0, x1, y0, y1, z0, z1) = (at(-e, 0.0, 0.0), at(e, 0.0, 0.0), at(0.0, -e, 0.0), at(0.0, e, 0.0), at(0.0, 0.0, -e), at(0.0, 0.0, e));
-    [
-        (y1[2] - y0[2] - z1[1] + z0[1]) / (2.0 * e),
-        (z1[0] - z0[0] - x1[2] + x0[2]) / (2.0 * e),
-        (x1[1] - x0[1] - y1[0] + y0[0]) / (2.0 * e),
-    ]
+    let (x0, x1, y0, y1, z0, z1) =
+        (at(-e, 0.0, 0.0), at(e, 0.0, 0.0), at(0.0, -e, 0.0), at(0.0, e, 0.0), at(0.0, 0.0, -e), at(0.0, 0.0, e));
+    [(y1[2] - y0[2] - z1[1] + z0[1]) / (2.0 * e), (z1[0] - z0[0] - x1[2] + x0[2]) / (2.0 * e), (x1[1] - x0[1] - y1[0] + y0[0]) / (2.0 * e)]
 }
 
 impl Field {
@@ -347,8 +345,7 @@ impl System {
             _ => return None,
         };
         let o = &object["instanceoverride"];
-        let life = named(&def, "initializer", "lifetimerandom")
-            .map_or((1.0, 1.0), |l| (num(&l["min"], 0.0), num(&l["max"], 1.0)));
+        let life = named(&def, "initializer", "lifetimerandom").map_or((1.0, 1.0), |l| (num(&l["min"], 0.0), num(&l["max"], 1.0)));
         let life_scale = num(&o["lifetime"], 1.0);
         let count = num(&o["count"], 1.0);
         // The scene's `count` scales how many are born a second.
@@ -394,7 +391,11 @@ impl System {
 
     /// When particle `n` is born.
     fn birth(&self, n: i64) -> f32 {
-        if n >= BURST { 0.0 } else { n as f32 / self.rate }
+        if n >= BURST {
+            0.0
+        } else {
+            n as f32 / self.rate
+        }
     }
 
     fn lifetime(&self, n: i64) -> f32 {
@@ -576,7 +577,8 @@ impl System {
         velocity[0] += away[0] * outward;
         velocity[1] += away[1] * outward;
         if let Some(field) = &self.field {
-            let at = self.stepped(n, age.max(0.0), field, [pos[0], pos[1]], [velocity[0] * self.speed_scale, velocity[1] * self.speed_scale]);
+            let at =
+                self.stepped(n, age.max(0.0), field, [pos[0], pos[1]], [velocity[0] * self.speed_scale, velocity[1] * self.speed_scale]);
             pos[0] = at[0];
             pos[1] = at[1];
         } else {
@@ -701,11 +703,8 @@ impl System {
             };
         }
         let frames = self.frames.max(1);
-        let frame = if self.random_frame {
-            (r(6) * frames as f32) as usize
-        } else {
-            ((done * self.sequence).fract() * frames as f32) as usize
-        };
+        let frame =
+            if self.random_frame { (r(6) * frames as f32) as usize } else { ((done * self.sequence).fract() * frames as f32) as usize };
         Sprite {
             pos,
             size: [size, size * self.aspect],
@@ -772,7 +771,8 @@ mod tests {
     }
 
     fn one(ops: Value, init: Value) -> System {
-        let mut initializer = vec![json!({"name": "lifetimerandom", "min": 10, "max": 10}), json!({"name": "sizerandom", "min": 20, "max": 20})];
+        let mut initializer =
+            vec![json!({"name": "lifetimerandom", "min": 10, "max": 10}), json!({"name": "sizerandom", "min": 20, "max": 20})];
         initializer.extend(init.as_array().cloned().unwrap_or_default());
         let def = json!({"maxcount": 1, "emitter": [{"rate": 0.1, "distancemax": 0}], "renderer": [{"name": "sprite"}],
             "initializer": initializer, "operator": ops});
@@ -781,8 +781,11 @@ mod tests {
 
     #[test]
     fn colour_and_alpha_change_over_life() {
-        let s = one(json!([{"name": "colorchange", "startvalue": "1 1 1", "endvalue": "1 0 0", "starttime": 0.2, "endtime": 0.8},
-            {"name": "alphachange", "starttime": 0.5}]), json!([]));
+        let s = one(
+            json!([{"name": "colorchange", "startvalue": "1 1 1", "endvalue": "1 0 0", "starttime": 0.2, "endtime": 0.8},
+            {"name": "alphachange", "starttime": 0.5}]),
+            json!([]),
+        );
         let early = s.sprite(0, 1.0, 0.1);
         assert_eq!(early.color, [1.0, 1.0, 1.0, 1.0]);
         let middle = s.sprite(0, 5.0, 0.5);
@@ -885,4 +888,3 @@ mod tests {
         assert!(y > 2.0 * x, "{x} {y}");
     }
 }
-

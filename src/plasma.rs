@@ -29,10 +29,7 @@ const FILES: [(&str, &str); 11] = [
 
 /// Copy the plugin into the user's data directory (also updates it).
 fn install() -> Result<()> {
-    let root = dirs::data_dir()
-        .context("no data directory")?
-        .join("plasma/wallpapers")
-        .join(PLUGIN);
+    let root = dirs::data_dir().context("no data directory")?.join("plasma/wallpapers").join(PLUGIN);
     for (name, body) in FILES {
         let path = root.join(name);
         std::fs::create_dir_all(path.parent().context("bad path")?)?;
@@ -71,11 +68,7 @@ fn evaluate(script: &str) -> Result<String> {
         .args(["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", script])
         .output()
         .context("running qdbus6")?;
-    anyhow::ensure!(
-        out.status.success(),
-        "Plasma refused the request: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
+    anyhow::ensure!(out.status.success(), "Plasma refused the request: {}", String::from_utf8_lossy(&out.stderr).trim());
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -151,9 +144,7 @@ pub fn live_ready() -> bool {
 /// must restart for it.
 pub fn use_live_module() -> Result<bool> {
     let root = live_module_root().context("no home directory")?;
-    let path = dirs::config_dir()
-        .context("no config directory")?
-        .join("systemd/user/plasma-plasmashell.service.d/wallkiln-live.conf");
+    let path = dirs::config_dir().context("no config directory")?.join("systemd/user/plasma-plasmashell.service.d/wallkiln-live.conf");
     let setting = format!("QML_IMPORT_PATH={}", root.display());
     let body = format!(
         "# Written by WallKiln: Plasma finds the module that shows scenes reacting to\n\
@@ -205,10 +196,7 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
     }
     let page = page.canonicalize().with_context(|| format!("no page at {}", page.display()))?;
     install()?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_millis()
-        .to_string();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis().to_string();
     show(&[
         ("VideoUrl", ""),
         ("LiveScene", ""),
@@ -226,9 +214,7 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
 /// applet cannot move it. Its PulseAudio backend has neither problem. This
 /// sets it for plasmashell alone; `true` when Plasma must restart for it.
 pub fn use_pulse_backend() -> Result<bool> {
-    let path = dirs::config_dir()
-        .context("no config directory")?
-        .join("systemd/user/plasma-plasmashell.service.d/wallkiln-audio.conf");
+    let path = dirs::config_dir().context("no config directory")?.join("systemd/user/plasma-plasmashell.service.d/wallkiln-audio.conf");
     let body = "# Written by WallKiln: Qt plays wallpaper sound through PulseAudio, so every\n\
                 # output (Bluetooth too) can be chosen. Delete this file to undo.\n\
                 [Service]\nEnvironment=QT_AUDIO_BACKEND=pulseaudio\n";
@@ -293,10 +279,7 @@ fn parse_screens(output: &str) -> Vec<Screen> {
         .filter_map(|line| {
             let v: Vec<i64> = line.split_whitespace().filter_map(|n| n.parse().ok()).collect();
             let [index, x, y, w, h] = v[..] else { return None };
-            Some(Screen {
-                index: u32::try_from(index).ok()?,
-                label: format!("Screen {} ({w}x{h} at {x},{y})", index + 1),
-            })
+            Some(Screen { index: u32::try_from(index).ok()?, label: format!("Screen {} ({w}x{h} at {x},{y})", index + 1) })
         })
         .collect();
     screens.sort_by_key(|s| s.index);

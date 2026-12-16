@@ -98,7 +98,20 @@ unsafe fn context() -> Result<glow::Context> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_OVERLAPPEDWINDOW};
 
     let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-    let window = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_OVERLAPPEDWINDOW, 0, 0, 16, 16, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+    let window = CreateWindowExW(
+        0,
+        class.as_ptr(),
+        std::ptr::null(),
+        WS_OVERLAPPEDWINDOW,
+        0,
+        0,
+        16,
+        16,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        std::ptr::null(),
+    );
     anyhow::ensure!(!window.is_null(), "no window for OpenGL");
     let dc = GetDC(window);
     let wanted = PIXELFORMATDESCRIPTOR {
@@ -267,7 +280,9 @@ impl Gpu {
                 }
                 Some(glow::FLOAT_MAT4) if value.len() >= 16 => gl.uniform_matrix_4_f32_slice(loc, false, &value[..16]),
                 Some(glow::FLOAT_MAT3) => gl.uniform_matrix_3_f32_slice(loc, false, &[1., 0., 0., 0., 1., 0., 0., 0., 1.]),
-                Some(glow::FLOAT_MAT4) => gl.uniform_matrix_4_f32_slice(loc, false, &[1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.]),
+                Some(glow::FLOAT_MAT4) => {
+                    gl.uniform_matrix_4_f32_slice(loc, false, &[1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.])
+                }
                 _ => {}
             }
         }
@@ -398,7 +413,15 @@ impl Gpu {
         // SAFETY: the slice has exactly the size of the framebuffer.
         unsafe {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
-            self.gl.read_pixels(0, 0, target.tex.w as i32, target.tex.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(out));
+            self.gl.read_pixels(
+                0,
+                0,
+                target.tex.w as i32,
+                target.tex.h as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(out),
+            );
         }
     }
 }

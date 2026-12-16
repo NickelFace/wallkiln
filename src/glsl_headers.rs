@@ -479,12 +479,17 @@ pub fn inject_headers(source: &str) -> String {
 
     for line in source.lines() {
         let trimmed = line.trim();
-        if trimmed == r#"#include "common.h""#              { out.push_str(COMMON_H); }
-        else if trimmed == r#"#include "common_blending.h""# { out.push_str(COMMON_BLENDING_H); }
-        else if trimmed == r#"#include "common_composite.h""#{ out.push_str(COMMON_COMPOSITE_H); }
-        else if trimmed == r#"#include "common_perspective.h""#{ out.push_str(COMMON_PERSPECTIVE_H); }
-        else if trimmed == r#"#include "common_fragment.h""#  { out.push_str(COMMON_FRAGMENT_H); }
-        else {
+        if trimmed == r#"#include "common.h""# {
+            out.push_str(COMMON_H);
+        } else if trimmed == r#"#include "common_blending.h""# {
+            out.push_str(COMMON_BLENDING_H);
+        } else if trimmed == r#"#include "common_composite.h""# {
+            out.push_str(COMMON_COMPOSITE_H);
+        } else if trimmed == r#"#include "common_perspective.h""# {
+            out.push_str(COMMON_PERSPECTIVE_H);
+        } else if trimmed == r#"#include "common_fragment.h""# {
+            out.push_str(COMMON_FRAGMENT_H);
+        } else {
             out.push_str(line);
         }
         out.push('\n');

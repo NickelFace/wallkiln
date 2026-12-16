@@ -64,21 +64,21 @@ fn proxy_ptr(proxy: &impl wayland_client::Proxy) -> usize {
 
 struct OutputInfo {
     output: WlOutput,
-    name:   String,
-    width:  i32,
+    name: String,
+    width: i32,
     height: i32,
-    done:   bool,
+    done: bool,
 }
 
 struct MonitorSurface {
-    wl_surface:    WlSurface,
+    wl_surface: WlSurface,
     layer_surface: ZwlrLayerSurfaceV1,
-    output_name:   String,
-    surface_ptr:   usize,
-    configured:    bool,
-    width:         u32,
-    height:        u32,
-    wgpu_surface:  Option<wgpu::Surface<'static>>,
+    output_name: String,
+    surface_ptr: usize,
+    configured: bool,
+    width: u32,
+    height: u32,
+    wgpu_surface: Option<wgpu::Surface<'static>>,
     surface_config: Option<wgpu::SurfaceConfiguration>,
 }
 
@@ -89,27 +89,27 @@ struct MonitorSurface {
 
 pub struct WaylandState {
     // Wayland globals
-    compositor:    Option<WlCompositor>,
-    layer_shell:   Option<ZwlrLayerShellV1>,
-    outputs:       Vec<OutputInfo>,
-    display_ptr:   usize,
+    compositor: Option<WlCompositor>,
+    layer_shell: Option<ZwlrLayerShellV1>,
+    outputs: Vec<OutputInfo>,
+    display_ptr: usize,
 
     // Layer surfaces
-    surfaces:      Vec<MonitorSurface>,
+    surfaces: Vec<MonitorSurface>,
 
     // Rendering
     wgpu_instance: Option<wgpu::Instance>,
-    renderer:      Option<SceneRenderer>,
+    renderer: Option<SceneRenderer>,
 
     // Video (mpv GL renderer — owns its own EGL context, no wgpu blit needed)
-    video_player:  Option<VideoPlayer>,
+    video_player: Option<VideoPlayer>,
 
-    start_time:    Instant,
+    start_time: Instant,
 
     // Control
-    pub running:   bool,
-    fullscreen:    FullscreenDetector,
-    config:        Config,
+    pub running: bool,
+    fullscreen: FullscreenDetector,
+    config: Config,
 }
 
 unsafe impl Send for WaylandState {}
@@ -141,13 +141,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WaylandState {
                 "wl_output" => {
                     let ver = version.clamp(2, 4);
                     let output: WlOutput = registry.bind(name, ver, qh, ());
-                    state.outputs.push(OutputInfo {
-                        output,
-                        name:   String::new(),
-                        width:  0,
-                        height: 0,
-                        done:   false,
-                    });
+                    state.outputs.push(OutputInfo { output, name: String::new(), width: 0, height: 0, done: false });
                 }
                 _ => {}
             }
@@ -156,25 +150,29 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WaylandState {
 }
 
 impl Dispatch<WlCompositor, ()> for WaylandState {
-    fn event(_: &mut Self, _: &WlCompositor,
-             _: wayland_client::protocol::wl_compositor::Event,
-             _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &WlCompositor,
+        _: wayland_client::protocol::wl_compositor::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 impl Dispatch<WlSurface, ()> for WaylandState {
-    fn event(_: &mut Self, _: &WlSurface, event: wl_surface::Event,
-             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(_: &mut Self, _: &WlSurface, event: wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         let _ = event;
     }
 }
 
 impl Dispatch<WlOutput, ()> for WaylandState {
-    fn event(state: &mut Self, output: &WlOutput, event: wl_output::Event,
-             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(state: &mut Self, output: &WlOutput, event: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         let Some(info) = state.outputs.iter_mut().find(|o| o.output == *output) else { return };
         match event {
             wl_output::Event::Mode { width, height, .. } => {
-                info.width  = width;
+                info.width = width;
                 info.height = height;
             }
             wl_output::Event::Name { name } => {
@@ -190,24 +188,26 @@ impl Dispatch<WlOutput, ()> for WaylandState {
 }
 
 impl Dispatch<ZwlrLayerShellV1, ()> for WaylandState {
-    fn event(_: &mut Self, _: &ZwlrLayerShellV1, _: zwlr_layer_shell_v1::Event,
-             _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(_: &mut Self, _: &ZwlrLayerShellV1, _: zwlr_layer_shell_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
 impl Dispatch<ZwlrLayerSurfaceV1, ()> for WaylandState {
-    fn event(state: &mut Self, layer_surface: &ZwlrLayerSurfaceV1,
-             event: zwlr_layer_surface_v1::Event,
-             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(
+        state: &mut Self,
+        layer_surface: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
         match event {
             zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
                 // ACK is mandatory — if we skip it, the compositor ignores our surface.
                 layer_surface.ack_configure(serial);
 
-                if let Some(ms) = state.surfaces.iter_mut()
-                    .find(|s| s.layer_surface == *layer_surface)
-                {
+                if let Some(ms) = state.surfaces.iter_mut().find(|s| s.layer_surface == *layer_surface) {
                     ms.configured = true;
-                    ms.width  = if width  == 0 { 1920 } else { width };
+                    ms.width = if width == 0 { 1920 } else { width };
                     ms.height = if height == 0 { 1080 } else { height };
                     log::info!("Surface configured: {}×{}", ms.width, ms.height);
                     ms.wl_surface.commit();
@@ -225,8 +225,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for WaylandState {
 // ── Engine entry point ────────────────────────────────────────────────────────
 
 pub fn run(config: Config) -> Result<()> {
-    let conn = Connection::connect_to_env()
-        .context("Could not connect to Wayland — run from a Wayland session")?;
+    let conn = Connection::connect_to_env().context("Could not connect to Wayland — run from a Wayland session")?;
     log::info!("Connected to Wayland");
 
     let display_ptr = conn.backend().display_ptr() as usize;
@@ -237,17 +236,17 @@ pub fn run(config: Config) -> Result<()> {
     let _registry = conn.display().get_registry(&qh, ());
 
     let mut state = WaylandState {
-        compositor:    None,
-        layer_shell:   None,
-        outputs:       Vec::new(),
+        compositor: None,
+        layer_shell: None,
+        outputs: Vec::new(),
         display_ptr,
-        surfaces:      Vec::new(),
+        surfaces: Vec::new(),
         wgpu_instance: None,
-        renderer:      None,
-        video_player:  None,
-        start_time:    Instant::now(),
-        running:       true,
-        fullscreen:    FullscreenDetector::new(),
+        renderer: None,
+        video_player: None,
+        start_time: Instant::now(),
+        running: true,
+        fullscreen: FullscreenDetector::new(),
         config,
     };
 
@@ -260,8 +259,10 @@ pub fn run(config: Config) -> Result<()> {
         bail!("Compositor does not provide wl_compositor");
     }
     if state.layer_shell.is_none() {
-        bail!("Compositor does not support zwlr_layer_shell_v1.  \
-               KDE Plasma 6 on Wayland should support this.");
+        bail!(
+            "Compositor does not support zwlr_layer_shell_v1.  \
+               KDE Plasma 6 on Wayland should support this."
+        );
     }
 
     // Second roundtrip: picks up wl_output name / mode / done events that the
@@ -273,9 +274,7 @@ pub fn run(config: Config) -> Result<()> {
         log::warn!("No wl_output found — creating surface on compositor-chosen output");
         create_layer_surface(&mut state, None, String::new(), &qh)?;
     } else {
-        let outputs: Vec<(WlOutput, String)> = state.outputs.iter()
-            .map(|o| (o.output.clone(), o.name.clone()))
-            .collect();
+        let outputs: Vec<(WlOutput, String)> = state.outputs.iter().map(|o| (o.output.clone(), o.name.clone())).collect();
         for (output, name) in outputs {
             create_layer_surface(&mut state, Some(&output), name, &qh)?;
         }
@@ -293,7 +292,9 @@ pub fn run(config: Config) -> Result<()> {
     // event is dispatched per call, so the configure is received quickly.
     for _ in 0..100 {
         event_queue.blocking_dispatch(&mut state)?;
-        if state.surfaces.iter().all(|s| s.configured) { break; }
+        if state.surfaces.iter().all(|s| s.configured) {
+            break;
+        }
     }
 
     if !state.surfaces.iter().any(|s| s.configured) {
@@ -314,7 +315,7 @@ pub fn run(config: Config) -> Result<()> {
         WallpaperKind::Folder { .. } => 2,
         _ => state.config.fps.max(1),
     };
-    let frame_ns     = 1_000_000_000u64 / fps as u64;
+    let frame_ns = 1_000_000_000u64 / fps as u64;
     let frame_target = std::time::Duration::from_nanos(frame_ns);
     let mut last_frame = Instant::now();
 
@@ -359,34 +360,21 @@ pub fn run(config: Config) -> Result<()> {
 
 // ── Surface creation ──────────────────────────────────────────────────────────
 
-fn create_layer_surface(
-    state:  &mut WaylandState,
-    output: Option<&WlOutput>,
-    name:   String,
-    qh:     &QueueHandle<WaylandState>,
-) -> Result<()> {
+fn create_layer_surface(state: &mut WaylandState, output: Option<&WlOutput>, name: String, qh: &QueueHandle<WaylandState>) -> Result<()> {
     let (wl_surface, layer_surface) = {
-        let compositor  = state.compositor.as_ref().context("no wl_compositor")?;
+        let compositor = state.compositor.as_ref().context("no wl_compositor")?;
         let layer_shell = state.layer_shell.as_ref().context("no layer shell")?;
 
         let wl_surface = compositor.create_surface(qh, ());
 
-        let layer_surface = layer_shell.get_layer_surface(
-            &wl_surface,
-            output,
-            zwlr_layer_shell_v1::Layer::Background,
-            "wallkiln".to_string(),
-            qh,
-            (),
-        );
+        let layer_surface =
+            layer_shell.get_layer_surface(&wl_surface, output, zwlr_layer_shell_v1::Layer::Background, "wallkiln".to_string(), qh, ());
 
         // Stretch to fill the entire output.
         layer_surface.set_anchor(zwlr_layer_surface_v1::Anchor::all());
-        layer_surface.set_size(0, 0);               // fill output
-        layer_surface.set_exclusive_zone(-1);        // don't push panels aside
-        layer_surface.set_keyboard_interactivity(
-            zwlr_layer_surface_v1::KeyboardInteractivity::None,
-        );
+        layer_surface.set_size(0, 0); // fill output
+        layer_surface.set_exclusive_zone(-1); // don't push panels aside
+        layer_surface.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
 
         (wl_surface, layer_surface)
     };
@@ -397,11 +385,11 @@ fn create_layer_surface(
         surface_ptr,
         wl_surface,
         layer_surface,
-        output_name:    name,
-        configured:     false,
-        width:          0,
-        height:         0,
-        wgpu_surface:   None,
+        output_name: name,
+        configured: false,
+        width: 0,
+        height: 0,
+        wgpu_surface: None,
         surface_config: None,
     });
 
@@ -423,19 +411,22 @@ fn setup_video(state: &mut WaylandState) -> Result<()> {
         _ => return Ok(()),
     };
 
-    let first = state.surfaces.iter().find(|s| s.configured)
-        .context("no configured surface for video")?;
+    let first = state.surfaces.iter().find(|s| s.configured).context("no configured surface for video")?;
 
-    let display_ptr = state.display_ptr      as *mut std::ffi::c_void;
-    let surface_ptr = first.surface_ptr      as *mut std::ffi::c_void;
-    let video_w     = first.width;
-    let video_h     = first.height;
+    let display_ptr = state.display_ptr as *mut std::ffi::c_void;
+    let surface_ptr = first.surface_ptr as *mut std::ffi::c_void;
+    let video_w = first.width;
+    let video_h = first.height;
 
-    state.video_player = match VideoPlayer::new_on_surface(
-        &path, display_ptr, surface_ptr, video_w, video_h,
-    ) {
-        Ok(p)  => { log::info!("Video player started on EGL surface"); Some(p) }
-        Err(e) => { log::error!("VideoPlayer::new_on_surface: {e}"); None }
+    state.video_player = match VideoPlayer::new_on_surface(&path, display_ptr, surface_ptr, video_w, video_h) {
+        Ok(p) => {
+            log::info!("Video player started on EGL surface");
+            Some(p)
+        }
+        Err(e) => {
+            log::error!("VideoPlayer::new_on_surface: {e}");
+            None
+        }
     };
     Ok(())
 }
@@ -443,23 +434,20 @@ fn setup_video(state: &mut WaylandState) -> Result<()> {
 // ── wgpu setup ────────────────────────────────────────────────────────────────
 
 fn setup_wgpu(state: &mut WaylandState) -> Result<()> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
-        ..Default::default()
-    });
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN | wgpu::Backends::GL, ..Default::default() });
 
     let display_ptr = state.display_ptr as *mut std::ffi::c_void;
 
-    let first = state.surfaces.iter().find(|s| s.configured)
-        .context("no configured surface")?;
+    let first = state.surfaces.iter().find(|s| s.configured).context("no configured surface")?;
     let first_surface_ptr = first.surface_ptr as *mut std::ffi::c_void;
 
     let first_wgpu = unsafe { make_wgpu_surface(&instance, display_ptr, first_surface_ptr)? };
 
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference:       wgpu::PowerPreference::HighPerformance,
+        power_preference: wgpu::PowerPreference::HighPerformance,
         force_fallback_adapter: false,
-        compatible_surface:     Some(&first_wgpu),
+        compatible_surface: Some(&first_wgpu),
     }))
     .context("No GPU adapter compatible with the Wayland surface")?;
 
@@ -468,30 +456,25 @@ fn setup_wgpu(state: &mut WaylandState) -> Result<()> {
     let (device, queue) = pollster::block_on(adapter.request_device(
         &wgpu::DeviceDescriptor {
             required_features: wgpu::Features::empty(),
-            required_limits:   wgpu::Limits::default(),
+            required_limits: wgpu::Limits::default(),
             ..Default::default()
         },
         None,
     ))
     .context("wgpu device creation failed")?;
 
-    let caps   = first_wgpu.get_capabilities(&adapter);
-    let format = caps.formats.iter()
-        .find(|&&f| !f.is_srgb())
-        .copied()
-        .unwrap_or(caps.formats[0]);
+    let caps = first_wgpu.get_capabilities(&adapter);
+    let format = caps.formats.iter().find(|&&f| !f.is_srgb()).copied().unwrap_or(caps.formats[0]);
 
     let scene = match &state.config.wallpaper {
         WallpaperKind::Scene { scene } => scene.clone(),
         WallpaperKind::Video { .. } | WallpaperKind::Folder { .. } => "gradient".to_string(),
     };
 
-    let mut renderer = SceneRenderer::new(device, queue, format, &scene)
-        .context("creating scene renderer")?;
+    let mut renderer = SceneRenderer::new(device, queue, format, &scene).context("creating scene renderer")?;
 
     if let WallpaperKind::Folder { path } = &state.config.wallpaper {
-        let composed = crate::compose::compose_folder(path)
-            .with_context(|| format!("composing {}", path.display()))?;
+        let composed = crate::compose::compose_folder(path).with_context(|| format!("composing {}", path.display()))?;
         log::info!("Scene: {} layer(s) drawn, {} skipped", composed.drawn, composed.skipped.len());
         renderer.set_picture(format, &composed.image)?;
     }
@@ -501,7 +484,7 @@ fn setup_wgpu(state: &mut WaylandState) -> Result<()> {
         let ms = state.surfaces.iter_mut().find(|s| s.configured).unwrap();
         let cfg = make_config(&caps, format, ms.width, ms.height);
         first_wgpu.configure(&renderer.device, &cfg);
-        ms.wgpu_surface  = Some(first_wgpu);
+        ms.wgpu_surface = Some(first_wgpu);
         ms.surface_config = Some(cfg);
     }
 
@@ -512,7 +495,7 @@ fn setup_wgpu(state: &mut WaylandState) -> Result<()> {
             Ok(surf) => {
                 let cfg = make_config(&caps, format, ms.width, ms.height);
                 surf.configure(&renderer.device, &cfg);
-                ms.wgpu_surface  = Some(surf);
+                ms.wgpu_surface = Some(surf);
                 ms.surface_config = Some(cfg);
             }
             Err(e) => log::warn!("wgpu surface for '{}': {e}", ms.output_name),
@@ -520,46 +503,34 @@ fn setup_wgpu(state: &mut WaylandState) -> Result<()> {
     }
 
     state.wgpu_instance = Some(instance);
-    state.renderer      = Some(renderer);
+    state.renderer = Some(renderer);
     Ok(())
 }
 
 unsafe fn make_wgpu_surface(
     instance: &wgpu::Instance,
-    display:  *mut std::ffi::c_void,
-    surface:  *mut std::ffi::c_void,
+    display: *mut std::ffi::c_void,
+    surface: *mut std::ffi::c_void,
 ) -> Result<wgpu::Surface<'static>> {
-    use raw_window_handle::{
-        RawDisplayHandle, RawWindowHandle,
-        WaylandDisplayHandle, WaylandWindowHandle,
-    };
+    use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
     use std::ptr::NonNull;
 
     let s = instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-        raw_display_handle: RawDisplayHandle::Wayland(
-            WaylandDisplayHandle::new(NonNull::new(display).context("null display")?)
-        ),
-        raw_window_handle: RawWindowHandle::Wayland(
-            WaylandWindowHandle::new(NonNull::new(surface).context("null surface")?)
-        ),
+        raw_display_handle: RawDisplayHandle::Wayland(WaylandDisplayHandle::new(NonNull::new(display).context("null display")?)),
+        raw_window_handle: RawWindowHandle::Wayland(WaylandWindowHandle::new(NonNull::new(surface).context("null surface")?)),
     })?;
     Ok(s)
 }
 
-fn make_config(
-    caps:   &wgpu::SurfaceCapabilities,
-    format: wgpu::TextureFormat,
-    w:      u32,
-    h:      u32,
-) -> wgpu::SurfaceConfiguration {
+fn make_config(caps: &wgpu::SurfaceCapabilities, format: wgpu::TextureFormat, w: u32, h: u32) -> wgpu::SurfaceConfiguration {
     wgpu::SurfaceConfiguration {
-        usage:         wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         format,
-        width:         w.max(1),
-        height:        h.max(1),
-        present_mode:  wgpu::PresentMode::Fifo,
-        alpha_mode:    caps.alpha_modes[0],
-        view_formats:  vec![],
+        width: w.max(1),
+        height: h.max(1),
+        present_mode: wgpu::PresentMode::Fifo,
+        alpha_mode: caps.alpha_modes[0],
+        view_formats: vec![],
         desired_maximum_frame_latency: 2,
     }
 }
@@ -576,20 +547,26 @@ fn render_all(state: &mut WaylandState) -> Result<()> {
 
     // wgpu scene / image mode
     let time = state.start_time.elapsed().as_secs_f32();
-    let renderer = match &state.renderer { Some(r) => r, None => return Ok(()) };
+    let renderer = match &state.renderer {
+        Some(r) => r,
+        None => return Ok(()),
+    };
 
     for ms in &mut state.surfaces {
         let Some(surf) = &ms.wgpu_surface else { continue };
 
         let frame = match surf.get_current_texture() {
-            Ok(f)  => f,
+            Ok(f) => f,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                 if let Some(cfg) = &ms.surface_config {
                     surf.configure(&renderer.device, cfg);
                 }
                 continue;
             }
-            Err(e) => { log::warn!("Surface error: {e}"); continue; }
+            Err(e) => {
+                log::warn!("Surface error: {e}");
+                continue;
+            }
         };
 
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());

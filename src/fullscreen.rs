@@ -28,7 +28,7 @@ const POLL_SECS: u64 = 1;
 /// Tracks fullscreen state and caches the result to avoid hammering D-Bus.
 pub struct FullscreenDetector {
     last_check: Option<Instant>,
-    cached:     bool,
+    cached: bool,
 }
 
 impl Default for FullscreenDetector {
@@ -48,9 +48,7 @@ impl FullscreenDetector {
     /// without worrying about D-Bus overhead.
     pub fn any_fullscreen(&mut self) -> bool {
         let now = Instant::now();
-        let needs_refresh = self.last_check
-            .map(|t| now.duration_since(t) >= Duration::from_secs(POLL_SECS))
-            .unwrap_or(true);
+        let needs_refresh = self.last_check.map(|t| now.duration_since(t) >= Duration::from_secs(POLL_SECS)).unwrap_or(true);
 
         if needs_refresh {
             self.cached = self.query_kwin();
@@ -88,13 +86,7 @@ impl FullscreenDetector {
     fn query_via_subprocess(&self) -> bool {
         // Ask KWin for the list of window IDs
         let ids_out = std::process::Command::new("dbus-send")
-            .args([
-                "--session",
-                "--print-reply",
-                "--dest=org.kde.KWin",
-                "/KWin",
-                "org.kde.KWin.clientList",
-            ])
+            .args(["--session", "--print-reply", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.clientList"])
             .output();
 
         let ids_out = match ids_out {
@@ -110,11 +102,8 @@ impl FullscreenDetector {
 
         // Parse window IDs from the reply (array of uint32)
         // Reply looks like: array [ uint32 12  uint32 34  ... ]
-        let window_ids: Vec<u64> = ids_str
-            .split_whitespace()
-            .filter(|s| s.chars().all(|c| c.is_ascii_digit()))
-            .filter_map(|s| s.parse::<u64>().ok())
-            .collect();
+        let window_ids: Vec<u64> =
+            ids_str.split_whitespace().filter(|s| s.chars().all(|c| c.is_ascii_digit())).filter_map(|s| s.parse::<u64>().ok()).collect();
 
         // For each window, check the fullscreen property
         for wid in &window_ids {

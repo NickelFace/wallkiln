@@ -43,10 +43,7 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-use crate::format::{
-    ImageManifest, LayerDef, LayerType, SceneManifest, VideoManifest,
-    WallpaperManifest, WallpaperType,
-};
+use crate::format::{ImageManifest, LayerDef, LayerType, SceneManifest, VideoManifest, WallpaperManifest, WallpaperType};
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
@@ -76,10 +73,8 @@ pub fn import_wallpaper(src: &Path, dst: &Path) -> Result<()> {
         bail!("No project.json found in {}", src.display());
     }
 
-    let text = std::fs::read_to_string(&project_json)
-        .with_context(|| format!("reading {}", project_json.display()))?;
-    let project: WeProject = serde_json::from_str(&text)
-        .with_context(|| format!("parsing {}", project_json.display()))?;
+    let text = std::fs::read_to_string(&project_json).with_context(|| format!("reading {}", project_json.display()))?;
+    let project: WeProject = serde_json::from_str(&text).with_context(|| format!("parsing {}", project_json.display()))?;
 
     println!("Importing:  {}", project.title.as_deref().unwrap_or("(untitled)"));
     println!("WE type:    {}", project.kind.as_deref().unwrap_or("unknown"));
@@ -88,8 +83,7 @@ pub fn import_wallpaper(src: &Path, dst: &Path) -> Result<()> {
     println!();
 
     // Create destination directory
-    std::fs::create_dir_all(dst)
-        .with_context(|| format!("creating output directory {}", dst.display()))?;
+    std::fs::create_dir_all(dst).with_context(|| format!("creating output directory {}", dst.display()))?;
 
     // ── Dispatch by type ─────────────────────────────────────────────────────
     let we_type = project.kind.as_deref().unwrap_or("unknown").to_lowercase();
@@ -141,26 +135,21 @@ fn import_video(src: &Path, dst: &Path, project: &WeProject) -> Result<()> {
     let video_name = video_src.file_name().unwrap_or_default().to_string_lossy().to_string();
 
     println!("Copying video: {video_name}");
-    std::fs::copy(&video_src, dst.join(&video_name))
-        .with_context(|| format!("copying {}", video_src.display()))?;
+    std::fs::copy(&video_src, dst.join(&video_name)).with_context(|| format!("copying {}", video_src.display()))?;
 
     // Copy preview if present
     let preview_name = copy_preview(src, dst, project);
 
     // Write manifest
     let manifest = WallpaperManifest {
-        version:     1,
-        name:        project.title.clone().unwrap_or_else(|| "Imported Video".into()),
+        version: 1,
+        name: project.title.clone().unwrap_or_else(|| "Imported Video".into()),
         description: project.description.clone().unwrap_or_default(),
-        kind:        WallpaperType::Video,
-        preview:     preview_name,
-        scene:       None,
-        video:       Some(VideoManifest {
-            source:        video_name,
-            loop_playback: true,
-            audio:         false,
-        }),
-        image:       None,
+        kind: WallpaperType::Video,
+        preview: preview_name,
+        scene: None,
+        video: Some(VideoManifest { source: video_name, loop_playback: true, audio: false }),
+        image: None,
     };
     write_manifest(dst, &manifest)?;
     Ok(())
@@ -173,20 +162,19 @@ fn import_image(src: &Path, dst: &Path, project: &WeProject) -> Result<()> {
     let img_name = img_src.file_name().unwrap_or_default().to_string_lossy().to_string();
 
     println!("Copying image: {img_name}");
-    std::fs::copy(&img_src, dst.join(&img_name))
-        .with_context(|| format!("copying {}", img_src.display()))?;
+    std::fs::copy(&img_src, dst.join(&img_name)).with_context(|| format!("copying {}", img_src.display()))?;
 
     let preview_name = copy_preview(src, dst, project);
 
     let manifest = WallpaperManifest {
-        version:     1,
-        name:        project.title.clone().unwrap_or_else(|| "Imported Image".into()),
+        version: 1,
+        name: project.title.clone().unwrap_or_else(|| "Imported Image".into()),
         description: project.description.clone().unwrap_or_default(),
-        kind:        WallpaperType::Image,
-        preview:     preview_name,
-        scene:       None,
-        video:       None,
-        image:       Some(ImageManifest { source: img_name }),
+        kind: WallpaperType::Image,
+        preview: preview_name,
+        scene: None,
+        video: None,
+        image: Some(ImageManifest { source: img_name }),
     };
     write_manifest(dst, &manifest)?;
     Ok(())
@@ -211,26 +199,30 @@ fn import_scene(src: &Path, dst: &Path, project: &WeProject) -> Result<()> {
     // in the folder for older WE versions that stored them separately.
     let tex_sources: Vec<(String, Vec<u8>)> = {
         let from_pkg = if pkg_path.exists() {
-            crate::pkg::read_pkg(&pkg_path).ok()
-                .filter(|s| !s.texture_data.is_empty())
-                .map(|s| {
-                    let mut v: Vec<(String, Vec<u8>)> = s.texture_data.into_iter().collect();
-                    v.sort_by(|a, b| a.0.cmp(&b.0));
-                    v
-                })
-        } else { None };
+            crate::pkg::read_pkg(&pkg_path).ok().filter(|s| !s.texture_data.is_empty()).map(|s| {
+                let mut v: Vec<(String, Vec<u8>)> = s.texture_data.into_iter().collect();
+                v.sort_by(|a, b| a.0.cmp(&b.0));
+                v
+            })
+        } else {
+            None
+        };
 
         from_pkg.unwrap_or_else(|| {
             // Loose .tex files in the source directory
             let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(src)
-                .into_iter().flatten().flatten()
+                .into_iter()
+                .flatten()
+                .flatten()
                 .filter_map(|e| {
                     let p = e.path();
                     if p.extension().and_then(|x| x.to_str()) == Some("tex") {
                         let name = p.file_name()?.to_string_lossy().to_string();
                         let data = std::fs::read(&p).ok()?;
                         Some((name, data))
-                    } else { None }
+                    } else {
+                        None
+                    }
                 })
                 .collect();
             v.sort_by(|a, b| a.0.cmp(&b.0));
@@ -243,32 +235,27 @@ fn import_scene(src: &Path, dst: &Path, project: &WeProject) -> Result<()> {
     let mut tex_warnings: Vec<String> = Vec::new();
 
     for (name, data) in &tex_sources {
-        let stem = std::path::Path::new(name)
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
+        let stem = std::path::Path::new(name).file_stem().unwrap_or_default().to_string_lossy().to_string();
         let out_name = format!("{stem}.png");
 
         println!("  Converting texture: {name} → {out_name}");
 
         match decode_tex_bytes_to_png(data) {
             Ok(png_data) => {
-                std::fs::write(dst.join(&out_name), &png_data)
-                    .with_context(|| format!("writing {out_name}"))?;
+                std::fs::write(dst.join(&out_name), &png_data).with_context(|| format!("writing {out_name}"))?;
 
                 layers.push(LayerDef {
-                    name:      stem.clone(),
-                    kind:      LayerType::Image,
-                    source:    out_name,
-                    x:         0.5,
-                    y:         0.5,
-                    scale_x:   1.0,
-                    scale_y:   1.0,
-                    opacity:   1.0,
-                    parallax:  0.0,
+                    name: stem.clone(),
+                    kind: LayerType::Image,
+                    source: out_name,
+                    x: 0.5,
+                    y: 0.5,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    opacity: 1.0,
+                    parallax: 0.0,
                     animation: None,
-                    effects:   vec![],
+                    effects: vec![],
                 });
             }
             Err(e) => {
@@ -293,8 +280,10 @@ fn import_scene(src: &Path, dst: &Path, project: &WeProject) -> Result<()> {
                 )]
             }
             Err(e) => {
-                vec![format!("scene.pkg: could not parse binary structure: {e}. \
-                              Layers placed from .tex files found in the folder instead.")]
+                vec![format!(
+                    "scene.pkg: could not parse binary structure: {e}. \
+                              Layers placed from .tex files found in the folder instead."
+                )]
             }
         }
     } else {
@@ -316,32 +305,31 @@ fn import_scene(src: &Path, dst: &Path, project: &WeProject) -> Result<()> {
     if layers.is_empty() {
         println!("⚠ No layers could be extracted.  Creating a gradient fallback.");
         layers.push(LayerDef {
-            name:      "fallback_gradient".into(),
-            kind:      LayerType::Shader,
-            source:    "gradient".into(),
-            x:         0.5, y: 0.5,
-            scale_x:   1.0, scale_y: 1.0,
-            opacity:   1.0, parallax: 0.0,
+            name: "fallback_gradient".into(),
+            kind: LayerType::Shader,
+            source: "gradient".into(),
+            x: 0.5,
+            y: 0.5,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            opacity: 1.0,
+            parallax: 0.0,
             animation: None,
-            effects:   vec![],
+            effects: vec![],
         });
     }
 
     let preview_name = copy_preview(src, dst, project);
 
     let manifest = WallpaperManifest {
-        version:     1,
-        name:        project.title.clone().unwrap_or_else(|| "Imported Scene".into()),
+        version: 1,
+        name: project.title.clone().unwrap_or_else(|| "Imported Scene".into()),
         description: project.description.clone().unwrap_or_default(),
-        kind:        WallpaperType::Scene,
-        preview:     preview_name,
-        scene:       Some(SceneManifest {
-            fps:        30,
-            background: "#000000".into(),
-            layers,
-        }),
-        video:  None,
-        image:  None,
+        kind: WallpaperType::Scene,
+        preview: preview_name,
+        scene: Some(SceneManifest { fps: 30, background: "#000000".into(), layers }),
+        video: None,
+        image: None,
     };
     write_manifest(dst, &manifest)?;
     Ok(())
@@ -355,8 +343,7 @@ fn import_scene(src: &Path, dst: &Path, project: &WeProject) -> Result<()> {
 fn decode_tex_bytes_to_png(data: &[u8]) -> Result<Vec<u8>> {
     let img = crate::tex::decode_tex_bytes(data)?;
     let mut out = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
-        .context("re-encoding decoded .tex as PNG")?;
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).context("re-encoding decoded .tex as PNG")?;
     Ok(out)
 }
 
@@ -370,8 +357,7 @@ fn decode_tex_bytes_to_png(data: &[u8]) -> Result<Vec<u8>> {
 // can warn the user and fall back to listing .tex files.
 
 fn read_pkg_layer_names(path: &Path) -> Result<Vec<String>> {
-    let data = std::fs::read(path)
-        .with_context(|| format!("reading {}", path.display()))?;
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
 
     if data.len() < 8 {
         bail!("file too small to be a valid scene.pkg");
@@ -434,10 +420,7 @@ fn find_media_file(src_dir: &Path, hint: Option<&str>, exts: &[&str]) -> Result<
         // Hint given but file not found — scan anyway
     }
 
-    for entry in std::fs::read_dir(src_dir)
-        .with_context(|| format!("reading {}", src_dir.display()))?
-        .flatten()
-    {
+    for entry in std::fs::read_dir(src_dir).with_context(|| format!("reading {}", src_dir.display()))?.flatten() {
         let p = entry.path();
         if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
             if exts.iter().any(|&e| e.eq_ignore_ascii_case(ext)) {
@@ -446,12 +429,7 @@ fn find_media_file(src_dir: &Path, hint: Option<&str>, exts: &[&str]) -> Result<
         }
     }
 
-    bail!(
-        "No {} file found in {} (expected one of: {})",
-        exts.join("/"),
-        src_dir.display(),
-        exts.join(", ")
-    )
+    bail!("No {} file found in {} (expected one of: {})", exts.join("/"), src_dir.display(), exts.join(", "))
 }
 
 /// Copy the preview image (gif/png/jpg) to `dst` and return the filename.
@@ -494,10 +472,8 @@ fn copy_preview(src: &Path, dst: &Path, project: &WeProject) -> Option<String> {
 /// Serialise and write `manifest.json` to `dst`.
 fn write_manifest(dst: &Path, manifest: &WallpaperManifest) -> Result<()> {
     let path = dst.join("manifest.json");
-    let text = serde_json::to_string_pretty(manifest)
-        .context("serialising manifest")?;
-    std::fs::write(&path, text)
-        .with_context(|| format!("writing {}", path.display()))?;
+    let text = serde_json::to_string_pretty(manifest).context("serialising manifest")?;
+    std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     println!("Wrote {}", path.display());
     Ok(())
 }

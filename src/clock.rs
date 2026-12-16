@@ -53,7 +53,15 @@ pub fn overlay(folder: &Path, dir: &Path) -> Result<Option<String>> {
         }
         let Some(id) = object["id"].as_i64() else { continue };
         let Some(node) = scene.nodes.get(&id) else { continue };
-        let place = PkgLayer { x: node.x, y: node.y, scale_x: node.scale_x, scale_y: node.scale_y, angle_z: node.angle, parent: node.parent, ..PkgLayer::default() };
+        let place = PkgLayer {
+            x: node.x,
+            y: node.y,
+            scale_x: node.scale_x,
+            scale_y: node.scale_y,
+            angle_z: node.angle,
+            parent: node.parent,
+            ..PkgLayer::default()
+        };
         let Some(world) = world_transform(&scene, &place) else { continue };
         let box_size = numbers(&object["size"]);
         let (Some(&w), Some(&h)) = (box_size.first(), box_size.get(1)) else { continue };
@@ -88,7 +96,13 @@ pub fn overlay(folder: &Path, dir: &Path) -> Result<Option<String>> {
         // Alignment is about the origin: aligned right means the text ends there.
         let side = |align: &str, before: &str, after: &str, size: f32| {
             let shift = size / 2.0 - padding * world.scale_x.abs();
-            if align == before { shift } else if align == after { -shift } else { 0.0 }
+            if align == before {
+                shift
+            } else if align == after {
+                -shift
+            } else {
+                0.0
+            }
         };
         let x = world.x - w / 2.0 + side(halign, "left", "right", w);
         let y = ch as f32 - world.y - h / 2.0 + side(valign, "top", "bottom", h);

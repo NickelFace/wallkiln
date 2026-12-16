@@ -123,8 +123,20 @@ fn draw(canvas: &mut RgbaImage, tex: &RgbaImage, layer: &PkgLayer, t: Node, k: f
     }
     // Scene coordinates have y pointing up; pictures have y pointing down.
     let a = layer.alignment.as_str();
-    let ax = if a.contains("left") { 0.5 } else if a.contains("right") { -0.5 } else { 0.0 };
-    let ay = if a.contains("top") { -0.5 } else if a.contains("bottom") { 0.5 } else { 0.0 };
+    let ax = if a.contains("left") {
+        0.5
+    } else if a.contains("right") {
+        -0.5
+    } else {
+        0.0
+    };
+    let ay = if a.contains("top") {
+        -0.5
+    } else if a.contains("bottom") {
+        0.5
+    } else {
+        0.0
+    };
     let (s, c) = t.angle.sin_cos();
     let (ox, oy) = (ax * dw.abs(), ay * dh.abs());
     let cx = t.x * k + ox * c - oy * s;

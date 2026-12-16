@@ -36,22 +36,22 @@ mod pkg;
 mod plasma;
 // On Windows the same calls show wallpapers through windows behind the desktop
 // icons, so the rest of the program does not need to know which system it runs on.
+mod library;
+mod model;
 #[cfg(windows)]
 #[path = "win_plasma.rs"]
 mod plasma;
-#[cfg(windows)]
-mod win;
 mod scene;
 mod sound;
 mod support;
 mod tex;
-mod web;
-mod library;
-mod model;
 #[cfg(target_os = "linux")]
 mod video;
 #[cfg(target_os = "linux")]
 mod wallpaper;
+mod web;
+#[cfg(windows)]
+mod win;
 
 /// The Wayland wallpaper engine has no counterpart on Windows: everything is
 /// shown as a video or a picture there.
@@ -82,7 +82,6 @@ struct Cli {
     // ── Legacy / convenience flat flags ──────────────────────────────────────
     // These work alongside subcommands so existing wrappers and check scripts
     // that pass `--screenshot <file>` or `--self-test <file>` keep working.
-
     /// Render an offscreen screenshot and save it as PNG, then exit.
     #[arg(long, value_name = "FILE", global = true, hide = true)]
     screenshot: Option<PathBuf>,
@@ -201,9 +200,7 @@ fn main() -> Result<()> {
     // logs it at INFO on some versions.  Lock wgpu crates to WARN so play.log
     // doesn't grow by ~1 GB/day.
     env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or(
-            "wallkiln=info,wgpu=warn,wgpu_core=warn,wgpu_hal=warn,naga=warn",
-        ),
+        env_logger::Env::default().default_filter_or("wallkiln=info,wgpu=warn,wgpu_core=warn,wgpu_hal=warn,naga=warn"),
     )
     .init();
 
@@ -225,11 +222,7 @@ fn main() -> Result<()> {
 
     // ── Subcommand dispatch ───────────────────────────────────────────────────
     // No subcommand → run default wallpaper from config
-    let command = cli.command.unwrap_or(Command::Run {
-        path:  None,
-        scene: "gradient".into(),
-        screen: None,
-    });
+    let command = cli.command.unwrap_or(Command::Run { path: None, scene: "gradient".into(), screen: None });
 
     match command {
         Command::Run { path, scene, screen } => {
@@ -240,10 +233,10 @@ fn main() -> Result<()> {
             gui::start_daemon_socket();
             let mode = resolve_run_mode(path.as_deref(), &scene);
             match mode {
-                RunMode::NativeFolder(p)     => run_native_wallpaper(&p, &scene)?,
-                RunMode::WeFolder(p)         => run_we_wallpaper(&p)?,
-                RunMode::VideoFile(p)        => run_video(&p)?,
-                RunMode::ProceduralScene(s)  => {
+                RunMode::NativeFolder(p) => run_native_wallpaper(&p, &scene)?,
+                RunMode::WeFolder(p) => run_we_wallpaper(&p)?,
+                RunMode::VideoFile(p) => run_video(&p)?,
+                RunMode::ProceduralScene(s) => {
                     let mut cfg = config::Config::load(&config::Config::system_path())?;
                     cfg.wallpaper = config::WallpaperKind::Scene { scene: s };
                     wallpaper::run(cfg)?;
@@ -328,7 +321,13 @@ fn main() -> Result<()> {
 
         Command::Export { path, out, as_video } => {
             let out = out.unwrap_or_else(|| {
-                PathBuf::from(format!("{}.zip", path.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "wallpaper".into())))
+                PathBuf::from(format!(
+                    "{}.zip",
+                    path.canonicalize()
+                        .ok()
+                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                        .unwrap_or_else(|| "wallpaper".into())
+                ))
             });
             let baked = library::export(&path, &out, as_video)?;
             if let Some(note) = library::rights_note(&path) {
@@ -363,10 +362,7 @@ fn resolve_run_mode(path: Option<&std::path::Path>, scene: &str) -> RunMode {
 
     // Direct video file
     if p.is_file() {
-        let ext = p.extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         if matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "avi") {
             return RunMode::VideoFile(p.to_path_buf());
         }
@@ -387,7 +383,7 @@ fn resolve_run_mode(path: Option<&std::path::Path>, scene: &str) -> RunMode {
 
 fn run_native_wallpaper(path: &std::path::Path, fallback_scene: &str) -> Result<()> {
     let manifest = match format::load_manifest(path) {
-        Ok(m)  => m,
+        Ok(m) => m,
         Err(e) => {
             log::warn!("Cannot load manifest from {}: {e}. Running fallback scene.", path.display());
             let mut cfg = config::Config::default();
@@ -405,10 +401,7 @@ fn run_native_wallpaper(path: &std::path::Path, fallback_scene: &str) -> Result<
         }
         WallpaperType::Image | WallpaperType::Scene => {
             // TODO: wire image/scene layers into the renderer
-            log::warn!(
-                "Native {kind:?} folder rendering is not yet fully integrated — running gradient scene",
-                kind = manifest.kind
-            );
+            log::warn!("Native {kind:?} folder rendering is not yet fully integrated — running gradient scene", kind = manifest.kind);
             let mut cfg = config::Config::load(&config::Config::system_path())?;
             cfg.wallpaper = config::WallpaperKind::Scene { scene: fallback_scene.to_string() };
             wallpaper::run(cfg)
@@ -420,22 +413,22 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
     let (path, preset) = library::resolve_preset(original);
     let path = path.as_path();
     let pj_path = path.join("project.json");
-    let text = std::fs::read_to_string(&pj_path)
-        .with_context(|| format!("reading {}", pj_path.display()))?;
+    let text = std::fs::read_to_string(&pj_path).with_context(|| format!("reading {}", pj_path.display()))?;
 
     #[derive(serde::Deserialize)]
     struct Proj {
         file: Option<String>,
     }
-    let proj: Proj = serde_json::from_str(&text)
-        .context("parsing project.json")?;
+    let proj: Proj = serde_json::from_str(&text).context("parsing project.json")?;
 
     let we_type = library::project_kind(&serde_json::from_str(text.trim_start_matches('\u{feff}'))?);
     match we_type.as_str() {
         "video" => {
             if let Some(f) = &proj.file {
                 let vp = path.join(f);
-                if vp.exists() { return run_video(&vp); }
+                if vp.exists() {
+                    return run_video(&vp);
+                }
             }
             for entry in std::fs::read_dir(path)?.flatten() {
                 let p = entry.path();
@@ -464,9 +457,8 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
             wallpaper::run(cfg)
         }
         "web" => {
-            let mut properties = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))?
-                ["general"]["properties"]
-                .take();
+            let mut properties =
+                serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))?["general"]["properties"].take();
             for (name, value) in preset {
                 if let Some(property) = properties.get_mut(&name).and_then(|p| p.as_object_mut()) {
                     property.insert("value".into(), value);
@@ -514,7 +506,7 @@ fn run_video(path: &std::path::Path) -> Result<()> {
 // ── Screenshot mode ───────────────────────────────────────────────────────────
 
 fn run_screenshot(path: &std::path::Path, scene_name: &str) -> Result<()> {
-    const WIDTH:  u32 = 1920;
+    const WIDTH: u32 = 1920;
     const HEIGHT: u32 = 1080;
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -523,9 +515,9 @@ fn run_screenshot(path: &std::path::Path, scene_name: &str) -> Result<()> {
     });
 
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference:       wgpu::PowerPreference::default(),
+        power_preference: wgpu::PowerPreference::default(),
         force_fallback_adapter: false,
-        compatible_surface:     None,
+        compatible_surface: None,
     }))
     .context("No GPU adapter found for offscreen rendering")?;
 
@@ -534,7 +526,7 @@ fn run_screenshot(path: &std::path::Path, scene_name: &str) -> Result<()> {
     let (device, queue) = pollster::block_on(adapter.request_device(
         &wgpu::DeviceDescriptor {
             required_features: wgpu::Features::empty(),
-            required_limits:   wgpu::Limits::default(),
+            required_limits: wgpu::Limits::default(),
             ..Default::default()
         },
         None,
@@ -544,19 +536,18 @@ fn run_screenshot(path: &std::path::Path, scene_name: &str) -> Result<()> {
     let format = wgpu::TextureFormat::Rgba8Unorm;
 
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label:           Some("screenshot"),
-        size:            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        label: Some("screenshot"),
+        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
         mip_level_count: 1,
-        sample_count:    1,
-        dimension:       wgpu::TextureDimension::D2,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
         format,
-        usage:           wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats:    &[],
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let renderer = scene::SceneRenderer::new(device, queue, format, scene_name)
-        .context("creating scene renderer")?;
+    let renderer = scene::SceneRenderer::new(device, queue, format, scene_name).context("creating scene renderer")?;
 
     for frame in 0..120u32 {
         let time_secs = frame as f32 / 60.0;
@@ -564,29 +555,23 @@ fn run_screenshot(path: &std::path::Path, scene_name: &str) -> Result<()> {
         let _ = renderer.device.poll(wgpu::Maintain::Poll);
     }
 
-    let align         = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let bytes_per_row = (WIDTH * 4 + align - 1) / align * align;
-    let buffer_size   = (bytes_per_row * HEIGHT) as u64;
+    let buffer_size = (bytes_per_row * HEIGHT) as u64;
 
     let output_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
-        label:              Some("screenshot_buf"),
-        size:               buffer_size,
-        usage:              wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        label: Some("screenshot_buf"),
+        size: buffer_size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
 
-    let mut encoder = renderer.device.create_command_encoder(
-        &wgpu::CommandEncoderDescriptor { label: Some("readback_encoder") }
-    );
+    let mut encoder = renderer.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback_encoder") });
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
         wgpu::ImageCopyBuffer {
             buffer: &output_buffer,
-            layout: wgpu::ImageDataLayout {
-                offset:         0,
-                bytes_per_row:  Some(bytes_per_row),
-                rows_per_image: Some(HEIGHT),
-            },
+            layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(bytes_per_row), rows_per_image: Some(HEIGHT) },
         },
         wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
     );
@@ -599,19 +584,14 @@ fn run_screenshot(path: &std::path::Path, scene_name: &str) -> Result<()> {
 
     let raw_pixels: Vec<u8> = {
         let mapped = output_buffer.slice(..).get_mapped_range();
-        mapped
-            .chunks_exact(bytes_per_row as usize)
-            .flat_map(|row| &row[..WIDTH as usize * 4])
-            .copied()
-            .collect()
+        mapped.chunks_exact(bytes_per_row as usize).flat_map(|row| &row[..WIDTH as usize * 4]).copied().collect()
     };
     output_buffer.unmap();
 
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).ok();
     }
-    let img = image::RgbaImage::from_raw(WIDTH, HEIGHT, raw_pixels)
-        .context("converting pixel data to image")?;
+    let img = image::RgbaImage::from_raw(WIDTH, HEIGHT, raw_pixels).context("converting pixel data to image")?;
     img.save(path).with_context(|| format!("saving PNG to {}", path.display()))?;
 
     Ok(())
@@ -622,18 +602,18 @@ fn run_screenshot(path: &std::path::Path, scene_name: &str) -> Result<()> {
 fn run_self_test(path: &std::path::Path) -> Result<()> {
     fn step(r: Result<String, String>) -> (bool, String) {
         match r {
-            Ok(s)  => (true,  s),
+            Ok(s) => (true, s),
             Err(e) => (false, e),
         }
     }
 
-    let (move_ok,    move_detail)    = step(test_rendering());
-    let (act_ok,     act_detail)     = step(test_config());
-    let (hud_ok,     hud_detail)     = step(test_picker_ipc());
+    let (move_ok, move_detail) = step(test_rendering());
+    let (act_ok, act_detail) = step(test_config());
+    let (hud_ok, hud_detail) = step(test_picker_ipc());
     let (convert_ok, convert_detail) = step(test_convert_pipeline());
-    let (tex_ok,     tex_detail)     = step(test_tex_parsing());
-    let (pkg_ok,     pkg_detail)     = step(test_pkg_parsing());
-    let (video_ok,   video_detail)   = step(test_video_player());
+    let (tex_ok, tex_detail) = step(test_tex_parsing());
+    let (pkg_ok, pkg_detail) = step(test_pkg_parsing());
+    let (video_ok, video_detail) = step(test_video_player());
 
     let report = serde_json::json!({
         "version": 1,
@@ -651,45 +631,38 @@ fn run_self_test(path: &std::path::Path) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).ok();
     }
-    let file = std::fs::File::create(path)
-        .with_context(|| format!("creating {}", path.display()))?;
+    let file = std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
     serde_json::to_writer_pretty(file, &report)?;
     Ok(())
 }
 
 fn test_rendering() -> Result<String, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
-        ..Default::default()
-    });
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN | wgpu::Backends::GL, ..Default::default() });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference:       wgpu::PowerPreference::default(),
+        power_preference: wgpu::PowerPreference::default(),
         force_fallback_adapter: false,
-        compatible_surface:     None,
+        compatible_surface: None,
     }))
     .ok_or_else(|| "No GPU adapter found".to_string())?;
 
     let name = adapter.get_info().name.clone();
 
-    let (device, queue) = pollster::block_on(adapter.request_device(
-        &wgpu::DeviceDescriptor { ..Default::default() },
-        None,
-    ))
-    .map_err(|e| format!("device creation: {e}"))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { ..Default::default() }, None))
+        .map_err(|e| format!("device creation: {e}"))?;
 
-    let format   = wgpu::TextureFormat::Rgba8Unorm;
-    let renderer = scene::SceneRenderer::new(device, queue, format, "gradient")
-        .map_err(|e| format!("renderer: {e}"))?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let renderer = scene::SceneRenderer::new(device, queue, format, "gradient").map_err(|e| format!("renderer: {e}"))?;
 
     let texture = renderer.device.create_texture(&wgpu::TextureDescriptor {
-        label:           Some("test_tex"),
-        size:            wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+        label: Some("test_tex"),
+        size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
         mip_level_count: 1,
-        sample_count:    1,
-        dimension:       wgpu::TextureDimension::D2,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
         format,
-        usage:           wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats:    &[],
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     renderer.render(&view, 64, 64, 0.0).map_err(|e| format!("render: {e}"))?;
@@ -707,7 +680,9 @@ fn test_config() -> Result<String, String> {
     if loaded.fps == cfg.fps && loaded.pause_on_fullscreen == cfg.pause_on_fullscreen {
         Ok(format!(
             "config round-trip OK: scene='{}', fps={}, pause_on_fullscreen={}",
-            loaded.scene(), loaded.fps, loaded.pause_on_fullscreen
+            loaded.scene(),
+            loaded.fps,
+            loaded.pause_on_fullscreen
         ))
     } else {
         Err("config round-trip produced different values".into())
@@ -718,10 +693,8 @@ fn test_picker_ipc() -> Result<String, String> {
     let tmp = std::env::temp_dir().join("wallkiln-ipc-test.json");
     let msg = serde_json::json!({ "action": "set_scene", "scene": "gradient" });
     std::fs::write(&tmp, msg.to_string()).map_err(|e| format!("write: {e}"))?;
-    let back: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(&tmp).map_err(|e| format!("read: {e}"))?,
-    )
-    .map_err(|e| format!("parse: {e}"))?;
+    let back: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&tmp).map_err(|e| format!("read: {e}"))?).map_err(|e| format!("parse: {e}"))?;
     let _ = std::fs::remove_file(&tmp);
     if back["action"] == "set_scene" {
         Ok("picker IPC file written and read back successfully".into())
@@ -749,21 +722,17 @@ fn test_convert_pipeline() -> Result<String, String> {
         "file":    "test.png",
         "preview": "test.png"
     });
-    std::fs::write(src.join("project.json"), project_json.to_string())
-        .map_err(|e| format!("write project.json: {e}"))?;
+    std::fs::write(src.join("project.json"), project_json.to_string()).map_err(|e| format!("write project.json: {e}"))?;
 
     // A tiny 4×4 red PNG as the image asset
     let png = tiny_red_png();
-    std::fs::write(src.join("test.png"), &png)
-        .map_err(|e| format!("write test.png: {e}"))?;
+    std::fs::write(src.join("test.png"), &png).map_err(|e| format!("write test.png: {e}"))?;
 
     // Run the converter (suppresses its stdout in tests via the standard Rust test harness)
-    import::import_wallpaper(&src, &dst)
-        .map_err(|e| format!("import_wallpaper: {e}"))?;
+    import::import_wallpaper(&src, &dst).map_err(|e| format!("import_wallpaper: {e}"))?;
 
     // Verify manifest
-    let manifest = format::load_manifest(&dst)
-        .map_err(|e| format!("load_manifest: {e}"))?;
+    let manifest = format::load_manifest(&dst).map_err(|e| format!("load_manifest: {e}"))?;
 
     if manifest.name != "WallKiln Self-Test" {
         return Err(format!("unexpected manifest name: {:?}", manifest.name));
@@ -772,10 +741,7 @@ fn test_convert_pipeline() -> Result<String, String> {
     let _ = std::fs::remove_dir_all(&src);
     let _ = std::fs::remove_dir_all(&dst);
 
-    Ok(format!(
-        "convert pipeline OK: name={:?}, type={:?}",
-        manifest.name, manifest.kind
-    ))
+    Ok(format!("convert pipeline OK: name={:?}, type={:?}", manifest.name, manifest.kind))
 }
 
 /// Test the .tex decoder on a synthetic file: a few header bytes followed by
@@ -800,7 +766,9 @@ fn test_pkg_parsing() -> Result<String, String> {
     match result {
         Ok(scene) => Ok(format!(
             "pkg: parsed PKGV0001 (0 entries): {} layer(s), {} texture(s), {} shader(s)",
-            scene.layers.len(), scene.textures.len(), scene.shaders.len()
+            scene.layers.len(),
+            scene.textures.len(),
+            scene.shaders.len()
         )),
         Err(e) => Err(format!("pkg parse: {e}")),
     }
@@ -826,11 +794,16 @@ fn test_video_player() -> Result<String, String> {
     let ffmpeg = std::process::Command::new("ffmpeg")
         .args([
             "-y",
-            "-f",        "lavfi",
-            "-i",        "color=red:size=64x64:rate=1",
-            "-t",        "1",
-            "-c:v",      "libx264",
-            "-pix_fmt",  "yuv420p",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:size=64x64:rate=1",
+            "-t",
+            "1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
             tmp_video.to_str().unwrap_or("/tmp/wallkiln-test-video.mp4"),
         ])
         .output();
@@ -838,18 +811,14 @@ fn test_video_player() -> Result<String, String> {
     let video_path = match ffmpeg {
         Ok(out) if out.status.success() => tmp_video.clone(),
         Ok(out) => {
-            return Err(format!(
-                "ffmpeg failed ({}): {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")
-            ));
+            return Err(format!("ffmpeg failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")));
         }
         Err(e) => return Err(format!("ffmpeg not found: {e}")),
     };
 
     // ── Create offscreen VideoPlayer (EGL pbuffer + mpv GL renderer) ─────────
     let mut player = match video::VideoPlayer::new_offscreen(&video_path, 64, 64) {
-        Ok(p)  => p,
+        Ok(p) => p,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp_video);
             return Err(format!("VideoPlayer::new_offscreen: {e}"));
@@ -881,10 +850,6 @@ fn test_video_player() -> Result<String, String> {
 fn tiny_red_png() -> Vec<u8> {
     let img = image::RgbaImage::from_fn(4, 4, |_, _| image::Rgba([255, 0, 0, 255]));
     let mut out = Vec::new();
-    img.write_to(
-        &mut std::io::Cursor::new(&mut out),
-        image::ImageFormat::Png,
-    )
-    .expect("encoding test PNG should not fail");
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).expect("encoding test PNG should not fail");
     out
 }

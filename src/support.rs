@@ -17,15 +17,33 @@ use std::path::{Path, PathBuf};
 /// Particle steps `particles.rs` carries out; others are left out of the video.
 const PARTICLE_STEPS: &[&str] = &[
     // emitters
-    "sphererandom", "boxrandom",
+    "sphererandom",
+    "boxrandom",
     // initializers
-    "lifetimerandom", "sizerandom", "colorrandom", "alpharandom", "velocityrandom",
-    "rotationrandom", "angularvelocityrandom", "turbulentvelocityrandom",
+    "lifetimerandom",
+    "sizerandom",
+    "colorrandom",
+    "alpharandom",
+    "velocityrandom",
+    "rotationrandom",
+    "angularvelocityrandom",
+    "turbulentvelocityrandom",
     // operators
-    "movement", "alphafade", "sizechange", "oscillatealpha", "oscillateposition",
-    "angularmovement", "alphachange", "colorchange", "turbulence", "controlpointattract",
+    "movement",
+    "alphafade",
+    "sizechange",
+    "oscillatealpha",
+    "oscillateposition",
+    "angularmovement",
+    "alphachange",
+    "colorchange",
+    "turbulence",
+    "controlpointattract",
     // renderers
-    "sprite", "spritetrail", "ropetrail", "rope",
+    "sprite",
+    "spritetrail",
+    "ropetrail",
+    "rope",
 ];
 
 struct Files {
@@ -51,9 +69,7 @@ impl Files {
     fn json(&self, name: &str) -> Option<Value> {
         let d = self.get(name)?;
         let d = d.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&d);
-        serde_json::from_slice(d)
-            .ok()
-            .or_else(|| serde_json::from_str(&crate::animate::relaxed(&String::from_utf8_lossy(d))).ok())
+        serde_json::from_slice(d).ok().or_else(|| serde_json::from_str(&crate::animate::relaxed(&String::from_utf8_lossy(d))).ok())
     }
 }
 
@@ -112,10 +128,16 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
             continue;
         }
         // A layer without a name goes by its file.
-        let file = ["image", "particle", "model", "sound"].iter().find_map(|k| object[*k].as_str()).map(|f| {
-            Path::new(f).file_stem().map_or(f.to_owned(), |s| s.to_string_lossy().into_owned())
-        });
-        let name = object["name"].as_str().filter(|n| !n.trim().is_empty()).map(str::to_owned).or(file).unwrap_or_else(|| format!("layer {}", index + 1));
+        let file = ["image", "particle", "model", "sound"]
+            .iter()
+            .find_map(|k| object[*k].as_str())
+            .map(|f| Path::new(f).file_stem().map_or(f.to_owned(), |s| s.to_string_lossy().into_owned()));
+        let name = object["name"]
+            .as_str()
+            .filter(|n| !n.trim().is_empty())
+            .map(str::to_owned)
+            .or(file)
+            .unwrap_or_else(|| format!("layer {}", index + 1));
 
         // A clock is drawn by the plugin, and its scripts (time, dragging) are
         // replaced by that.
@@ -182,7 +204,8 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
             }
         }
         for (shader, combos) in &shaders {
-            let source = ["vert", "frag"].iter().filter_map(|e| files.text(&format!("shaders/{shader}.{e}"))).collect::<Vec<_>>().join("\n");
+            let source =
+                ["vert", "frag"].iter().filter_map(|e| files.text(&format!("shaders/{shader}.{e}"))).collect::<Vec<_>>().join("\n");
             if source.contains("g_AudioSpectrum") && combo_on(&source, combos, "AUDIOPROCESSING") {
                 sound.insert(name.clone());
             }
@@ -300,4 +323,3 @@ mod tests {
         assert_eq!(short_list(&names), "a, b, c and 2 more");
     }
 }
-

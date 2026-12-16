@@ -19,11 +19,8 @@ fn with_policy(html: &str) -> String {
     let body = html.trim_start_matches('\u{feff}');
     let lead = body.len() - body.trim_start().len();
     let rest = &body[lead..];
-    let at = if rest.get(..9).is_some_and(|s| s.eq_ignore_ascii_case("<!doctype")) {
-        rest.find('>').map_or(0, |i| lead + i + 1)
-    } else {
-        0
-    };
+    let at =
+        if rest.get(..9).is_some_and(|s| s.eq_ignore_ascii_case("<!doctype")) { rest.find('>').map_or(0, |i| lead + i + 1) } else { 0 };
     format!("{}{POLICY}{}", &body[..at], &body[at..])
 }
 
@@ -54,9 +51,7 @@ fn copy(from: &Path, to: &Path, depth: usize) -> Result<()> {
 pub fn prepare(folder: &Path, page: &str, root: &Path) -> Result<PathBuf> {
     let folder = folder.canonicalize()?;
     let source = folder.join(page).canonicalize().with_context(|| format!("no page {page}"))?;
-    let relative = source
-        .strip_prefix(&folder)
-        .context("the page lies outside the wallpaper folder")?;
+    let relative = source.strip_prefix(&folder).context("the page lies outside the wallpaper folder")?;
     let name = folder.file_name().context("bad wallpaper folder")?;
     let target = root.join(name);
     if target.exists() {

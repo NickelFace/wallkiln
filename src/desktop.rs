@@ -36,11 +36,7 @@ pub fn tool(name: &str) -> Command {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let beside = executable().with_file_name(format!("{name}.exe"));
-        let program = if beside.is_file() {
-            beside
-        } else {
-            crate::win::bundled(name).unwrap_or_else(|| PathBuf::from(name))
-        };
+        let program = if beside.is_file() { beside } else { crate::win::bundled(name).unwrap_or_else(|| PathBuf::from(name)) };
         let mut command = Command::new(program);
         command.creation_flags(CREATE_NO_WINDOW);
         command
@@ -149,12 +145,7 @@ impl ksni::Tray for Tray {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::{MenuItem, StandardItem};
         vec![
-            StandardItem {
-                label: "Open WallKiln".into(),
-                activate: Box::new(|_| open_window()),
-                ..Default::default()
-            }
-            .into(),
+            StandardItem { label: "Open WallKiln".into(), activate: Box::new(|_| open_window()), ..Default::default() }.into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Quit tray icon".into(),

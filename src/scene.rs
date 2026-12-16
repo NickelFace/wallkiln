@@ -146,10 +146,10 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Pod, Zeroable)]
 pub struct Uniforms {
-    pub time:   f32,
-    pub width:  f32,
+    pub time: f32,
+    pub width: f32,
     pub height: f32,
-    pub _pad:   f32,
+    pub _pad: f32,
 }
 
 // ── SceneRenderer ─────────────────────────────────────────────────────────────
@@ -159,13 +159,13 @@ pub struct Uniforms {
 /// Create with [`SceneRenderer::new`], then call [`SceneRenderer::render`]
 /// every frame.
 pub struct SceneRenderer {
-    pub device:         wgpu::Device,
-    pub queue:          wgpu::Queue,
-    pipeline:           wgpu::RenderPipeline,
-    uniform_buffer:     wgpu::Buffer,
-    bind_group:         wgpu::BindGroup,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pipeline: wgpu::RenderPipeline,
+    uniform_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
     /// Set when a still picture is shown instead of a built-in shader.
-    picture:            Option<(wgpu::RenderPipeline, wgpu::BindGroup)>,
+    picture: Option<(wgpu::RenderPipeline, wgpu::BindGroup)>,
 }
 
 impl SceneRenderer {
@@ -176,7 +176,7 @@ impl SceneRenderer {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, scene: &str) -> Result<Self> {
         // ── Shader module ────────────────────────────────────────────────────
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label:  Some("wallpaper_shader"),
+            label: Some("wallpaper_shader"),
             source: wgpu::ShaderSource::Wgsl(GRADIENT_WGSL.into()),
         });
 
@@ -184,88 +184,76 @@ impl SceneRenderer {
         // We allocate a buffer once and update it each frame with `queue.write_buffer`.
         let initial_uniforms = Uniforms { time: 0.0, width: 1920.0, height: 1080.0, _pad: 0.0 };
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label:    Some("uniform_buffer"),
+            label: Some("uniform_buffer"),
             contents: bytemuck::bytes_of(&initial_uniforms),
-            usage:    wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
         // ── Bind group layout ────────────────────────────────────────────────
         // A bind group layout describes *what* is bound at each slot.
         // This matches @group(0) @binding(0) in the shader.
-        let bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("uniform_bgl"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding:    0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty:         wgpu::BindingType::Buffer {
-                        ty:                 wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size:   None,
-                    },
-                    count:      None,
-                }],
-            });
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("uniform_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            }],
+        });
 
         // ── Bind group ───────────────────────────────────────────────────────
         // A bind group is the actual binding: "use *this* buffer at slot 0".
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label:   Some("uniform_bg"),
-            layout:  &bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding:  0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
+            label: Some("uniform_bg"),
+            layout: &bind_group_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() }],
         });
 
         // ── Pipeline layout ──────────────────────────────────────────────────
-        let pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label:                Some("pipeline_layout"),
-                bind_group_layouts:   &[&bind_group_layout],
-                push_constant_ranges: &[],
-            });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pipeline_layout"),
+            bind_group_layouts: &[&bind_group_layout],
+            push_constant_ranges: &[],
+        });
 
         // Choose the fragment shader entry point based on the scene name.
         let fs_entry = match scene {
             "nebula" => "fs_nebula",
-            _        => "fs_gradient",   // default
+            _ => "fs_gradient", // default
         };
 
         // ── Render pipeline ──────────────────────────────────────────────────
         // The pipeline bundles shaders + primitive topology + pixel format.
         // Once compiled on the GPU, it's cheap to use each frame.
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label:  Some("wallpaper_pipeline"),
+            label: Some("wallpaper_pipeline"),
             layout: Some(&pipeline_layout),
 
             vertex: wgpu::VertexState {
-                module:      &shader,
+                module: &shader,
                 entry_point: "vs_main",
-                buffers:     &[],       // no vertex buffer — positions are computed in the shader
+                buffers: &[], // no vertex buffer — positions are computed in the shader
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
 
             fragment: Some(wgpu::FragmentState {
-                module:      &shader,
+                module: &shader,
                 entry_point: fs_entry,
-                targets:     &[Some(wgpu::ColorTargetState {
+                targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend:      Some(wgpu::BlendState::REPLACE),
+                    blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             }),
 
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
 
-            depth_stencil:  None,     // no depth buffer needed for 2D wallpapers
-            multisample:    wgpu::MultisampleState::default(),
-            multiview:      None,
-            cache:          None,
+            depth_stencil: None, // no depth buffer needed for 2D wallpapers
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
         });
 
         Ok(Self { device, queue, pipeline, uniform_buffer, bind_group, picture: None })
@@ -299,12 +287,7 @@ impl SceneRenderer {
         let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("picture_pipeline"),
             layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: "vs",
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
+            vertex: wgpu::VertexState { module: &shader, entry_point: "vs", buffers: &[], compilation_options: Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: "fs",
@@ -339,18 +322,11 @@ impl SceneRenderer {
     /// Upload per-frame uniform data and record one render pass into `view`.
     pub fn render(&self, view: &wgpu::TextureView, width: u32, height: u32, time_secs: f32) -> Result<()> {
         // Upload updated uniforms (time + size) to the GPU buffer
-        let uniforms = Uniforms {
-            time:   time_secs,
-            width:  width as f32,
-            height: height as f32,
-            _pad:   0.0,
-        };
+        let uniforms = Uniforms { time: time_secs, width: width as f32, height: height as f32, _pad: 0.0 };
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
         // Build a command list
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("frame_encoder"),
-        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame_encoder") });
 
         // Begin a render pass — this clears the target and runs the pipeline
         {
@@ -361,13 +337,13 @@ impl SceneRenderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         // Clear to black before drawing (the shader covers everything anyway)
-                        load:  wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes:         None,
-                occlusion_query_set:      None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
             });
 
             let (pipeline, bind_group) = match &self.picture {
@@ -396,8 +372,7 @@ mod tests {
     fn picture_reaches_the_target() {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("GPU");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default(), None)).expect("device");
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default(), None)).expect("device");
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut r = SceneRenderer::new(device, queue, format, "gradient").unwrap();
         let red = image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 10, 20, 255]));

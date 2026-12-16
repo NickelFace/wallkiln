@@ -9,8 +9,8 @@
 //!   ⚠  partial support or warning
 //!   ✗  not supported / missing
 
-use std::path::Path;
 use serde::Deserialize;
+use std::path::Path;
 
 /// Run the check and print results to stdout.
 pub fn check_folder(path: &Path) {
@@ -19,7 +19,7 @@ pub fn check_folder(path: &Path) {
 
     // ── Detect folder type ────────────────────────────────────────────────────
     let manifest_json = path.join("manifest.json");
-    let project_json  = path.join("project.json");
+    let project_json = path.join("project.json");
 
     if manifest_json.exists() {
         check_wallkiln_folder(path);
@@ -79,8 +79,7 @@ fn check_wallkiln_folder(path: &Path) {
                 }
                 WallpaperType::Scene => {
                     if let Some(s) = &m.scene {
-                        println!("  ✓  scene: {} layer(s), {} fps",
-                            s.layers.len(), s.fps);
+                        println!("  ✓  scene: {} layer(s), {} fps", s.layers.len(), s.fps);
                         for (i, layer) in s.layers.iter().enumerate() {
                             let asset_ok = if layer.source.is_empty() {
                                 true // procedural / color layer
@@ -88,8 +87,7 @@ fn check_wallkiln_folder(path: &Path) {
                                 path.join(&layer.source).exists()
                             };
                             let mark = if asset_ok { "✓" } else { "✗" };
-                            println!("    {mark}  layer {i}: \"{}\" ({:?}) → {}",
-                                layer.name, layer.kind, layer.source);
+                            println!("    {mark}  layer {i}: \"{}\" ({:?}) → {}", layer.name, layer.kind, layer.source);
                             for eff in &layer.effects {
                                 use crate::format::EffectDef;
                                 if matches!(eff, EffectDef::Unknown) {
@@ -130,7 +128,7 @@ fn check_we_folder(original: &Path) {
     #[derive(Deserialize)]
     struct Proj {
         title: Option<String>,
-        file:  Option<String>,
+        file: Option<String>,
     }
     let proj: Proj = match serde_json::from_str(&text) {
         Ok(p) => p,
@@ -150,8 +148,8 @@ fn check_we_folder(original: &Path) {
         "video" => check_we_video(path, proj.file.as_deref()),
         "image" => check_we_image(path, proj.file.as_deref()),
         "scene" => check_we_scene(path, proj.file.as_deref()),
-        "web"   => check_we_web(path, proj.file.as_deref()),
-        other   => {
+        "web" => check_we_web(path, proj.file.as_deref()),
+        other => {
             println!("  ✗  WallKiln does not support WE type '{other}'.");
             println!("     Supported: video, image, scene, web.");
         }
@@ -205,21 +203,32 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
                     let mark = if all_parsed { "✓" } else { "✗" };
                     let canvas = if scene.canvas_width > 0 {
                         format!("  canvas {}×{}", scene.canvas_width, scene.canvas_height)
-                    } else { String::new() };
-                    println!("  {mark}  scene.pkg: {} image layer(s) of {} object(s) \
+                    } else {
+                        String::new()
+                    };
+                    println!(
+                        "  {mark}  scene.pkg: {} image layer(s) of {} object(s) \
                                ({} image, {} other){}",
-                        scene.layers.len(), scene.total_objects,
-                        scene.image_object_count, other, canvas);
-                    println!("       {} texture(s)  {} shader(s)",
-                        scene.textures.len(), scene.shaders.len());
+                        scene.layers.len(),
+                        scene.total_objects,
+                        scene.image_object_count,
+                        other,
+                        canvas
+                    );
+                    println!("       {} texture(s)  {} shader(s)", scene.textures.len(), scene.shaders.len());
                     if !all_parsed {
-                        println!("  ✗  {} image object(s) in scene.json but only {} layer(s) parsed \
+                        println!(
+                            "  ✗  {} image object(s) in scene.json but only {} layer(s) parsed \
                                    (model/material lookup failed for some)",
-                            scene.image_object_count, scene.layers.len());
+                            scene.image_object_count,
+                            scene.layers.len()
+                        );
                     }
                     if !scene.shaders.is_empty() {
-                        println!("  ⚠  Custom GLSL shaders found \
-                                   (GLSL→SPIR-V via naga: planned)");
+                        println!(
+                            "  ⚠  Custom GLSL shaders found \
+                                   (GLSL→SPIR-V via naga: planned)"
+                        );
                     }
                 }
                 Err(e) => {
@@ -237,7 +246,9 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
     println!();
     println!("  — .tex textures:");
     let tex_files: Vec<_> = std::fs::read_dir(path)
-        .into_iter().flatten().flatten()
+        .into_iter()
+        .flatten()
+        .flatten()
         .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("tex"))
         .collect();
 
@@ -245,11 +256,11 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
         println!("  ⚠  No .tex files found");
     } else {
         let mut convertible = 0usize;
-        let mut dxt_count   = 0usize;
+        let mut dxt_count = 0usize;
         for entry in &tex_files {
             let p = entry.path();
             match crate::tex::decode_tex(&p) {
-                Ok(_)  => {
+                Ok(_) => {
                     convertible += 1;
                     println!("  ✓  {}: decodable", p.file_name().unwrap_or_default().to_string_lossy());
                 }
@@ -259,10 +270,13 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
                 }
             }
         }
-        println!("  {}  {}/{} textures decodable{}",
+        println!(
+            "  {}  {}/{} textures decodable{}",
             if dxt_count == 0 { "✓" } else { "⚠" },
-            convertible, tex_files.len(),
-            if dxt_count > 0 { " (DXT block compression not yet supported)" } else { "" });
+            convertible,
+            tex_files.len(),
+            if dxt_count > 0 { " (DXT block compression not yet supported)" } else { "" }
+        );
     }
 
     println!();
@@ -284,9 +298,7 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
 }
 
 fn check_we_web(path: &Path, file_hint: Option<&str>) {
-    let index = file_hint
-        .map(|f| path.join(f))
-        .unwrap_or_else(|| path.join("index.html"));
+    let index = file_hint.map(|f| path.join(f)).unwrap_or_else(|| path.join("index.html"));
 
     if index.exists() {
         println!("  ✓  web entry point: {}", index.display());
@@ -303,11 +315,17 @@ fn check_we_web(path: &Path, file_hint: Option<&str>) {
 fn find_file(dir: &Path, hint: Option<&str>, exts: &[&str]) -> Option<std::path::PathBuf> {
     if let Some(name) = hint {
         let p = dir.join(name);
-        if p.exists() { return Some(p); }
+        if p.exists() {
+            return Some(p);
+        }
     }
     std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
         let p = e.path();
         let ext = p.extension()?.to_str()?.to_lowercase();
-        if exts.iter().any(|&x| x == ext) { Some(p) } else { None }
+        if exts.iter().any(|&x| x == ext) {
+            Some(p)
+        } else {
+            None
+        }
     })
 }

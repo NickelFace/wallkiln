@@ -114,7 +114,9 @@ pub struct SceneManifest {
     pub layers: Vec<LayerDef>,
 }
 
-fn default_scene_fps() -> u32 { 30 }
+fn default_scene_fps() -> u32 {
+    30
+}
 
 /// A single layer within a scene.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,8 +168,12 @@ pub struct LayerDef {
     pub effects: Vec<EffectDef>,
 }
 
-fn half() -> f32 { 0.5 }
-fn one()  -> f32 { 1.0 }
+fn half() -> f32 {
+    0.5
+}
+fn one() -> f32 {
+    1.0
+}
 
 /// Content types a layer can render.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -268,10 +274,18 @@ pub enum EffectDef {
     Unknown,
 }
 
-fn default_wave_amplitude() -> f32 { 0.02 }
-fn default_wave_frequency() -> f32 { 4.0 }
-fn default_parallax_depth() -> f32 { 0.1 }
-fn default_blur_radius()    -> f32 { 3.0 }
+fn default_wave_amplitude() -> f32 {
+    0.02
+}
+fn default_wave_frequency() -> f32 {
+    4.0
+}
+fn default_parallax_depth() -> f32 {
+    0.1
+}
+fn default_blur_radius() -> f32 {
+    3.0
+}
 
 // ── Video manifest ────────────────────────────────────────────────────────────
 
@@ -290,7 +304,9 @@ pub struct VideoManifest {
     pub audio: bool,
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 // ── Image manifest ────────────────────────────────────────────────────────────
 
@@ -310,21 +326,12 @@ pub struct ImageManifest {
 pub fn load_manifest(wallpaper_dir: &Path) -> Result<WallpaperManifest> {
     let path = wallpaper_dir.join("manifest.json");
     if !path.exists() {
-        bail!(
-            "No manifest.json found in wallpaper folder: {}",
-            wallpaper_dir.display()
-        );
+        bail!("No manifest.json found in wallpaper folder: {}", wallpaper_dir.display());
     }
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {}", path.display()))?;
-    let manifest: WallpaperManifest = serde_json::from_str(&text)
-        .with_context(|| format!("parsing {}", path.display()))?;
+    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let manifest: WallpaperManifest = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
     if manifest.version != 1 {
-        bail!(
-            "Unsupported manifest version {} in {}",
-            manifest.version,
-            path.display()
-        );
+        bail!("Unsupported manifest version {} in {}", manifest.version, path.display());
     }
     Ok(manifest)
 }

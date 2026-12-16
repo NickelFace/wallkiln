@@ -35,9 +35,7 @@ pub enum WallpaperKind {
         scene: String,
     },
     /// A Wallpaper Engine scene folder, composed into a still picture.
-    Folder {
-        path: PathBuf,
-    },
+    Folder { path: PathBuf },
     /// A video file (mp4, webm, …).
     Video {
         /// Absolute path to the video file.
@@ -47,9 +45,7 @@ pub enum WallpaperKind {
 
 impl Default for WallpaperKind {
     fn default() -> Self {
-        WallpaperKind::Scene {
-            scene: "gradient".to_string(),
-        }
+        WallpaperKind::Scene { scene: "gradient".to_string() }
     }
 }
 
@@ -123,28 +119,21 @@ impl Config {
     /// Load config from a TOML file, returning the default if the file is absent.
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
-            log::info!(
-                "Config file not found at {}, using defaults.",
-                path.display()
-            );
+            log::info!("Config file not found at {}, using defaults.", path.display());
             return Ok(Self::default());
         }
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("reading config from {}", path.display()))?;
-        let config: Self =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading config from {}", path.display()))?;
+        let config: Self = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         Ok(config)
     }
 
     /// Save config to a TOML file, creating parent directories if needed.
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("creating directory {}", dir.display()))?;
+            std::fs::create_dir_all(dir).with_context(|| format!("creating directory {}", dir.display()))?;
         }
         let text = toml::to_string_pretty(self).context("serializing config")?;
-        std::fs::write(path, text)
-            .with_context(|| format!("writing config to {}", path.display()))?;
+        std::fs::write(path, text).with_context(|| format!("writing config to {}", path.display()))?;
         Ok(())
     }
 
@@ -152,19 +141,14 @@ impl Config {
 
     /// Returns  ~/.config/wallkiln/config.toml
     pub fn system_path() -> PathBuf {
-        let base = dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
         base.join("wallkiln").join("config.toml")
     }
 
     /// Return the wallpaper for a specific Wayland output name,
     /// falling back to the default if no per-monitor entry matches.
     pub fn wallpaper_for(&self, output_name: &str) -> &WallpaperKind {
-        self.monitors
-            .iter()
-            .find(|m| m.output == output_name)
-            .map(|m| &m.wallpaper)
-            .unwrap_or(&self.wallpaper)
+        self.monitors.iter().find(|m| m.output == output_name).map(|m| &m.wallpaper).unwrap_or(&self.wallpaper)
     }
 
     /// Shorthand: returns the name of the default scene (or "" for video).

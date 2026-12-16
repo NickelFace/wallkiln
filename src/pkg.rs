@@ -35,7 +35,7 @@ pub struct ScenePkg {
     pub background: [f32; 4],
 
     /// Canvas size in pixels (from `general.orthogonalprojection` in scene.json).
-    pub canvas_width:  u32,
+    pub canvas_width: u32,
     pub canvas_height: u32,
 
     /// Total number of objects in `scene.json` (all types combined).
@@ -120,23 +120,23 @@ impl Default for PkgLayer {
         Self {
             id: -1,
             model: String::new(),
-            name:       String::new(),
-            x:          0.0,
-            y:          0.0,
-            scale_x:    1.0,
-            scale_y:    1.0,
-            angle_z:    0.0,
-            parent:     None,
-            size:       None,
-            color:      [1.0; 3],
-            alignment:  String::new(),
-            additive:   false,
-            opacity:    1.0,
+            name: String::new(),
+            x: 0.0,
+            y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            angle_z: 0.0,
+            parent: None,
+            size: None,
+            color: [1.0; 3],
+            alignment: String::new(),
+            additive: false,
+            opacity: 1.0,
             blend_mode: 0,
-            visible:    true,
-            texture:    None,
-            shader:     None,
-            effects:    Vec::new(),
+            visible: true,
+            texture: None,
+            shader: None,
+            effects: Vec::new(),
         }
     }
 }
@@ -151,8 +151,7 @@ pub fn read_pkg(path: &Path) -> Result<ScenePkg> {
         let map: HashMap<String, &[u8]> = files.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
         return Ok(scene_from_entries(&map, &main_name(path)));
     }
-    let data = std::fs::read(path)
-        .with_context(|| format!("reading {}", path.display()))?;
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
 
     if data.len() < 8 {
         bail!("scene.pkg is too small ({} bytes)", data.len());
@@ -162,17 +161,16 @@ pub fn read_pkg(path: &Path) -> Result<ScenePkg> {
     //   Variant A (bare magic):    data[0..8]  = "PKGV…"
     //   Variant B (length prefix): data[0..4]  = \x08\x00\x00\x00
     //                              data[4..12] = "PKGV…"
-    let magic_offset: usize =
-        if data.len() >= 8  && data[0..8].starts_with(b"PKGV")  { 0  }
-        else if data.len() >= 12 && data[4..12].starts_with(b"PKGV") { 4  }
-        else {
-            log::debug!("scene.pkg: unrecognised header {:02x?}",
-                &data[0..data.len().min(12)]);
-            return Ok(ScenePkg::default());
-        };
+    let magic_offset: usize = if data.len() >= 8 && data[0..8].starts_with(b"PKGV") {
+        0
+    } else if data.len() >= 12 && data[4..12].starts_with(b"PKGV") {
+        4
+    } else {
+        log::debug!("scene.pkg: unrecognised header {:02x?}", &data[0..data.len().min(12)]);
+        return Ok(ScenePkg::default());
+    };
 
-    log::debug!("scene.pkg magic at offset {magic_offset}: {:?}",
-        String::from_utf8_lossy(&data[magic_offset..magic_offset + 8]));
+    log::debug!("scene.pkg magic at offset {magic_offset}: {:?}", String::from_utf8_lossy(&data[magic_offset..magic_offset + 8]));
 
     parse_pkg(&data, magic_offset, &main_name(path))
 }
@@ -204,9 +202,7 @@ pub fn read_entries_where(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Ha
         alias_main(&mut files, path);
         return Ok(files);
     }
-    let mut file = std::io::BufReader::new(
-        std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?,
-    );
+    let mut file = std::io::BufReader::new(std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?);
     let mut head = [0u8; 8];
     file.read_exact(&mut head)?;
     let magic = if &head[..4] == b"PKGV" { 0 } else { 4 };
@@ -289,7 +285,11 @@ fn parse_pkg(data: &[u8], magic_offset: usize, main: &str) -> Result<ScenePkg> {
     }
     log::debug!("scene.pkg: {entry_count} entries");
 
-    struct RawEntry { name: String, offset: u32, size: u32 }
+    struct RawEntry {
+        name: String,
+        offset: u32,
+        size: u32,
+    }
     let mut raw: Vec<RawEntry> = Vec::with_capacity(entry_count as usize);
 
     for _ in 0..entry_count {
@@ -299,9 +299,9 @@ fn parse_pkg(data: &[u8], magic_offset: usize, main: &str) -> Result<ScenePkg> {
         }
         let mut name_buf = vec![0u8; name_len];
         cur.read_exact(&mut name_buf).context("reading entry name")?;
-        let name   = String::from_utf8_lossy(&name_buf).into_owned();
+        let name = String::from_utf8_lossy(&name_buf).into_owned();
         let offset = read_u32le(&mut cur)?;
-        let size   = read_u32le(&mut cur)?;
+        let size = read_u32le(&mut cur)?;
         raw.push(RawEntry { name, offset, size });
     }
 
@@ -309,12 +309,16 @@ fn parse_pkg(data: &[u8], magic_offset: usize, main: &str) -> Result<ScenePkg> {
     let data_start = cur.position() as usize;
 
     // Build a name → byte-slice lookup for all entries
-    let entry_map: HashMap<String, &[u8]> = raw.iter()
+    let entry_map: HashMap<String, &[u8]> = raw
+        .iter()
         .filter_map(|e| {
             let start = data_start + e.offset as usize;
-            let end   = start.saturating_add(e.size as usize).min(data.len());
-            if start < data.len() { Some((e.name.clone(), &data[start..end])) }
-            else { None }
+            let end = start.saturating_add(e.size as usize).min(data.len());
+            if start < data.len() {
+                Some((e.name.clone(), &data[start..end]))
+            } else {
+                None
+            }
         })
         .collect();
 
@@ -355,21 +359,18 @@ struct RawName<'a> {
 
 // ── scene.json parser ─────────────────────────────────────────────────────────
 
-fn parse_scene_json(
-    payload: &[u8],
-    entries: &HashMap<String, &[u8]>,
-    scene:   &mut ScenePkg,
-) {
+fn parse_scene_json(payload: &[u8], entries: &HashMap<String, &[u8]>, scene: &mut ScenePkg) {
     let root: serde_json::Value = match serde_json::from_slice(payload.strip_prefix(b"\xef\xbb\xbf").unwrap_or(payload)) {
-        Ok(v)  => v,
-        Err(e) => { log::warn!("scene.json parse error: {e}"); return; }
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("scene.json parse error: {e}");
+            return;
+        }
     };
 
     // Background color — space-separated RGB or RGBA floats in [0, 1]
     if let Some(cc) = root.pointer("/general/clearcolor").and_then(|v| v.as_str()) {
-        let p: Vec<f32> = cc.split_whitespace()
-            .filter_map(|s| s.parse().ok())
-            .collect();
+        let p: Vec<f32> = cc.split_whitespace().filter_map(|s| s.parse().ok()).collect();
         if p.len() >= 3 {
             scene.background = [p[0], p[1], p[2], p.get(3).copied().unwrap_or(1.0)];
         }
@@ -385,7 +386,7 @@ fn parse_scene_json(
 
     let objects = match root.get("objects").and_then(|v| v.as_array()) {
         Some(arr) => arr,
-        None      => return,
+        None => return,
     };
     scene.total_objects = objects.len();
 
@@ -405,68 +406,74 @@ fn parse_scene_json(
         // Image objects: "image" key is a non-null string pointing to a model JSON
         let model_path = match obj.get("image").and_then(|v| v.as_str()) {
             Some(p) => p,
-            None    => continue,   // particle / text / sound / other
+            None => continue, // particle / text / sound / other
         };
         scene.image_object_count += 1;
 
         // Resolve: model JSON → material path → material JSON → texture + shader
-        let model_val: Option<serde_json::Value> = entries
-            .get(model_path)
-            .and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).ok());
+        let model_val: Option<serde_json::Value> =
+            entries.get(model_path).and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).ok());
 
-        let mat_path: Option<String> = model_val.as_ref()
-            .and_then(|m| m.get("material"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_owned());
+        let mat_path: Option<String> = model_val.as_ref().and_then(|m| m.get("material")).and_then(|v| v.as_str()).map(|s| s.to_owned());
 
-        let mat_val: Option<serde_json::Value> = mat_path.as_deref()
+        let mat_val: Option<serde_json::Value> = mat_path
+            .as_deref()
             .and_then(|p| entries.get(p))
             .and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).ok());
 
         // First texture of the first pass, prepend "materials/" and append ".tex"
-        let texture = mat_val.as_ref()
+        let texture = mat_val
+            .as_ref()
             .and_then(|m| m.pointer("/passes/0/textures/0"))
             .and_then(|v| v.as_str())
             .map(|stem| format!("materials/{stem}.tex"));
 
-        let shader = mat_val.as_ref()
-            .and_then(|m| m.pointer("/passes/0/shader"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_owned());
+        let shader = mat_val.as_ref().and_then(|m| m.pointer("/passes/0/shader")).and_then(|v| v.as_str()).map(|s| s.to_owned());
 
         // Appearance
-        let opacity    = extract_alpha(obj.get("alpha"));
+        let opacity = extract_alpha(obj.get("alpha"));
         let blend_mode = obj.get("colorBlendMode").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        let name       = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_owned();
         // Without its own size an image is as large as its model says.
         let model_size = model_val.as_ref().and_then(|m| Some((m.get("width")?.as_f64()? as f32, m.get("height")?.as_f64()? as f32)));
-        let size       = text(obj, "size").map(|s| parse_vec3_xy(Some(s))).or(model_size);
-        let alignment  = text(obj, "alignment").unwrap_or("center").to_owned();
+        let size = text(obj, "size").map(|s| parse_vec3_xy(Some(s))).or(model_size);
+        let alignment = text(obj, "alignment").unwrap_or("center").to_owned();
         let brightness = plain(obj, "brightness").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-        let mut color  = [brightness; 3];
+        let mut color = [brightness; 3];
         if let Some(c) = text(obj, "color") {
             for (dst, v) in color.iter_mut().zip(c.split_whitespace().filter_map(|v| v.parse::<f32>().ok())) {
                 *dst *= v;
             }
         }
-        let additive = mat_val.as_ref()
-            .and_then(|m| m.pointer("/passes/0/blending"))
-            .and_then(|v| v.as_str()) == Some("additive");
+        let additive = mat_val.as_ref().and_then(|m| m.pointer("/passes/0/blending")).and_then(|v| v.as_str()) == Some("additive");
 
         // Effect file paths
-        let effects: Vec<String> = obj.get("effects")
+        let effects: Vec<String> = obj
+            .get("effects")
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter()
-                .filter_map(|e| e.get("file").and_then(|v| v.as_str()).map(|s| s.to_owned()))
-                .collect())
+            .map(|arr| arr.iter().filter_map(|e| e.get("file").and_then(|v| v.as_str()).map(|s| s.to_owned())).collect())
             .unwrap_or_default();
 
         scene.layers.push(PkgLayer {
             id: obj.get("id").and_then(|v| v.as_i64()).unwrap_or(-1),
             model: model_path.to_owned(),
-            name, x, y, scale_x, scale_y, angle_z,
-            opacity, blend_mode, visible, texture, shader, effects,
-            parent, size, color, alignment, additive,
+            name,
+            x,
+            y,
+            scale_x,
+            scale_y,
+            angle_z,
+            opacity,
+            blend_mode,
+            visible,
+            texture,
+            shader,
+            effects,
+            parent,
+            size,
+            color,
+            alignment,
+            additive,
         });
     }
 }
@@ -485,18 +492,21 @@ fn text<'a>(obj: &'a serde_json::Value, key: &str) -> Option<&'a str> {
 
 /// Parse "X Y Z" string → (X, Y).  Returns (0.0, 0.0) on any error.
 fn parse_vec3_xy(s: Option<&str>) -> (f32, f32) {
-    let s = match s { Some(s) => s, None => return (0.0, 0.0) };
+    let s = match s {
+        Some(s) => s,
+        None => return (0.0, 0.0),
+    };
     let mut it = s.split_whitespace().filter_map(|x| x.parse::<f32>().ok());
     (it.next().unwrap_or(0.0), it.next().unwrap_or(0.0))
 }
 
 /// Parse "X Y Z" string → Z.  Returns 0.0 on any error.
 fn parse_vec3_z(s: Option<&str>) -> f32 {
-    let s = match s { Some(s) => s, None => return 0.0 };
-    s.split_whitespace()
-        .filter_map(|x| x.parse::<f32>().ok())
-        .nth(2)
-        .unwrap_or(0.0)
+    let s = match s {
+        Some(s) => s,
+        None => return 0.0,
+    };
+    s.split_whitespace().filter_map(|x| x.parse::<f32>().ok()).nth(2).unwrap_or(0.0)
 }
 
 /// Extract opacity from an `alpha` JSON value.
@@ -504,9 +514,8 @@ fn parse_vec3_z(s: Option<&str>) -> f32 {
 fn extract_alpha(v: Option<&serde_json::Value>) -> f32 {
     match v {
         None | Some(serde_json::Value::Null) => 1.0,
-        Some(serde_json::Value::Number(n))   => n.as_f64().unwrap_or(1.0) as f32,
-        Some(serde_json::Value::Object(map)) =>
-            map.get("value").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+        Some(serde_json::Value::Number(n)) => n.as_f64().unwrap_or(1.0) as f32,
+        Some(serde_json::Value::Object(map)) => map.get("value").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
         _ => 1.0,
     }
 }
@@ -524,7 +533,11 @@ fn read_u32le(cur: &mut impl std::io::Read) -> Result<u32> {
 /// Return `true` if the file at `path` has a recognisable scene.pkg magic.
 pub fn is_valid_pkg(path: &Path) -> bool {
     let Ok(d) = std::fs::read(path) else { return false };
-    if d.len() >= 8  && d[0..8].starts_with(b"PKGV")  { return true; }
-    if d.len() >= 12 && d[4..12].starts_with(b"PKGV") { return true; }
+    if d.len() >= 8 && d[0..8].starts_with(b"PKGV") {
+        return true;
+    }
+    if d.len() >= 12 && d[4..12].starts_with(b"PKGV") {
+        return true;
+    }
     false
 }
