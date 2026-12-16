@@ -47,6 +47,26 @@ fn copy(from: &Path, to: &Path, depth: usize) -> Result<()> {
     Ok(())
 }
 
+/// The settings of a web wallpaper as the page gets them: project.json's
+/// properties with the preset's values, then those of earlier versions'
+/// file, then the user's (`we::user_file`). `original` is the folder picked.
+pub fn properties(original: &Path) -> anyhow::Result<String> {
+    let (base, preset) = crate::library::resolve_preset(original);
+    let mut properties = crate::library::read_project(&base)?["general"]["properties"].take();
+    for (name, value) in preset {
+        if let Some(property) = properties.get_mut(&name).and_then(|p| p.as_object_mut()) {
+            property.insert("value".into(), value);
+        }
+    }
+    if let (Some(config), Some(id)) = (dirs::config_dir(), original.file_name()) {
+        with_overrides(&mut properties, &config.join("wallkiln/web").join(format!("{}.json", id.to_string_lossy())));
+    }
+    if let Some(file) = crate::we::user_file(original) {
+        with_overrides(&mut properties, &file);
+    }
+    Ok(properties.to_string())
+}
+
 /// Copy the wallpaper into `root/<folder name>` and return the page to open.
 pub fn prepare(folder: &Path, page: &str, root: &Path) -> Result<PathBuf> {
     let folder = folder.canonicalize()?;
@@ -59,21 +79,6 @@ pub fn prepare(folder: &Path, page: &str, root: &Path) -> Result<PathBuf> {
     }
     copy(&folder, &target, 0)?;
     Ok(target.join(relative))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn policy_comes_before_anything_that_can_load() {
-        for page in ["<!DOCTYPE html>\n<html><script src=x></script>", "\u{feff}<script></script>", "Привет"] {
-            let out = with_policy(page);
-            let at = out.find("Content-Security-Policy").unwrap();
-            assert!(out.find("<script").is_none_or(|s| at < s), "{out}");
-        }
-        assert!(with_policy("<!doctype html><p>").starts_with("<!doctype html><meta"));
-    }
 }
 
 /// Put the user's own values over the defaults of project.json. `overrides` is
@@ -91,5 +96,20 @@ pub fn with_overrides(properties: &mut serde_json::Value, overrides: &Path) {
             }
         }
         Err(e) => log::warn!("ignoring {}: {e}", overrides.display()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_comes_before_anything_that_can_load() {
+        for page in ["<!DOCTYPE html>\n<html><script src=x></script>", "\u{feff}<script></script>", "Привет"] {
+            let out = with_policy(page);
+            let at = out.find("Content-Security-Policy").unwrap();
+            assert!(out.find("<script").is_none_or(|s| at < s), "{out}");
+        }
+        assert!(with_policy("<!doctype html><p>").starts_with("<!doctype html><meta"));
     }
 }

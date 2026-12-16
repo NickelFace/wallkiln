@@ -45,6 +45,11 @@ pub fn apply_image(image: &Path) -> Result<()> {
     show(image)
 }
 
+/// Web pages are not shown on Windows yet.
+pub fn set_web_properties(_properties: &str) -> Result<()> {
+    Ok(())
+}
+
 /// Windows has no plugin that waits for a restart.
 pub fn plugin_waits_for_restart() -> bool {
     false

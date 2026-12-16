@@ -19,6 +19,8 @@
 //! └──────────────────────────────────────────────────┘
 //! ```
 
+mod properties;
+
 use eframe::egui;
 use egui::{Color32, RichText, TextureHandle, Vec2};
 use serde::{Deserialize, Serialize};
@@ -117,6 +119,7 @@ pub struct WallkilnApp {
     confirm_remove: Option<PathBuf>,                              // a library copy waiting for "move to trash?"
     previews: Previews,                                           // pictures decoded off the drawing thread
     plugin_updated: bool,                                         // Plasma still runs an older copy of the plugin
+    props: Option<properties::Panel>,                             // settings of the selected wallpaper
 }
 
 /// Preview pictures are decoded on a thread of their own: reading dozens of
@@ -177,6 +180,7 @@ impl WallkilnApp {
             confirm_remove: None,
             previews: Previews::start(cc.egui_ctx.clone()),
             plugin_updated: crate::plasma::plugin_waits_for_restart(),
+            props: None,
             state: state.clone(),
         };
         // The screen chosen last time; Screen 1 at first or when that screen is gone.
@@ -495,6 +499,33 @@ impl WallkilnApp {
         self.selected = None;
         self.marked.remove(path);
         self.sync_state();
+    }
+
+    /// The settings of the selected wallpaper, on the right.
+    fn draw_properties(&mut self, ctx: &egui::Context) {
+        let selected = self.selected.and_then(|i| self.library.get(i)).map(|e| e.path.clone());
+        if self.props.as_ref().map(|p| &p.folder) != selected.as_ref() {
+            self.props = selected.as_deref().and_then(properties::Panel::load);
+        }
+        let Some(panel) = self.props.as_mut() else { return };
+        let mut action = properties::Action::None;
+        egui::SidePanel::right("properties").default_width(300.0).resizable(true).show(ctx, |ui| {
+            action = panel.draw(ui);
+        });
+        let folder = panel.folder.clone();
+        let is_scene = panel.is_scene();
+        let shown = self.state.last_applied.as_ref() == Some(&folder);
+        match action {
+            properties::Action::None => {}
+            // A page on the desktop takes new values at once.
+            properties::Action::Changed if shown && !is_scene => {
+                if let Err(e) = crate::web::properties(&folder).and_then(|p| crate::plasma::set_web_properties(&p)) {
+                    self.status_msg = format!("The page could not be given the new values: {e:#}");
+                }
+            }
+            properties::Action::Changed => {}
+            properties::Action::Apply => self.apply_wallpaper(&folder),
+        }
     }
 
     fn draw_confirm_remove(&mut self, ctx: &egui::Context) {
@@ -1099,6 +1130,8 @@ impl eframe::App for WallkilnApp {
             self.draw_action_bar(ui);
             ui.add_space(3.0);
         });
+
+        self.draw_properties(ctx);
 
         // Central panel: library grid
         egui::CentralPanel::default().show(ctx, |ui| {

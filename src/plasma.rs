@@ -319,6 +319,20 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Give the page shown on our desktops new settings; it takes them at once.
+pub fn set_web_properties(properties: &str) -> Result<()> {
+    if !is_plasma() {
+        return Ok(());
+    }
+    let value = serde_json::to_string(properties)?;
+    evaluate(&format!(
+        "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           if (d.readConfig('WebUrl') != '') d.writeConfig('WebProperties', {value}); }}"
+    ))?;
+    Ok(())
+}
+
 /// Qt plays sound in Plasma through PipeWire directly: it offers only sound
 /// cards (no Bluetooth) and ties the stream to one of them, so the sound
 /// applet cannot move it. Its PulseAudio backend has neither problem. This

@@ -276,9 +276,9 @@ fn main() -> Result<()> {
 // ── Wallpaper runners ─────────────────────────────────────────────────────────
 
 fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
-    let (path, preset) = library::resolve_preset(original);
+    let (path, _) = library::resolve_preset(original);
     let path = path.as_path();
-    let mut project = library::read_project(path)?;
+    let project = library::read_project(path)?;
     let file = project["file"].as_str().map(str::to_owned);
 
     let we_type = library::project_kind(&project);
@@ -313,20 +313,7 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
             anyhow::bail!("{}", NEEDS_PLASMA)
         }
         "web" => {
-            let mut properties = project["general"]["properties"].take();
-            for (name, value) in preset {
-                if let Some(property) = properties.get_mut(&name).and_then(|p| p.as_object_mut()) {
-                    property.insert("value".into(), value);
-                }
-            }
-            if let (Some(config), Some(id)) = (dirs::config_dir(), original.file_name()) {
-                let name = format!("{}.json", id.to_string_lossy());
-                web::with_overrides(&mut properties, &config.join("wallkiln/web").join(name));
-            }
-            if let Some(file) = we::user_file(original) {
-                web::with_overrides(&mut properties, &file);
-            }
-            let properties = properties.to_string();
+            let properties = web::properties(original)?;
             let root = dirs::data_dir().context("no data directory")?.join("wallkiln/web");
             let page = web::prepare(path, file.as_deref().unwrap_or("index.html"), &root)?;
             if !plasma::apply_web(&page, &properties)? {

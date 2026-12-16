@@ -1,0 +1,404 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The settings of one wallpaper (`general.properties` of its project.json),
+//! shown beside the library. Only values the user changed are saved, in
+//! `we::user_file`; the rest keep following the wallpaper (and its preset).
+
+use eframe::egui::{self, RichText};
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+
+/// One setting as project.json describes it.
+struct Def {
+    name: String,
+    kind: String,
+    label: String,
+    def: Value,
+}
+
+/// What the panel asks the window to do.
+pub enum Action {
+    None,
+    /// A value changed (and was saved).
+    Changed,
+    /// Render and show the wallpaper again with its values.
+    Apply,
+}
+
+pub struct Panel {
+    /// The folder the user picked: its name keys the saved values.
+    pub folder: PathBuf,
+    kind: String,
+    defs: Vec<Def>,
+    /// project.json's values, then the preset's.
+    defaults: Map<String, Value>,
+    /// What the wallpaper shows: the defaults, then the user's.
+    values: Map<String, Value>,
+    /// A scene must be rendered again to show changed values.
+    pub stale: bool,
+}
+
+impl Panel {
+    /// `None` when the wallpaper has no settings to show.
+    pub fn load(folder: &Path) -> Option<Panel> {
+        let (base, preset) = crate::library::resolve_preset(folder);
+        let project = crate::library::read_project(&base).ok()?;
+        let props = project["general"]["properties"].as_object()?;
+        let mut defs: Vec<(i64, Def)> = props
+            .iter()
+            .filter(|(name, _)| *name != "schemecolor")
+            .map(|(name, p)| {
+                let def = Def {
+                    name: name.clone(),
+                    kind: p["type"].as_str().unwrap_or("").to_lowercase(),
+                    label: label(p["text"].as_str().unwrap_or(name)),
+                    def: p.clone(),
+                };
+                (p["order"].as_i64().unwrap_or(i64::MAX), def)
+            })
+            .filter(|(_, d)| !(d.kind == "text" && d.label.is_empty()))
+            .collect();
+        defs.sort_by_key(|(order, d)| (*order, d.name.clone()));
+        let defs: Vec<Def> = defs.into_iter().map(|(_, d)| d).collect();
+        if defs.is_empty() {
+            return None;
+        }
+        let mut defaults = crate::we::Settings::from_project(&project).values().clone();
+        defaults.extend(preset);
+        // Web pages read the values of earlier versions from here too.
+        let legacy =
+            dirs::config_dir().zip(folder.file_name()).map(|(c, n)| c.join("wallkiln/web").join(format!("{}.json", n.to_string_lossy())));
+        let mut values = defaults.clone();
+        for file in legacy.into_iter().chain(crate::we::user_file(folder)) {
+            if let Some(saved) = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Map<String, Value>>(&t).ok()) {
+                values.extend(saved);
+            }
+        }
+        Some(Panel { folder: folder.to_path_buf(), kind: crate::library::project_kind(&project), defs, defaults, values, stale: false })
+    }
+
+    pub fn is_scene(&self) -> bool {
+        self.kind == "scene"
+    }
+
+    /// The values that differ from the wallpaper's own, written to the user's
+    /// file (which goes away when nothing differs).
+    fn save(&self) -> anyhow::Result<()> {
+        let file = crate::we::user_file(&self.folder).ok_or_else(|| anyhow::anyhow!("no config directory"))?;
+        let changed: Map<String, Value> =
+            self.values.iter().filter(|(k, v)| self.defaults.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        if changed.is_empty() {
+            let _ = std::fs::remove_file(&file);
+            return Ok(());
+        }
+        std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")))?;
+        std::fs::write(&file, serde_json::to_string_pretty(&changed)?)?;
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        self.values = self.defaults.clone();
+        if let Some(file) = crate::we::user_file(&self.folder) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    pub fn draw(&mut self, ui: &mut egui::Ui) -> Action {
+        let mut action = Action::None;
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.heading("Wallpaper settings");
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Reset").on_hover_text("Back to the wallpaper's own values").clicked() {
+                self.reset();
+                changed = true;
+            }
+            if self.is_scene() {
+                let apply = ui.add_enabled(self.stale, egui::Button::new("Apply to desktop"));
+                if apply.on_hover_text("A scene is rendered again with these values").clicked() {
+                    action = Action::Apply;
+                    self.stale = false;
+                }
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for d in &self.defs {
+                if let Some(condition) = d.def["condition"].as_str() {
+                    if !condition_holds(condition, &self.values) {
+                        continue;
+                    }
+                }
+                changed |= draw_one(ui, d, &mut self.values);
+            }
+        });
+        if changed {
+            if let Err(e) = self.save() {
+                log::warn!("the settings cannot be saved: {e:#}");
+            }
+            self.stale = self.is_scene();
+            if matches!(action, Action::None) {
+                action = Action::Changed;
+            }
+        }
+        action
+    }
+}
+
+/// One row; `true` when its value changed.
+fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>) -> bool {
+    let value = values.get(&d.name).cloned().unwrap_or(Value::Null);
+    let mut new = None;
+    match d.kind.as_str() {
+        "text" => {
+            ui.label(RichText::new(&d.label).weak());
+        }
+        "bool" => {
+            let mut on = truthy(&value);
+            if ui.checkbox(&mut on, &d.label).changed() {
+                new = Some(Value::Bool(on));
+            }
+        }
+        "slider" => {
+            ui.label(&d.label);
+            let (min, max) = (d.def["min"].as_f64().unwrap_or(0.0), d.def["max"].as_f64().unwrap_or(1.0));
+            let old = number(&value).unwrap_or(min);
+            let mut v = old;
+            // A value the wallpaper gives outside the range is kept as it is.
+            let mut slider = egui::Slider::new(&mut v, min..=max).clamping(egui::SliderClamping::Never);
+            if let Some(step) = d.def["step"].as_f64().filter(|s| *s > 0.0) {
+                slider = slider.step_by(step);
+            }
+            let whole = d.def["fraction"] != true && d.def["step"].as_f64().is_none_or(|s| s.fract() == 0.0);
+            if whole {
+                slider = slider.integer();
+            }
+            let response = ui.add(slider);
+            // Only what the user did counts: drawing alone may snap the value.
+            if response.changed() && (response.dragged() || response.drag_stopped() || response.clicked() || response.has_focus()) {
+                let digits = d.def["precision"].as_i64().unwrap_or(if whole { 0 } else { 3 }).clamp(0, 6) as i32;
+                let k = 10f64.powi(digits);
+                let v = (v * k).round() / k;
+                if (v - old).abs() > 1e-9 {
+                    new = Some(serde_json::json!(v));
+                }
+            }
+        }
+        "color" => {
+            ui.horizontal(|ui| {
+                let c = crate::we::numbers(&value);
+                let mut rgb = [c.first().copied().unwrap_or(1.0), c.get(1).copied().unwrap_or(1.0), c.get(2).copied().unwrap_or(1.0)];
+                if ui.color_edit_button_rgb(&mut rgb).changed() {
+                    new = Some(Value::String(format!("{} {} {}", rgb[0], rgb[1], rgb[2])));
+                }
+                ui.label(&d.label);
+            });
+        }
+        "combo" => {
+            ui.label(&d.label);
+            let options: Vec<(String, Value)> = d.def["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|o| (label(o["label"].as_str().unwrap_or("")), o["value"].clone()))
+                .collect();
+            let shown = options.iter().find(|(_, v)| loose_eq(v, &value)).map_or_else(|| text(&value), |(l, _)| l.clone());
+            egui::ComboBox::from_id_salt(&d.name).selected_text(shown).show_ui(ui, |ui| {
+                for (l, v) in &options {
+                    if ui.selectable_label(loose_eq(v, &value), l).clicked() {
+                        new = Some(v.clone());
+                    }
+                }
+            });
+        }
+        "textinput" => {
+            ui.label(&d.label);
+            let mut t = text(&value);
+            if ui.text_edit_singleline(&mut t).lost_focus() && t != text(&value) {
+                new = Some(Value::String(t));
+            }
+        }
+        other => {
+            ui.add_enabled(false, egui::Label::new(format!("{} ({other}: not supported here)", d.label)))
+                .on_disabled_hover_text("WallKiln cannot change this kind of setting yet");
+        }
+    }
+    ui.add_space(4.0);
+    match new {
+        Some(v) => {
+            values.insert(d.name.clone(), v);
+            true
+        }
+        None => false,
+    }
+}
+
+/// A label without HTML, and Wallpaper Engine's own text keys made readable
+/// (`ui_editor_properties_use_24h_format` → "Use 24h format").
+fn label(raw: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in raw.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out.replace("&nbsp;", " ").replace("&amp;", "&");
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if out.starts_with("ui_") && !out.contains(' ') {
+        let words = out
+            .trim_start_matches("ui_")
+            .split('_')
+            .skip_while(|w| ["editor", "browse", "properties", "scene", "options", "user"].contains(w));
+        let words: Vec<&str> = words.collect();
+        let mut s = words.join(" ");
+        if let Some(first) = s.get(0..1) {
+            s = first.to_uppercase() + &s[1..];
+        }
+        return s;
+    }
+    out
+}
+
+fn number(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse().ok(),
+        Value::Bool(b) => Some(*b as u8 as f64),
+        _ => None,
+    }
+}
+
+fn text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// JavaScript's truth of a value.
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Null => false,
+        _ => true,
+    }
+}
+
+/// JavaScript's `==` for the values settings hold: "1" == 1, true == 1.
+fn loose_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::String(x), Value::String(y)) => x == y,
+        _ => match (number(a), number(b)) {
+            (Some(x), Some(y)) => x == y,
+            _ => a == b,
+        },
+    }
+}
+
+/// Whether a setting is shown: its condition, a small part of JavaScript as
+/// Wallpaper Engine uses it (`a.value`, `!a.value`, `a.value == 1`, `!=`,
+/// `<`, `>`, `&&`, `||`, `[1, 2].includes(a.value)`). One it cannot read is
+/// taken as true, so nothing is hidden by mistake.
+pub fn condition_holds(condition: &str, values: &Map<String, Value>) -> bool {
+    if condition.contains('(') && !condition.contains(".includes(") {
+        return true;
+    }
+    condition.split("||").any(|any| any.split("&&").all(|term| term_holds(term.trim(), values).unwrap_or(true)))
+}
+
+fn term_holds(term: &str, values: &Map<String, Value>) -> Option<bool> {
+    if let Some(rest) = term.strip_prefix('!').filter(|r| !r.starts_with('=')) {
+        return term_holds(rest.trim(), values).map(|b| !b);
+    }
+    if let Some((list, arg)) = term.split_once(".includes(") {
+        let list: Vec<Value> = serde_json::from_str(list.trim()).ok()?;
+        let v = operand(arg.trim().trim_end_matches(')'), values)?;
+        return Some(list.iter().any(|x| loose_eq(x, &v)));
+    }
+    for op in ["===", "!==", "==", "!=", ">=", "<=", ">", "<"] {
+        if let Some((l, r)) = term.split_once(op) {
+            let (l, r) = (operand(l.trim(), values)?, operand(r.trim(), values)?);
+            let order = || number(&l).zip(number(&r));
+            return Some(match op {
+                "==" | "===" => loose_eq(&l, &r),
+                "!=" | "!==" => !loose_eq(&l, &r),
+                ">=" => order().is_some_and(|(a, b)| a >= b),
+                "<=" => order().is_some_and(|(a, b)| a <= b),
+                ">" => order().is_some_and(|(a, b)| a > b),
+                _ => order().is_some_and(|(a, b)| a < b),
+            });
+        }
+    }
+    operand(term, values).map(|v| truthy(&v))
+}
+
+/// `name.value`, or a literal (number, true, false, quoted text).
+fn operand(s: &str, values: &Map<String, Value>) -> Option<Value> {
+    if let Some(name) = s.strip_suffix(".value") {
+        return Some(values.get(name).cloned().unwrap_or(Value::Null));
+    }
+    let s = s.replace('\'', "\"");
+    serde_json::from_str(&s).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn conditions_read_as_wallpaper_engine_writes_them() {
+        let v = json!({"a": true, "n": "1", "z": 0, "dock": true, "count": 12}).as_object().unwrap().clone();
+        assert!(condition_holds("a.value", &v));
+        assert!(!condition_holds("!a.value", &v));
+        assert!(condition_holds("n.value == 1", &v));
+        assert!(!condition_holds("n.value == 2", &v));
+        assert!(condition_holds("a.value&&z.value == false", &v));
+        assert!(!condition_holds("a.value&&z.value!=0", &v));
+        assert!(condition_holds("z.value || a.value", &v));
+        assert!(condition_holds("dock.value == true && [10, 11, 12].includes(count.value)", &v));
+        assert!(!condition_holds("dock.value == true && [13, 14].includes(count.value)", &v));
+        assert!(condition_holds("count.value >= 12", &v));
+        assert!(!condition_holds("missing.value", &v));
+        assert!(condition_holds("someFunction(a)", &v));
+    }
+
+    #[test]
+    fn labels_lose_html_and_keys_become_words() {
+        assert_eq!(label("ui_editor_properties_use_24h_format"), "Use 24h format");
+        assert_eq!(label("<h3>🎵 Player<br/>Media</h3>"), "🎵 Player Media");
+        assert_eq!(label("<img src=\"x.gif\" />"), "");
+        assert_eq!(label("Zoom"), "Zoom");
+    }
+
+    #[test]
+    fn only_changed_values_are_saved() {
+        let root = std::env::temp_dir().join(format!("wallkiln-props-{}", std::process::id()));
+        let wall = root.join("w1");
+        std::fs::create_dir_all(&wall).unwrap();
+        std::fs::write(
+            wall.join("project.json"),
+            r#"{"type":"scene","general":{"properties":{"zoom":{"type":"slider","value":1,"text":"Zoom","order":1},"on":{"type":"bool","value":true,"text":"On","order":2}}}}"#,
+        )
+        .unwrap();
+        let mut p = Panel::load(&wall).unwrap();
+        assert_eq!(p.defs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["zoom", "on"]);
+        p.values.insert("zoom".into(), json!(2.0));
+        let changed: Map<String, Value> =
+            p.values.iter().filter(|(k, v)| p.defaults.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        assert_eq!(Value::Object(changed), json!({"zoom": 2.0}));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
