@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/wallkiln.svg" width="128" alt="WallKiln logo"></p>
+
 # WallKiln
 
 Live wallpapers for KDE Plasma 6 on Wayland and for Windows, written in Rust. It runs without Steam and can show
@@ -10,11 +12,19 @@ and has not been tested elsewhere.
 ## What it does
 
 - **Video wallpapers** through its own Plasma wallpaper plugin, so desktop icons stay visible. Playback
-  pauses while a maximized or fullscreen window covers that monitor.
+  pauses while a maximized or fullscreen window covers that monitor, on battery and on the lock screen
+  (both can be switched off in Settings).
 - **Animated scenes.** Image layers, effect shaders and particle systems from a `scene.pkg` are rendered
-  headless with OpenGL and baked into a short looping video, which then plays like any other video.
+  headless with OpenGL and baked into a short looping video (30 or 60 fps, up to 3840 px), which then
+  plays like any other video.
+- **Live scenes.** With the `org.wallkiln.live` module, scenes that react to the sound that is playing
+  or to the mouse (particles drawn to the cursor, camera parallax, pointer shaders) are drawn live in a
+  separate process instead.
 - **Web wallpapers** in an embedded Chromium (QtWebEngine). Pages get no network access, the cursor and
-  left button are passed through, and what a page saves stays on disk.
+  left button are passed through, pages that ask for it get the sound spectrum, and what a page saves
+  stays on disk.
+- **Wallpaper settings.** The window shows the settings a wallpaper offers (switches, sliders, colours,
+  choices) and keeps only what you change.
 - **Different wallpapers per monitor.**
 - **Import** of videos, pictures, GIFs, HTML pages, ZIP archives, `scene.pkg` files and folders into a
   library under `~/.local/share/wallkiln/library`.
@@ -26,19 +36,58 @@ and has not been tested elsewhere.
 
 ## Not done yet
 
-Text other than the clock, scene scripts, effects driven by the mouse or by sound, some scene shaders,
-sound in web wallpapers, and an editor. Run `wallkiln check <folder>` to see what a given wallpaper
-needs.
+Text other than the clock, scene scripts (and what they do with the mouse), some scene shaders and
+particle steps, and an editor. Run `wallkiln check <folder>` to see what a given wallpaper needs.
 
-## Build
+## Install
 
-You need Rust, ffmpeg, and for the web and widget parts the Qt 6 QML modules that come with Plasma
-(QtWebEngine, QtMultimedia, KDE taskmanager).
+Run `wallkiln doctor` after installing: it lists what WallKiln found and what is missing.
+
+### Package
+
+On Kubuntu and other Debian-based systems with Plasma 6, build a `.deb` that holds the program, the
+live module, a menu entry and the icon, then install it:
+
+```bash
+packaging/deb/build.sh
+sudo apt install ./target/deb/wallkiln_*.deb
+```
+
+On Arch Linux, `packaging/arch/PKGBUILD` builds the same from git (`makepkg -si`). It has not been
+built on Arch yet.
+
+### From source
+
+Build tools: Rust (cargo), and for the live module cmake, `qt6-base-dev` and `qt6-declarative-dev`.
+
+At run time WallKiln needs, with Kubuntu package names:
+
+| What | Package | For |
+|------|---------|-----|
+| KDE Plasma 6 session | `plasma-workspace` | showing wallpapers, pausing under full-screen windows |
+| ffmpeg with libx264 | `ffmpeg` | rendering scenes, importing GIFs |
+| qdbus6 | `qdbus-qt6` | telling Plasma which wallpaper to show |
+| QtMultimedia QML | `qml6-module-qtmultimedia` | videos and sounds |
+| Plasma 5 support QML | `qml6-module-org-kde-plasma-plasma5support` | pausing on battery and on the lock screen |
+| QtWebEngine QML | `qml6-module-qtwebengine` | web wallpapers (optional) |
+| pactl, parec | `pulseaudio-utils` | sound outputs, scenes and pages that react to sound (optional) |
+| zip, unzip | `zip`, `unzip` | export and import of ZIP archives (optional) |
+| kdialog | `kdialog` | file dialogs (optional) |
+| gio | `libglib2.0-bin` | Remove sends library copies to the trash (optional) |
 
 ```bash
 cargo build --release
 cargo test
+./target/release/wallkiln doctor
 ./target/release/wallkiln gui
+```
+
+The live module goes to `~/.local/lib/qt6/qml`, where WallKiln tells Plasma to look. Plasma needs one
+restart after the first install. Rebuild it whenever you update WallKiln, because the frame file it
+reads changes between versions.
+
+```bash
+live/install.sh
 ```
 
 Other commands:
@@ -48,9 +97,14 @@ wallkiln run <folder or video>      # apply a wallpaper
 wallkiln add <file or folder>       # import into the library
 wallkiln export <folder> out.zip    # pack a wallpaper (--as-video for scenes)
 wallkiln check <folder>             # what works for this wallpaper
+wallkiln doctor                     # what WallKiln needs on this computer
+wallkiln cache --clean              # delete rendered videos no screen shows
 wallkiln convert <scene> --out x.mp4
 wallkiln tray                       # tray icon only
 ```
+
+How the Plasma wallpaper plugin, the live module and the widget work, and the keys `wallkiln` writes,
+is described in [docs/plugins.md](docs/plugins.md).
 
 Plasma caches plugin QML. After the plugin changes, apply a wallpaper once and run
 `systemctl --user restart plasma-plasmashell`.

@@ -264,20 +264,50 @@ pub fn sound_outputs() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Where the org.wallkiln.live QML module is put (`live/install.sh`).
+/// Where `live/install.sh` puts the org.wallkiln.live QML module.
 pub fn live_module_root() -> Option<PathBuf> {
     Some(dirs::home_dir()?.join(".local/lib/qt6/qml"))
 }
 
+/// Folders Qt itself looks in for QML modules, where packages install them.
+pub fn system_qml_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Command::new("qtpaths6")
+        .args(["--query", "QT_INSTALL_QML"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        .filter(|p| p.is_dir())
+        .into_iter()
+        .collect();
+    for d in ["/usr/lib/x86_64-linux-gnu/qt6/qml", "/usr/lib/qt6/qml", "/usr/lib64/qt6/qml"] {
+        let d = PathBuf::from(d);
+        if d.is_dir() && !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs
+}
+
+/// The folder holding org/wallkiln/live, if the module is installed: the
+/// user's own first, then a package's.
+pub fn live_module() -> Option<PathBuf> {
+    live_module_root().into_iter().chain(system_qml_dirs()).find(|r| r.join("org/wallkiln/live/qmldir").is_file())
+}
+
 /// Whether scenes can be drawn live in Plasma: the QML module is installed.
 pub fn live_ready() -> bool {
-    is_plasma() && live_module_root().is_some_and(|r| r.join("org/wallkiln/live/qmldir").is_file())
+    is_plasma() && live_module().is_some()
 }
 
 /// Let plasmashell find the org.wallkiln.live module. `true` when Plasma
 /// must restart for it.
 pub fn use_live_module() -> Result<bool> {
     let root = live_module_root().context("no home directory")?;
+    // A package puts it where Plasma looks anyway.
+    if !root.join("org/wallkiln/live/qmldir").is_file() && live_module().is_some() {
+        return Ok(false);
+    }
     let path = dirs::config_dir().context("no config directory")?.join("systemd/user/plasma-plasmashell.service.d/wallkiln-live.conf");
     let setting = format!("QML_IMPORT_PATH={}", root.display());
     let body = format!(

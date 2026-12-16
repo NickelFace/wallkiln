@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=WallKiln
+Comment=Live wallpapers
+Exec=wallkiln gui
+Icon=wallkiln
+StartupWMClass=wallkiln
+Categories=Utility;
+Terminal=false

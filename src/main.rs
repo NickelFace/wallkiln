@@ -22,6 +22,7 @@ mod clock;
 mod compose;
 mod config;
 mod desktop;
+mod doctor;
 mod fx;
 mod gui;
 mod particles;
@@ -52,7 +53,7 @@ use std::path::PathBuf;
 #[derive(Parser, Debug)]
 #[command(
     name    = "wallkiln",
-    version = env!("CARGO_PKG_VERSION"),
+    version = env!("WALLKILN_VERSION"),
     about   = "WallKiln — live wallpapers for KDE Plasma 6 (Wayland) and Windows",
     long_about = None
 )]
@@ -98,6 +99,9 @@ enum Command {
         #[arg(long)]
         shm: PathBuf,
     },
+
+    /// Check what WallKiln needs on this computer and say what is missing.
+    Doctor,
 
     /// Write the spectrum of the sound that is playing for a web wallpaper
     /// (the Plasma plugin starts this itself, when the page asks for it).
@@ -210,6 +214,11 @@ fn main() -> Result<()> {
         Command::Live { path, shm } => animate::live(&path, &shm)?,
         #[cfg(not(unix))]
         Command::Live { .. } => anyhow::bail!("live scenes are drawn only in KDE Plasma"),
+        Command::Doctor => {
+            if !doctor::run() {
+                std::process::exit(1);
+            }
+        }
         #[cfg(unix)]
         Command::Spectrum { shm } => audio::share(&shm)?,
         #[cfg(not(unix))]

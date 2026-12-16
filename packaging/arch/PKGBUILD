@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: WallKiln Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Arch Linux package of WallKiln from its git repository: makepkg -si
+# Not yet built on Arch itself.
+pkgname=wallkiln-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Live wallpapers for KDE Plasma 6: video, scene and web wallpapers, without Steam"
+arch=('x86_64')
+url="https://github.com/NickelFace/wallkiln"
+license=('GPL-3.0-or-later')
+depends=('gcc-libs' 'glibc' 'libglvnd' 'qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-tools'
+         'ffmpeg' 'plasma-workspace' 'plasma5support')
+optdepends=('qt6-webengine: web wallpapers'
+            'libpulse: sound outputs and scenes that react to sound'
+            'zip: export'
+            'unzip: import of ZIP archives'
+            'kdialog: file dialogs'
+            'glib2: Remove sends library copies to the trash')
+makedepends=('git' 'cargo' 'cmake')
+provides=('wallkiln')
+conflicts=('wallkiln')
+source=("$pkgname::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$pkgname"
+    printf "%s.r%s.g%s" "$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)" \
+        "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+    cd "$pkgname"
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$pkgname"
+    export WALLKILN_COMMIT="$(git rev-parse --short=9 HEAD)"
+    cargo build --frozen --release
+    cmake -S live -B build-live -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -Wno-dev
+    cmake --build build-live
+}
+
+check() {
+    cd "$pkgname"
+    cargo test --frozen --release
+}
+
+package() {
+    cd "$pkgname"
+    install -Dm755 target/release/wallkiln "$pkgdir/usr/bin/wallkiln"
+    for f in qmldir wallkiln_live.qmltypes libwallkiln_live.so; do
+        install -Dm644 "build-live/qml/org/wallkiln/live/$f" "$pkgdir/usr/lib/qt6/qml/org/wallkiln/live/$f"
+    done
+    install -Dm644 assets/wallkiln.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/wallkiln.svg"
+    install -Dm644 packaging/wallkiln.desktop "$pkgdir/usr/share/applications/wallkiln.desktop"
+}
