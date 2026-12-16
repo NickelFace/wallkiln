@@ -261,7 +261,15 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
     }
 
     println!();
-    println!("  run:     ⚠  Partial (effects and particles baked into a video loop; no text, scripts, mouse or audio response)");
+    let gaps = crate::support::scene_gaps(path);
+    if gaps.is_empty() {
+        println!("  run:     ✓  Works (effects and particles baked into a video loop)");
+    } else {
+        println!("  run:     ⚠  Partial (effects and particles baked into a video loop)");
+        for gap in gaps {
+            println!("           ⚠  {gap}");
+        }
+    }
     println!("  convert: ⚠  Partial (textures + manifest; shader effects need GLSL compiler)");
 }
 

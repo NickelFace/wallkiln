@@ -1189,17 +1189,13 @@ fn check_status(path: &Path) -> WallpaperStatus {
                 else { WallpaperStatus::NotSupported("No image file found".into()) }
             }
             "scene" => {
-                let file = proj.get("file").and_then(|v| v.as_str());
-                let pkg_path = file
-                    .and_then(|f| Path::new(f).file_stem())
-                    .map(|s| path.join(format!("{}.pkg", s.to_string_lossy())))
-                    .unwrap_or_else(|| path.join("scene.pkg"));
-
-                if !pkg_path.exists() {
+                // A scene that came with Wallpaper Engine is not packed.
+                let pkg_path = crate::compose::package_path(path);
+                if !pkg_path.exists() && !pkg_path.with_extension("json").exists() {
                     return WallpaperStatus::NotSupported("scene.pkg not found".into());
                 }
-                // Never claim "works": not every part of a scene is drawn.
-                WallpaperStatus::Partial(vec!["no text, scripts, mouse or sound".into()])
+                let gaps = crate::support::scene_gaps(path);
+                if gaps.is_empty() { WallpaperStatus::Works } else { WallpaperStatus::Partial(gaps) }
             }
             "web" => WallpaperStatus::Partial(vec![
                 "web page: no network, sound reaction or media info".into()

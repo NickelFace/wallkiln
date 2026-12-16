@@ -21,6 +21,13 @@ fn numbers(v: &Value) -> Vec<f32> {
     plain(v).as_str().unwrap_or("").split_whitespace().filter_map(|x| x.parse().ok()).collect()
 }
 
+/// Whether a text layer is a clock this module can draw: its script tells the
+/// time in the usual way.
+pub fn is_clock(object: &Value) -> bool {
+    let script = object["text"]["script"].as_str().unwrap_or("");
+    script.contains("new Date") && script.contains("use24hFormat")
+}
+
 /// JSON describing the clocks of a scene folder, for the plugin. Fonts and
 /// masks it refers to are placed in `dir`. `None` when there is no clock.
 pub fn overlay(folder: &Path, dir: &Path) -> Result<Option<String>> {
@@ -38,8 +45,7 @@ pub fn overlay(folder: &Path, dir: &Path) -> Result<Option<String>> {
     let mut items = Vec::new();
     for object in root["objects"].as_array().into_iter().flatten() {
         let text = &object["text"];
-        let script = text["script"].as_str().unwrap_or("");
-        if !(script.contains("new Date") && script.contains("use24hFormat")) {
+        if !is_clock(object) {
             continue;
         }
         if !plain(&object["visible"]).as_bool().unwrap_or(true) {

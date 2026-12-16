@@ -147,7 +147,7 @@ impl Default for PkgLayer {
 ///
 /// On parse error returns `Err`; the caller should log and fall back gracefully.
 pub fn read_pkg(path: &Path) -> Result<ScenePkg> {
-    if let Some(files) = unpacked(path)? {
+    if let Some(files) = unpacked(path, &|_| true)? {
         let map: HashMap<String, &[u8]> = files.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
         return Ok(scene_from_entries(&map, &main_name(path)));
     }
@@ -194,38 +194,54 @@ fn alias_main(files: &mut HashMap<String, Vec<u8>>, pkg: &Path) {
 
 /// Every file inside a package, plus the parsed scene.
 pub fn read_entries(path: &Path) -> Result<HashMap<String, Vec<u8>>> {
-    if let Some(mut files) = unpacked(path)? {
+    read_entries_where(path, |_| true)
+}
+
+/// Only the entries whose names `keep` accepts; the rest is not read, so
+/// looking at the JSON of a large package stays quick.
+pub fn read_entries_where(path: &Path, keep: impl Fn(&str) -> bool) -> Result<HashMap<String, Vec<u8>>> {
+    if let Some(mut files) = unpacked(path, &keep)? {
         alias_main(&mut files, path);
         return Ok(files);
     }
-    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let magic = if data.get(..4) == Some(b"PKGV") { 0 } else { 4 };
-    if data.get(magic..magic + 4) != Some(b"PKGV") {
+    let mut file = std::io::BufReader::new(
+        std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?,
+    );
+    let mut head = [0u8; 8];
+    file.read_exact(&mut head)?;
+    let magic = if &head[..4] == b"PKGV" { 0 } else { 4 };
+    if head.get(magic..magic + 4) != Some(b"PKGV") {
         bail!("{} is not a package", path.display());
     }
-    let mut cur = Cursor::new(&data[..]);
-    cur.seek(SeekFrom::Start((magic + 8) as u64))?;
-    let count = read_u32le(&mut cur)?;
+    file.seek(SeekFrom::Start((magic + 8) as u64))?;
+    let count = read_u32le(&mut file)?;
     if count > 4096 {
         bail!("implausible entry count {count}");
     }
     let mut list = Vec::new();
     for _ in 0..count {
-        let len = read_u32le(&mut cur)? as usize;
+        let len = read_u32le(&mut file)? as usize;
         if len > 512 {
             bail!("implausible entry name length {len}");
         }
         let mut name = vec![0u8; len];
-        cur.read_exact(&mut name)?;
-        let offset = read_u32le(&mut cur)? as usize;
-        let size = read_u32le(&mut cur)? as usize;
+        file.read_exact(&mut name)?;
+        let offset = read_u32le(&mut file)? as u64;
+        let size = read_u32le(&mut file)? as usize;
         list.push((String::from_utf8_lossy(&name).into_owned(), offset, size));
     }
-    let start = cur.position() as usize;
-    let mut files: HashMap<String, Vec<u8>> = list
-        .into_iter()
-        .filter_map(|(n, o, l)| Some((n, data.get(start + o..start + o + l)?.to_vec())))
-        .collect();
+    let start = file.stream_position()?;
+    let total = std::fs::metadata(path)?.len();
+    let mut files = HashMap::new();
+    for (name, offset, size) in list {
+        if !keep(&name) || start + offset + size as u64 > total {
+            continue;
+        }
+        file.seek(SeekFrom::Start(start + offset))?;
+        let mut data = vec![0u8; size];
+        file.read_exact(&mut data)?;
+        files.insert(name, data);
+    }
     alias_main(&mut files, path);
     Ok(files)
 }
@@ -233,7 +249,7 @@ pub fn read_entries(path: &Path) -> Result<HashMap<String, Vec<u8>>> {
 /// Wallpapers that come with Wallpaper Engine are not packed: next to where
 /// `scene.pkg` would be lie `scene.json`, `materials/` and so on. Their files,
 /// named as inside a package; `None` when the package itself is there.
-fn unpacked(pkg: &Path) -> Result<Option<HashMap<String, Vec<u8>>>> {
+fn unpacked(pkg: &Path, keep: &dyn Fn(&str) -> bool) -> Result<Option<HashMap<String, Vec<u8>>>> {
     let (Some(dir), Some(stem)) = (pkg.parent(), pkg.file_stem()) else { return Ok(None) };
     if pkg.exists() || !dir.join(stem).with_extension("json").is_file() {
         return Ok(None);
@@ -247,7 +263,7 @@ fn unpacked(pkg: &Path) -> Result<Option<HashMap<String, Vec<u8>>>> {
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_dir() && depth < 8 {
                 pending.push((entry.path(), format!("{name}/"), depth + 1));
-            } else if kind.is_file() && entry.metadata().is_ok_and(|m| m.len() <= MAX_FILE) {
+            } else if kind.is_file() && keep(&name) && entry.metadata().is_ok_and(|m| m.len() <= MAX_FILE) {
                 files.insert(name, std::fs::read(entry.path())?);
             }
         }
@@ -497,7 +513,7 @@ fn extract_alpha(v: Option<&serde_json::Value>) -> f32 {
 
 // ── Binary reading helpers ────────────────────────────────────────────────────
 
-fn read_u32le(cur: &mut Cursor<&[u8]>) -> Result<u32> {
+fn read_u32le(cur: &mut impl std::io::Read) -> Result<u32> {
     let mut buf = [0u8; 4];
     cur.read_exact(&mut buf).context("reading u32")?;
     Ok(u32::from_le_bytes(buf))

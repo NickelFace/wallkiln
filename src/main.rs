@@ -42,6 +42,7 @@ mod plasma;
 mod win;
 mod scene;
 mod sound;
+mod support;
 mod tex;
 mod web;
 mod library;

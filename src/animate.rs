@@ -116,7 +116,7 @@ const PRELUDE: &str = "#version 130
 
 /// JSON as Wallpaper Engine accepts it: without `//` and `/* */` comments
 /// and commas before a closing bracket, which strict JSON forbids.
-fn relaxed(text: &str) -> String {
+pub(crate) fn relaxed(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_string = false;
