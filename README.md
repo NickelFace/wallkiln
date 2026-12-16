@@ -80,6 +80,11 @@ To build it from Linux with Docker:
 windows/build.sh
 ```
 
+`windows/build.sh --bundle` makes a single `wallkiln.exe` (about 150 MB) with mpv and ffmpeg inside, so
+nothing has to be installed. It downloads both programs (needs `gh`, `curl` and `7z`), and they are
+unpacked to `%LOCALAPPDATA%\wallkiln\bin` on first use. Anyone you pass that exe to also needs the
+license and source information from `windows/THIRD-PARTY.txt`.
+
 ## Wallpapers and rights
 
 WallKiln contains no wallpapers and never downloads any. It only reads files already on your machine,

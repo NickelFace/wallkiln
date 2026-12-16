@@ -1,0 +1,19 @@
+WallKiln for Windows carries two other programs inside wallkiln.exe and
+unpacks them next to this file on first use.
+
+mpv (https://mpv.io), a media player, plays the wallpapers.
+  License: GPL version 2 or later (this build includes GPL parts).
+  Source:  https://github.com/mpv-player/mpv
+  Build:   https://github.com/shinchiro/mpv-winbuild-cmake (scripts and the
+           sources of every library it uses)
+
+FFmpeg (https://ffmpeg.org) renders scenes to video and converts GIFs.
+  License: GPL version 3 or later (the "gpl" build, with libx264).
+  Source:  https://git.ffmpeg.org/ffmpeg.git ; "ffmpeg -version" shows the commit
+  Build:   https://github.com/BtbN/FFmpeg-Builds (scripts and library sources)
+
+WallKiln itself is GPL-3.0-or-later; its source is at
+https://github.com/NickelFace/wallkiln . Both programs are unchanged.
+
+Files used for this build:
+@SOURCES@

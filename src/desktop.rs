@@ -28,15 +28,20 @@ pub fn executable() -> PathBuf {
 }
 
 /// A helper program (ffmpeg, mpv) as a command that opens no console window.
-/// On Windows a copy next to WallKiln is preferred, so the programs can be
-/// shipped together in one folder.
+/// On Windows a copy next to WallKiln comes first, then the one built into
+/// WallKiln (if this build has them), then the one on PATH.
 pub fn tool(name: &str) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let beside = executable().with_file_name(format!("{name}.exe"));
-        let mut command = Command::new(if beside.is_file() { beside } else { PathBuf::from(name) });
+        let program = if beside.is_file() {
+            beside
+        } else {
+            crate::win::bundled(name).unwrap_or_else(|| PathBuf::from(name))
+        };
+        let mut command = Command::new(program);
         command.creation_flags(CREATE_NO_WINDOW);
         command
     }

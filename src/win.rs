@@ -487,6 +487,8 @@ pub fn run_host() -> Result<()> {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     register_class();
+    // Unpacked now, so that the first wallpaper does not wait for it.
+    let _ = bundled("mpv");
 
     let open = MenuItem::new("Open WallKiln", true, None);
     let pause = MenuItem::new("Pause wallpapers", true, None);
@@ -539,6 +541,57 @@ pub fn run_host() -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(30));
     }
+}
+
+// ── mpv and ffmpeg built into the program ─────────────────────────────────────
+
+/// gzip files made by `windows/bundle.sh`; the build with the `bundle`
+/// feature needs `WALLKILN_BUNDLE` to name their folder.
+#[cfg(feature = "bundle")]
+mod built_in {
+    pub const MPV: &[u8] = include_bytes!(concat!(env!("WALLKILN_BUNDLE"), "/mpv.exe.gz"));
+    pub const FFMPEG: &[u8] = include_bytes!(concat!(env!("WALLKILN_BUNDLE"), "/ffmpeg.exe.gz"));
+    pub const NOTICE: &str = include_str!(concat!(env!("WALLKILN_BUNDLE"), "/THIRD-PARTY.txt"));
+}
+
+/// The built-in copy of `name`, unpacked on first use to
+/// `%LOCALAPPDATA%\wallkiln\bin`. `None` for a build without them.
+#[cfg(feature = "bundle")]
+pub fn bundled(name: &str) -> Option<PathBuf> {
+    use built_in::*;
+    let data = match name {
+        "mpv" => MPV,
+        "ffmpeg" => FFMPEG,
+        _ => return None,
+    };
+    // A new build with other copies unpacks into a new folder.
+    let dir = run_dir().join("bin").join(format!("{}-{}", env!("CARGO_PKG_VERSION"), MPV.len() + FFMPEG.len()));
+    let exe = dir.join(format!("{name}.exe"));
+    if exe.is_file() {
+        return Some(exe);
+    }
+    let unpacked = (|| -> Result<()> {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("THIRD-PARTY.txt"), NOTICE)?;
+        // Two processes may unpack at once: each into its own file, then renamed.
+        let part = dir.join(format!("{name}.{}.part", std::process::id()));
+        let mut out = std::fs::File::create(&part)?;
+        std::io::copy(&mut flate2::read::GzDecoder::new(data), &mut out)?;
+        drop(out);
+        if std::fs::rename(&part, &exe).is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        Ok(())
+    })();
+    if let Err(e) = unpacked {
+        log::warn!("cannot unpack the built-in {name}: {e:#}");
+    }
+    exe.is_file().then_some(exe)
+}
+
+#[cfg(not(feature = "bundle"))]
+pub fn bundled(_name: &str) -> Option<PathBuf> {
+    None
 }
 
 // ── Start menu, autostart, Steam ──────────────────────────────────────────────

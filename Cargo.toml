@@ -8,6 +8,10 @@ edition = "2021"
 description = "WallKiln: live wallpapers for KDE Plasma 6 on Wayland and for Windows"
 license = "GPL-3.0-or-later"
 
+[features]
+# Windows only: put mpv.exe and ffmpeg.exe inside wallkiln.exe (see windows/bundle.sh).
+bundle = []
+
 [[bin]]
 name = "wallkiln"
 path = "src/main.rs"
