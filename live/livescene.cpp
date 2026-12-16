@@ -192,14 +192,18 @@ void LiveScene::poll()
         return;
     const qint64 frame = qint64(m_width) * m_height * 4;
     // The scene is opaque, so its bytes read the same as premultiplied ones:
-    // the format Qt uploads as it is, without converting every pixel.
-    QImage image(int(m_width), int(m_height), QImage::Format_RGBA8888_Premultiplied);
+    // the format Qt uploads as it is, without converting every pixel. A buffer
+    // a texture still holds is left alone (writing would copy it anyway).
+    QImage &image = m_spare[m_next];
+    m_next = (m_next + 1) % 3;
+    if (image.isNull() || !image.isDetached() || image.width() != int(m_width) || image.height() != int(m_height))
+        image = QImage(int(m_width), int(m_height), QImage::Format_RGBA8888_Premultiplied);
     std::memcpy(image.bits(), m_map + DataAt + (seq % 2) * frame, size_t(frame));
     // The renderer may have gone round to this buffer again meanwhile.
     if (load<quint64>(m_map + SeqAt) > seq + 1)
         return;
     m_seq = seq;
-    m_frame = std::move(image);
+    m_frame = image;
     m_dirty = true;
     setRunning(true);
     update();

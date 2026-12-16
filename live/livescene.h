@@ -68,6 +68,10 @@ private:
     quint32 m_height = 0;
     quint64 m_seq = 0;
     QImage m_frame;
+    // Buffers reused in turn: a fresh 8 MB one for every frame costs Plasma
+    // a page fault for each of its pages.
+    QImage m_spare[3];
+    int m_next = 0;
     bool m_dirty = false;
     QTimer m_timer;
 };
