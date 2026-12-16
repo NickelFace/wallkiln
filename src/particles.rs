@@ -51,6 +51,45 @@ enum Shape {
 
 const SEGMENTS: u32 = 16;
 
+/// Numbers of the particles an emitter puts out at once (`instantaneous`),
+/// all born at time 0; far above those born one by one.
+const BURST: i64 = 1 << 40;
+
+/// When a child system runs (the `type` of a child in Wallpaper Engine).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Spawn {
+    /// On its own, next to the parent system (no type).
+    Static,
+    /// Around each living particle, gone when it dies (`eventfollow`).
+    Follow,
+    /// From each particle's birth, moving with it; what it put out lives on
+    /// after the particle dies (`eventspawn`).
+    Birth,
+    /// Once, where a particle dies (`eventdeath`).
+    Death,
+}
+
+impl Spawn {
+    pub fn from_type(kind: Option<&str>) -> Option<Self> {
+        match kind.unwrap_or("static") {
+            "static" => Some(Spawn::Static),
+            "eventfollow" => Some(Spawn::Follow),
+            "eventspawn" => Some(Spawn::Birth),
+            "eventdeath" => Some(Spawn::Death),
+            _ => None,
+        }
+    }
+}
+
+struct Child {
+    system: System,
+    spawn: Spawn,
+    /// Offset from the parent system's origin.
+    origin: [f32; 2],
+    /// Chance that a particle gets its own child.
+    probability: f32,
+}
+
 /// Step of a path through a force field, in seconds of the system's time.
 const STEP: f32 = 1.0 / 60.0;
 
@@ -84,10 +123,12 @@ pub struct System {
     shape: Shape,
     /// Picture height divided by width.
     pub aspect: f32,
-    /// Systems that follow each particle of this one.
-    children: Vec<System>,
+    /// Systems that run beside or because of this one.
+    children: Vec<Child>,
     seed: u64,
     rate: f32,
+    /// Particles put out at once when the system starts.
+    burst: u32,
     life: (f32, f32),
     size_scale: f32,
     speed_scale: f32,
@@ -285,8 +326,14 @@ impl Field {
 
 impl System {
     /// Draw `child` around every particle of this system.
+    #[cfg(test)]
     pub fn follow(&mut self, child: System) {
-        self.children.push(child);
+        self.attach(child, Spawn::Follow, [0.0, 0.0], 1.0);
+    }
+
+    /// Run `child` as `spawn` says, `origin` away from this system's origin.
+    pub fn attach(&mut self, child: System, spawn: Spawn, origin: [f32; 2], probability: f32) {
+        self.children.push(Child { system: child, spawn, origin, probability });
     }
 
     /// `None` for renderers that are not known.
@@ -310,6 +357,7 @@ impl System {
         // Never more alive at once than the system allows.
         let most = num(&def["maxcount"], 100.0).clamp(1.0, 4000.0);
         rate = rate.min(most / longest);
+        let burst = (num(&def["emitter"][0]["instantaneous"], 0.0).max(0.0) * count).min(most) as u32;
         let color = if o["colorn"].is_null() {
             (!o["color"].is_null()).then(|| vec3(&o["color"], 255.0).map(|c| c / 255.0))
         } else {
@@ -321,6 +369,7 @@ impl System {
             children: Vec::new(),
             seed,
             rate,
+            burst,
             life,
             size_scale: num(&o["size"], 1.0),
             speed_scale: num(&o["speed"], 1.0),
@@ -343,20 +392,41 @@ impl System {
         random(self.seed, n, k)
     }
 
+    /// When particle `n` is born.
+    fn birth(&self, n: i64) -> f32 {
+        if n >= BURST { 0.0 } else { n as f32 / self.rate }
+    }
+
+    fn lifetime(&self, n: i64) -> f32 {
+        mix(self.life.0, self.life.1, self.random(n, 0)) * self.life_scale
+    }
+
+    fn longest(&self) -> f32 {
+        self.life.0.max(self.life.1) * self.life_scale
+    }
+
+    /// Particles born from `from` to `to` as (number, birth, lifetime), in
+    /// order of birth.
+    fn born(&self, from: f32, to: f32) -> Vec<(i64, f32, f32)> {
+        let mut list = Vec::new();
+        if self.burst > 0 && from <= 0.0 && to >= 0.0 {
+            list.extend((0..self.burst as i64).map(|i| (BURST + i, 0.0, self.lifetime(BURST + i))));
+        }
+        if self.rate > 0.0 {
+            let first = (from * self.rate).floor() as i64;
+            let last = (to * self.rate).floor() as i64;
+            list.extend((first..=last).map(|n| (n, self.birth(n), self.lifetime(n))).filter(|&(_, b, _)| b >= from && b <= to));
+        }
+        list.sort_by(|a, b| a.1.total_cmp(&b.1));
+        list
+    }
+
     /// Particles alive at `time` as (number, age, lifetime), oldest first.
     fn alive(&self, time: f32) -> Vec<(i64, f32, f32)> {
-        if self.rate <= 0.0 {
-            return Vec::new();
-        }
-        let longest = self.life.0.max(self.life.1) * self.life_scale;
-        let first = ((time - longest) * self.rate).floor() as i64;
-        let last = (time * self.rate).floor() as i64;
-        (first..=last)
-            .filter_map(|n| {
-                let life = mix(self.life.0, self.life.1, self.random(n, 0)) * self.life_scale;
-                let age = time - n as f32 / self.rate;
-                (age >= 0.0 && age < life).then_some((n, age, life))
-            })
+        self.born(time - self.longest(), time)
+            .into_iter()
+            .map(|(n, born, life)| (n, time - born, life))
+            .filter(|&(_, age, life)| age >= 0.0 && age < life)
             .collect()
     }
 
@@ -395,15 +465,49 @@ impl System {
             }
         }
         let mut near = Vec::new();
-        for (i, child) in self.children.iter().enumerate() {
-            for &(n, age, _) in &alive {
-                let at = self.position(n, age);
-                // The child is born together with its parent.
-                for &(m, child_age, child_life) in child.alive(age).iter().filter(|c| c.0 >= 0) {
+        for (i, c) in self.children.iter().enumerate() {
+            let child = &c.system;
+            // Particles of a child instance that started `t` ago at `at`.
+            let mut put = |list: Vec<(i64, f32, f32)>, at: [f32; 2]| {
+                for (m, child_age, child_life) in list {
                     let mut p = child.sprite(m, child_age, child_age / child_life);
-                    p.pos = [p.pos[0] + at[0], p.pos[1] + at[1]];
+                    p.pos = [p.pos[0] + at[0] + c.origin[0], p.pos[1] + at[1] + c.origin[1]];
                     p.picture = i + 1;
                     near.push(p.halved());
+                }
+            };
+            // Instances with a particle of their own start with it: nothing of
+            // theirs was born before (no warmed-up past).
+            let fresh = |list: Vec<(i64, f32, f32)>| list.into_iter().filter(|c| c.0 >= 0).collect::<Vec<_>>();
+            let chance = |n: i64| c.probability >= 1.0 || self.random(n, 7000 + i as u64) < c.probability;
+            match c.spawn {
+                Spawn::Static => put(child.alive(time), [0.0, 0.0]),
+                Spawn::Follow => {
+                    for &(n, age, _) in alive.iter().filter(|a| chance(a.0)) {
+                        put(fresh(child.alive(age)), self.position(n, age));
+                    }
+                }
+                Spawn::Birth => {
+                    for (n, born, life) in self.born(time - self.longest() - child.longest(), time) {
+                        let since = time - born;
+                        if !chance(n) {
+                            continue;
+                        }
+                        // It puts out particles only while its particle lives.
+                        let list = fresh(child.alive(since)).into_iter().filter(|&(m, _, _)| child.birth(m) <= life).collect();
+                        put(list, self.position(n, since.min(life)));
+                    }
+                }
+                Spawn::Death => {
+                    for (n, born, life) in self.born(time - self.longest() - child.longest(), time) {
+                        let since = time - born - life;
+                        if since < 0.0 || !chance(n) {
+                            continue;
+                        }
+                        // It lives for one moment: only what it puts out at once.
+                        let list = fresh(child.alive(since)).into_iter().filter(|&(m, _, _)| child.birth(m) <= 0.0).collect();
+                        put(list, self.position(n, life));
+                    }
                 }
             }
         }
@@ -418,6 +522,8 @@ impl System {
         // Where it starts.
         let emitter = &self.def["emitter"][0];
         let mut pos = vec3(&emitter["origin"], 0.0);
+        // Direction of the push away from the emitter.
+        let mut away = [(r(10) * TAU).cos(), (r(10) * TAU).sin()];
         if emitter["name"] == "boxrandom" {
             // Without a distance the emitter spreads 256 units each way.
             let (lo, hi) = (vec3(&emitter["distancemin"], 0.0), vec3(&emitter["distancemax"], 256.0));
@@ -427,10 +533,22 @@ impl System {
             }
         } else {
             let mask = vec3(&emitter["directions"], 1.0);
-            let angle = r(10) * TAU;
+            // `sign` keeps a particle on one side of an axis (1 or -1; 0 both).
+            let sign = vec3(&emitter["sign"], 0.0);
             let far = mix(num(&emitter["distancemin"], 0.0), num(&emitter["distancemax"], 256.0), r(11).sqrt());
-            pos[0] += angle.cos() * far * mask[0];
-            pos[1] += angle.sin() * far * mask[1];
+            let mut dir = [away[0] * mask[0], away[1] * mask[1]];
+            for i in 0..2 {
+                if sign[i] != 0.0 {
+                    dir[i] = dir[i].abs() * sign[i].signum();
+                }
+            }
+            pos[0] += dir[0] * far;
+            pos[1] += dir[1] * far;
+            // The push goes the way the particle was placed.
+            let length = dir[0].hypot(dir[1]);
+            if length > 1e-6 {
+                away = [dir[0] / length, dir[1] / length];
+            }
         }
         // Speed away from (or towards) the emitter.
         let outward = mix(num(&emitter["speedmin"], 0.0), num(&emitter["speedmax"], 0.0), r(12));
@@ -455,9 +573,8 @@ impl System {
             velocity[0] += a.cos() * speed;
             velocity[1] += a.sin() * speed;
         }
-        let (cos, sin) = ((r(10) * TAU).cos(), (r(10) * TAU).sin());
-        velocity[0] += cos * outward;
-        velocity[1] += sin * outward;
+        velocity[0] += away[0] * outward;
+        velocity[1] += away[1] * outward;
         if let Some(field) = &self.field {
             let at = self.stepped(n, age.max(0.0), field, [pos[0], pos[1]], [velocity[0] * self.speed_scale, velocity[1] * self.speed_scale]);
             pos[0] = at[0];
@@ -486,7 +603,7 @@ impl System {
     /// Where particle `n` is at `age` on a path stepped through `field` from
     /// `start` with `velocity`. Drag acts as in the closed form of `movement`.
     fn stepped(&self, n: i64, age: f32, field: &Field, start: [f32; 2], velocity: [f32; 2]) -> [f32; 2] {
-        let born = n as f32 / self.rate;
+        let born = self.birth(n);
         let mut paths = self.paths.borrow_mut();
         let path = paths.entry(n).or_insert_with(|| vec![[start[0], start[1], velocity[0], velocity[1]]]);
         let want = (age / STEP).floor() as usize + 1;
@@ -706,6 +823,66 @@ mod tests {
         // Stepping in one go or in pieces gives the same path.
         b.position(0, 1.0);
         assert_eq!(b.position(0, 3.0), late);
+    }
+
+    fn burst(count: u32, life: f32) -> System {
+        let def = json!({"maxcount": 500, "emitter": [{"rate": 0, "instantaneous": count, "distancemax": 0}], "renderer": [{"name": "sprite"}],
+            "initializer": [{"name": "lifetimerandom", "min": life, "max": life}], "operator": []});
+        System::new(def, &json!({}), 5).unwrap()
+    }
+
+    #[test]
+    fn an_instantaneous_emitter_puts_out_everything_at_once() {
+        let s = burst(30, 1.0);
+        let mut out = Vec::new();
+        s.sprites(0.5, &mut out);
+        assert_eq!(out.len(), 30);
+        s.sprites(1.5, &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn children_start_at_birth_and_death_of_particles() {
+        // One particle a second, living half a second, moving right at 100/s.
+        let parent = || {
+            let def = json!({"maxcount": 10, "emitter": [{"rate": 1, "distancemax": 0}], "renderer": [{"name": "sprite"}],
+                "initializer": [{"name": "lifetimerandom", "min": 0.5, "max": 0.5}, {"name": "velocityrandom", "min": "100 0 0", "max": "100 0 0"}],
+                "operator": []});
+            System::new(def, &json!({}), 9).unwrap()
+        };
+        let mut out = Vec::new();
+
+        let mut on_death = parent();
+        on_death.attach(burst(4, 1.0), Spawn::Death, [0.0, 0.0], 1.0);
+        // Particle 3 was born at 3 and died at 3.5, 50 units to the right.
+        on_death.sprites(3.7, &mut out);
+        let bursts: Vec<_> = out.iter().filter(|p| p.picture == 1).collect();
+        assert!(bursts.len() >= 4 && bursts.iter().any(|p| (p.pos[0] - 50.0).abs() < 0.01), "{}", bursts.len());
+
+        let mut on_birth = parent();
+        on_birth.attach(burst(4, 2.0), Spawn::Birth, [10.0, 0.0], 1.0);
+        // Particle 3 lives on at 3.2 and its sparks move with it (20 units + offset).
+        on_birth.sprites(3.2, &mut out);
+        assert!(out.iter().any(|p| p.picture == 1 && (p.pos[0] - 30.0).abs() < 0.01));
+
+        let mut beside = parent();
+        beside.attach(parent(), Spawn::Static, [0.0, 500.0], 1.0);
+        beside.sprites(3.2, &mut out);
+        assert!(out.iter().any(|p| p.picture == 1 && p.pos[1] == 500.0));
+    }
+
+    #[test]
+    fn sign_and_directions_aim_the_push() {
+        let def = json!({"maxcount": 100, "emitter": [{"rate": 0, "instantaneous": 100, "distancemin": 16, "distancemax": 32,
+            "directions": "0.1 1 0", "sign": "0 1 0", "speedmin": 1000, "speedmax": 1000}], "renderer": [{"name": "sprite"}],
+            "initializer": [{"name": "lifetimerandom", "min": 5, "max": 5}], "operator": []});
+        let s = System::new(def, &json!({}), 2).unwrap();
+        let mut out = Vec::new();
+        s.sprites(0.5, &mut out);
+        // All above the emitter, mostly straight up.
+        assert!(out.iter().all(|p| p.pos[1] >= 0.0));
+        let (x, y): (f32, f32) = out.iter().fold((0.0, 0.0), |(x, y), p| (x + p.pos[0].abs(), y + p.pos[1]));
+        assert!(y > 2.0 * x, "{x} {y}");
     }
 }
 

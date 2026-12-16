@@ -6,9 +6,8 @@
 //! The library marks a scene "partial" only when it uses something the video
 //! loop cannot have: reaction to sound or to the mouse, authors' scripts, text
 //! other than a clock, particle motions the simulation does not know, child
-//! systems other than those following each particle. This is read from the
-//! scene's files without drawing anything, so it is cheap enough for every
-//! card of the library.
+//! systems of an unknown kind. This is read from the scene's files without
+//! drawing anything, so it is cheap enough for every card of the library.
 
 use crate::compose::package_path;
 use serde_json::Value;
@@ -149,8 +148,8 @@ pub fn scene_gaps(folder: &Path) -> Vec<String> {
             if def["controlpoint"].as_array().into_iter().flatten().any(|c| c["flags"].as_i64().unwrap_or(0) & 1 != 0) {
                 mouse.insert(name.clone());
             }
-            // Only systems that follow each particle are drawn.
-            if def["children"].as_array().into_iter().flatten().any(|c| c["type"] != "eventfollow") {
+            // Child systems of a kind not known are not drawn.
+            if def["children"].as_array().into_iter().flatten().any(|c| crate::particles::Spawn::from_type(c["type"].as_str()).is_none()) {
                 children.insert(name.clone());
             }
             for group in ["emitter", "initializer", "operator", "renderer"] {

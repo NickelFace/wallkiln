@@ -9,7 +9,7 @@
 use crate::compose::{package_path, world_transform};
 use crate::fx::{Blend, Depth, Gpu, MeshBuf, Target, Tex};
 use crate::model::{self, Mat};
-use crate::particles::{Sprite, System};
+use crate::particles::{Spawn, Sprite, System};
 use crate::pkg::{Node, PkgLayer, ScenePkg};
 use crate::tex;
 use anyhow::{bail, Context, Result};
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 /// Bump when the rendering changes, so cached videos are made again.
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
 /// Scenes with 3D models were drawn without them (or without reflections) before this version.
 const MODELS_VERSION: u32 = 6;
 const MAX_SIDE: f32 = 1920.0;
@@ -217,17 +217,21 @@ struct Layer {
     additive: bool,
 }
 
-/// A particle system placed on the canvas.
-struct Cloud {
-    system: System,
+/// How the particles of one system are drawn: their material.
+struct Style {
     texture: Tex,
     /// Frames of a sprite sheet picture, empty for a single picture.
     sheet: Vec<Tex>,
-    /// Pictures of the systems that follow these particles.
-    followers: Vec<Tex>,
     additive: bool,
     overbright: f32,
     refract: Option<Refract>,
+}
+
+/// A particle system placed on the canvas.
+struct Cloud {
+    system: System,
+    /// The system's own style first, then those of its child systems.
+    styles: Vec<Style>,
     /// Canvas position of the origin, pixels per unit on each axis, rotation.
     origin: [f32; 2],
     scale: [f32; 2],
@@ -235,6 +239,7 @@ struct Cloud {
 }
 
 /// A particle that bends the picture behind it.
+#[derive(Clone, Copy)]
 struct Refract {
     normal: Tex,
     /// Two-channel normal maps store x and y differently.
@@ -332,6 +337,42 @@ impl Loader<'_> {
             return Vec::new();
         }
         frames.iter().filter_map(|f| self.gpu.texture(f.image.width(), f.image.height(), Some(f.image.as_raw()), true).ok()).collect()
+    }
+
+    /// The style of particles with `material`; `dot` stands in for a missing
+    /// picture. `Err` when they cannot be drawn.
+    fn style(&mut self, material: &Value, dot: Tex) -> Result<Style, String> {
+        let pass = &material["passes"][0];
+        // A particle shader of the wallpaper's own that blurs by depth turns the
+        // picture's brightness into a disc with a soft rim (bokeh).
+        let bokeh = pass["shader"].as_str().is_some_and(|s| {
+            self.files.pkg.get(&format!("shaders/{s}.frag")).is_some_and(|d| {
+                let d = String::from_utf8_lossy(d);
+                d.contains("v_Blur") && d.contains("smoothstep")
+            })
+        });
+        let picture = pass["textures"][0].as_str();
+        let texture = picture
+            .map(|t| if bokeh { self.bokeh_texture(t) } else { self.texture(t) })
+            .filter(|t| t.id != self.white.id)
+            .unwrap_or(dot);
+        let sheet = match picture {
+            Some(t) if !bokeh && texture.id != dot.id => self.sheet(t),
+            _ => Vec::new(),
+        };
+        let overbright = numbers(&pass["constantshadervalues"]["ui_editor_properties_overbright"]).first().copied().unwrap_or(1.0);
+        let refract = if pass["combos"]["REFRACT"].as_i64() == Some(1) {
+            let normal = pass["textures"][1].as_str().unwrap_or("util/flatnormal");
+            // The pixel format is the first number after the header tags.
+            let format = self.files.get(&format!("materials/{normal}.tex")).and_then(|d| Some(u32::from_le_bytes(d.get(18..22)?.try_into().ok()?)));
+            let amount = numbers(&pass["constantshadervalues"]["ui_editor_properties_refract_amount"]).first().copied().unwrap_or(0.05);
+            // Without its normal map a refracting particle cannot be drawn.
+            let format = format.ok_or_else(|| format!("missing normal map {normal}"))?;
+            Some(Refract { normal: self.texture(normal), two_channel: format == 8, amount })
+        } else {
+            None
+        };
+        Ok(Style { texture, sheet, additive: pass["blending"] == "additive", overbright, refract })
     }
 
     fn texture(&mut self, name: &str) -> Tex {
@@ -579,49 +620,52 @@ impl Renderer {
         let gpu = &self.gpu;
         let (sin, cos) = c.angle.sin_cos();
         let canvas = [self.canvas.tex.w as f32, self.canvas.tex.h as f32];
-        let program = if c.refract.is_some() {
-            let whole = [canvas[0] / 2.0, canvas[1] / 2.0];
-            gpu.set(self.put, "u_canvas", &canvas);
-            gpu.set(self.put, "u_center", &whole);
-            gpu.set(self.put, "u_size", &canvas);
-            gpu.set(self.put, "u_angle", &[0.0]);
-            gpu.set(self.put, "u_uv", &[0.0, 1.0]);
-            gpu.set(self.put, "u_tint", &[1.0; 4]);
-            gpu.draw(self.put, self.behind, &[self.canvas.tex], Blend::Replace);
-            self.bend
-        } else {
-            self.put
-        };
-        gpu.set(program, "u_canvas", &canvas);
-        let mut textures = vec![c.texture];
-        if let Some(r) = &c.refract {
-            textures.extend([r.normal, self.behind.tex]);
-            gpu.set(program, "u_amount", &[r.amount]);
-            gpu.set(program, "u_two_channel", &[r.two_channel as u8 as f32]);
-        }
-        for p in sprites.iter() {
-            let (x, y) = (p.pos[0] * c.scale[0], p.pos[1] * c.scale[1]);
-            gpu.set(program, "u_center", &[c.origin[0] + x * cos - y * sin, c.origin[1] - (x * sin + y * cos)]);
-            // The object's scale acts after the particle's turn: a turned quad
-            // under an uneven scale is squashed, not just resized. The quad
-            // keeps its width along the turned side and its area (no shear).
-            let (sx, sy) = (c.scale[0].abs(), c.scale[1].abs());
-            let (s, co) = p.angle.sin_cos();
-            let along = [sx * p.size[0] * co, sy * p.size[0] * s];
-            let across = [-sx * p.size[1] * s, sy * p.size[1] * co];
-            let width = along[0].hypot(along[1]).max(1e-6);
-            let height = (along[0] * across[1] - along[1] * across[0]).abs() / width;
-            gpu.set(program, "u_size", &[width, height]);
-            gpu.set(program, "u_angle", &[along[1].atan2(along[0]) + c.angle]);
-            gpu.set(program, "u_uv", &p.v);
-            let [r, g, b, a] = p.color;
-            let o = c.overbright;
-            gpu.set(program, "u_tint", &[r * o, g * o, b * o, a]);
-            textures[0] = match p.picture {
-                0 => c.sheet.get(p.frame).copied().unwrap_or(c.texture),
-                i => c.followers[i - 1],
+        // Plain particles first; those that bend the picture see them.
+        for bending in [false, true] {
+            if !sprites.iter().any(|p| c.styles.get(p.picture).is_some_and(|l| l.refract.is_some() == bending)) {
+                continue;
+            }
+            let program = if bending {
+                let whole = [canvas[0] / 2.0, canvas[1] / 2.0];
+                gpu.set(self.put, "u_canvas", &canvas);
+                gpu.set(self.put, "u_center", &whole);
+                gpu.set(self.put, "u_size", &canvas);
+                gpu.set(self.put, "u_angle", &[0.0]);
+                gpu.set(self.put, "u_uv", &[0.0, 1.0]);
+                gpu.set(self.put, "u_tint", &[1.0; 4]);
+                gpu.draw(self.put, self.behind, &[self.canvas.tex], Blend::Replace);
+                self.bend
+            } else {
+                self.put
             };
-            gpu.draw(program, self.canvas, &textures, if c.additive { Blend::Additive } else { Blend::Alpha });
+            gpu.set(program, "u_canvas", &canvas);
+            for p in sprites.iter() {
+                let Some(style) = c.styles.get(p.picture).filter(|l| l.refract.is_some() == bending) else { continue };
+                let mut textures = vec![style.sheet.get(p.frame).copied().unwrap_or(style.texture)];
+                if let Some(r) = &style.refract {
+                    textures.extend([r.normal, self.behind.tex]);
+                    gpu.set(program, "u_amount", &[r.amount]);
+                    gpu.set(program, "u_two_channel", &[r.two_channel as u8 as f32]);
+                }
+                let (x, y) = (p.pos[0] * c.scale[0], p.pos[1] * c.scale[1]);
+                gpu.set(program, "u_center", &[c.origin[0] + x * cos - y * sin, c.origin[1] - (x * sin + y * cos)]);
+                // The object's scale acts after the particle's turn: a turned quad
+                // under an uneven scale is squashed, not just resized. The quad
+                // keeps its width along the turned side and its area (no shear).
+                let (sx, sy) = (c.scale[0].abs(), c.scale[1].abs());
+                let (s, co) = p.angle.sin_cos();
+                let along = [sx * p.size[0] * co, sy * p.size[0] * s];
+                let across = [-sx * p.size[1] * s, sy * p.size[1] * co];
+                let width = along[0].hypot(along[1]).max(1e-6);
+                let height = (along[0] * across[1] - along[1] * across[0]).abs() / width;
+                gpu.set(program, "u_size", &[width, height]);
+                gpu.set(program, "u_angle", &[along[1].atan2(along[0]) + c.angle]);
+                gpu.set(program, "u_uv", &p.v);
+                let [r, g, b, a] = p.color;
+                let o = style.overbright;
+                gpu.set(program, "u_tint", &[r * o, g * o, b * o, a]);
+                gpu.draw(program, self.canvas, &textures, if style.additive { Blend::Additive } else { Blend::Alpha });
+            }
         }
     }
 
@@ -994,60 +1038,30 @@ void main() {
             continue;
         };
         let material = def["material"].as_str().and_then(|m| loader.files.json(m)).unwrap_or(Value::Null);
-        // A particle shader of the wallpaper's own that blurs by depth turns the
-        // picture's brightness into a disc with a soft rim (bokeh).
-        let bokeh = material["passes"][0]["shader"].as_str().is_some_and(|s| {
-            loader.files.pkg.get(&format!("shaders/{s}.frag")).is_some_and(|d| {
-                let d = String::from_utf8_lossy(d);
-                d.contains("v_Blur") && d.contains("smoothstep")
-            })
-        });
-        let picture = material["passes"][0]["textures"][0].as_str();
-        let texture = picture
-            .map(|t| if bokeh { loader.bokeh_texture(t) } else { loader.texture(t) })
-            .filter(|t| t.id != white.id)
-            .unwrap_or(dot);
-        let sheet = match picture {
-            Some(t) if !bokeh && texture.id != dot.id => loader.sheet(t),
-            _ => Vec::new(),
-        };
-        let additive = material["passes"][0]["blending"] == "additive";
         if def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0 {
             skipped.push(format!("{name}: follows the mouse pointer"));
             continue;
         }
-        let pass = &material["passes"][0];
-        let overbright = numbers(&pass["constantshadervalues"]["ui_editor_properties_overbright"]).first().copied().unwrap_or(1.0);
-        let refract = (pass["combos"]["REFRACT"].as_i64() == Some(1)).then(|| {
-            let normal = pass["textures"][1].as_str().unwrap_or("util/flatnormal");
-            // The pixel format is the first number after the header tags.
-            let format = loader.files.get(&format!("materials/{normal}.tex")).and_then(|d| Some(u32::from_le_bytes(d.get(18..22)?.try_into().ok()?)));
-            let amount = numbers(&pass["constantshadervalues"]["ui_editor_properties_refract_amount"]).first().copied().unwrap_or(0.05);
-            (normal.to_owned(), format, amount)
-        });
-        // Without its normal map a refracting particle cannot be drawn.
-        let refract = match refract {
-            None => None,
-            Some((normal, Some(format), amount)) => Some(Refract { normal: loader.texture(&normal), two_channel: format == 8, amount }),
-            Some((normal, None, _)) => {
-                skipped.push(format!("{name}: missing normal map {normal}"));
+        let style = match loader.style(&material, dot) {
+            Ok(style) => style,
+            Err(why) => {
+                skipped.push(format!("{name}: {why}"));
                 continue;
             }
         };
-        let children: Vec<(Value, String)> = def["children"]
+        let children: Vec<(Value, Spawn, Value)> = def["children"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|c| c["type"] == "eventfollow")
-            .filter_map(|c| c["name"].as_str())
-            .filter_map(|f| Some((loader.files.json(f)?, f.to_owned())))
+            .filter_map(|c| Some((loader.files.json(c["name"].as_str()?)?, Spawn::from_type(c["type"].as_str())?, c.clone())))
             .collect();
         let Some(mut system) = System::new(def, object, id as u64) else {
             skipped.push(format!("{name}: unknown kind of particle"));
             continue;
         };
-        system.aspect = texture.h as f32 / texture.w as f32;
-        system.frames = sheet.len().max(1);
+        system.aspect = style.texture.h as f32 / style.texture.w as f32;
+        system.frames = style.sheet.len().max(1);
+        let pass = &material["passes"][0];
         if pass["combos"]["USERCOLORBLEND"].as_i64() == Some(1) {
             // `usershadervalues` names the setting that gives each colour.
             let user = |key: &str| {
@@ -1061,32 +1075,37 @@ void main() {
             };
             system.blend = Some((user("color1"), user("color2")));
         }
-        let mut followers = Vec::new();
-        for (i, (child, _)) in children.into_iter().enumerate() {
-            let picture = child["material"]
-                .as_str()
-                .and_then(|m| loader.files.json(m))
-                .and_then(|m| m["passes"][0]["textures"][0].as_str().map(|t| loader.texture(t)))
-                .filter(|t| t.id != white.id)
-                .unwrap_or(dot);
-            // Followers take over the colour the scene gave their parent.
-            let tint = &object["instanceoverride"];
-            let inherited = serde_json::json!({"instanceoverride": {"colorn": tint["colorn"], "color": tint["color"]}});
+        let mut styles = vec![style];
+        for (i, (child, spawn, link)) in children.into_iter().enumerate() {
+            let child_material = child["material"].as_str().and_then(|m| loader.files.json(m)).unwrap_or(Value::Null);
+            let style = match loader.style(&child_material, dot) {
+                Ok(style) => style,
+                Err(why) => {
+                    skipped.push(format!("{name}: child {}: {why}", link["name"].as_str().unwrap_or("?")));
+                    continue;
+                }
+            };
+            // Children take over what the scene changed of their parent (as the
+            // Wallpaper Engine KDE renderer does); its `rate` already reaches
+            // them through the parent's time.
+            let mut inherited = serde_json::json!({"instanceoverride": object["instanceoverride"].clone()});
+            if let Some(o) = inherited["instanceoverride"].as_object_mut() {
+                o.remove("rate");
+            }
             if let Some(mut c) = System::new(child, &inherited, id as u64 + 1000 + i as u64) {
-                c.aspect = picture.h as f32 / picture.w as f32;
-                system.follow(c);
-                followers.push(picture);
+                c.aspect = style.texture.h as f32 / style.texture.w as f32;
+                c.frames = style.sheet.len().max(1);
+                let origin = vec3(&link["origin"], [0.0; 3]);
+                let probability = link["probability"].as_f64().unwrap_or(1.0) as f32;
+                // Sprites name their style by the child's place among those attached.
+                system.attach(c, spawn, [origin[0], origin[1]], probability);
+                styles.push(style);
             }
         }
         animated += 1;
         items.push((index, Item::Cloud(Cloud {
             system,
-            texture,
-            sheet,
-            followers,
-            additive,
-            overbright,
-            refract,
+            styles,
             origin: [world.x * k, canvas.tex.h as f32 - world.y * k],
             scale: [world.scale_x * k, world.scale_y * k],
             angle: world.angle,
