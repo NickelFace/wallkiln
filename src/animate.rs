@@ -1268,7 +1268,15 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
         .spawn()
         .context("starting ffmpeg (is it installed?)")?;
     let mut pipe = ffmpeg.stdin.take().context("no pipe to ffmpeg")?;
+    // The window that started an export reads this to draw its progress bar.
+    let report = std::env::var_os("WALLKILN_PROGRESS").is_some();
+    let mut shown = 0;
     for i in 0..frames {
+        let percent = (i + 1) * 100 / frames;
+        if report && percent != shown {
+            shown = percent;
+            eprintln!("progress {percent}");
+        }
         let mut px = at(i);
         if let Some(old) = tail.get(i as usize) {
             let new = (i * 256 / FADE) as u32;

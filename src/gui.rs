@@ -122,6 +122,7 @@ pub struct WallkilnApp {
     export_total:   usize,
     export_failed:  usize,
     export_rights:  usize,
+    export_percent: std::sync::Arc<std::sync::atomic::AtomicU32>, // of the wallpaper being exported, read from its process
 }
 
 impl WallkilnApp {
@@ -153,6 +154,7 @@ impl WallkilnApp {
             export_total:   0,
             export_failed:  0,
             export_rights:  0,
+            export_percent: Default::default(),
             state:          state.clone(),
         };
 
@@ -322,15 +324,7 @@ impl WallkilnApp {
             .into_iter()
             .map(|(folder, scene)| {
                 let zip = if many {
-                    let name = file_name(&folder_info(&folder).0);
-                    let mut file = format!("{name}.zip");
-                    let mut n = 1;
-                    while !taken.insert(file.clone()) || target.join(&file).exists() {
-                        n += 1;
-                        file = format!("{name}-{n}.zip");
-                        taken.insert(file.clone());
-                    }
-                    target.join(file)
+                    target.join(free_zip_name(&file_name(&folder_info(&folder).0), &mut taken, &target))
                 } else {
                     target.clone()
                 };
@@ -348,13 +342,26 @@ impl WallkilnApp {
             let (folder, scene, zip) = self.export_queue.remove(0);
             let title = folder_info(&folder).0;
             let mut command = std::process::Command::new(crate::desktop::executable());
-            command.arg("export").arg(&folder).arg(&zip);
+            command.arg("export").arg(&folder).arg(&zip).env("WALLKILN_PROGRESS", "1");
             if scene {
                 command.arg("--as-video");
             }
             let number = self.export_total - self.export_queue.len();
-            match command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
-                Ok(child) => {
+            self.export_percent.store(0, std::sync::atomic::Ordering::Relaxed);
+            match command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn() {
+                Ok(mut child) => {
+                    // The renderer writes "progress 42" lines; the rest is ignored.
+                    if let Some(stderr) = child.stderr.take() {
+                        let percent = self.export_percent.clone();
+                        std::thread::spawn(move || {
+                            use std::io::BufRead;
+                            for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
+                                if let Some(n) = line.strip_prefix("progress ").and_then(|n| n.trim().parse::<u32>().ok()) {
+                                    percent.store(n.min(100), std::sync::atomic::Ordering::Relaxed);
+                                }
+                            }
+                        });
+                    }
                     let of = if self.export_total > 1 { format!(" ({number} of {})", self.export_total) } else { String::new() };
                     self.status_msg = format!("Exporting {title}{of}{}…", if scene { ", rendering the scene first" } else { "" });
                     self.exporting = Some((child, folder, zip, title));
@@ -366,6 +373,24 @@ impl WallkilnApp {
                 }
             }
         }
+    }
+
+    /// Kill the running export and drop the rest of the queue.
+    fn stop_export(&mut self) {
+        if let Some((mut child, _, zip, _)) = self.exporting.take() {
+            let pid = child.id();
+            let _ = child.kill();
+            let _ = child.wait();
+            // A half-written ZIP and the process's staging folder are no use to anyone.
+            let _ = std::fs::remove_file(&zip);
+            if let Some(data) = dirs::data_dir() {
+                let _ = std::fs::remove_dir_all(data.join(format!("wallkiln/export-{pid}")));
+            }
+        }
+        let left = self.export_queue.len() + 1;
+        self.export_queue.clear();
+        let saved = self.export_total - self.export_failed - left;
+        self.status_msg = format!("Export stopped: {saved} of {} saved.", self.export_total);
     }
 
     fn finish_export(&mut self, ok: bool, folder: &Path, zip: &Path, title: &str) {
@@ -717,6 +742,22 @@ impl WallkilnApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some((_, _, _, title)) = &self.exporting {
+                    // Wallpapers done, plus the share of the current one.
+                    let done = self.export_total - self.export_queue.len() - 1;
+                    let part = self.export_percent.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0;
+                    let fraction = (done as f32 + part) / self.export_total.max(1) as f32;
+                    let text = if self.export_total > 1 {
+                        format!("{} of {} · {:.0}%", done + 1, self.export_total, fraction * 100.0)
+                    } else {
+                        format!("{:.0}%", fraction * 100.0)
+                    };
+                    ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(text).animate(true))
+                        .on_hover_text(format!("Exporting {title}"));
+                    if ui.small_button("Stop").on_hover_text("Stop exporting; what is saved stays").clicked() {
+                        self.stop_export();
+                    }
+                }
                 if !self.status_msg.is_empty() {
                     ui.label(
                         RichText::new(&self.status_msg)
@@ -974,7 +1015,7 @@ impl eframe::App for WallkilnApp {
             }
         }
         if self.exporting.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         if let Some(status) = self.preparing.as_mut().and_then(|(c, _)| c.try_wait().ok().flatten()) {
             if let Some((_, title)) = self.preparing.take() {
@@ -1560,5 +1601,34 @@ mod tests {
         take_socket(&socket);
         assert!(std::os::unix::net::UnixStream::connect(&socket).is_ok());
         let _ = std::fs::remove_file(&socket);
+    }
+}
+
+/// `name.zip`, or `name-2.zip` and so on when this export or the folder already
+/// has that name. The name is kept in `taken`.
+fn free_zip_name(name: &str, taken: &mut std::collections::HashSet<String>, folder: &Path) -> String {
+    let mut file = format!("{name}.zip");
+    let mut n = 1;
+    while taken.contains(&file) || folder.join(&file).exists() {
+        n += 1;
+        file = format!("{name}-{n}.zip");
+    }
+    taken.insert(file.clone());
+    file
+}
+
+#[cfg(test)]
+mod zip_name_tests {
+    use super::free_zip_name;
+
+    #[test]
+    fn wallpapers_of_one_name_get_numbered_zips() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rain-2.zip"), b"").unwrap();
+        let mut taken = Default::default();
+        let names: Vec<String> = (0..4).map(|_| free_zip_name("rain", &mut taken, &dir)).collect();
+        assert_eq!(names, ["rain.zip", "rain-3.zip", "rain-4.zip", "rain-5.zip"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
