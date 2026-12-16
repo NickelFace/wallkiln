@@ -103,16 +103,12 @@ pub struct PkgLayer {
     pub angle_z: f32,
     /// Opacity [0, 1] (from `alpha`).
     pub opacity: f32,
-    /// Blend mode (0 = Normal, 1 = Additive, 2 = Translucent, from `colorBlendMode`).
-    pub blend_mode: u32,
     /// Whether the layer is visible.
     pub visible: bool,
     /// Full entry name of the `.tex` texture, e.g. `"materials/foo.tex"`.
     pub texture: Option<String>,
     /// Shader name from the layer's material pass, e.g. `"genericimage2"`.
     pub shader: Option<String>,
-    /// Effect file paths from the layer's `effects` array.
-    pub effects: Vec<String>,
 }
 
 impl Default for PkgLayer {
@@ -132,11 +128,9 @@ impl Default for PkgLayer {
             alignment: String::new(),
             additive: false,
             opacity: 1.0,
-            blend_mode: 0,
             visible: true,
             texture: None,
             shader: None,
-            effects: Vec::new(),
         }
     }
 }
@@ -429,7 +423,6 @@ fn parse_scene_json(payload: &[u8], entries: &HashMap<String, &[u8]>, scene: &mu
 
         // Appearance
         let opacity = extract_alpha(obj.get("alpha"));
-        let blend_mode = obj.get("colorBlendMode").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
         let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_owned();
         // Without its own size an image is as large as its model says.
         let model_size = model_val.as_ref().and_then(|m| Some((m.get("width")?.as_f64()? as f32, m.get("height")?.as_f64()? as f32)));
@@ -444,13 +437,6 @@ fn parse_scene_json(payload: &[u8], entries: &HashMap<String, &[u8]>, scene: &mu
         }
         let additive = mat_val.as_ref().and_then(|m| m.pointer("/passes/0/blending")).and_then(|v| v.as_str()) == Some("additive");
 
-        // Effect file paths
-        let effects: Vec<String> = obj
-            .get("effects")
-            .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|e| e.get("file").and_then(|v| v.as_str()).map(|s| s.to_owned())).collect())
-            .unwrap_or_default();
-
         scene.layers.push(PkgLayer {
             id: obj.get("id").and_then(|v| v.as_i64()).unwrap_or(-1),
             model: model_path.to_owned(),
@@ -461,11 +447,9 @@ fn parse_scene_json(payload: &[u8], entries: &HashMap<String, &[u8]>, scene: &mu
             scale_y,
             angle_z,
             opacity,
-            blend_mode,
             visible,
             texture,
             shader,
-            effects,
             parent,
             size,
             color,

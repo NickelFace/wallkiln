@@ -34,33 +34,20 @@ struct GuiState {
     last_applied: Option<PathBuf>,
     /// Screen chosen for Apply: "all" or a screen index; absent until the user picks one.
     target_screen: Option<String>,
+    /// Folders outside the library the user removed from the window.
+    #[serde(default)]
+    hidden: Vec<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
+#[derive(Default)]
 struct GuiSettings {
-    fps_cap: u32,
-    pause_on_fullscreen: bool,
-    pause_on_battery: bool,
     // `mute` of earlier versions did nothing; sound now starts off for everyone.
+    // FPS cap, render scale and the pauses did nothing either and are gone.
     sound: bool,
     sound_output: String,
-    render_scale: f32,
     start_at_login: bool,
-}
-
-impl Default for GuiSettings {
-    fn default() -> Self {
-        Self {
-            fps_cap: 60,
-            pause_on_fullscreen: true,
-            pause_on_battery: true,
-            sound: false,
-            sound_output: String::new(),
-            render_scale: 1.0,
-            start_at_login: false,
-        }
-    }
 }
 
 // ── Library entry ─────────────────────────────────────────────────────────────
@@ -70,7 +57,6 @@ enum WallpaperStatus {
     Works,
     Partial(Vec<String>),
     NotSupported(String),
-    Unchecked,
 }
 
 impl WallpaperStatus {
@@ -79,7 +65,6 @@ impl WallpaperStatus {
             Self::Works => "● works",
             Self::Partial(_) => "● partial",
             Self::NotSupported(_) => "● unsupported",
-            Self::Unchecked => "○ checking…",
         }
     }
 
@@ -88,7 +73,6 @@ impl WallpaperStatus {
             Self::Works => Color32::from_rgb(80, 200, 100),
             Self::Partial(_) => Color32::from_rgb(220, 180, 50),
             Self::NotSupported(_) => Color32::from_rgb(200, 70, 70),
-            Self::Unchecked => Color32::from_gray(130),
         }
     }
 }
@@ -130,6 +114,33 @@ pub struct WallkilnApp {
     export_failed: usize,
     export_rights: usize,
     export_percent: std::sync::Arc<std::sync::atomic::AtomicU32>, // of the wallpaper being exported, read from its process
+    confirm_remove: Option<PathBuf>,                              // a library copy waiting for "move to trash?"
+    previews: Previews,                                           // pictures decoded off the drawing thread
+    plugin_updated: bool,                                         // Plasma still runs an older copy of the plugin
+}
+
+/// Preview pictures are decoded on a thread of their own: reading dozens of
+/// them in the first frame kept the window blank for seconds.
+struct Previews {
+    ask: std::sync::mpsc::Sender<PathBuf>,
+    done: std::sync::mpsc::Receiver<(PathBuf, Option<egui::ColorImage>)>,
+}
+
+impl Previews {
+    fn start(ctx: egui::Context) -> Self {
+        let (ask, asked) = std::sync::mpsc::channel::<PathBuf>();
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for path in asked {
+                let image = decode_preview(&path);
+                if send.send((path, image)).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Self { ask, done }
+    }
 }
 
 impl WallkilnApp {
@@ -163,6 +174,9 @@ impl WallkilnApp {
             export_failed: 0,
             export_rights: 0,
             export_percent: Default::default(),
+            confirm_remove: None,
+            previews: Previews::start(cc.egui_ctx.clone()),
+            plugin_updated: crate::plasma::plugin_waits_for_restart(),
             state: state.clone(),
         };
         // The screen chosen last time; Screen 1 at first or when that screen is gone.
@@ -214,13 +228,16 @@ impl WallkilnApp {
             return;
         }
         // Avoid duplicates
-        if self.library.iter().any(|e| e.path == path) {
+        if self.library.iter().any(|e| e.path == path) || self.state.hidden.contains(&path) {
             return;
         }
 
         let (title, kind) = folder_info(&path);
         let status = check_status(&path);
         let preview_path = find_preview(&path);
+        if let Some(p) = &preview_path {
+            let _ = self.previews.ask.send(p.clone());
+        }
 
         self.library.push(LibEntry { path, title, kind, status, preview_path, texture: None });
     }
@@ -228,6 +245,8 @@ impl WallkilnApp {
     /// Import a file, archive or folder, off the drawing thread: converting
     /// and copying can take a while.
     fn add_entry(&mut self, path: PathBuf) {
+        // Picked again by hand: no longer hidden.
+        self.state.hidden.retain(|h| *h != path);
         if self.importing.is_some() {
             self.status_msg = "Still importing the previous one.".into();
             return;
@@ -457,11 +476,51 @@ impl WallkilnApp {
         }
     }
 
+    /// A copy in the library goes to the trash, after asking. A folder that
+    /// lies elsewhere is only taken out of the window, and stays out.
     fn remove_selected(&mut self) {
-        if let Some(idx) = self.selected.take() {
-            self.library.remove(idx);
-            self.sync_state();
+        let Some(entry) = self.selected.and_then(|i| self.library.get(i)) else { return };
+        if in_library(&entry.path) {
+            self.confirm_remove = Some(entry.path.clone());
+        } else {
+            let path = entry.path.clone();
+            self.state.hidden.push(path.clone());
+            self.drop_entry(&path);
+            self.status_msg = "Removed from the window; the folder itself stays where it is.".into();
         }
+    }
+
+    fn drop_entry(&mut self, path: &Path) {
+        self.library.retain(|e| e.path != path);
+        self.selected = None;
+        self.marked.remove(path);
+        self.sync_state();
+    }
+
+    fn draw_confirm_remove(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.confirm_remove.clone() else { return };
+        let title = self.library.iter().find(|e| e.path == path).map_or_else(String::new, |e| e.title.clone());
+        egui::Window::new("Remove wallpaper").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
+            ctx,
+            |ui| {
+                ui.label(format!("Move \"{title}\" to the trash? It is WallKiln's own copy; you can restore it from the trash."));
+                ui.horizontal(|ui| {
+                    if ui.button("Move to trash").clicked() {
+                        self.confirm_remove = None;
+                        match move_to_trash(&path) {
+                            Ok(()) => {
+                                self.drop_entry(&path);
+                                self.status_msg = format!("{title} is in the trash.");
+                            }
+                            Err(e) => self.status_msg = format!("Could not move {title} to the trash: {e:#}"),
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_remove = None;
+                    }
+                });
+            },
+        );
     }
 
     fn sync_state(&mut self) {
@@ -472,8 +531,6 @@ impl WallkilnApp {
     // ── Wallpaper control ─────────────────────────────────────────────────────
 
     fn apply_wallpaper(&mut self, path: &Path) {
-        let path_str = path.to_string_lossy().to_string();
-
         // Replace whatever is running: one wallpaper process at a time.
         if send_socket_cmd("stop") {
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -499,13 +556,18 @@ impl WallkilnApp {
         }
     }
 
+    /// Stop applying, and put back what the desktop showed before WallKiln.
     fn stop_wallpaper(&mut self) {
         send_socket_cmd("stop");
         if let Some(mut child) = self.daemon_process.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
-        self.status_msg = "Stopped.".into();
+        self.status_msg = match crate::plasma::restore_previous(self.target_screen) {
+            Ok(true) => "Stopped: the wallpaper from before WallKiln is back.".into(),
+            Ok(false) => "Stopped. There is no earlier wallpaper to put back: pick one in the desktop settings.".into(),
+            Err(e) => format!("Stopped, but the earlier wallpaper could not be put back: {e:#}"),
+        };
     }
 
     /// Render the video of the selected scene in the background, without applying it.
@@ -522,13 +584,14 @@ impl WallkilnApp {
 
     // ── Lazy preview loading ──────────────────────────────────────────────────
 
+    /// Turn the pictures the preview thread has decoded into textures.
     fn load_pending_previews(&mut self, ctx: &egui::Context) {
-        for entry in &mut self.library {
-            if entry.texture.is_none() {
-                entry.texture = entry.preview_path.as_deref().and_then(|p| load_preview_texture(p, ctx));
-                // Do not try an unreadable preview again every frame.
-                if entry.texture.is_none() {
-                    entry.preview_path = None;
+        while let Ok((path, image)) = self.previews.done.try_recv() {
+            for entry in self.library.iter_mut().filter(|e| e.preview_path.as_ref() == Some(&path)) {
+                match &image {
+                    Some(image) => entry.texture = Some(ctx.load_texture(path.to_string_lossy(), image.clone(), Default::default())),
+                    // Do not wait for an unreadable preview.
+                    None => entry.preview_path = None,
                 }
             }
         }
@@ -537,6 +600,21 @@ impl WallkilnApp {
     // ── UI helpers ────────────────────────────────────────────────────────────
 
     fn draw_top_bar(&mut self, ui: &mut egui::Ui) {
+        if self.plugin_updated {
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    Color32::from_rgb(220, 180, 50),
+                    "WallKiln's Plasma plugin was updated. Plasma shows the new one after a restart.",
+                );
+                if ui.button("Restart Plasma").clicked() {
+                    self.plugin_updated = false;
+                    self.status_msg = match crate::plasma::restart_plasma() {
+                        Ok(()) => "Plasma is restarting.".into(),
+                        Err(e) => format!("Plasma could not be restarted: {e:#}"),
+                    };
+                }
+            });
+        }
         ui.horizontal(|ui| {
             ui.add_space(4.0);
 
@@ -728,10 +806,8 @@ impl WallkilnApp {
                 self.export_selected();
             }
 
-            if can_act {
-                if ui.button("Remove").clicked() {
-                    self.remove_selected();
-                }
+            if can_act && ui.button("Remove").clicked() {
+                self.remove_selected();
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -764,7 +840,7 @@ impl WallkilnApp {
         const PREVIEW_H: f32 = 105.0;
         const GAP: f32 = 8.0;
 
-        egui::ScrollArea::vertical().id_source("library_scroll").auto_shrink([false; 2]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("library_scroll").auto_shrink([false; 2]).show(ui, |ui| {
             // Calculate how many columns fit
             let avail = ui.available_width();
             let cols = ((avail + GAP) / (CARD_W + GAP)).max(1.0) as usize;
@@ -795,7 +871,7 @@ impl WallkilnApp {
                         let inner = egui::Frame::none()
                             .fill(bg_color)
                             .rounding(6.0)
-                            .stroke(egui::Stroke::new(if selected { 2.0 } else { 1.0 }, border_color))
+                            .stroke(egui::Stroke::new(if selected { 2.0_f32 } else { 1.0 }, border_color))
                             .inner_margin(egui::Margin::same(6.0))
                             .show(ui, |ui| {
                                 ui.vertical(|ui| {
@@ -898,28 +974,6 @@ impl WallkilnApp {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 egui::Grid::new("settings_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    ui.label("FPS cap:");
-                    ui.add(egui::Slider::new(&mut self.state.settings.fps_cap, 1..=120).suffix(" fps"));
-                    ui.end_row();
-
-                    ui.label("Render scale:");
-                    egui::ComboBox::from_id_source("render_scale_cb")
-                        .selected_text(format!("{:.0}%", self.state.settings.render_scale * 100.0))
-                        .show_ui(ui, |ui| {
-                            for (label, v) in [("25%", 0.25f32), ("50%", 0.5), ("75%", 0.75), ("100%", 1.0)] {
-                                ui.selectable_value(&mut self.state.settings.render_scale, v, label);
-                            }
-                        });
-                    ui.end_row();
-
-                    ui.label("Pause on fullscreen:");
-                    ui.checkbox(&mut self.state.settings.pause_on_fullscreen, "");
-                    ui.end_row();
-
-                    ui.label("Pause on battery:");
-                    ui.checkbox(&mut self.state.settings.pause_on_battery, "");
-                    ui.end_row();
-
                     ui.label("Play sound:");
                     ui.checkbox(&mut self.state.settings.sound, "");
                     ui.end_row();
@@ -932,7 +986,7 @@ impl WallkilnApp {
                         self.sound_outputs.iter().find(|(n, _)| n == chosen).map_or_else(|| chosen.clone(), |(_, d)| d.clone())
                     };
                     ui.add_enabled_ui(self.state.settings.sound, |ui| {
-                        egui::ComboBox::from_id_source("sound_output_cb").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt("sound_output_cb").selected_text(shown).width(220.0).show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.state.settings.sound_output, String::new(), "Default");
                             for (name, description) in &self.sound_outputs {
                                 ui.selectable_value(&mut self.state.settings.sound_output, name.clone(), description);
@@ -977,6 +1031,7 @@ impl eframe::App for WallkilnApp {
         if let Some(status) = self.daemon_process.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
             self.daemon_process = None;
             self.status_msg = if status.success() { "Wallpaper applied.".into() } else { format!("Failed to apply ({status}).") };
+            self.plugin_updated = crate::plasma::plugin_waits_for_restart();
         }
         if let Some(status) = self.exporting.as_mut().and_then(|(c, _, _, _)| c.try_wait().ok().flatten()) {
             if let Some((_, folder, zip, title)) = self.exporting.take() {
@@ -1058,6 +1113,7 @@ impl eframe::App for WallkilnApp {
 
         // Settings modal
         self.draw_settings(ctx);
+        self.draw_confirm_remove(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1249,12 +1305,27 @@ fn find_preview(folder: &Path) -> Option<PathBuf> {
     None
 }
 
-fn load_preview_texture(path: &Path, ctx: &egui::Context) -> Option<TextureHandle> {
+fn decode_preview(path: &Path) -> Option<egui::ColorImage> {
     let img = image::open(path).ok()?.resize(160, 100, image::imageops::FilterType::Triangle).to_rgba8();
     let (w, h) = img.dimensions();
-    let pixels = img.into_raw();
-    let egui_img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels);
-    Some(ctx.load_texture(path.to_string_lossy(), egui_img, egui::TextureOptions::default()))
+    Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img.into_raw()))
+}
+
+/// Whether a folder is WallKiln's own copy, inside its library.
+fn in_library(path: &Path) -> bool {
+    crate::library::root().zip(path.canonicalize().ok()).is_some_and(|(root, p)| root.canonicalize().is_ok_and(|r| p.starts_with(r)))
+}
+
+#[cfg(target_os = "linux")]
+fn move_to_trash(path: &Path) -> anyhow::Result<()> {
+    let status = std::process::Command::new("gio").arg("trash").arg(path).status()?;
+    anyhow::ensure!(status.success(), "gio trash failed ({status})");
+    Ok(())
+}
+
+#[cfg(windows)]
+fn move_to_trash(_path: &Path) -> anyhow::Result<()> {
+    anyhow::bail!("moving to the Recycle Bin is not done on Windows yet; delete the folder in Explorer")
 }
 
 fn find_ext(dir: &Path, exts: &[&str]) -> Option<PathBuf> {
@@ -1318,7 +1389,7 @@ pub fn start_daemon_socket() {
         for stream in listener.incoming().flatten() {
             use std::io::BufRead;
             let reader = std::io::BufReader::new(stream);
-            for line in reader.lines().flatten() {
+            for line in reader.lines().map_while(Result::ok) {
                 match line.trim() {
                     "stop" => {
                         log::info!("Received stop command via socket");
@@ -1378,8 +1449,6 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
     }
     let cfg_path = crate::config::Config::system_path();
     if let Ok(mut cfg) = crate::config::Config::load(&cfg_path) {
-        cfg.fps = settings.fps_cap;
-        cfg.pause_on_fullscreen = settings.pause_on_fullscreen;
         let changed = cfg.sound != settings.sound || cfg.sound_output != settings.sound_output;
         cfg.sound = settings.sound;
         cfg.sound_output = settings.sound_output.clone();

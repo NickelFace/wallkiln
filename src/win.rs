@@ -147,6 +147,31 @@ pub fn set_shown(screen: Option<u32>, file: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Stop showing anything on one monitor, or on all of them; the host then
+/// closes its player and Windows' own wallpaper shows again. `false` when
+/// nothing was shown there.
+pub fn clear_shown(screen: Option<u32>) -> Result<bool> {
+    let mut shown = Shown::load();
+    let had = match screen {
+        Some(n) => shown.screens.remove(&n).is_some() || shown.all.is_some(),
+        None => shown.all.take().is_some() | !std::mem::take(&mut shown.screens).is_empty(),
+    };
+    if let Some(n) = screen {
+        // The file for all monitors stays for the others.
+        if let Some(all) = shown.all.take() {
+            let count = monitors().len() as u32;
+            for i in (0..count).filter(|i| *i != n) {
+                shown.screens.entry(i).or_insert_with(|| all.clone());
+            }
+        }
+    }
+    let path = Shown::path();
+    let part = path.with_extension("json.part");
+    std::fs::write(&part, serde_json::to_string_pretty(&shown)?)?;
+    std::fs::rename(&part, &path)?;
+    Ok(had)
+}
+
 /// The list as text, for telling which cached videos are in use.
 pub fn shown_text() -> Option<String> {
     std::fs::read_to_string(Shown::path()).ok()

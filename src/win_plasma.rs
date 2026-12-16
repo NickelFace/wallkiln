@@ -45,6 +45,20 @@ pub fn apply_image(image: &Path) -> Result<()> {
     show(image)
 }
 
+/// Windows has no plugin that waits for a restart.
+pub fn plugin_waits_for_restart() -> bool {
+    false
+}
+
+pub fn restart_plasma() -> Result<()> {
+    Ok(())
+}
+
+/// Stop WallKiln's wallpaper, so Windows' own shows again.
+pub fn restore_previous(screen: Option<u32>) -> Result<bool> {
+    crate::win::clear_shown(screen)
+}
+
 /// Scenes are not drawn live on Windows: they always play as videos.
 pub fn live_ready() -> bool {
     false

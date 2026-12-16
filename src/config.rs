@@ -8,8 +8,7 @@
 //!
 //! # Example config.toml
 //! ```toml
-//! fps = 60
-//! pause_on_fullscreen = true
+//! sound = true
 //! ```
 
 use anyhow::{Context, Result};
@@ -21,15 +20,6 @@ use std::path::{Path, PathBuf};
 /// Full wallpaper-engine configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-    /// Target frame-rate in Hz.
-    #[serde(default = "default_fps")]
-    pub fps: u32,
-
-    /// Pause rendering when any window is fullscreen.
-    /// Saves GPU power during gaming / video playback.
-    #[serde(default = "default_true")]
-    pub pause_on_fullscreen: bool,
-
     /// Play scene sounds and the sound track of videos. Off unless the user
     /// turns it on: a wallpaper that starts playing music surprises.
     #[serde(default)]
@@ -40,16 +30,9 @@ pub struct Config {
     pub sound_output: String,
 }
 
-fn default_fps() -> u32 {
-    60
-}
-fn default_true() -> bool {
-    true
-}
-
 impl Default for Config {
     fn default() -> Self {
-        Self { fps: default_fps(), pause_on_fullscreen: true, sound: false, sound_output: String::new() }
+        Self { sound: false, sound_output: String::new() }
     }
 }
 

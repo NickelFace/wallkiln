@@ -27,14 +27,53 @@ const FILES: [(&str, &str); 11] = [
     ("contents/ui/VideoView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/VideoView.qml")),
 ];
 
-/// Copy the plugin into the user's data directory (also updates it).
+/// Copy the plugin into the user's data directory (also updates it). Plasma
+/// keeps the QML it has loaded, so a changed plugin is noted for the window,
+/// which offers to restart Plasma.
 fn install() -> Result<()> {
     let root = dirs::data_dir().context("no data directory")?.join("plasma/wallpapers").join(PLUGIN);
+    let mut changed = false;
     for (name, body) in FILES {
         let path = root.join(name);
+        if std::fs::read_to_string(&path).is_ok_and(|old| old == body) {
+            continue;
+        }
+        changed |= path.exists();
         std::fs::create_dir_all(path.parent().context("bad path")?)?;
         std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
     }
+    if changed {
+        if let Some(mark) = updated_mark() {
+            let _ = std::fs::write(mark, "");
+        }
+    }
+    Ok(())
+}
+
+/// Written when the plugin's files change under a running Plasma.
+fn updated_mark() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("wallkiln/plugin-updated"))
+}
+
+/// Whether the plugin changed after Plasma started, so Plasma still shows the old one.
+pub fn plugin_waits_for_restart() -> bool {
+    let Some(marked) = updated_mark().and_then(|m| std::fs::metadata(m).ok()).and_then(|m| m.modified().ok()) else { return false };
+    let started = Command::new("pgrep")
+        .args(["-x", "plasmashell"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(|p| p.trim().to_owned()))
+        .and_then(|pid| std::fs::metadata(format!("/proc/{pid}")).ok()?.modified().ok());
+    started.is_some_and(|started| marked > started)
+}
+
+/// Restart Plasma, so it loads the plugin anew.
+pub fn restart_plasma() -> Result<()> {
+    if let Some(mark) = updated_mark() {
+        let _ = std::fs::remove_file(mark);
+    }
+    let status = Command::new("systemctl").args(["--user", "restart", "plasma-plasmashell"]).status().context("running systemctl")?;
+    anyhow::ensure!(status.success(), "systemctl failed ({status})");
     Ok(())
 }
 
@@ -90,8 +129,79 @@ fn wallpaper_script(plugin: &str, key: &str, url: &str, screen: Option<u32>) -> 
 }
 
 fn set_wallpaper(plugin: &str, key: &str, file: &Path) -> Result<()> {
+    remember_previous();
     evaluate(&wallpaper_script(plugin, key, &file_url(file), SCREEN.get().copied()))?;
     Ok(())
+}
+
+/// Where the wallpapers shown before WallKiln's are kept, per screen.
+fn previous_path() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("wallkiln/previous.json"))
+}
+
+/// What each desktop shows now: screen, plugin and picture.
+fn current_wallpapers() -> Result<Vec<serde_json::Value>> {
+    let out = evaluate(
+        "print(JSON.stringify(desktops().filter(d => d.screen >= 0).map(d => { \
+           d.currentConfigGroup = ['Wallpaper', d.wallpaperPlugin, 'General']; \
+           return {screen: d.screen, plugin: d.wallpaperPlugin, image: d.readConfig('Image')}; })))",
+    )?;
+    Ok(serde_json::from_str(out.trim())?)
+}
+
+/// Whether a desktop shows something WallKiln put there.
+fn is_ours(wallpaper: &serde_json::Value, data: &str) -> bool {
+    wallpaper["plugin"] == PLUGIN || wallpaper["image"].as_str().is_some_and(|i| i.contains(data))
+}
+
+/// Before WallKiln changes a desktop, write down what it shows, so Stop can
+/// bring it back. A desktop already showing WallKiln keeps what was written.
+fn remember_previous() {
+    let Some(path) = previous_path() else { return };
+    let Ok(now) = current_wallpapers() else { return };
+    let data = dirs::data_dir().map(|d| d.join("wallkiln").to_string_lossy().into_owned()).unwrap_or_default();
+    let mut saved: serde_json::Map<String, serde_json::Value> =
+        std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let target = SCREEN.get().copied();
+    for w in now {
+        let Some(screen) = w["screen"].as_u64() else { continue };
+        if target.is_some_and(|t| t as u64 != screen) || is_ours(&w, &data) {
+            continue;
+        }
+        saved.insert(screen.to_string(), w);
+    }
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    let _ = std::fs::write(&path, serde_json::Value::Object(saved).to_string());
+}
+
+/// Put back what the desktops (or one screen) showed before WallKiln.
+/// `false` when nothing was written down for them.
+pub fn restore_previous(screen: Option<u32>) -> Result<bool> {
+    let path = previous_path().context("no data directory")?;
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(false) };
+    let mut saved: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
+    let wanted: Vec<String> = saved.keys().filter(|k| screen.is_none_or(|s| **k == s.to_string())).cloned().collect();
+    if wanted.is_empty() {
+        return Ok(false);
+    }
+    let mut script = String::new();
+    for key in &wanted {
+        let w = &saved[key];
+        let (Some(n), Some(plugin)) = (w["screen"].as_u64(), w["plugin"].as_str()) else { continue };
+        // JSON strings are safe JavaScript string literals.
+        let plugin = serde_json::to_string(plugin)?;
+        let image = serde_json::to_string(w["image"].as_str().unwrap_or(""))?;
+        script.push_str(&format!(
+            "for (const d of desktops()) {{ if (d.screen != {n}) continue; d.wallpaperPlugin = {plugin}; \
+               if ({image} != '') {{ d.currentConfigGroup = ['Wallpaper', {plugin}, 'General']; d.writeConfig('Image', {image}); }} }}"
+        ));
+    }
+    evaluate(&script)?;
+    for key in wanted {
+        saved.remove(&key);
+    }
+    std::fs::write(&path, serde_json::Value::Object(saved).to_string())?;
+    Ok(true)
 }
 
 /// Show a still picture.
@@ -253,6 +363,7 @@ pub fn set_sound(on: bool, output: &str) -> Result<()> {
 /// Switch to our plugin and write its settings.
 fn show(values: &[(&str, &str)]) -> Result<()> {
     let (first, rest) = values.split_first().context("nothing to show")?;
+    remember_previous();
     let screen = SCREEN.get().copied();
     let mut script = wallpaper_script(PLUGIN, first.0, "", screen);
     script.truncate(script.len() - " }".len());
