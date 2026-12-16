@@ -163,6 +163,10 @@ impl WallkilnApp {
             export_percent: Default::default(),
             state:          state.clone(),
         };
+        // Screen 1 by default; "All screens" stays a choice in the list.
+        if app.screens.len() > 1 {
+            app.target_screen = app.screens.first().map(|s| s.index);
+        }
 
         // Rewrite the entry so that it points at this program.
         if state.settings.start_at_login {
