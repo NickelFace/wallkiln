@@ -34,7 +34,7 @@ const FADE: u32 = 45;
 
 /// Shared headers: from an installed Wallpaper Engine when there is one,
 /// otherwise WallKiln's own reduced versions.
-fn builtin_header(name: &str) -> Option<&'static str> {
+pub(crate) fn builtin_header(name: &str) -> Option<&'static str> {
     match name {
         "common.h" => Some(include_str!("../shaders/common.h")),
         "common_blending.h" => Some(include_str!("../shaders/common_blending.h")),

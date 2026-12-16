@@ -66,6 +66,32 @@ impl Files {
         self.get(name).map(|d| String::from_utf8_lossy(&d).into_owned())
     }
 
+    /// Shader source with its `#include`s spliced in, as the renderer reads
+    /// it. A header that cannot be found is skipped, and a cycle is cut.
+    fn shader(&self, name: &str) -> Option<String> {
+        let mut seen = BTreeSet::new();
+        Some(self.expand(&self.text(name)?, &mut seen))
+    }
+
+    fn expand(&self, src: &str, seen: &mut BTreeSet<String>) -> String {
+        let mut out = String::new();
+        for line in src.lines() {
+            if let Some(rest) = line.trim_start().strip_prefix("#include") {
+                let name = rest.trim().trim_matches('"').to_owned();
+                if seen.insert(name.clone()) {
+                    let text = self.text(&format!("shaders/{name}")).or_else(|| crate::animate::builtin_header(&name).map(str::to_owned));
+                    if let Some(text) = text {
+                        out.push_str(&self.expand(&text, seen));
+                    }
+                }
+            } else {
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
+        out
+    }
+
     fn json(&self, name: &str) -> Option<Value> {
         let d = self.get(name)?;
         let d = d.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&d);
@@ -102,8 +128,8 @@ pub fn reacts_to_sound(folder: &Path) -> bool {
 const SOUND: &str = "reacts to sound";
 
 fn analyse(folder: &Path) -> (Vec<String>, bool) {
-    // Pictures and sounds are not needed, and they are most of a package.
-    let wanted = |name: &str| [".json", ".frag", ".vert", ".mdl"].iter().any(|e| name.ends_with(e));
+    // Pictures and sounds are not needed, and they are most of a package. Headers are, for `#include`.
+    let wanted = |name: &str| [".json", ".frag", ".vert", ".h", ".mdl"].iter().any(|e| name.ends_with(e));
     let Ok(pkg) = crate::pkg::read_entries_where(&package_path(folder), wanted) else {
         return (vec!["the scene package cannot be read".into()], false);
     };
@@ -205,7 +231,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
         }
         for (shader, combos) in &shaders {
             let source =
-                ["vert", "frag"].iter().filter_map(|e| files.text(&format!("shaders/{shader}.{e}"))).collect::<Vec<_>>().join("\n");
+                ["vert", "frag"].iter().filter_map(|e| files.shader(&format!("shaders/{shader}.{e}"))).collect::<Vec<_>>().join("\n");
             if source.contains("g_AudioSpectrum") && combo_on(&source, combos, "AUDIOPROCESSING") {
                 sound.insert(name.clone());
             }
@@ -315,6 +341,23 @@ mod tests {
         assert!(!combo_on(src, &HashMap::new(), "AUDIOPROCESSING"));
         assert!(combo_on(src, &HashMap::from([("AUDIOPROCESSING".into(), 1)]), "AUDIOPROCESSING"));
         assert!(combo_on("uniform float g_AudioSpectrum16Left[16];", &HashMap::new(), "AUDIOPROCESSING"));
+    }
+
+    #[test]
+    fn includes_are_followed() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-support-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("shaders")).unwrap();
+        std::fs::write(dir.join("shaders/a.frag"), "#include \"head.h\"\n#include \"gone.h\"\nvoid main() {}\n").unwrap();
+        std::fs::write(dir.join("shaders/head.h"), "#include \"a.h\"\n").unwrap();
+        // a.h includes head.h again: a cycle.
+        std::fs::write(dir.join("shaders/a.h"), "#include \"head.h\"\nuniform float g_AudioSpectrum16Left[16];\n").unwrap();
+        let files = Files { pkg: HashMap::new(), assets: Some(dir.clone()) };
+        let src = files.shader("shaders/a.frag").unwrap();
+        assert!(src.contains("g_AudioSpectrum"));
+        assert!(src.contains("void main"));
+        assert!(files.shader("shaders/none.frag").is_none());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
