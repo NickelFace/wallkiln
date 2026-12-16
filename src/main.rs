@@ -38,6 +38,7 @@ mod plasma;
 mod sound;
 mod support;
 mod tex;
+mod we;
 mod web;
 #[cfg(windows)]
 mod win;
@@ -126,6 +127,13 @@ enum Command {
         /// A scene goes as its rendered video instead of its files
         #[arg(long)]
         as_video: bool,
+    },
+
+    /// Show how much the rendered scene videos take; with --clean delete
+    /// those no screen is showing.
+    Cache {
+        #[arg(long)]
+        clean: bool,
     },
 
     /// Show the tray icon.
@@ -249,6 +257,12 @@ fn main() -> Result<()> {
             println!("{}{}", out.display(), if baked { " (scene as video)" } else { "" });
         }
 
+        Command::Cache { clean } => {
+            let (files, bytes) = animate::cache(clean)?;
+            let what = if clean { "deleted" } else { "rendered videos" };
+            println!("{what}: {files}, {:.1} MB", bytes as f64 / 1e6);
+        }
+
         Command::Tray => desktop::run_tray()?,
 
         Command::Gui { restore, minimized } => {
@@ -282,8 +296,9 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
             }
             anyhow::bail!("No video file found in WE folder {}", path.display());
         }
+        // The scene reads the preset's values itself, from the folder picked.
         "scene" => {
-            match animate::apply_to_plasma(path) {
+            match animate::apply_to_plasma(original) {
                 Ok(true) => {
                     log::info!("Scene set as an animated wallpaper");
                     return Ok(());
@@ -291,7 +306,7 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
                 Ok(false) => {}
                 Err(e) => log::warn!("animation failed, using a still picture: {e:#}"),
             }
-            if compose::apply_to_plasma(path)? {
+            if compose::apply_to_plasma(original)? {
                 log::info!("Scene set as the wallpaper");
                 return Ok(());
             }
@@ -307,6 +322,9 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
             if let (Some(config), Some(id)) = (dirs::config_dir(), original.file_name()) {
                 let name = format!("{}.json", id.to_string_lossy());
                 web::with_overrides(&mut properties, &config.join("wallkiln/web").join(name));
+            }
+            if let Some(file) = we::user_file(original) {
+                web::with_overrides(&mut properties, &file);
             }
             let properties = properties.to_string();
             let root = dirs::data_dir().context("no data directory")?.join("wallkiln/web");

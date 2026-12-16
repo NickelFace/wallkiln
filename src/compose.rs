@@ -23,18 +23,17 @@ pub struct Composed {
 
 /// Path of the package belonging to a Wallpaper Engine scene folder.
 pub fn package_path(folder: &Path) -> PathBuf {
-    let file = std::fs::read_to_string(folder.join("project.json"))
+    let file = crate::library::read_project(folder)
         .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok())
         .and_then(|v| v.get("file")?.as_str().map(str::to_owned))
         .unwrap_or_else(|| "scene.json".into());
     let stem = Path::new(&file).file_stem().and_then(|s| s.to_str()).unwrap_or("scene");
     folder.join(format!("{stem}.pkg"))
 }
 
-pub fn compose_folder(folder: &Path) -> Result<Composed> {
-    let pkg = package_path(folder);
-    let scene = crate::pkg::read_pkg(&pkg)?;
+pub fn compose_folder(original: &Path) -> Result<Composed> {
+    let (folder, settings) = crate::we::Settings::of(original);
+    let scene = crate::pkg::read_pkg(&package_path(&folder), &settings)?;
     compose(&scene)
 }
 

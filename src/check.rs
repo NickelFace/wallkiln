@@ -99,7 +99,7 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
     println!("  — scene.pkg:");
     if pkg_path.exists() {
         if crate::pkg::is_valid_pkg(&pkg_path) {
-            match crate::pkg::read_pkg(&pkg_path) {
+            match crate::pkg::read_pkg(&pkg_path, &crate::we::Settings::of(path).1) {
                 Ok(scene) => {
                     let other = scene.total_objects.saturating_sub(scene.image_object_count);
                     let all_parsed = scene.layers.len() == scene.image_object_count;

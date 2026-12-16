@@ -10,9 +10,10 @@
 //! drawing anything, so it is cheap enough for every card of the library.
 
 use crate::compose::package_path;
+use crate::we::{plain, Files};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Particle steps `particles.rs` carries out; others are left out of the video.
 const PARTICLE_STEPS: &[&str] = &[
@@ -46,64 +47,6 @@ const PARTICLE_STEPS: &[&str] = &[
     "rope",
 ];
 
-struct Files {
-    pkg: HashMap<String, Vec<u8>>,
-    assets: Option<PathBuf>,
-}
-
-impl Files {
-    fn get(&self, name: &str) -> Option<Vec<u8>> {
-        if let Some(d) = self.pkg.get(name) {
-            return Some(d.clone());
-        }
-        if name.contains("..") {
-            return None;
-        }
-        std::fs::read(self.assets.as_ref()?.join(name)).ok()
-    }
-
-    fn text(&self, name: &str) -> Option<String> {
-        self.get(name).map(|d| String::from_utf8_lossy(&d).into_owned())
-    }
-
-    /// Shader source with its `#include`s spliced in, as the renderer reads
-    /// it. A header that cannot be found is skipped, and a cycle is cut.
-    fn shader(&self, name: &str) -> Option<String> {
-        let mut seen = BTreeSet::new();
-        Some(self.expand(&self.text(name)?, &mut seen))
-    }
-
-    fn expand(&self, src: &str, seen: &mut BTreeSet<String>) -> String {
-        let mut out = String::new();
-        for line in src.lines() {
-            if let Some(rest) = line.trim_start().strip_prefix("#include") {
-                let name = rest.trim().trim_matches('"').to_owned();
-                if seen.insert(name.clone()) {
-                    let text = self.text(&format!("shaders/{name}")).or_else(|| crate::animate::builtin_header(&name).map(str::to_owned));
-                    if let Some(text) = text {
-                        out.push_str(&self.expand(&text, seen));
-                    }
-                }
-            } else {
-                out.push_str(line);
-            }
-            out.push('\n');
-        }
-        out
-    }
-
-    fn json(&self, name: &str) -> Option<Value> {
-        let d = self.get(name)?;
-        let d = d.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&d);
-        serde_json::from_slice(d).ok().or_else(|| serde_json::from_str(&crate::animate::relaxed(&String::from_utf8_lossy(d))).ok())
-    }
-}
-
-/// A property is either plain or `{"value": ..., "user": ..., "script": ...}`.
-fn plain(v: &Value) -> &Value {
-    v.get("value").unwrap_or(v)
-}
-
 fn shown(v: &Value) -> bool {
     plain(v).as_bool().unwrap_or(true)
 }
@@ -133,7 +76,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
     let Ok(pkg) = crate::pkg::read_entries_where(&package_path(folder), wanted) else {
         return (vec!["the scene package cannot be read".into()], false);
     };
-    let files = Files { pkg, assets: crate::library::wallpaper_engine_assets() };
+    let files = Files { pkg, assets: crate::library::wallpaper_engine_assets(), settings: Default::default() };
     let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else {
         return (vec!["scene.json cannot be read".into()], false);
     };
@@ -352,7 +295,7 @@ mod tests {
         std::fs::write(dir.join("shaders/head.h"), "#include \"a.h\"\n").unwrap();
         // a.h includes head.h again: a cycle.
         std::fs::write(dir.join("shaders/a.h"), "#include \"head.h\"\nuniform float g_AudioSpectrum16Left[16];\n").unwrap();
-        let files = Files { pkg: HashMap::new(), assets: Some(dir.clone()) };
+        let files = Files { pkg: HashMap::new(), assets: Some(dir.clone()), settings: Default::default() };
         let src = files.shader("shaders/a.frag").unwrap();
         assert!(src.contains("g_AudioSpectrum"));
         assert!(src.contains("void main"));

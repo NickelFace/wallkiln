@@ -8,18 +8,10 @@
 
 use crate::compose::{package_path, world_transform};
 use crate::pkg::PkgLayer;
+use crate::we::{numbers, plain};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-
-/// A property is either plain or `{"value": ..., "user": ...}`.
-fn plain(v: &Value) -> &Value {
-    v.get("value").unwrap_or(v)
-}
-
-fn numbers(v: &Value) -> Vec<f32> {
-    plain(v).as_str().unwrap_or("").split_whitespace().filter_map(|x| x.parse().ok()).collect()
-}
 
 /// Whether a text layer is a clock this module can draw: its script tells the
 /// time in the usual way.
@@ -30,13 +22,16 @@ pub fn is_clock(object: &Value) -> bool {
 
 /// JSON describing the clocks of a scene folder, for the plugin. Fonts and
 /// masks it refers to are placed in `dir`. `None` when there is no clock.
-pub fn overlay(folder: &Path, dir: &Path) -> Result<Option<String>> {
+pub fn overlay(original: &Path, dir: &Path) -> Result<Option<String>> {
+    let (folder, settings) = crate::we::Settings::of(original);
+    let folder = folder.as_path();
     let pkg = package_path(folder);
-    let scene = crate::pkg::read_pkg(&pkg)?;
+    let scene = crate::pkg::read_pkg(&pkg, &settings)?;
     let entries = crate::pkg::read_entries(&pkg)?;
     let json_of = |name: &str| -> Option<Value> {
-        let d = entries.get(name)?;
-        serde_json::from_slice(d.strip_prefix(b"\xef\xbb\xbf").unwrap_or(d)).ok()
+        let mut v = crate::we::json(entries.get(name)?)?;
+        settings.bind(&mut v);
+        Some(v)
     };
     let root = json_of("scene.json").or_else(|| json_of("gifscene.json")).context("no scene.json")?;
     let size = &root["general"]["orthogonalprojection"];

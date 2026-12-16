@@ -8,6 +8,7 @@
 //! Forces that depend on where a particle is (turbulence, control points)
 //! have no closed form: such paths are stepped from birth and remembered.
 
+use crate::we::numbers;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -155,23 +156,13 @@ pub struct System {
     paths: RefCell<HashMap<i64, Vec<[f32; 4]>>>,
 }
 
-/// Numbers from a JSON number, "x y z" string or {"value": ...} wrapper.
-fn list(v: &Value) -> Vec<f32> {
-    match v {
-        Value::Number(n) => vec![n.as_f64().unwrap_or(0.0) as f32],
-        Value::String(s) => s.split_whitespace().filter_map(|x| x.parse().ok()).collect(),
-        Value::Object(o) => o.get("value").map(list).unwrap_or_default(),
-        _ => Vec::new(),
-    }
-}
-
 fn num(v: &Value, or: f32) -> f32 {
-    list(v).first().copied().unwrap_or(or)
+    numbers(v).first().copied().unwrap_or(or)
 }
 
+/// Three numbers; one number stands for all three.
 fn vec3(v: &Value, or: f32) -> [f32; 3] {
-    let l = list(v);
-    std::array::from_fn(|i| l.get(i).or_else(|| if l.len() == 1 { l.first() } else { None }).copied().unwrap_or(or))
+    crate::we::vec3(v, [or; 3])
 }
 
 fn named<'a>(def: &'a Value, group: &str, name: &str) -> Option<&'a Value> {
@@ -697,18 +688,18 @@ impl System {
         // Every rotation initializer adds its own turn; z is the turn on screen.
         let mut angle = 0.0;
         for (i, rot) in self.def["initializer"].as_array().into_iter().flatten().filter(|x| x["name"] == "rotationrandom").enumerate() {
-            let z = |v: &Value, or: f32| list(v).last().copied().unwrap_or(or);
+            let z = |v: &Value, or: f32| numbers(v).last().copied().unwrap_or(or);
             angle += mix(z(&rot["min"], 0.0), z(&rot["max"], TAU), r(4 + 100 * i as u64));
         }
         // A particle only spins under `angularmovement`; its force turns it
         // faster and faster, its drag slows it down as in `movement`.
         if let Some(m) = op("angularmovement") {
             let spin = init("angularvelocityrandom").map_or(0.0, |a| {
-                let lo = list(&a["min"]).last().copied().unwrap_or(-5.0);
-                let hi = list(&a["max"]).last().copied().unwrap_or(5.0);
+                let lo = numbers(&a["min"]).last().copied().unwrap_or(-5.0);
+                let hi = numbers(&a["max"]).last().copied().unwrap_or(5.0);
                 mix(lo, hi, r(5))
             });
-            let force = list(&m["force"]).get(2).copied().unwrap_or(0.0);
+            let force = numbers(&m["force"]).get(2).copied().unwrap_or(0.0);
             let drag = num(&m["drag"], 0.0);
             angle += if drag > 0.001 {
                 let end = force / drag;

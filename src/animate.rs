@@ -12,6 +12,7 @@ use crate::model::{self, Mat};
 use crate::particles::{Spawn, Sprite, System};
 use crate::pkg::{Node, PkgLayer, ScenePkg};
 use crate::tex;
+use crate::we::{numbers, vec3, Files};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 /// Bump when the rendering changes, so cached videos are made again.
-const VERSION: u32 = 11;
+const VERSION: u32 = 12;
 /// Scenes with 3D models were drawn without them (or without reflections) before this version.
 const MODELS_VERSION: u32 = 6;
 const MAX_SIDE: f32 = 1920.0;
@@ -49,53 +50,6 @@ fn assets_dir() -> Option<PathBuf> {
     }
 }
 
-struct Files {
-    pkg: HashMap<String, Vec<u8>>,
-    assets: Option<PathBuf>,
-    /// The wallpaper's settings (`general.properties` of project.json).
-    properties: Value,
-}
-
-impl Files {
-    fn get(&self, name: &str) -> Option<Vec<u8>> {
-        if let Some(d) = self.pkg.get(name) {
-            return Some(d.clone());
-        }
-        if name.contains("..") {
-            return None;
-        }
-        std::fs::read(self.assets.as_ref()?.join(name)).ok()
-    }
-
-    fn json(&self, name: &str) -> Option<Value> {
-        let d = self.get(name)?;
-        let d = d.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&d);
-        serde_json::from_slice(d).ok().or_else(|| serde_json::from_str(&relaxed(&String::from_utf8_lossy(d))).ok())
-    }
-
-    fn expand(&self, src: &str, seen: &mut HashSet<String>) -> Result<String> {
-        let mut out = String::new();
-        for line in src.lines() {
-            let t = line.trim_start();
-            if let Some(rest) = t.strip_prefix("#include") {
-                let name = rest.trim().trim_matches('"').to_owned();
-                if seen.insert(name.clone()) {
-                    let text = self
-                        .get(&format!("shaders/{name}"))
-                        .map(|d| String::from_utf8_lossy(&d).into_owned())
-                        .or_else(|| builtin_header(&name).map(str::to_owned))
-                        .with_context(|| format!("missing shader header {name}"))?;
-                    out.push_str(&self.expand(&text, seen)?);
-                }
-            } else if !t.starts_with("#require") && !t.starts_with("#version") {
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-        Ok(out)
-    }
-}
-
 const PRELUDE: &str = "#version 130
 #define GLSL 1
 #define HLSL 0
@@ -115,66 +69,11 @@ const PRELUDE: &str = "#version 130
 #define fmod(a, b) mod(a, b)
 ";
 
-/// JSON as Wallpaper Engine accepts it: without `//` and `/* */` comments
-/// and commas before a closing bracket, which strict JSON forbids.
-pub(crate) fn relaxed(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    let mut in_string = false;
-    while let Some(c) = chars.next() {
-        if in_string {
-            out.push(c);
-            match c {
-                '\\' => out.extend(chars.next()),
-                '"' => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match (c, chars.peek()) {
-            ('"', _) => {
-                in_string = true;
-                out.push(c);
-            }
-            ('/', Some('/')) => while chars.next_if(|&n| n != '\n').is_some() {},
-            ('/', Some('*')) => {
-                chars.next();
-                let mut last = ' ';
-                while let Some(n) = chars.next() {
-                    if last == '*' && n == '/' {
-                        break;
-                    }
-                    last = n;
-                }
-            }
-            (']' | '}', _) => {
-                let kept = out.trim_end().len();
-                if out[..kept].ends_with(',') {
-                    out.truncate(kept - 1);
-                }
-                out.push(c);
-            }
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
 /// `// {...}` annotation of a shader line, if it is valid JSON.
 fn annotation(line: &str) -> Option<Value> {
     let at = line.find("//")?;
     let json = &line[at..];
     serde_json::from_str(&json[json.find('{')?..]).ok()
-}
-
-fn numbers(v: &Value) -> Vec<f32> {
-    match v {
-        Value::Number(n) => vec![n.as_f64().unwrap_or(0.0) as f32],
-        Value::Bool(b) => vec![*b as u8 as f32],
-        Value::String(s) => s.split_whitespace().filter_map(|x| x.parse().ok()).collect(),
-        Value::Object(o) => o.get("value").map(numbers).unwrap_or_default(),
-        _ => Vec::new(),
-    }
 }
 
 struct Pass {
@@ -389,7 +288,7 @@ impl Loader<'_> {
         let shader = material["shader"].as_str().context("material without shader")?;
         let source = |ext: &str| -> Result<String> {
             let d = self.files.get(&format!("shaders/{shader}.{ext}")).with_context(|| format!("no {shader}.{ext}"))?;
-            self.files.expand(&String::from_utf8_lossy(&d), &mut HashSet::new())
+            self.files.expand(&String::from_utf8_lossy(&d), &mut HashSet::new(), false)
         };
         let (vert, frag) = (source("vert")?, source("frag")?);
 
@@ -431,19 +330,15 @@ impl Loader<'_> {
             let from_settings = |k: &str| {
                 [instance, material].into_iter().find_map(|v| {
                     let (name, _) = v["usershadervalues"].as_object()?.iter().find(|(_, to)| to.as_str() == Some(k))?;
-                    self.files.properties.get(name).map(|p| p.get("value").unwrap_or(p))
+                    self.files.settings.get(name)
                 })
             };
-            // A value tied to a setting (`{"user": name, "value": …}`) follows the setting.
-            let follow = |v: &'_ Value| -> Value {
-                let name = v["user"].as_str().or_else(|| v["user"]["name"].as_str());
-                name.and_then(|n| self.files.properties.get(n)).map_or_else(|| v.clone(), |p| p.get("value").unwrap_or(p).clone())
-            };
+            // Values tied to settings were bound when the files were read.
             let given = a["material"].as_str().and_then(|k| {
                 from_settings(k)
                     .cloned()
-                    .or_else(|| instance["constantshadervalues"].get(k).map(follow))
-                    .or_else(|| material["constantshadervalues"].get(k).map(follow))
+                    .or_else(|| instance["constantshadervalues"].get(k).cloned())
+                    .or_else(|| material["constantshadervalues"].get(k).cloned())
             });
             let value = numbers(given.as_ref().unwrap_or(&a["default"]));
             if !value.is_empty() {
@@ -854,14 +749,11 @@ struct Built {
     skipped: Vec<String>,
 }
 
-fn build(folder: &Path) -> Result<Built> {
-    let path = package_path(folder);
-    let scene: ScenePkg = crate::pkg::read_pkg(&path)?;
-    let properties = std::fs::read_to_string(folder.join("project.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
-        .map_or(Value::Null, |p| p["general"]["properties"].clone());
-    let files = Files { pkg: crate::pkg::read_entries(&path)?, assets: assets_dir(), properties };
+fn build(original: &Path) -> Result<Built> {
+    let (folder, settings) = crate::we::Settings::of(original);
+    let path = package_path(&folder);
+    let scene: ScenePkg = crate::pkg::read_pkg(&path, &settings)?;
+    let files = Files { pkg: crate::pkg::read_entries(&path)?, assets: assets_dir(), settings };
     let root = files.json("scene.json").or_else(|| files.json("gifscene.json")).context("no scene.json")?;
     let objects: HashMap<i64, Value> =
         root["objects"].as_array().into_iter().flatten().filter_map(|o| Some((o["id"].as_i64()?, o.clone()))).collect();
@@ -1107,7 +999,7 @@ void main() {
                 pass["usershadervalues"]
                     .as_object()
                     .and_then(|m| m.iter().find(|(_, to)| to.as_str() == Some(key)))
-                    .and_then(|(name, _)| loader.files.properties.get(name))
+                    .and_then(|(name, _)| loader.files.settings.get(name))
                     .map(numbers)
                     .filter(|c| c.len() >= 3)
                     .map_or([1.0; 3], |c| [c[0], c[1], c[2]])
@@ -1219,12 +1111,6 @@ void main() {
         loop_period,
         skipped,
     })
-}
-
-/// Three numbers of a scene value ("1 2 3", or a setting holding that), with defaults.
-fn vec3(v: &Value, default: [f32; 3]) -> [f32; 3] {
-    let n = numbers(v);
-    [0, 1, 2].map(|i| n.get(i).copied().unwrap_or(default[i]))
 }
 
 /// Where an object of the scene sits in the 3D world, through its parents;
@@ -1498,25 +1384,38 @@ fn remove_leftovers(dir: &Path) {
     }
 }
 
-/// Whether `name` is a video of the wallpaper `id`, from any version of it.
+/// Whether `name` is a video of the wallpaper `id`, from any version of it
+/// and with any settings: `<id>-<changed>[-<settings>]-v<version>.mp4`.
 fn is_video_of(name: &str, id: &str) -> bool {
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let key = |s: &str| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit());
     name.strip_prefix(id)
         .and_then(|rest| rest.strip_prefix('-'))
         .and_then(|rest| rest.strip_suffix(".mp4"))
-        .and_then(|rest| rest.split_once("-v"))
-        .is_some_and(|(changed, version)| number(changed) && number(version))
+        .and_then(|rest| rest.rsplit_once("-v"))
+        .is_some_and(|(rest, version)| {
+            number(version)
+                && match rest.split_once('-') {
+                    Some((changed, settings)) => number(changed) && key(settings),
+                    None => number(rest),
+                }
+        })
+}
+
+/// A short name for what else changes the picture of a scene: its settings,
+/// and whether Wallpaper Engine's own assets were found.
+fn settings_key(settings: &crate::we::Settings) -> String {
+    let text = format!("{}{}", serde_json::Value::Object(settings.values().clone()), assets_dir().is_some());
+    // FNV-1a: the same on every build, unlike the standard library's hasher.
+    let hash = text.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+    format!("{hash:08x}")
 }
 
 /// Delete outdated videos of this wallpaper. A screen may still be playing one,
 /// so whatever Plasma's configuration mentions stays.
 fn remove_outdated(dir: &Path, id: &str, current: &Path) {
     // Without the configuration there is no telling what is in use.
-    #[cfg(target_os = "linux")]
-    let used = dirs::config_dir().and_then(|d| std::fs::read_to_string(d.join("plasma-org.kde.plasma.desktop-appletsrc")).ok());
-    #[cfg(windows)]
-    let used = crate::win::shown_text();
-    let Some(used) = used else {
+    let Some(used) = shown_now() else {
         return;
     };
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -1526,6 +1425,38 @@ fn remove_outdated(dir: &Path, id: &str, current: &Path) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// What Plasma (or the Windows player) is showing now, to keep its videos.
+fn shown_now() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let used = dirs::config_dir().and_then(|d| std::fs::read_to_string(d.join("plasma-org.kde.plasma.desktop-appletsrc")).ok());
+    #[cfg(windows)]
+    let used = crate::win::shown_text();
+    used
+}
+
+/// Size of the rendered videos, and with `clean` delete those no screen is
+/// showing. Returns (files, bytes) of what is there, or of what was deleted.
+pub fn cache(clean: bool) -> Result<(usize, u64)> {
+    let dir = videos_dir()?;
+    let used = if clean { Some(shown_now().context("cannot tell which videos are in use")?) } else { None };
+    let (mut files, mut bytes) = (0, 0);
+    for entry in std::fs::read_dir(&dir)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if !name.ends_with(".mp4") {
+            continue;
+        }
+        if let Some(used) = &used {
+            if used.contains(&name) || std::fs::remove_file(entry.path()).is_err() {
+                continue;
+            }
+        }
+        files += 1;
+        bytes += size;
+    }
+    Ok((files, bytes))
 }
 
 fn videos_dir() -> Result<PathBuf> {
@@ -1548,23 +1479,26 @@ fn sounds_dir() -> Result<PathBuf> {
 fn uses_models(folder: &Path) -> bool {
     let path = package_path(folder);
     let Ok(files) = crate::pkg::read_entries(&path) else { return false };
-    let files = Files { pkg: files, assets: None, properties: Value::Null };
+    let files = Files { pkg: files, assets: None, settings: Default::default() };
     let root = files.json("scene.json").or_else(|| files.json("gifscene.json"));
     root.is_some_and(|r| r["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl"))))
 }
 
 /// Render the video of a scene into the cache, or reuse the one that is there.
 /// `Ok(None)` when nothing in the scene moves.
+/// `folder` is the one the user picked: for a preset, not the scene's own.
 pub fn prepare(folder: &Path) -> Result<Option<PathBuf>> {
     let dir = videos_dir()?;
     let id = scene_id(folder);
     let id = id.as_str();
-    let source = package_path(folder);
+    let (base, settings) = crate::we::Settings::of(folder);
+    let source = package_path(&base);
     // An unpacked scene changes with its scene.json.
     let source = if source.exists() { source } else { source.with_extension("json") };
     let changed = std::fs::metadata(source)?.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_secs();
-    let version = if uses_models(folder) { VERSION.max(MODELS_VERSION) } else { VERSION };
-    let out = dir.join(format!("{id}-{changed}-v{version}.mp4"));
+    let version = if uses_models(&base) { VERSION.max(MODELS_VERSION) } else { VERSION };
+    let key = settings_key(&settings);
+    let out = dir.join(format!("{id}-{changed}-{key}-v{version}.mp4"));
     remove_leftovers(&dir);
     if !out.exists() {
         println!("rendering {SECONDS} s of video, this takes a while…");
@@ -1592,7 +1526,7 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
         None
     });
     // A scene that reacts to sound is drawn live, when Plasma can.
-    let live = crate::plasma::live_ready() && crate::support::reacts_to_sound(folder);
+    let live = crate::plasma::live_ready() && crate::support::reacts_to_sound(&crate::we::Settings::of(folder).0);
     if live {
         match crate::plasma::use_live_module() {
             Ok(true) => println!("This scene reacts to sound. Restart Plasma once to see it: systemctl --user restart plasma-plasmashell"),
@@ -1606,7 +1540,8 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_video_of, relaxed, scene_id, sounds_dir, uses_models};
+    use super::{is_video_of, scene_id, sounds_dir, uses_models};
+    use crate::we::relaxed;
 
     #[test]
     fn scenes_with_dashes_get_their_own_sounds_folder() {
@@ -1645,5 +1580,18 @@ mod tests {
         assert!(!is_video_of("123-1700000000-v3.mp4", "12"));
         assert!(!is_video_of("12-old-1700000000-v3.mp4", "12"));
         assert!(!is_video_of("12-1700000000-v3.4567.part.mp4", "12"));
+        assert!(is_video_of("12-1700000000-0a1b2c3d-v12.mp4", "12"));
+        assert!(!is_video_of("12-1700000000-xyz-v12.mp4", "12"));
+        assert!(is_video_of("my-a-1700000000-0a1b2c3d-v12.mp4", "my-a"));
+        assert!(!is_video_of("my-a-1700000000-0a1b2c3d-v12.mp4", "my"));
+    }
+
+    #[test]
+    fn other_settings_give_another_video() {
+        let of = |v: serde_json::Value| super::settings_key(&crate::we::Settings::from_project(&v));
+        let zoom = |z: f64| serde_json::json!({"general": {"properties": {"zoom": {"value": z}}}});
+        assert_eq!(of(zoom(1.0)), of(zoom(1.0)));
+        assert_ne!(of(zoom(1.0)), of(zoom(2.0)));
+        assert_eq!(of(zoom(1.0)).len(), 8);
     }
 }

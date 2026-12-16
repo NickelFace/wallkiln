@@ -146,10 +146,10 @@ impl Default for PkgLayer {
 /// Read a `scene.pkg` file and return the extracted scene data.
 ///
 /// On parse error returns `Err`; the caller should log and fall back gracefully.
-pub fn read_pkg(path: &Path) -> Result<ScenePkg> {
+pub fn read_pkg(path: &Path, settings: &crate::we::Settings) -> Result<ScenePkg> {
     if let Some(files) = unpacked(path, &|_| true)? {
         let map: HashMap<String, &[u8]> = files.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
-        return Ok(scene_from_entries(&map, &main_name(path)));
+        return Ok(scene_from_entries(&map, &main_name(path), settings));
     }
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
 
@@ -172,7 +172,7 @@ pub fn read_pkg(path: &Path) -> Result<ScenePkg> {
 
     log::debug!("scene.pkg magic at offset {magic_offset}: {:?}", String::from_utf8_lossy(&data[magic_offset..magic_offset + 8]));
 
-    parse_pkg(&data, magic_offset, &main_name(path))
+    parse_pkg(&data, magic_offset, &main_name(path), settings)
 }
 
 /// The scene description inside a package: `foo.pkg` holds `foo.json`.
@@ -275,7 +275,7 @@ fn unpacked(pkg: &Path, keep: &dyn Fn(&str) -> bool) -> Result<Option<HashMap<St
 // All known PKGV versions (PKGV0001, PKGV0012, PKGV0024, …) use the same
 // variable-length entry layout.
 
-fn parse_pkg(data: &[u8], magic_offset: usize, main: &str) -> Result<ScenePkg> {
+fn parse_pkg(data: &[u8], magic_offset: usize, main: &str, settings: &crate::we::Settings) -> Result<ScenePkg> {
     let mut cur = Cursor::new(data);
     cur.seek(SeekFrom::Start((magic_offset + 8) as u64))?;
 
@@ -322,11 +322,11 @@ fn parse_pkg(data: &[u8], magic_offset: usize, main: &str) -> Result<ScenePkg> {
         })
         .collect();
 
-    Ok(scene_from_entries(&entry_map, main))
+    Ok(scene_from_entries(&entry_map, main, settings))
 }
 
 /// The scene described by the files of a package.
-fn scene_from_entries(entry_map: &HashMap<String, &[u8]>, main: &str) -> ScenePkg {
+fn scene_from_entries(entry_map: &HashMap<String, &[u8]>, main: &str, settings: &crate::we::Settings) -> ScenePkg {
     let mut scene = ScenePkg::default();
 
     // Collect shaders and textures from every entry, in a stable order
@@ -347,7 +347,7 @@ fn scene_from_entries(entry_map: &HashMap<String, &[u8]>, main: &str) -> ScenePk
 
     // Parse the scene graph
     if let Some(payload) = entry_map.get(main).or_else(|| entry_map.get("scene.json")).or_else(|| entry_map.get("gifscene.json")) {
-        parse_scene_json(payload, entry_map, &mut scene);
+        parse_scene_json(payload, entry_map, &mut scene, settings);
     }
 
     scene
@@ -359,14 +359,13 @@ struct RawName<'a> {
 
 // ── scene.json parser ─────────────────────────────────────────────────────────
 
-fn parse_scene_json(payload: &[u8], entries: &HashMap<String, &[u8]>, scene: &mut ScenePkg) {
-    let root: serde_json::Value = match serde_json::from_slice(payload.strip_prefix(b"\xef\xbb\xbf").unwrap_or(payload)) {
-        Ok(v) => v,
-        Err(e) => {
-            log::warn!("scene.json parse error: {e}");
-            return;
-        }
+fn parse_scene_json(payload: &[u8], entries: &HashMap<String, &[u8]>, scene: &mut ScenePkg, settings: &crate::we::Settings) {
+    let Some(mut root) = crate::we::json(payload) else {
+        log::warn!("scene.json cannot be parsed");
+        return;
     };
+    // Values tied to the wallpaper's settings become what the settings say.
+    settings.bind(&mut root);
 
     // Background color — space-separated RGB or RGBA floats in [0, 1]
     if let Some(cc) = root.pointer("/general/clearcolor").and_then(|v| v.as_str()) {
@@ -392,10 +391,8 @@ fn parse_scene_json(payload: &[u8], entries: &HashMap<String, &[u8]>, scene: &mu
 
     for obj in objects {
         let (x, y) = parse_vec3_xy(text(obj, "origin"));
-        let (scale_x, scale_y) = match text(obj, "scale") {
-            Some(s) => parse_vec3_xy(Some(s)),
-            None => (1.0, 1.0),
-        };
+        // One number scales every axis.
+        let [scale_x, scale_y, _] = crate::we::vec3(&obj["scale"], [1.0; 3]);
         let angle_z = parse_vec3_z(text(obj, "angles"));
         let parent = obj.get("parent").and_then(|v| v.as_i64());
         let visible = plain(obj, "visible").and_then(|v| v.as_bool()).unwrap_or(true);
