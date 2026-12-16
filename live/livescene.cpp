@@ -191,7 +191,9 @@ void LiveScene::poll()
     if (seq == 0 || seq == m_seq)
         return;
     const qint64 frame = qint64(m_width) * m_height * 4;
-    QImage image(int(m_width), int(m_height), QImage::Format_RGBA8888);
+    // The scene is opaque, so its bytes read the same as premultiplied ones:
+    // the format Qt uploads as it is, without converting every pixel.
+    QImage image(int(m_width), int(m_height), QImage::Format_RGBA8888_Premultiplied);
     std::memcpy(image.bits(), m_map + DataAt + (seq % 2) * frame, size_t(frame));
     // The renderer may have gone round to this buffer again meanwhile.
     if (load<quint64>(m_map + SeqAt) > seq + 1)
@@ -217,7 +219,7 @@ QSGNode *LiveScene::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         m_dirty = true;
     }
     if (m_dirty) {
-        node->setTexture(window()->createTextureFromImage(m_frame));
+        node->setTexture(window()->createTextureFromImage(m_frame, QQuickWindow::TextureIsOpaque));
         m_dirty = false;
     }
     // Fill the item, cutting off what sticks out (as PreserveAspectCrop).
