@@ -56,9 +56,10 @@ fn check_we_folder(original: &Path) {
         "image" => check_we_image(path, file),
         "scene" => check_we_scene(path, file),
         "web" => check_we_web(path, file),
+        "application" => check_we_application(path),
         other => {
             println!("  ✗  WallKiln does not support WE type '{other}'.");
-            println!("     Supported: video, image, scene, web.");
+            println!("     Supported: video, image, scene, web, application.");
         }
     }
 }
@@ -187,6 +188,24 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
         for gap in gaps {
             println!("           ⚠  {gap}");
         }
+    }
+}
+
+fn check_we_application(path: &Path) {
+    #[cfg(target_os = "linux")]
+    let (program, missing) = (crate::program::program(path), crate::program::missing());
+    #[cfg(windows)]
+    let (program, missing) = (crate::win::program(path), None::<&str>);
+    let Some(program) = program else {
+        println!("  ✗  the Windows program named in project.json is missing");
+        println!("  run:     ✗  Missing program");
+        return;
+    };
+    println!("  ✓  program: {}", program.display());
+    println!();
+    match missing {
+        Some(why) => println!("  run:     ✗  Windows program; {why}"),
+        None => println!("  run:     ✓  Supported (the program runs as the wallpaper)"),
     }
 }
 

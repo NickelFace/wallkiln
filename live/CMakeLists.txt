@@ -5,6 +5,9 @@
 # drawn live by `wallkiln live` (a separate process) through a shared frame
 # file; AudioSpectrum gives web pages the spectrum `wallkiln spectrum` measures,
 # MediaNews what `wallkiln media` says about the media player.
+# org.wallkiln.web: PageGuard, which lets web wallpapers reach the network but
+# not the disk. Built only with Qt WebEngine's headers (qt6-webengine-dev);
+# without it pages stay off the network.
 cmake_minimum_required(VERSION 3.21)
 project(wallkiln_live LANGUAGES CXX)
 
@@ -23,3 +26,17 @@ qt_add_qml_module(wallkiln_live
     SOURCES livescene.h livescene.cpp audiospectrum.h audiospectrum.cpp medianews.h medianews.cpp
 )
 target_link_libraries(wallkiln_live PRIVATE Qt6::Quick)
+
+find_package(Qt6 6.5 QUIET COMPONENTS WebEngineQuick)
+if(Qt6WebEngineQuick_FOUND)
+    qt_add_qml_module(wallkiln_web
+        URI org.wallkiln.web
+        VERSION 1.0
+        PLUGIN_TARGET wallkiln_web
+        OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml/org/wallkiln/web
+        SOURCES pageguard.h pageguard.cpp
+    )
+    target_link_libraries(wallkiln_web PRIVATE Qt6::Quick Qt6::WebEngineQuick)
+else()
+    message(STATUS "Qt WebEngine headers not found: web wallpapers stay off the network (install qt6-webengine-dev)")
+endif()

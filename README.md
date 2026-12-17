@@ -20,9 +20,13 @@ and has not been tested elsewhere.
 - **Live scenes.** With the `org.wallkiln.live` module, scenes that react to the sound that is playing
   or to the mouse (particles drawn to the cursor, camera parallax, pointer shaders) are drawn live in a
   separate process instead.
-- **Web wallpapers** in an embedded Chromium (QtWebEngine). Pages get no network access, the cursor and
-  left button are passed through, pages that ask for it get the sound spectrum, and what a page saves
-  stays on disk.
+- **Web wallpapers** in an embedded Chromium (QtWebEngine). The cursor and left button are passed
+  through, pages that ask for it get the sound spectrum, and what a page saves stays on disk. Pages reach
+  the network (https and wss) only when the `org.wallkiln.web` guard is installed, which lets them read
+  nothing on disk but their own copy and the files you chose; without it they stay offline.
+- **Windows programs** (`"type": "application"`, such as the Sheep wallpaper). In Plasma they run
+  through Wine on a hidden X server and are drawn by the live module, mouse included; they need `wine`
+  and `Xvfb`. On Windows they run behind the desktop icons.
 - **Scene scripts and text.** Scripts run in a sandbox with no files and no network. Scenes can show the
   time and the track that is playing, follow the mouse, take clicks and play their own sounds.
 - **Wallpaper settings.** The window shows the settings a wallpaper offers (switches, sliders, colours,

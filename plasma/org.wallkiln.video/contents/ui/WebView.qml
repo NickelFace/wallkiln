@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A web wallpaper. The page is somebody else's code, so it gets no network,
-// no navigation away from its folder, no windows and no permissions.
+// A web wallpaper. The page is somebody else's code, so it gets no navigation
+// away from its folder, no windows and no permissions. It reaches the network
+// only behind PageGuard (org.wallkiln.web), which keeps it off the disk;
+// without that module it gets no network at all.
 import QtQuick
 import QtWebEngine
 
@@ -30,9 +32,47 @@ Item {
     property bool wantsAudio: false
     property bool wantsMedia: false
 
-    // What Wallpaper Engine offers to a page, reduced to defaults. The page
-    // cannot reach the network because localContentCanAccessRemoteUrls stays
-    // false below. The policy written into copied pages is not enough: it
+    // PageGuard, when its module is installed: then, and only then, the page
+    // may reach the network (https and wss), and of the disk only its own copy
+    // and the files the user chose.
+    property var guard: null
+    readonly property bool guarded: guard !== null
+
+    function guardUp() {
+        if (guard !== null)
+            return
+        try {
+            const made = Qt.createQmlObject("import org.wallkiln.web; PageGuard {}", web, "guard")
+            made.profile = saved
+            guard = made
+        } catch (e) {
+            console.info("WallKiln web: no org.wallkiln.web module, the page stays off the network")
+        }
+        allow()
+    }
+
+    // The wallpaper's own copy (…/wallkiln/web/<name>) and every chosen file.
+    function allow() {
+        if (guard === null)
+            return
+        const path = decodeURIComponent(source.toString().replace(/^file:\/\//, ""))
+        const at = path.indexOf("/wallkiln/web/")
+        const end = at < 0 ? -1 : path.indexOf("/", at + "/wallkiln/web/".length)
+        const places = [end < 0 ? path.substring(0, path.lastIndexOf("/")) : path.substring(0, end)]
+        try {
+            const all = JSON.parse(properties || "{}")
+            for (const name in all) {
+                const p = all[name]
+                if (p && p.type === "file" && typeof p.value === "string" && p.value !== "")
+                    places.push("/" + decodeURIComponent(p.value))
+            }
+        } catch (e) {}
+        guard.allowed = places
+    }
+
+    // What Wallpaper Engine offers to a page, reduced to defaults. Without
+    // the guard the page cannot reach the network because
+    // localContentCanAccessRemoteUrls is false below. The policy written into copied pages is not enough: it
     // does not act on SVG and XHTML documents, and with remote access on
     // such a page has sent a local file to a server. WebRTC is removed here,
     // which neither covers.
@@ -265,14 +305,15 @@ Item {
         audioMuted: true
 
         settings.localContentCanAccessFileUrls: true
-        // Never true: see the shim above.
-        settings.localContentCanAccessRemoteUrls: false
+        // Only behind the guard: see the shim above.
+        settings.localContentCanAccessRemoteUrls: web.guarded
         settings.javascriptCanOpenWindows: false
         settings.javascriptCanAccessClipboard: false
         settings.playbackRequiresUserGesture: false
         settings.showScrollBars: false
 
         Component.onCompleted: {
+            web.guardUp()
             userScripts.collection = [{
                 name: "wallkiln",
                 sourceCode: web.shim,
@@ -307,6 +348,13 @@ Item {
         }
     }
 
-    onSourceChanged: if (source !== "") view.url = source
-    onPropertiesChanged: configure()
+    onSourceChanged: {
+        allow()
+        if (source !== "")
+            view.url = source
+    }
+    onPropertiesChanged: {
+        allow()
+        configure()
+    }
 }

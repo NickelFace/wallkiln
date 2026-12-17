@@ -64,10 +64,14 @@ on a desktop: `wallpaperPropertyListener`, `wallpaperRegisterAudioListener` and 
 (`wallpaperRegisterMediaPropertiesListener` and the rest). Because desktop icons sit above the page and take the real mouse, the plugin replays the
 cursor and the left button into the page.
 
-A page is somebody else's code, so it gets no network, no windows, no permissions and no navigation
-outside its folder. `localContentCanAccessRemoteUrls` stays `false`, and a test checks that. The
-content policy written into copied pages does not apply to SVG and XHTML documents. With remote access
-switched on, such a page has managed to send a local file to a server.
+A page is somebody else's code, so it gets no windows, no permissions and no navigation outside its
+folder. A page opened from a file may read any file, so it reaches the network only behind PageGuard
+(`org.wallkiln.web`, built when `qt6-webengine-dev` is installed). PageGuard watches every request of
+the page's profile: https and wss go out, files are read only from the page's own copy and the files
+the user chose, anything else is refused. Only then is `localContentCanAccessRemoteUrls` bound to
+`true`, and a test checks that nothing else turns it on. Without the module the page stays offline.
+The content policy written into copied pages does not apply to SVG and XHTML documents. With remote
+access on and nothing watching the disk, such a page has managed to send a local file to a server.
 
 ## org.wallkiln.live: the live module
 

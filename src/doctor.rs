@@ -21,7 +21,7 @@ fn output(mut command: Command) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn on_path(name: &str) -> bool {
+pub fn on_path(name: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
 }
 

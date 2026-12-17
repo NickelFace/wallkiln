@@ -3804,6 +3804,7 @@ dependencies = [
  "image",
  "khronos-egl",
  "ksni",
+ "libc",
  "log",
  "lz4_flex",
  "rfd",
@@ -3813,6 +3814,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tray-icon",
  "windows-sys 0.59.0",
+ "x11rb",
  "zbus",
  "zip",
 ]

@@ -29,6 +29,8 @@ mod particles;
 mod pkg;
 #[cfg(target_os = "linux")]
 mod plasma;
+#[cfg(target_os = "linux")]
+mod program;
 // On Windows the same calls show wallpapers through windows behind the desktop
 // icons, so the rest of the program does not need to know which system it runs on.
 mod library;
@@ -222,7 +224,13 @@ fn main() -> Result<()> {
         }
 
         #[cfg(unix)]
-        Command::Live { path, shm } => animate::live(&path, &shm)?,
+        Command::Live { path, shm } => {
+            if program::program(&library::resolve_preset(&path).0).is_some() {
+                program::live(&path, &shm)?
+            } else {
+                animate::live(&path, &shm)?
+            }
+        }
         #[cfg(not(unix))]
         Command::Live { .. } => anyhow::bail!("live scenes are drawn only in KDE Plasma"),
         Command::Doctor => {
@@ -352,7 +360,7 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
         "web" => {
             let properties = web::properties(original)?;
             let root = dirs::data_dir().context("no data directory")?.join("wallkiln/web");
-            let page = web::prepare(path, file.as_deref().unwrap_or("index.html"), &root)?;
+            let page = web::prepare(path, file.as_deref().unwrap_or("index.html"), &root, plasma::web_guard_ready())?;
             if !plasma::apply_web(&page, &properties)? {
                 anyhow::bail!("web wallpapers need KDE Plasma");
             }
@@ -367,6 +375,19 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
             }
             plasma::apply_image(&picture.canonicalize()?)?;
             log::info!("Picture set as the wallpaper");
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        "application" => {
+            program::apply_to_plasma(original)?;
+            log::info!("Program set as the wallpaper");
+            Ok(())
+        }
+        #[cfg(windows)]
+        "application" => {
+            let exe = win::program(path).context("the wallpaper names no Windows program in its folder")?;
+            plasma::apply_image(&exe)?;
+            log::info!("Program set as the wallpaper");
             Ok(())
         }
         // Refuse instead of covering the desktop with a placeholder.

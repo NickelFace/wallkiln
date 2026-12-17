@@ -74,6 +74,10 @@ pub fn live_ready() -> bool {
     false
 }
 
+pub fn web_guard_ready() -> bool {
+    false
+}
+
 pub fn use_live_module() -> Result<bool> {
     Ok(false)
 }

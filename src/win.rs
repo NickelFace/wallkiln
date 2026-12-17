@@ -289,10 +289,13 @@ fn register_class() {
     }
 }
 
-/// mpv playing one file in one window behind the icons.
+/// mpv playing one file in one window behind the icons, or a wallpaper that
+/// is a program, its window moved into ours.
 struct Slot {
     window: HWND,
     mpv: Child,
+    /// For a program: whether its window is in ours yet.
+    adopted: Option<bool>,
     file: PathBuf,
     rect: RECT,
     pipe: String,
@@ -332,6 +335,37 @@ impl Slot {
         };
         anyhow::ensure!(!window.is_null(), "cannot make a window behind the desktop icons");
         let pipe = format!(r"\\.\pipe\wallkiln-{}-{number}", std::process::id());
+        if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+            let mut command = std::process::Command::new(file);
+            command.current_dir(file.parent().unwrap_or(Path::new(".")));
+            if is_unity(file) {
+                let (w, h) = ((rect.right - rect.left).to_string(), (rect.bottom - rect.top).to_string());
+                command.args(["-popupwindow", "-screen-fullscreen", "0", "-screen-width", &w, "-screen-height", &h]);
+            }
+            let program = match command.spawn() {
+                Ok(p) => p,
+                Err(e) => {
+                    // SAFETY: our own window.
+                    unsafe { DestroyWindow(window) };
+                    anyhow::bail!("cannot start {}: {e}", file.display());
+                }
+            };
+            // SAFETY: the handle belongs to the child we just started.
+            unsafe {
+                use std::os::windows::io::AsRawHandle;
+                AssignProcessToJobObject(job, program.as_raw_handle() as HANDLE);
+            }
+            return Ok(Self {
+                window,
+                mpv: program,
+                adopted: Some(false),
+                file: file.to_path_buf(),
+                rect,
+                pipe,
+                paused: false,
+                started: Instant::now(),
+            });
+        }
         let started = crate::desktop::tool("mpv")
             .arg(format!("--wid={}", window as isize))
             .arg(format!("--input-ipc-server={pipe}"))
@@ -366,10 +400,48 @@ impl Slot {
             use std::os::windows::io::AsRawHandle;
             AssignProcessToJobObject(job, mpv.as_raw_handle() as HANDLE);
         }
-        Ok(Self { window, mpv, file: file.to_path_buf(), rect, pipe, paused: false, started: Instant::now() })
+        Ok(Self { window, mpv, adopted: None, file: file.to_path_buf(), rect, pipe, paused: false, started: Instant::now() })
+    }
+
+    /// Move the program's window into ours once it has one, filling it.
+    fn adopt(&mut self) {
+        if self.adopted != Some(false) {
+            return;
+        }
+        struct Find {
+            pid: u32,
+            found: HWND,
+        }
+        unsafe extern "system" fn each(window: HWND, data: LPARAM) -> BOOL {
+            let find = &mut *(data as *mut Find);
+            let mut pid = 0;
+            GetWindowThreadProcessId(window, &mut pid);
+            if pid == find.pid && IsWindowVisible(window) != 0 && GetWindow(window, GW_OWNER).is_null() {
+                find.found = window;
+                return FALSE;
+            }
+            TRUE
+        }
+        let mut find = Find { pid: self.mpv.id(), found: std::ptr::null_mut() };
+        // SAFETY: the callback only runs during the call; the windows are the program's.
+        unsafe {
+            EnumWindows(Some(each), &mut find as *mut _ as LPARAM);
+            if find.found.is_null() {
+                return;
+            }
+            let style = GetWindowLongPtrW(find.found, GWL_STYLE) as u32;
+            SetWindowLongPtrW(find.found, GWL_STYLE, ((style & !(WS_POPUP | WS_CAPTION | WS_THICKFRAME)) | WS_CHILD | WS_VISIBLE) as isize);
+            SetParent(find.found, self.window);
+            MoveWindow(find.found, 0, 0, self.rect.right - self.rect.left, self.rect.bottom - self.rect.top, TRUE);
+        }
+        self.adopted = Some(true);
     }
 
     fn pause(&mut self, pause: bool) {
+        // A program keeps running: it has no way to be told.
+        if self.adopted.is_some() {
+            return;
+        }
         if self.paused == pause {
             return;
         }
@@ -468,9 +540,31 @@ impl Host {
         }
         for (slot, covered) in self.slots.iter_mut().zip(covered(&monitors)) {
             if let Some(slot) = slot {
+                slot.adopt();
                 slot.pause(covered);
             }
         }
+    }
+}
+
+/// A Unity build: `<name>_Data` beside `<name>.exe`. It takes its window size
+/// on the command line.
+fn is_unity(exe: &Path) -> bool {
+    let stem = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    exe.with_file_name(format!("{stem}_Data")).is_dir()
+}
+
+/// The program a wallpaper folder runs: its `file`, an .exe inside the folder.
+pub fn program(folder: &Path) -> Option<PathBuf> {
+    let project = crate::library::read_project(folder).ok()?;
+    let exe = crate::library::inside(folder, project["file"].as_str()?)?;
+    exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")).then_some(exe)
+}
+
+pub fn application_status(folder: &Path) -> crate::gui::WallpaperStatus {
+    match program(folder) {
+        Some(_) => crate::gui::WallpaperStatus::Works,
+        None => crate::gui::WallpaperStatus::NotSupported("the Windows program is missing".into()),
     }
 }
 

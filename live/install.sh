@@ -4,7 +4,8 @@
 #
 # Build the org.wallkiln.live QML module and put it where WallKiln tells
 # Plasma to look (~/.local/lib/qt6/qml). Needs cmake, qt6-base-dev and
-# qt6-declarative-dev. After the first install, applying a scene that reacts
+# qt6-declarative-dev (and qt6-webengine-dev for web pages that use the
+# network). After the first install, applying a scene that reacts
 # to sound or the mouse (or a web page) asks for one restart of Plasma.
 # Rebuild it after updating WallKiln: the frame file changes between versions.
 set -eu
@@ -20,3 +21,16 @@ for f in qmldir wallkiln_live.qmltypes libwallkiln_live.so; do
     mv "$dest/$f.new" "$dest/$f"
 done
 echo "installed in $dest"
+# The guard that lets web pages reach the network, when it could be built.
+web="$build/qml/org/wallkiln/web"
+if [ -f "$web/qmldir" ]; then
+    wdest="$HOME/.local/lib/qt6/qml/org/wallkiln/web"
+    mkdir -p "$wdest"
+    for f in qmldir wallkiln_web.qmltypes libwallkiln_web.so; do
+        cp "$web/$f" "$wdest/$f.new"
+        mv "$wdest/$f.new" "$wdest/$f"
+    done
+    echo "installed in $wdest"
+else
+    echo "web pages stay off the network: install qt6-webengine-dev and run this again"
+fi

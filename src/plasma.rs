@@ -296,6 +296,12 @@ pub fn live_module() -> Option<PathBuf> {
     live_module_root().into_iter().chain(system_qml_dirs()).find(|r| r.join("org/wallkiln/live/qmldir").is_file())
 }
 
+/// Whether web pages may reach the network: PageGuard (org.wallkiln.web),
+/// which keeps them off the disk, is installed.
+pub fn web_guard_ready() -> bool {
+    live_module_root().into_iter().chain(system_qml_dirs()).any(|r| r.join("org/wallkiln/web/qmldir").is_file())
+}
+
 /// Whether scenes can be drawn live in Plasma: the QML module is installed.
 pub fn live_ready() -> bool {
     is_plasma() && live_module().is_some()
@@ -521,13 +527,17 @@ mod tests {
 mod web_safety {
     /// Web wallpapers are somebody else's code. The policy written into their
     /// pages does not act on SVG and XHTML documents, so this setting is what
-    /// keeps them off the network: with it on, such a page has sent a local
-    /// file to a server.
+    /// keeps them off the network: with it on and nothing watching the disk,
+    /// such a page has sent a local file to a server. It is on only behind
+    /// PageGuard, which refuses every file outside the page and chosen files.
     #[test]
     fn web_pages_never_reach_remote_urls() {
         let (_, view) = super::FILES.iter().find(|(name, _)| name.ends_with("WebView.qml")).unwrap();
         let settings: Vec<&str> =
             view.lines().map(str::trim).filter(|l| l.starts_with("settings.localContentCanAccessRemoteUrls")).collect();
-        assert_eq!(settings, ["settings.localContentCanAccessRemoteUrls: false"]);
+        assert_eq!(settings, ["settings.localContentCanAccessRemoteUrls: web.guarded"]);
+        // And `guarded` comes from the guard alone.
+        let guarded: Vec<&str> = view.lines().map(str::trim).filter(|l| l.contains("bool guarded")).collect();
+        assert_eq!(guarded, ["readonly property bool guarded: guard !== null"]);
     }
 }

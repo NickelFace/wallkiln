@@ -73,7 +73,7 @@ impl Default for GuiSettings {
 // ── Library entry ─────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
-enum WallpaperStatus {
+pub(crate) enum WallpaperStatus {
     Works,
     Partial(Vec<String>),
     NotSupported(String),
@@ -1344,13 +1344,30 @@ fn check_status(original: &Path) -> WallpaperStatus {
                     WallpaperStatus::Partial(gaps)
                 }
             }
-            "application" => WallpaperStatus::NotSupported("a Windows program, which cannot run here".into()),
+            "application" => application_status(path),
             "" => WallpaperStatus::NotSupported("project.json does not say what kind of wallpaper it is".into()),
             other => WallpaperStatus::NotSupported(format!("Unsupported WE type: {other}")),
         };
     }
 
     WallpaperStatus::NotSupported("Not a recognized wallpaper folder".into())
+}
+
+/// A Windows program runs through Wine, drawn by the live module.
+#[cfg(target_os = "linux")]
+fn application_status(path: &Path) -> WallpaperStatus {
+    if crate::program::program(path).is_none() {
+        return WallpaperStatus::NotSupported("the Windows program is missing".into());
+    }
+    match crate::program::missing() {
+        Some(why) => WallpaperStatus::NotSupported(format!("a Windows program; {why}")),
+        None => WallpaperStatus::Works,
+    }
+}
+
+#[cfg(windows)]
+fn application_status(path: &Path) -> WallpaperStatus {
+    crate::win::application_status(path)
 }
 
 /// Folders downloaded by Wallpaper Engine; empty without Steam.
