@@ -26,8 +26,9 @@ Item {
     // The wallkiln program, which measures the sound for pages that ask for
     // it; empty (no live module) leaves them silence.
     property string program: ""
-    // The page registered an audio listener.
+    // The page registered an audio listener, or one for the media player.
     property bool wantsAudio: false
+    property bool wantsMedia: false
 
     // What Wallpaper Engine offers to a page, reduced to defaults. The page
     // cannot reach the network because localContentCanAccessRemoteUrls stays
@@ -40,6 +41,19 @@ Item {
             delete window.RTCPeerConnection;
             delete window.webkitRTCPeerConnection;
 
+            // Pages made with a router keep their place in the address, which the
+            // engine refuses for files: they get the entry without the address.
+            for (const name of ['pushState', 'replaceState']) {
+                const real = History.prototype[name];
+                History.prototype[name] = function (state, title, address) {
+                    try {
+                        real.call(this, state, title, address);
+                    } catch (e) {
+                        real.call(this, state, title);
+                    }
+                };
+            }
+
             let levels = new Array(128).fill(0);
             const listeners = [];
             window.wallkilnPaused = false;
@@ -51,8 +65,20 @@ Item {
                 if (listeners.length === 1)
                     setInterval(function () { if (!window.wallkilnPaused) for (const l of listeners) l(levels); }, 33);
             };
+            // Who listens late hears the last news at once.
+            const media = {}, news = {};
+            window.wallkilnWantsMedia = false;
+            window.wallkilnMedia = function (event, value) {
+                news[event] = value;
+                for (const l of media[event] || []) l(value);
+            };
             for (const name of ['MediaStatus', 'MediaProperties', 'MediaThumbnail', 'MediaPlayback', 'MediaTimeline'])
-                window['wallpaperRegister' + name + 'Listener'] = function () {};
+                window['wallpaperRegister' + name + 'Listener'] = function (listener) {
+                    const event = name[0].toLowerCase() + name.slice(1) + 'Changed';
+                    window.wallkilnWantsMedia = true;
+                    (media[event] = media[event] || []).push(listener);
+                    if (event in news) listener(news[event]);
+                };
             window.wallpaperMediaIntegration = { PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2, PLAYBACK_STOPPED: 0 };
             window.wallpaperRequestRandomFileForProperty = function () {};
 
@@ -181,12 +207,13 @@ Item {
         interval: 700
         onTriggered: {
             web.configure()
-            web.askAudio()
+            web.askWishes()
         }
     }
 
-    function askAudio() {
+    function askWishes() {
         view.runJavaScript("!!window.wallkilnWantsAudio", wants => web.wantsAudio = wants === true)
+        view.runJavaScript("!!window.wallkilnWantsMedia", wants => web.wantsMedia = wants === true)
     }
 
     // Started only for a page that listens, and only with the live module.
@@ -207,6 +234,25 @@ Item {
         function onLevelsChanged() {
             const values = audio.item.levels.map(v => Math.round(v * 1000) / 1000)
             view.runJavaScript("if (window.wallkilnAudio) window.wallkilnAudio(" + JSON.stringify(values) + ")")
+        }
+    }
+
+    // The same for the media player. Asked again after a pause, so that the
+    // page learns what changed meanwhile.
+    Loader {
+        id: media
+
+        active: web.wantsMedia && web.program !== "" && !web.paused
+        source: "WebMedia.qml"
+        onLoaded: item.program = web.program
+        onStatusChanged: if (status === Loader.Error) console.warn("WallKiln web: the org.wallkiln.live module is not available, the page does not see the media player")
+    }
+
+    Connections {
+        target: media.item
+        // Both are JSON already.
+        function onNews(event, value) {
+            view.runJavaScript("if (window.wallkilnMedia) window.wallkilnMedia(" + event + ", " + value + ")")
         }
     }
 
@@ -252,8 +298,9 @@ Item {
         onLoadingChanged: info => {
             if (info.status === WebEngineView.LoadSucceededStatus) {
                 web.wantsAudio = false
+                web.wantsMedia = false
                 web.configure()
-                web.askAudio()
+                web.askWishes()
                 again.restart()
                 web.pause()
             }

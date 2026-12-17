@@ -1,0 +1,444 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! script.rs — run the scripts of a scene (SceneScript).
+//!
+//! The scripts are somebody else's code. They run in QuickJS, which by itself
+//! knows no files, network or programs, with a limit on memory and on the time
+//! one picture may take. What they see of Wallpaper Engine is written in
+//! `script/prelude.js`; it keeps the scene's state and tells the renderer only
+//! what changed.
+
+use anyhow::{anyhow, Result};
+use rquickjs::{CatchResultExt, Context, Ctx, Function, Persistent, Runtime};
+use serde_json::{json, Value};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+const PRELUDE: &str = include_str!("script/prelude.js");
+const MEMORY: usize = 256 << 20;
+/// A script that runs longer than this in one picture is stopped.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// Something a script changed or asked for.
+#[derive(Debug, PartialEq)]
+pub enum Change {
+    /// A property of a layer: id, name, value.
+    Layer(i64, String, Value),
+    /// An effect was shown or hidden: layer, effect.
+    Effect(i64, usize, bool),
+    /// A shader value: layer, effect, pass, its name in the scene, numbers.
+    Value(i64, usize, usize, String, Vec<f32>),
+    Create(Value),
+    Destroy(i64),
+    /// All layers, from back to front.
+    Order(Vec<i64>),
+    /// Play, stop or pause a sound layer.
+    Sound(i64, String),
+    /// Open what the user chose for a setting of kind `usershortcut`.
+    Open(String),
+    /// `localStorage`, to be kept.
+    Store(Value),
+}
+
+/// What the scripts get to know for one picture.
+#[derive(Default)]
+pub struct Input {
+    pub dt: f32,
+    pub time: f32,
+    /// The mouse in scene units from the bottom left; `None` while unknown.
+    pub mouse: Option<[f32; 2]>,
+    /// The left button's presses (`true`) and releases since the last picture.
+    pub buttons: Vec<bool>,
+    /// `{"16": [left, right], ...}`, for scripts that listen.
+    pub audio: Option<Value>,
+    /// Events for every script: name and argument.
+    pub events: Vec<(&'static str, Value)>,
+}
+
+pub struct Scripts {
+    frame: Option<Persistent<Function<'static>>>,
+    context: Context,
+    _runtime: Runtime,
+    deadline: Rc<Cell<Instant>>,
+    /// Some script asked for the sound spectrum.
+    pub listens: bool,
+}
+
+/// Whether any value in `v` has a script.
+pub fn has_scripts(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => o.get("script").is_some_and(Value::is_string) || o.values().any(has_scripts),
+        Value::Array(a) => a.iter().any(has_scripts),
+        _ => false,
+    }
+}
+
+/// Whether any value in `v` moves by itself (`{"animation": ...}`).
+pub fn has_animations(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => o.get("animation").is_some_and(Value::is_object) || o.values().any(has_animations),
+        Value::Array(a) => a.iter().any(has_animations),
+        _ => false,
+    }
+}
+
+impl Scripts {
+    /// Load the scripts of `host["objects"]` and run their `init`. See
+    /// `__start` for the other parts of `host`.
+    pub fn start(host: &Value) -> Result<(Scripts, Vec<Change>)> {
+        let runtime = Runtime::new()?;
+        runtime.set_memory_limit(MEMORY);
+        let deadline = Rc::new(Cell::new(Instant::now() + PATIENCE * 5));
+        let until = deadline.clone();
+        runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > until.get())));
+        let context = Context::full(&runtime)?;
+        let (frame, text) = context.with(|ctx| -> Result<_> {
+            ctx.eval::<(), _>(PRELUDE).catch(&ctx).map_err(|e| anyhow!("{e}"))?;
+            let start: Function = ctx.globals().get("__start")?;
+            let text: String = start.call((host.to_string(),)).catch(&ctx).map_err(|e| anyhow!("{e}"))?;
+            let frame: Function = ctx.globals().get("__frame")?;
+            // Out of reach of the scripts.
+            for name in ["__start", "__frame"] {
+                ctx.globals().remove(name)?;
+            }
+            Ok((Persistent::save(&ctx, frame), text))
+        })?;
+        let listens = host["objects"].to_string().contains("registerAudioBuffers");
+        Ok((Scripts { frame: Some(frame), context, _runtime: runtime, deadline, listens }, changes(&text)))
+    }
+
+    /// Run what is due for one picture.
+    pub fn frame(&self, input: &Input) -> Vec<Change> {
+        let Some(frame) = &self.frame else { return Vec::new() };
+        self.deadline.set(Instant::now() + PATIENCE);
+        let [x, y] = input.mouse.unwrap_or_default();
+        let text = json!({
+            "dt": input.dt,
+            "time": input.time,
+            "mouse": {"known": input.mouse.is_some(), "x": x, "y": y, "buttons": input.buttons},
+            "audio": input.audio,
+            "events": input.events,
+        })
+        .to_string();
+        let out = self.context.with(|ctx: Ctx| -> Result<String> {
+            let frame = frame.clone().restore(&ctx)?;
+            frame.call((text,)).catch(&ctx).map_err(|e| anyhow!("{e}"))
+        });
+        match out {
+            Ok(text) => changes(&text),
+            Err(e) => {
+                log::warn!("scripts: {e:#}");
+                Vec::new()
+            }
+        }
+    }
+}
+
+impl Drop for Scripts {
+    fn drop(&mut self) {
+        // QuickJS wants its values back before the runtime goes.
+        let frame = self.frame.take();
+        self.context.with(|_| drop(frame));
+    }
+}
+
+fn changes(text: &str) -> Vec<Change> {
+    let Ok(Value::Array(list)) = serde_json::from_str(text) else { return Vec::new() };
+    list.iter().filter_map(change).collect()
+}
+
+fn change(c: &Value) -> Option<Change> {
+    let id = || c[1].as_i64();
+    let index = |i: usize| c[i].as_u64().map(|n| n as usize);
+    let text = |i: usize| c[i].as_str().map(str::to_owned);
+    Some(match c[0].as_str()? {
+        "layer" => Change::Layer(id()?, text(2)?, c[3].clone()),
+        "effect" => Change::Effect(id()?, index(2)?, c[3].as_bool()?),
+        "value" => {
+            let numbers = c[5].as_array()?.iter().filter_map(Value::as_f64).map(|n| n as f32).collect();
+            Change::Value(id()?, index(2)?, index(3)?, text(4)?, numbers)
+        }
+        "create" => Change::Create(c[1].clone()),
+        "destroy" => Change::Destroy(id()?),
+        "order" => Change::Order(c[1].as_array()?.iter().filter_map(Value::as_i64).collect()),
+        "sound" => Change::Sound(id()?, text(2)?),
+        "open" => Change::Open(text(1)?),
+        "store" => Change::Store(c[1].clone()),
+        "log" => {
+            log::info!("script: {}", c[1].as_str()?);
+            return None;
+        }
+        _ => return None,
+    })
+}
+
+/// What the prelude gives to scripts; anything else they call is missing.
+const ENGINE: &[&str] = &[
+    "frametime",
+    "runtime",
+    "timeOfDay",
+    "userProperties",
+    "AUDIO_RESOLUTION_16",
+    "AUDIO_RESOLUTION_32",
+    "AUDIO_RESOLUTION_64",
+    "canvasSize",
+    "screenResolution",
+    "registerAsset",
+    "registerAudioBuffers",
+    "setTimeout",
+    "setInterval",
+    "openUserShortcut",
+    "isDesktopDevice",
+    "isMobileDevice",
+    "isWallpaper",
+    "isScreensaver",
+    "isRunningInEditor",
+    "isPortrait",
+    "isLandscape",
+    // Written by some authors where `engine.AUDIO_RESOLUTION_…` is cut off.
+    "AUDIO_RESOLUTION_",
+];
+const SCENE: &[&str] = &[
+    "getLayer",
+    "getLayerByID",
+    "getLayerCount",
+    "getLayerIndex",
+    "enumerateLayers",
+    "getInitialLayerConfig",
+    "createLayer",
+    "destroyLayer",
+    "sortLayer",
+];
+const INPUT: &[&str] = &["cursorWorldPosition", "cursorScreenPosition", "cursorLeftDown"];
+/// Methods Wallpaper Engine has and the prelude does not.
+const METHODS: &[&str] = &[
+    "getTextureAnimation",
+    "getVideoTexture",
+    "getAttachmentMatrix",
+    "getAttachmentOrigin",
+    "getAttachmentAngles",
+    "getAttachmentIndex",
+    "getBoneCount",
+    "getBoneTransform",
+    "setBoneTransform",
+    "getLocalBoneTransform",
+    "setLocalBoneTransform",
+    "getLocalBoneAngles",
+    "setLocalBoneAngles",
+    "getLocalBoneOrigin",
+    "setLocalBoneOrigin",
+    "getBoneIndex",
+    "getAnimationLayer",
+    "getAnimationLayerCount",
+    "createAnimationLayer",
+    "playSingleAnimation",
+    "destroyAnimationLayer",
+    "getBlendShapeIndex",
+    "getBlendShapeWeight",
+    "setBlendShapeWeight",
+    "emitParticles",
+    "lookAt",
+    "getTransformMatrix",
+    "applyBonePhysicsImpulse",
+    "rotateObjectSpace",
+];
+
+/// What a script calls that WallKiln does not have.
+pub fn missing(script: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut note = |name: String| {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    };
+    let code = without_comments(script);
+    for (object, known) in [("engine", ENGINE), ("thisScene", SCENE), ("input", INPUT)] {
+        for (at, _) in code.match_indices(&format!("{object}.")) {
+            // Not the tail of a longer name such as `myengine.`.
+            let part_of_name = |c: char| c.is_alphanumeric() || c == '_' || c == '$' || c == '.';
+            if code[..at].chars().next_back().is_some_and(part_of_name) {
+                continue;
+            }
+            let name: String = code[at + object.len() + 1..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            if !name.is_empty() && !known.contains(&name.as_str()) {
+                note(format!("{object}.{name}"));
+            }
+        }
+    }
+    for m in METHODS {
+        if code.contains(&format!(".{m}(")) {
+            note((*m).to_owned());
+        }
+    }
+    out
+}
+
+/// The code without its comments; texts are kept.
+fn without_comments(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut chars = code.chars().peekable();
+    let mut quote = None;
+    while let Some(c) = chars.next() {
+        match (quote, c, chars.peek()) {
+            (Some(_), '\\', _) => {
+                out.push(c);
+                out.extend(chars.next());
+                continue;
+            }
+            (Some(q), _, _) if c == q => quote = None,
+            (None, '"' | '\'' | '`', _) => quote = Some(c),
+            (None, '/', Some('/')) => {
+                while chars.next_if(|&n| n != '\n').is_some() {}
+                continue;
+            }
+            (None, '/', Some('*')) => {
+                chars.next();
+                let mut last = ' ';
+                for n in chars.by_ref() {
+                    if last == '*' && n == '/' {
+                        break;
+                    }
+                    last = n;
+                }
+                out.push(' ');
+                continue;
+            }
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host(objects: Value) -> Value {
+        json!({"objects": objects, "settings": {"mode": "2", "tint": "1 0 0"}, "canvas": [100.0, 50.0], "sizes": {"models/coin.json": [8.0, 8.0]}})
+    }
+
+    fn at(time: f32) -> Input {
+        Input { dt: 0.5, time, ..Input::default() }
+    }
+
+    #[test]
+    fn a_script_moves_its_layer_and_reads_only_copies() {
+        let script = "'use strict';\nexport function update(value) { let o = thisLayer.origin; o.x = 99; value.x += engine.frametime * 10; return value; }";
+        let (s, first) = Scripts::start(&host(json!([{"id": 1, "name": "a", "origin": {"script": script, "value": "1 2 3"}}]))).unwrap();
+        assert!(first.is_empty(), "{first:?}");
+        assert_eq!(s.frame(&at(0.0)), vec![Change::Layer(1, "origin".into(), json!([6, 2, 3]))]);
+    }
+
+    #[test]
+    fn angles_are_degrees_for_scripts_and_radians_for_the_scene() {
+        let script = "export function update(v) { return new Vec3(0, 0, v.z + 90); }";
+        let (s, _) = Scripts::start(&host(json!([{"id": 1, "angles": {"script": script, "value": "0 0 0"}}]))).unwrap();
+        let out = s.frame(&at(0.0));
+        let [Change::Layer(1, _, v)] = &out[..] else { panic!("{out:?}") };
+        assert!((v[2].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn settings_reach_shader_values_and_modules_can_be_imported() {
+        let set = "export function applyUserProperties(p) { if (p.hasOwnProperty('mode')) thisObject.colormode = parseInt(p.mode); }";
+        let hue =
+            "'use strict';import*as WEColor from'WEColor';export function update(v) { return WEColor.hsv2rgb({x: 1 / 3, y: 1, z: 1}); }";
+        let objects = json!([{"id": 4, "effects": [{"passes": [{"constantshadervalues": {
+            "colormode": {"script": set, "value": 0}, "color": {"script": hue, "value": "1 0 0"}}}]}]}]);
+        let (s, first) = Scripts::start(&host(objects)).unwrap();
+        assert_eq!(first, vec![Change::Value(4, 0, 0, "colormode".into(), vec![2.0])]);
+        assert_eq!(s.frame(&at(0.0)), vec![Change::Value(4, 0, 0, "color".into(), vec![0.0, 1.0, 0.0])]);
+    }
+
+    #[test]
+    fn one_broken_script_does_not_stop_the_others() {
+        let objects = json!([
+            {"id": 1, "alpha": {"script": "this is not code", "value": 1}},
+            {"id": 2, "alpha": {"script": "export function update(v) { return nothing.at.all; }", "value": 1}},
+            {"id": 3, "alpha": {"script": "export function update(v) { return 0.5; }", "value": 1}}
+        ]);
+        let (s, _) = Scripts::start(&host(objects)).unwrap();
+        assert_eq!(s.frame(&at(0.0)), vec![Change::Layer(3, "alpha".into(), json!(0.5))]);
+    }
+
+    #[test]
+    fn an_endless_script_is_stopped() {
+        let objects = json!([{"id": 1, "alpha": {"script": "export function update(v) { while (true) {} }", "value": 1}}]);
+        let (s, _) = Scripts::start(&host(objects)).unwrap();
+        let began = Instant::now();
+        assert!(s.frame(&at(0.0)).is_empty());
+        assert!(began.elapsed() < PATIENCE * 3);
+    }
+
+    #[test]
+    fn the_mouse_enters_presses_and_leaves_even_a_hidden_layer() {
+        let script = "const s = []; const say = (e) => { s.push(e); thisLayer.text = s.join(' '); };
+            export function cursorEnter() { say('enter'); } export function cursorDown(e) { say('down' + e.worldPosition.x); }
+            export function cursorUp() { say('up'); } export function cursorClick() { say('click'); } export function cursorLeave() { say('leave'); }";
+        let objects = json!([
+            {"id": 1, "origin": "40 10 0", "scale": "2 2 2", "visible": false},
+            {"id": 2, "parent": 1, "origin": "5 5 0", "size": "10 10", "visible": {"script": script, "value": false}}
+        ]);
+        let (s, _) = Scripts::start(&host(objects)).unwrap();
+        let mouse = |x, y, buttons: &[bool]| Input { mouse: Some([x, y]), buttons: buttons.to_vec(), ..at(0.0) };
+        assert!(s.frame(&mouse(39.0, 20.0, &[])).is_empty());
+        let out = s.frame(&mouse(41.0, 20.0, &[true, false]));
+        assert_eq!(out.last(), Some(&Change::Layer(2, "text".into(), json!("enter down41 up click"))));
+        let out = s.frame(&mouse(0.0, 0.0, &[]));
+        assert_eq!(out.last(), Some(&Change::Layer(2, "text".into(), json!("enter down41 up click leave"))));
+    }
+
+    #[test]
+    fn layers_are_made_sorted_and_removed() {
+        let script = "let coin; export function init() { coin = thisScene.createLayer(engine.registerAsset('models/coin.json')); coin.origin = new Vec3(1, 2, 0); thisScene.sortLayer(coin, 0); }
+            export function update() { if (coin) { thisScene.destroyLayer(coin); coin = null; } }";
+        let (s, first) = Scripts::start(&host(json!([{"id": 7, "visible": {"script": script, "value": true}}]))).unwrap();
+        assert_eq!(
+            first,
+            vec![
+                Change::Create(json!({"image": "models/coin.json", "id": 8, "size": "8 8"})),
+                Change::Layer(8, "origin".into(), json!([1, 2, 0])),
+                Change::Order(vec![8, 7]),
+            ]
+        );
+        assert_eq!(s.frame(&at(0.0)), vec![Change::Destroy(8)]);
+    }
+
+    #[test]
+    fn storage_gives_vectors_back_and_the_clock_of_a_video_is_its_own() {
+        let script = "export function init() { const p = localStorage.get('p'); thisLayer.origin = p; localStorage.set('p', p.add(new Vec3(1, 1, 1))); }
+            export function update() { thisLayer.text = Date.now() + ' ' + new Date().getTime(); }";
+        let mut h = host(json!([{"id": 1, "visible": {"script": script, "value": true}}]));
+        h["stored"] = json!({"p": {"__vec": [1, 2, 3]}});
+        h["clock"] = json!(5000);
+        let (s, first) = Scripts::start(&h).unwrap();
+        assert_eq!(first, vec![Change::Layer(1, "origin".into(), json!([1, 2, 3])), Change::Store(json!({"p": {"__vec": [2, 3, 4]}}))]);
+        assert_eq!(s.frame(&at(1.5)), vec![Change::Layer(1, "text".into(), json!("6500 6500"))]);
+    }
+
+    #[test]
+    fn an_animation_waits_for_play_and_ends() {
+        let keys = json!([{"frame": 0, "value": 1}, {"frame": 10, "value": 0}]);
+        let script = "export function mediaThumbnailChanged(e) { const a = thisObject.getAnimation(); a.stop(); a.play(); }";
+        let objects = json!([{"id": 1, "effects": [{"passes": [{"constantshadervalues": {"m": {
+            "animation": {"c0": keys, "options": {"fps": 10, "length": 10, "mode": "single", "startpaused": true}}, "script": script, "value": 1}}}]}]}]);
+        let (s, _) = Scripts::start(&host(objects)).unwrap();
+        assert!(s.frame(&at(0.0)).is_empty());
+        let mut input = Input { dt: 0.5, ..at(0.5) };
+        input.events.push(("mediaThumbnailChanged", json!({"hasThumbnail": true})));
+        let out = s.frame(&input);
+        let Some(Change::Value(1, 0, 0, _, v)) = out.last() else { panic!("{out:?}") };
+        assert!((v[0] - 0.5).abs() < 0.01, "{v:?}");
+        s.frame(&Input { dt: 5.0, ..at(6.0) });
+        assert!(s.frame(&at(7.0)).is_empty());
+    }
+
+    #[test]
+    fn names_wallkiln_does_not_have_are_found() {
+        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getTextureAnimation().stop(); thisScene.bloom = 1;";
+        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.bloom", "getTextureAnimation"]);
+    }
+}

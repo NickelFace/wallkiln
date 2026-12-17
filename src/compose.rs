@@ -88,6 +88,11 @@ pub fn compose(scene: &ScenePkg) -> Result<Composed> {
 
 /// Apply the parent chain. `None` when a parent is invisible.
 pub(crate) fn world_transform(scene: &ScenePkg, layer: &PkgLayer) -> Option<Node> {
+    Some(transform(scene, layer)).filter(|n| n.visible)
+}
+
+/// Apply the parent chain; `visible` tells whether every parent is.
+pub(crate) fn transform(scene: &ScenePkg, layer: &PkgLayer) -> Node {
     let mut n = Node {
         x: layer.x,
         y: layer.y,
@@ -99,9 +104,7 @@ pub(crate) fn world_transform(scene: &ScenePkg, layer: &PkgLayer) -> Option<Node
     };
     for _ in 0..16 {
         let Some(p) = n.parent.and_then(|id| scene.nodes.get(&id)) else { break };
-        if !p.visible {
-            return None;
-        }
+        n.visible &= p.visible;
         let (s, c) = p.angle.sin_cos();
         let (lx, ly) = (n.x * p.scale_x, n.y * p.scale_y);
         n.x = p.x + lx * c - ly * s;
@@ -111,7 +114,7 @@ pub(crate) fn world_transform(scene: &ScenePkg, layer: &PkgLayer) -> Option<Node
         n.angle += p.angle;
         n.parent = p.parent;
     }
-    Some(n)
+    n
 }
 
 fn draw(canvas: &mut RgbaImage, tex: &RgbaImage, layer: &PkgLayer, t: Node, k: f32, canvas_h: f32) {

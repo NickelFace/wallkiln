@@ -1,0 +1,692 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// What a scene's scripts see: vectors, the engine, the scene and its layers.
+// Everything lives in here; the renderer only calls `__start` once and
+// `__frame` for every picture, and gets back a list of what changed.
+"use strict";
+(function (global) {
+    const DEG = 180 / Math.PI;
+    let changes = [];
+    const emit = (...change) => changes.push(change);
+
+    // ── Vectors ────────────────────────────────────────────────────────────
+    function vector(name, axes) {
+        const n = axes.length;
+        const read = (v, i) => (typeof v === "number" ? v : +(v[axes[i]] ?? 0));
+        const C = {
+            [name]: class {
+                constructor(...args) {
+                    let from = args;
+                    if (args.length === 1) {
+                        const a = args[0];
+                        if (typeof a === "string") from = a.trim().split(/\s+/).map(Number);
+                        else if (typeof a === "number") from = Array(n).fill(a);
+                        else if (Array.isArray(a)) from = a;
+                        else if (a && typeof a === "object") from = axes.map((k) => a[k]);
+                    }
+                    axes.forEach((k, i) => { this[k] = +(from[i] ?? 0) || 0; });
+                }
+                map(f) { return new C(...axes.map((k, i) => f(this[k], i))); }
+                add(v) { return this.map((x, i) => x + read(v, i)); }
+                subtract(v) { return this.map((x, i) => x - read(v, i)); }
+                multiply(v) { return this.map((x, i) => x * read(v, i)); }
+                divide(v) { return this.map((x, i) => x / read(v, i)); }
+                copy() { return this.map((x) => x); }
+                equals(v) { return !!v && axes.every((k) => this[k] === v[k]); }
+                isFinite() { return axes.every((k) => Number.isFinite(this[k])); }
+                dot(v) { return axes.reduce((s, k, i) => s + this[k] * read(v, i), 0); }
+                lengthSqr() { return this.dot(this); }
+                length() { return Math.sqrt(this.lengthSqr()); }
+                distance(v) { return this.subtract(v).length(); }
+                distanceSqr(v) { return this.subtract(v).lengthSqr(); }
+                normalize() { const l = this.length(); return l > 0 ? this.divide(l) : this.copy(); }
+                mix(v, t) { return this.map((x, i) => x + (read(v, i) - x) * t); }
+                min(v) { return this.map((x, i) => Math.min(x, read(v, i))); }
+                max(v) { return this.map((x, i) => Math.max(x, read(v, i))); }
+                abs() { return this.map(Math.abs); }
+                sign() { return this.map(Math.sign); }
+                round() { return this.map(Math.round); }
+                floor() { return this.map(Math.floor); }
+                ceil() { return this.map(Math.ceil); }
+                negate() { return this.map((x) => -x); }
+                reflect(normal) { return this.subtract(new C(normal).multiply(2 * this.dot(normal))); }
+                toArray() { return axes.map((k) => this[k]); }
+                toString() { return axes.map((k) => this[k]).join(" "); }
+            },
+        }[name];
+        // Colours are vectors too.
+        ["r", "g", "b", "a"].slice(0, n).forEach((c, i) =>
+            Object.defineProperty(C.prototype, c, { get() { return this[axes[i]]; }, set(v) { this[axes[i]] = v; } }));
+        return C;
+    }
+    const Vec2 = vector("Vec2", ["x", "y"]);
+    const Vec3 = vector("Vec3", ["x", "y", "z"]);
+    const Vec4 = vector("Vec4", ["x", "y", "z", "w"]);
+    Vec2.prototype.perpendicular = function () { return new Vec2(-this.y, this.x); };
+    Vec3.prototype.cross = function (v) {
+        return new Vec3(this.y * v.z - this.z * v.y, this.z * v.x - this.x * v.z, this.x * v.y - this.y * v.x);
+    };
+
+    // ── Modules a script may import ────────────────────────────────────────
+    const WEMath = {
+        deg2rad: 1 / DEG,
+        rad2deg: DEG,
+        mix: (a, b, t) => a + (b - a) * t,
+        smoothStep(lo, hi, v) {
+            const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+            return t * t * (3 - 2 * t);
+        },
+    };
+    const WEColor = {
+        rgb2hsv(c) {
+            const hi = Math.max(c.x, c.y, c.z), d = hi - Math.min(c.x, c.y, c.z);
+            let h = 0;
+            if (d > 0) {
+                if (hi === c.x) h = ((c.y - c.z) / d + 6) % 6;
+                else if (hi === c.y) h = (c.z - c.x) / d + 2;
+                else h = (c.x - c.y) / d + 4;
+            }
+            return new Vec3(h / 6, hi > 0 ? d / hi : 0, hi);
+        },
+        hsv2rgb(c) {
+            const part = (n) => {
+                const k = (n + c.x * 6) % 6;
+                return c.z - c.z * c.y * Math.max(0, Math.min(k, 4 - k, 1));
+            };
+            return new Vec3(part(5), part(3), part(1));
+        },
+        normalizeColor: (c) => new Vec3(c).divide(255),
+        expandColor: (c) => new Vec3(c).multiply(255),
+    };
+    const WEVector = {
+        angleVector2: (a) => new Vec2(Math.cos(a / DEG), Math.sin(a / DEG)),
+        vectorAngle2: (v) => Math.atan2(v.y, v.x) * DEG,
+    };
+    const MODULES = { WEMath, WEColor, WEVector };
+    const MediaPlaybackEvent = { PLAYBACK_STOPPED: 0, PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2 };
+
+    // ── Values of scene.json ───────────────────────────────────────────────
+    // A value with a script or an animation is {"value": ...}; unbound
+    // settings may be nested in each other.
+    function plain(v) {
+        while (v && typeof v === "object" && !Array.isArray(v) && "value" in v) v = v.value;
+        return v;
+    }
+    const numbers = (v) => (typeof v === "string" ? v.trim().split(/\s+/).map(Number) : typeof v === "number" ? [v] : []);
+    function vec3(v, fallback) {
+        const n = numbers(plain(v));
+        if (n.length === 0 || n.some(Number.isNaN)) return new Vec3(fallback);
+        return n.length === 1 ? new Vec3(n[0]) : new Vec3(n[0], n[1], n[2] ?? new Vec3(fallback).z);
+    }
+    // A shader value keeps its own number of parts.
+    function shaderValue(v) {
+        v = plain(v);
+        if (typeof v !== "string") return typeof v === "boolean" ? +v : v;
+        const n = numbers(v);
+        if (n.some(Number.isNaN)) return v;
+        return n.length === 1 ? n[0] : n.length === 2 ? new Vec2(...n) : n.length === 3 ? new Vec3(...n) : new Vec4(...n);
+    }
+    const copyOf = (v) => (v && typeof v === "object" && v.copy ? v.copy() : v);
+    const flat = (v) => (typeof v === "number" ? [v] : typeof v === "boolean" ? [+v] : v && v.toArray ? v.toArray() : null);
+    const finite = (list) => !!list && list.length > 0 && list.every(Number.isFinite);
+
+    // ── Property animations (`{"animation": {"c0": [...]}}`) ───────────────
+    const animations = [];
+    class Animation {
+        constructor(def, apply) {
+            const o = def.options || {};
+            this.tracks = ["c0", "c1", "c2", "c3"].map((k) => def[k]).filter(Array.isArray);
+            this.fps = +o.fps || 30;
+            this.frameCount = +o.length || 1;
+            this.duration = this.frameCount / this.fps;
+            this.mode = o.mode || "loop";
+            this.name = o.name || "";
+            this.rate = 1;
+            this.time = 0;
+            this.playing = !o.startpaused;
+            this.apply = apply;
+        }
+        play() { this.playing = true; }
+        pause() { this.playing = false; }
+        stop() { this.playing = false; this.time = 0; this.show(); }
+        isPlaying() { return this.playing; }
+        getFrame() { return this.time * this.fps; }
+        setFrame(f) { this.time = f / this.fps; this.show(); }
+        at(track, frame) {
+            let a = track[0];
+            for (const b of track) {
+                if (b.frame > frame) {
+                    if (b === a) return a.value;
+                    return bezier(a, b, frame);
+                }
+                a = b;
+            }
+            return a ? a.value : 0;
+        }
+        step(dt) {
+            if (!this.playing) return;
+            this.time += dt * this.rate;
+            if (this.mode === "single" && this.time >= this.duration) {
+                this.time = this.duration;
+                this.playing = false;
+            }
+            this.show();
+        }
+        show() {
+            let t = this.time;
+            if (this.mode === "mirror") {
+                t %= 2 * this.duration;
+                if (t > this.duration) t = 2 * this.duration - t;
+            } else if (this.mode !== "single") {
+                t %= this.duration;
+            }
+            this.apply(this.tracks.map((c) => this.at(c, t * this.fps)));
+        }
+    }
+    // Between two keys the curve is a Bézier one with the keys' handles.
+    function bezier(a, b, frame) {
+        const x0 = a.frame, x3 = b.frame, y0 = a.value, y3 = b.value;
+        const front = a.front && a.front.enabled ? a.front : { x: 0, y: 0 };
+        const back = b.back && b.back.enabled ? b.back : { x: 0, y: 0 };
+        const x1 = Math.min(x0 + front.x, x3), y1 = y0 + front.y;
+        const x2 = Math.max(x3 + back.x, x0), y2 = y3 + back.y;
+        const curve = (p0, p1, p2, p3, t) => {
+            const s = 1 - t;
+            return s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3;
+        };
+        let lo = 0, hi = 1;
+        for (let i = 0; i < 20; i++) {
+            const mid = (lo + hi) / 2;
+            if (curve(x0, x1, x2, x3, mid) < frame) lo = mid;
+            else hi = mid;
+        }
+        return curve(y0, y1, y2, y3, (lo + hi) / 2);
+    }
+
+    // ── Layers ─────────────────────────────────────────────────────────────
+    let layers = [];
+    const byId = new Map();
+    let nextId = 1;
+
+    // Properties of a layer: how they are read from the scene and told to the
+    // renderer. Reading one gives a copy, as in Wallpaper Engine: only
+    // assigning changes the layer.
+    const VECTORS = { origin: "0 0 0", scale: "1 1 1", angles: "0 0 0", color: "1 1 1" };
+    const PROPERTIES = {
+        visible: (v) => (typeof v === "boolean" ? v : undefined),
+        alpha: (v) => (Number.isFinite(v) ? +v : undefined),
+        brightness: (v) => (Number.isFinite(v) ? +v : undefined),
+        pointsize: (v) => (Number.isFinite(v) ? +v : undefined),
+        colorBlendMode: (v) => (Number.isFinite(+v) ? +v : undefined),
+        text: (v) => (v === undefined || v === null ? undefined : String(v)),
+        font: (v) => (v && v.file ? v.file : typeof v === "string" ? v : undefined),
+        alignment: (v) => (typeof v === "string" ? v : undefined),
+        horizontalalign: (v) => (typeof v === "string" ? v : undefined),
+        verticalalign: (v) => (typeof v === "string" ? v : undefined),
+        volume: (v) => (Number.isFinite(v) ? +v : undefined),
+        solid: (v) => (typeof v === "boolean" ? v : undefined),
+    };
+    const DEFAULTS = { visible: true, alpha: 1, brightness: 1, pointsize: 32, colorBlendMode: 0, text: "", font: "",
+        alignment: "center", horizontalalign: "center", verticalalign: "center", volume: 1, solid: true };
+
+    class Layer {
+        constructor(object) {
+            const p = {};
+            for (const k in VECTORS) p[k] = vec3(object[k], VECTORS[k]);
+            p.angles = p.angles.multiply(DEG);
+            for (const k in PROPERTIES) {
+                const v = PROPERTIES[k](plain(object[k]));
+                p[k] = v === undefined ? DEFAULTS[k] : v;
+            }
+            const size = numbers(plain(object.size));
+            // Scripts put properties of their own on layers; ours stay out of sight.
+            Object.defineProperties(this, {
+                _p: { value: p },
+                _object: { value: object },
+                _effects: { value: (object.effects || []).map((e, i) => new Effect(this, e, i)) },
+                _size: { value: size.length >= 2 ? new Vec2(size[0], size[1]) : new Vec2(0, 0), writable: true },
+                _parent: { value: object.parent ?? null, writable: true },
+                _handlers: { value: [] },
+                _playing: { value: !object.startsilent, writable: true },
+                id: { value: object.id },
+            });
+        }
+        get name() { return this._object.name || ""; }
+        get size() { return this._size.copy(); }
+        get parallaxDepth() { const n = numbers(plain(this._object.parallaxDepth)); return new Vec2(n[0] || 0, n[1] || 0); }
+        getParent() { return this._parent === null ? undefined : byId.get(this._parent); }
+        getChildren() { return layers.filter((l) => l._parent === this.id); }
+        setParent(to) {
+            const parent = typeof to === "object" && to ? to : to === undefined || to === null ? null : scene.getLayer(to);
+            this._parent = parent ? parent.id : null;
+            emit("layer", this.id, "parent", this._parent);
+        }
+        getEffect(which) {
+            return typeof which === "number" ? this._effects[which] : this._effects.find((e) => e.name === which);
+        }
+        getEffectCount() { return this._effects.length; }
+        play() { this._playing = true; emit("sound", this.id, "play"); }
+        stop() { this._playing = false; emit("sound", this.id, "stop"); }
+        pause() { this._playing = false; emit("sound", this.id, "pause"); }
+        isPlaying() { return this._playing; }
+    }
+    for (const k in VECTORS) {
+        Object.defineProperty(Layer.prototype, k, {
+            get() { return this._p[k].copy(); },
+            set(v) {
+                const now = this._p[k];
+                const to = typeof v === "number" ? new Vec3(v) : new Vec3(v && typeof v === "object" ? { x: v.x, y: v.y, z: v.z ?? now.z } : v);
+                if (v === undefined || v === null || !to.isFinite() || to.equals(now)) return;
+                this._p[k] = to;
+                emit("layer", this.id, k, (k === "angles" ? to.divide(DEG) : to).toArray());
+            },
+        });
+    }
+    for (const k in PROPERTIES) {
+        Object.defineProperty(Layer.prototype, k, {
+            get() { return this._p[k]; },
+            set(v) {
+                const to = PROPERTIES[k](v);
+                if (to === undefined || to === this._p[k]) return;
+                this._p[k] = to;
+                emit("layer", this.id, k, to);
+            },
+        });
+    }
+
+    class Effect {
+        constructor(layer, object, index) {
+            Object.defineProperties(this, {
+                _layer: { value: layer }, _index: { value: index }, _object: { value: object },
+                _visible: { value: plain(object.visible) !== false, writable: true },
+                _materials: { value: [] },
+            });
+        }
+        get name() { return this._object.name || ""; }
+        get visible() { return this._visible; }
+        set visible(v) {
+            if (typeof v !== "boolean" || v === this._visible) return;
+            this._visible = v;
+            emit("effect", this._layer.id, this._index, v);
+        }
+        getMaterialCount() { return (this._object.passes || []).length; }
+        // The shader values of one pass, by the names the scene gives them.
+        getMaterial(i) {
+            if (!this._materials[i]) {
+                const pass = (this._object.passes || [])[i] || {};
+                const values = {};
+                for (const k in pass.constantshadervalues || {}) values[k] = shaderValue(pass.constantshadervalues[k]);
+                const set = (k, v) => {
+                    const list = flat(v);
+                    if (!finite(list)) return;
+                    const before = flat(values[k]);
+                    values[k] = copyOf(v);
+                    if (before && before.length === list.length && before.every((x, j) => x === list[j])) return;
+                    emit("value", this._layer.id, this._index, i, k, list);
+                };
+                this._materials[i] = new Proxy({}, {
+                    get: (_, k) => (k === "getAnimation" ? () => this._animation : copyOf(values[k])),
+                    set: (_, k, v) => (set(String(k), v), true),
+                    has: (_, k) => k in values,
+                    ownKeys: () => Reflect.ownKeys(values),
+                    getOwnPropertyDescriptor: (_, k) => (k in values ? { value: copyOf(values[k]), writable: true, enumerable: true, configurable: true } : undefined),
+                });
+            }
+            return this._materials[i];
+        }
+    }
+
+    // ── The scene ──────────────────────────────────────────────────────────
+    const order = () => emit("order", layers.map((l) => l.id));
+    const scene = {
+        getLayer(which) {
+            if (which instanceof Layer) return which;
+            return typeof which === "number" ? layers[which] : layers.find((l) => l.name === String(which));
+        },
+        getLayerByID: (id) => byId.get(+id),
+        getLayerCount: () => layers.length,
+        getLayerIndex: (which) => layers.indexOf(scene.getLayer(which)),
+        enumerateLayers: () => layers.slice(),
+        getInitialLayerConfig(which) { const l = scene.getLayer(which); return l ? JSON.parse(JSON.stringify(l._object)) : undefined; },
+        createLayer(what) {
+            let object = {};
+            if (typeof what === "string" || (what && what.file)) {
+                const file = what.file || what;
+                object[file.startsWith("particles/") ? "particle" : file.startsWith("sounds/") ? "sound" : "image"] = file;
+            } else {
+                object = JSON.parse(JSON.stringify(what || {}));
+            }
+            object.id = nextId++;
+            const size = host.sizes[object.image];
+            if (!object.size && size) object.size = size.join(" ");
+            const layer = new Layer(object);
+            layers.push(layer);
+            byId.set(object.id, layer);
+            emit("create", object);
+            return layer;
+        },
+        destroyLayer(which) {
+            const layer = scene.getLayer(which);
+            if (!layer) return false;
+            layers = layers.filter((l) => l !== layer);
+            byId.delete(layer.id);
+            scripts = scripts.filter((s) => s.layer !== layer);
+            emit("destroy", layer.id);
+            return true;
+        },
+        sortLayer(which, index) {
+            const layer = scene.getLayer(which);
+            if (!layer) return false;
+            const from = layers.indexOf(layer);
+            layers.splice(from, 1);
+            layers.splice(Math.max(0, Math.min(layers.length, +index || 0)), 0, layer);
+            if (layers.indexOf(layer) !== from) order();
+            return true;
+        },
+    };
+
+    // ── The engine ─────────────────────────────────────────────────────────
+    let host = { sizes: {}, settings: {} };
+    let timers = [];
+    let timerId = 0;
+    function timer(f, ms, repeat) {
+        const t = { id: ++timerId, f, at: engine.runtime + (+ms || 0) / 1000, every: repeat ? Math.max(+ms || 0, 1) / 1000 : 0 };
+        timers.push(t);
+        const cancel = () => { timers = timers.filter((x) => x !== t); };
+        cancel.id = t.id;
+        return cancel;
+    }
+    const clear = (t) => { if (typeof t === "function") t(); };
+    const buffers = [];
+    const engine = {
+        frametime: 0,
+        runtime: 0,
+        timeOfDay: 0,
+        userProperties: {},
+        AUDIO_RESOLUTION_16: 16,
+        AUDIO_RESOLUTION_32: 32,
+        AUDIO_RESOLUTION_64: 64,
+        get canvasSize() { return new Vec2(host.canvas); },
+        get screenResolution() { return new Vec2(host.canvas); },
+        registerAsset: (file) => ({ file: String(file) }),
+        registerAudioBuffers(n) {
+            const count = [16, 32, 64].includes(n) ? n : 64;
+            const b = { left: Array(count).fill(0), right: Array(count).fill(0), average: Array(count).fill(0) };
+            buffers.push(b);
+            return b;
+        },
+        setTimeout: (f, ms) => timer(f, ms, false),
+        setInterval: (f, ms) => timer(f, ms, true),
+        openUserShortcut(name) { emit("open", String(name)); },
+        isDesktopDevice: () => true,
+        isMobileDevice: () => false,
+        isWallpaper: () => true,
+        isScreensaver: () => false,
+        isRunningInEditor: () => false,
+        isPortrait: () => host.canvas[1] > host.canvas[0],
+        isLandscape: () => host.canvas[0] >= host.canvas[1],
+    };
+    const input = {
+        cursorWorldPosition: new Vec3(0, 0, 0),
+        cursorScreenPosition: new Vec2(0, 0),
+        cursorLeftDown: false,
+    };
+    // Kept between runs; a vector comes back as a vector.
+    let stored = {};
+    const pack = (v) => (v instanceof Vec2 || v instanceof Vec3 || v instanceof Vec4 ? { __vec: v.toArray() } : v);
+    const unpack = (v) => {
+        const n = v && v.__vec;
+        return n ? new [Vec2, Vec3, Vec4][n.length - 2](...n) : v;
+    };
+    const localStorage = {
+        LOCATION_GLOBAL: 0,
+        LOCATION_SCREEN: 1,
+        get(k) { return k in stored ? unpack(JSON.parse(JSON.stringify(stored[k]))) : undefined; },
+        set(k, v) { stored[k] = pack(v); emit("store", stored); },
+        delete(k) { delete stored[k]; emit("store", stored); },
+        clear() { stored = {}; emit("store", stored); },
+    };
+    const say = (...a) => emit("log", a.map((x) => (typeof x === "object" && x ? (x.toString !== Object.prototype.toString ? String(x) : JSON.stringify(x)) : String(x))).join(" "));
+    const console = { log: say, warn: say, error: say, info: say, debug: say };
+    const shared = {};
+
+    // ── Scripts ────────────────────────────────────────────────────────────
+    const EVENTS = ["init", "update", "destroy", "applyUserProperties", "applyGeneralSettings", "resizeScreen",
+        "cursorEnter", "cursorLeave", "cursorMove", "cursorDown", "cursorUp", "cursorClick",
+        "mediaStatusChanged", "mediaPropertiesChanged", "mediaPlaybackChanged", "mediaThumbnailChanged", "mediaTimelineChanged"];
+    let scripts = [];
+
+    // Scripts declare their settings; the scene carries the chosen values.
+    function propertiesBuilder(given) {
+        return () => {
+            const values = {};
+            const add = (o) => {
+                let v = o && "value" in o ? o.value : undefined;
+                if (o && o.name in given) v = shaderLike(plain(given[o.name]), v);
+                values[o.name] = v;
+                return builder;
+            };
+            const builder = new Proxy({}, { get: (_, k) => (k === "finish" ? () => values : add) });
+            return builder;
+        };
+    }
+    // A colour or vector arrives as text; other text stays text.
+    const shaderLike = (v, like) => (typeof v === "string" && like && typeof like === "object" ? new Vec3(v) : v);
+
+    // A module becomes a function: its imports are ours, its exports are
+    // picked up by name.
+    function compile(source) {
+        const body = source
+            .replace(/^\s*import\s*\*\s*as\s+([\w$]+)\s*from\s*['"](\w+)['"]\s*;?/gm, "const $1 = __modules.$2;")
+            .replace(/(['"];)\s*import\s*\*\s*as\s+([\w$]+)\s*from\s*['"](\w+)['"]\s*;?/g, "$1const $2 = __modules.$3;")
+            .replace(/^\s*import\s*\{([^}]*)\}\s*from\s*['"](\w+)['"]\s*;?/gm, (_, names, from) => `const {${names.replace(/\bas\b/g, ":")}} = __modules.${from};`)
+            .replace(/(^|[;}\s])export\s+default\s+/g, "$1")
+            .replace(/(^|[;}\s])export\s+(?=(async\s+)?(function|var|let|const|class)\b)/g, "$1");
+        const exported = EVENTS.map((e) => `${e}: typeof ${e} === "function" ? ${e} : undefined`).join(", ");
+        return new Function("__modules", "thisLayer", "thisObject", "createScriptProperties", body + "\n;return {" + exported + "};");
+    }
+
+    function fail(script, e) {
+        script.errors = (script.errors || 0) + 1;
+        if (script.errors <= 3) emit("log", `script of ${script.where}: ${e}${e && e.stack ? " " + String(e.stack).split("\n")[0].trim() : ""}`);
+    }
+    // One script's mistake must not stop the others.
+    function call(script, event, argument) {
+        const f = script.exports && script.exports[event];
+        if (!f) return undefined;
+        try {
+            return f(argument);
+        } catch (e) {
+            fail(script, e);
+            return undefined;
+        }
+    }
+
+    // Every script sits on one value: it gets the value and may return a new one.
+    function attach(layer, value, where, object, read, write) {
+        if (!value || typeof value !== "object" || typeof value.script !== "string") return;
+        const script = { layer, where: `${layer.name || layer.id}: ${where}`, read, write };
+        try {
+            script.exports = compile(value.script)(MODULES, layer, object, propertiesBuilder(value.scriptproperties || {}));
+        } catch (e) {
+            fail(script, e);
+            return;
+        }
+        scripts.push(script);
+        if (["cursorEnter", "cursorLeave", "cursorMove", "cursorDown", "cursorUp", "cursorClick"].some((e) => script.exports[e])) layer._handlers.push(script);
+    }
+    function animate(value, write) {
+        if (!value || typeof value !== "object" || !value.animation) return undefined;
+        const a = new Animation(value.animation, (v) => write(v.length === 1 ? v[0] : v.length === 2 ? new Vec2(...v) : new Vec3(...v)));
+        animations.push(a);
+        return a;
+    }
+
+    function wire(layer) {
+        const object = layer._object;
+        for (const k of Object.keys(object)) {
+            const v = object[k];
+            if (k === "effects" || !v || typeof v !== "object" || Array.isArray(v)) continue;
+            const write = (x) => { layer[k] = x; };
+            const animation = animate(v, write);
+            // `thisObject` is the layer here, with the animation of its value.
+            const self = animation ? Object.create(layer, { getAnimation: { value: () => animation } }) : layer;
+            attach(layer, v, k, self, () => (k in layer ? layer[k] : shaderValue(v)), k in VECTORS || k in PROPERTIES ? write : () => {});
+        }
+        layer._effects.forEach((effect) => {
+            const e = effect._object;
+            attach(layer, e.visible, `effect ${effect._index} visible`, effect, () => effect.visible, (x) => { effect.visible = x; });
+            (e.passes || []).forEach((pass, i) => {
+                const values = pass.constantshadervalues || {};
+                const material = effect.getMaterial(i);
+                for (const k of Object.keys(values)) {
+                    const write = (x) => { material[k] = x; };
+                    const animation = animate(values[k], write);
+                    const self = animation
+                        ? new Proxy(material, { get: (m, p) => (p === "getAnimation" ? () => animation : m[p]), set: (m, p, x) => ((m[p] = x), true) })
+                        : material;
+                    attach(layer, values[k], `${k} of effect ${effect._index}`, self, () => material[k], write);
+                }
+            });
+        });
+    }
+
+    function give(script, event) {
+        const value = call(script, event, copyOf(script.read()));
+        if (value !== undefined && value !== null) script.write(value);
+    }
+
+    // ── The mouse ──────────────────────────────────────────────────────────
+    // The place of a point in a layer's own units, through its parents.
+    function local(layer, p) {
+        const parent = layer.getParent();
+        const q = parent ? local(parent, p) : p;
+        const a = -layer._p.angles.z / DEG, o = layer._p.origin, s = layer._p.scale;
+        const x = q.x - o.x, y = q.y - o.y;
+        return new Vec3((x * Math.cos(a) - y * Math.sin(a)) / (s.x || 1e-9), (x * Math.sin(a) + y * Math.cos(a)) / (s.y || 1e-9), 0);
+    }
+    function under(layer, p) {
+        const q = local(layer, p), size = layer._size, al = layer._p.alignment;
+        const cx = al.includes("left") ? size.x / 2 : al.includes("right") ? -size.x / 2 : 0;
+        const cy = al.includes("top") ? -size.y / 2 : al.includes("bottom") ? size.y / 2 : 0;
+        return Math.abs(q.x - cx) <= size.x / 2 && Math.abs(q.y - cy) <= size.y / 2;
+    }
+    let over = new Set();
+    let held = new Set();
+    function mouse(to) {
+        const moved = !to.known ? false : !input.known || to.x !== input.cursorWorldPosition.x || to.y !== input.cursorWorldPosition.y;
+        if (!to.known) return;
+        input.known = true;
+        input.cursorWorldPosition = new Vec3(to.x, to.y, 0);
+        input.cursorScreenPosition = new Vec2(to.x, host.canvas[1] - to.y);
+        const at = () => input.cursorWorldPosition.copy();
+        const tell = (layer, event) => {
+            const e = { worldPosition: at(), localPosition: local(layer, at()), cursorWorldPosition: at() };
+            layer._handlers.forEach((s) => call(s, event, e));
+        };
+        // From the front; a layer may keep the mouse from those behind it. A
+        // hidden layer gets the mouse too: scripts show and hide themselves.
+        const now = new Set();
+        for (let i = layers.length - 1; i >= 0; i--) {
+            const l = layers[i];
+            if (l._handlers.length === 0 || !l._p.solid || !under(l, input.cursorWorldPosition)) continue;
+            now.add(l);
+            if (l._object.disablepropagation === true) break;
+        }
+        for (const l of over) if (!now.has(l)) tell(l, "cursorLeave");
+        for (const l of now) if (!over.has(l)) tell(l, "cursorEnter");
+        over = now;
+        if (moved) for (const l of new Set([...now, ...held])) tell(l, "cursorMove");
+        // Presses and releases since the last picture, in their order.
+        for (const down of to.buttons) {
+            input.cursorLeftDown = down;
+            if (down) {
+                held = new Set(now);
+                for (const l of held) tell(l, "cursorDown");
+            } else {
+                for (const l of held) {
+                    tell(l, "cursorUp");
+                    if (now.has(l)) tell(l, "cursorClick");
+                }
+                held = new Set();
+            }
+        }
+    }
+
+    // A video is drawn faster or slower than it plays, so its scripts get
+    // the time of the picture.
+    function fakeClock(start) {
+        const Real = Date;
+        const now = () => start + Math.round(engine.runtime * 1000);
+        global.Date = class extends Real {
+            constructor(...a) { if (a.length) super(...a); else super(now()); }
+            static now() { return now(); }
+        };
+    }
+
+    // ── What the renderer calls ────────────────────────────────────────────
+    const take = () => { const c = JSON.stringify(changes); changes = []; return c; };
+
+    global.__start = function (text) {
+        host = JSON.parse(text);
+        stored = host.stored || {};
+        const color = /^-?[\d.]+ -?[\d.]+ -?[\d.]+$/;
+        for (const k in host.settings) {
+            const v = host.settings[k];
+            engine.userProperties[k] = typeof v === "string" && color.test(v) ? new Vec3(v) : v;
+        }
+        if (typeof host.clock === "number") fakeClock(host.clock);
+        Object.assign(global, { Vec2, Vec3, Vec4, MediaPlaybackEvent, engine, input, shared, localStorage, console, thisScene: scene });
+        input.cursorWorldPosition = new Vec3(host.canvas[0] / 2, host.canvas[1] / 2, 0);
+        nextId = 1 + host.objects.reduce((m, o) => Math.max(m, o.id || 0), 0);
+        for (const o of host.objects) {
+            if (typeof o.id !== "number") o.id = nextId++;
+            const l = new Layer(o);
+            layers.push(l);
+            byId.set(l.id, l);
+        }
+        // Scripts find each other's layers, so all layers exist first.
+        layers.slice().forEach(wire);
+        // `shared` functions come from other scripts' first lines, so every
+        // script has been loaded before the first `init`.
+        for (const s of scripts.slice()) give(s, "init");
+        for (const s of scripts.slice()) call(s, "applyUserProperties", engine.userProperties);
+        return take();
+    };
+
+    global.__frame = function (text) {
+        const now = JSON.parse(text);
+        engine.frametime = now.dt;
+        engine.runtime = now.time;
+        const d = new Date();
+        engine.timeOfDay = (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400;
+        if (now.audio) {
+            for (const b of buffers) {
+                const [l, r] = now.audio[b.left.length];
+                for (let i = 0; i < b.left.length; i++) {
+                    b.left[i] = l[i];
+                    b.right[i] = r[i];
+                    b.average[i] = (l[i] + r[i]) / 2;
+                }
+            }
+        }
+        for (const [event, argument] of now.events || []) {
+            for (const k in argument) argument[k] = unpack(argument[k]);
+            for (const s of scripts.slice()) call(s, event, argument);
+        }
+        mouse(now.mouse);
+        for (const t of timers.slice()) {
+            if (t.at > engine.runtime || !timers.includes(t)) continue;
+            if (t.every) t.at = engine.runtime + t.every;
+            else timers = timers.filter((x) => x !== t);
+            try { t.f(); } catch (e) { emit("log", `timer: ${e}`); }
+        }
+        animations.forEach((a) => a.step(engine.frametime));
+        for (const s of scripts.slice()) if (s.exports.update) give(s, "update");
+        return take();
+    };
+    global.setTimeout = engine.setTimeout;
+    global.setInterval = engine.setInterval;
+    global.clearTimeout = global.clearInterval = clear;
+})(globalThis);

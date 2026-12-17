@@ -7,7 +7,7 @@ WallKiln shows wallpapers in KDE Plasma 6 through three parts that live in this 
 | Part | Folder | What it is |
 |------|--------|------------|
 | `org.wallkiln.video` | `plasma/org.wallkiln.video` | the wallpaper plugin: video, live scene, web page, clock, sounds |
-| `org.wallkiln.live` | `live/` | a C++ QML module the plugin loads for live scenes and for sound in web pages |
+| `org.wallkiln.live` | `live/` | a C++ QML module the plugin loads for live scenes and for sound and media in web pages |
 | `org.wallkiln.widgets` | `plasma/org.wallkiln.widgets` | an optional desktop widget |
 
 The `wallkiln` program drives the wallpaper plugin. You do not set it up by hand.
@@ -60,8 +60,8 @@ Playback pauses on its own while a maximized or full-screen window covers the sc
 ### Web pages
 
 A web wallpaper runs in QtWebEngine and gets the parts of Wallpaper Engine's page API that make sense
-on a desktop: `wallpaperPropertyListener`, `wallpaperRegisterAudioListener` and the media listener
-stubs. Because desktop icons sit above the page and take the real mouse, the plugin replays the
+on a desktop: `wallpaperPropertyListener`, `wallpaperRegisterAudioListener` and the media listeners
+(`wallpaperRegisterMediaPropertiesListener` and the rest). Because desktop icons sit above the page and take the real mouse, the plugin replays the
 cursor and the left button into the page.
 
 A page is somebody else's code, so it gets no network, no windows, no permissions and no navigation
@@ -77,7 +77,7 @@ The `.deb` package puts the module where Qt looks for QML modules. To build it f
 `live/install.sh` instead. It needs cmake, `qt6-base-dev` and `qt6-declarative-dev`, and installs to
 `~/.local/lib/qt6/qml`. `wallkiln` then tells Plasma to look there: it writes `QML_IMPORT_PATH` into
 `~/.config/systemd/user/plasma-plasmashell.service.d/wallkiln-live.conf`, and Plasma needs one restart
-afterwards. Without the module, live scenes play as videos and web pages hear silence.
+afterwards. Without the module, live scenes play as videos, and web pages hear silence and see no media player.
 
 The module and `wallkiln` share file layouts that change between versions. Rebuild the module whenever
 you update WallKiln.
@@ -94,11 +94,28 @@ crash in the renderer cannot take Plasma down with it. The two sides share a fil
 | 12 | u32 | control, written by the module: 0 run, 1 pause, 2 stop |
 | 16 | u64 | number of the last finished frame |
 | 24 | 2 × f32 | the mouse over the picture, 0..1 from the top left, below 0 while unknown |
+| 32, 36 | u32 | how many times the left button went down and up |
 | 64 | 2 frames | RGBA, top row first. Frame *n* is in slot *n* mod 2. |
 
 The plugin sends the cursor to `LiveScene.pointer`. The module maps it back through the crop that fits
 the picture to the screen. The renderer uses it for pointer shaders, camera parallax, control points
-held by the mouse, and emitters that sit under the mouse.
+held by the mouse, emitters that sit under the mouse, and scene scripts. `LiveScene.button(down)` passes
+on the left button.
+
+Scene scripts can ask for a sound of the scene. The renderer writes such a request to its standard
+output as a line of JSON, `{"sound": <layer id>, "do": "play"}`, and `LiveScene` emits
+`sound(layer, what)`. `SoundPlayer.qml` then plays, pauses or stops the track with that `id`.
+
+Scripts run in QuickJS without files or network, with limits on time and memory. The renderer opens a
+program or a file for them only when the user chose it in the wallpaper's settings. What a script keeps
+in `localStorage` goes to `~/.local/share/wallkiln/storage/<wallpaper>.json`.
+
+### MediaNews
+
+`MediaNews` tells web pages what the media player is playing. It starts `wallkiln media` only for pages
+that register a media listener, and stops it while the wallpaper is paused. The program watches the
+players over D-Bus (MPRIS) and writes a line of JSON for every change:
+`{"event": "mediaPlaybackChanged", "value": {"state": 1}}`. Covers are read from local files only.
 
 ### AudioSpectrum
 

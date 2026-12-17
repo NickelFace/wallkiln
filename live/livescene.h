@@ -39,6 +39,8 @@ public:
     bool running() const { return m_running; }
     QPointF pointer() const { return m_pointer; }
     void setPointer(const QPointF &pointer);
+    // The left button went down or up over the item.
+    Q_INVOKABLE void button(bool down);
 
 Q_SIGNALS:
     void folderChanged();
@@ -46,6 +48,8 @@ Q_SIGNALS:
     void pausedChanged();
     void runningChanged();
     void pointerChanged();
+    // A script of the scene wants the sound of `layer` to "play", "pause" or "stop".
+    void sound(int layer, const QString &what);
 
 protected:
     void componentComplete() override;
@@ -59,12 +63,16 @@ private:
     void control(quint32 value);
     void setRunning(bool running);
     void writePointer();
+    void listen();
 
     QString m_folder;
     QString m_program;
     bool m_paused = false;
     bool m_running = false;
     QPointF m_pointer {-1, -1};
+    bool m_down = false;
+    quint32 m_presses = 0;
+    quint32 m_releases = 0;
 
     QPointer<QProcess> m_process;
     QString m_path;

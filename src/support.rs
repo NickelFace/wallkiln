@@ -3,10 +3,11 @@
 
 //! support.rs — what of a scene WallKiln does not show.
 //!
-//! The library marks a scene "partial" only when it uses something the video
-//! loop cannot have: reaction to sound or to the mouse, authors' scripts, text
-//! other than a clock, particle motions the simulation does not know, child
-//! systems of an unknown kind. This is read from the scene's files without
+//! The library marks a scene "partial" only when it uses something WallKiln
+//! cannot do: particle motions the simulation does not know, child systems of
+//! an unknown kind, parts of Wallpaper Engine's script language that are
+//! missing here; and, where scenes are not drawn live, reaction to sound, to
+//! the mouse and scripts that need them. This is read from the scene's files without
 //! drawing anything, so it is cheap enough for every card of the library.
 
 use crate::compose::package_path;
@@ -56,21 +57,96 @@ fn shown(v: &Value) -> bool {
 /// is shown when Plasma can draw the scene live.
 pub fn scene_gaps(folder: &Path) -> Vec<String> {
     let (mut gaps, _) = analyse(folder);
-    #[cfg(target_os = "linux")]
     if crate::plasma::live_ready() {
-        gaps.retain(|g| !g.starts_with(SOUND) && !g.starts_with(MOUSE));
+        gaps.retain(|g| !g.starts_with(SOUND) && !g.starts_with(MOUSE) && !g.starts_with(SCRIPTS));
     }
     gaps
 }
 
-/// Whether the scene in `folder` changes with the sound that is playing or
-/// with the mouse, so that it is better drawn live than as a video.
+/// What the web page in `folder` asks Wallpaper Engine for that it does not
+/// get here, one line per kind. The internet is closed to pages on purpose and
+/// is not counted.
+pub fn page_gaps(folder: &Path) -> Vec<String> {
+    let mut asked = BTreeSet::new();
+    page_requests(folder, 0, &mut asked);
+    if crate::plasma::live_ready() {
+        asked.retain(|a| *a != PAGE_SOUND && *a != PAGE_MEDIA);
+    }
+    asked.into_iter().map(str::to_owned).collect()
+}
+
+const PAGE_SOUND: &str = "web page: hears silence instead of the music";
+const PAGE_MEDIA: &str = "web page: does not see what the media player plays";
+
+/// Read the scripts of a page for the parts of Wallpaper Engine they call.
+fn page_requests(dir: &Path, depth: u32, asked: &mut BTreeSet<&'static str>) {
+    /// Larger ones are libraries or data.
+    const MOST: u64 = 8 << 20;
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
+        if kind.is_dir() && depth < 8 {
+            page_requests(&path, depth + 1, asked);
+        }
+        let script =
+            path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["js", "mjs", "html", "htm"].contains(&e.to_lowercase().as_str()));
+        if !kind.is_file() || !script || entry.metadata().is_ok_and(|m| m.len() > MOST) {
+            continue;
+        }
+        let Ok(text) = std::fs::read(&path) else { continue };
+        let text = String::from_utf8_lossy(&text);
+        for (word, gap) in [
+            ("wallpaperRegisterAudioListener", PAGE_SOUND),
+            ("wallpaperRegisterMedia", PAGE_MEDIA),
+            ("wallpaperRequestRandomFileForProperty", "web page: cannot take random files from a folder"),
+        ] {
+            if text.contains(word) {
+                asked.insert(gap);
+            }
+        }
+    }
+}
+
+/// Whether the scene in `folder` changes with the sound that is playing, the
+/// mouse, the time of day or the media player, so that it is better drawn
+/// live than as a video.
 pub fn drawn_live(folder: &Path) -> bool {
     analyse(folder).1
 }
 
 const SOUND: &str = "reacts to sound";
 const MOUSE: &str = "follows the mouse:";
+const SCRIPTS: &str = "scripts that need the live scene:";
+
+/// What in a script cannot be known when a video is made.
+const LIVE_ONLY: &[&str] = &[
+    "function cursor",
+    "function media",
+    "registerAudioBuffers",
+    "input.",
+    "localStorage",
+    "openUserShortcut",
+    "createLayer",
+    "getHours",
+    "getMinutes",
+    "getDate(",
+    "getDay",
+    "getMonth",
+];
+
+/// Whether the scene has something earlier versions left out of its video:
+/// scripts, text, blend modes, layers used as masks.
+pub fn was_incomplete(folder: &Path) -> bool {
+    let Ok(pkg) = crate::pkg::read_entries_where(&package_path(folder), |n| n.ends_with(".json")) else { return false };
+    let files = Files { pkg, assets: None, settings: Default::default() };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return false };
+    root["objects"].as_array().into_iter().flatten().any(|o| {
+        let clock = crate::clock::is_clock(o);
+        !clock && (crate::script::has_scripts(o) || !o["text"].is_null())
+            || crate::script::has_animations(o)
+            || o["shape"] == "quad"
+            || crate::we::numbers(&o["colorBlendMode"]).first().is_some_and(|m| *m != 0.0)
+    })
+}
 
 fn analyse(folder: &Path) -> (Vec<String>, bool) {
     // Pictures and sounds are not needed, and they are most of a package. Headers are, for `#include`.
@@ -85,10 +161,8 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
 
     let mut sound = BTreeSet::new();
     let mut mouse = BTreeSet::new();
-    // Scripts are not run, so what they do with the mouse is not drawn live either.
-    let mut script_mouse = BTreeSet::new();
     let mut scripts = BTreeSet::new();
-    let mut texts = BTreeSet::new();
+    let mut missing = BTreeSet::new();
     let mut motions = BTreeSet::new();
     let mut children = BTreeSet::new();
 
@@ -97,9 +171,6 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
     }
 
     for (index, object) in root["objects"].as_array().into_iter().flatten().enumerate() {
-        if !shown(&object["visible"]) {
-            continue;
-        }
         // A layer without a name goes by its file.
         let file = ["image", "particle", "model", "sound"]
             .iter()
@@ -112,22 +183,20 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
             .or(file)
             .unwrap_or_else(|| format!("layer {}", index + 1));
 
-        // A clock is drawn by the plugin, and its scripts (time, dragging) are
-        // replaced by that.
-        let clock = crate::clock::is_clock(object);
-        if object.get("text").is_some() && !clock {
-            texts.insert(name.clone());
-        }
-        if !clock {
+        // A clock is also drawn over the video, by the plugin. Scripts of
+        // hidden layers run as well.
+        if !crate::clock::is_clock(object) {
             let mut found = Vec::new();
             find_scripts(object, &mut found);
             for script in found {
-                if script.contains("cursor") || script.contains("input.cursorWorldPosition") {
-                    script_mouse.insert(name.clone());
-                } else if script.contains("export function") {
+                missing.extend(crate::script::missing(script));
+                if LIVE_ONLY.iter().any(|w| script.contains(w)) {
                     scripts.insert(name.clone());
                 }
             }
+        }
+        if !shown(&object["visible"]) {
+            continue;
         }
 
         // Shaders the object draws with, and the combos chosen for them.
@@ -188,7 +257,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
         }
     }
 
-    let reacts = !sound.is_empty() || !mouse.is_empty();
+    let reacts = !sound.is_empty() || !mouse.is_empty() || !scripts.is_empty();
     let mut gaps = Vec::new();
     let mut line = |what: &str, names: BTreeSet<String>| {
         if !names.is_empty() {
@@ -197,9 +266,8 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
     };
     line(SOUND, sound);
     line(MOUSE.trim_end_matches(':'), mouse);
-    line("follows the mouse in a script", script_mouse);
-    line("scripts not run", scripts);
-    line("text not drawn", texts);
+    line(SCRIPTS.trim_end_matches(':'), scripts);
+    line("missing for its scripts", missing);
     line("particle motions left out", motions);
     line("child particle systems left out", children);
     (gaps, reacts)
@@ -214,7 +282,7 @@ fn short_list(names: &BTreeSet<String>) -> String {
     s
 }
 
-fn find_scripts<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+pub fn find_scripts<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
     match v {
         Value::Object(map) => {
             for (k, x) in map {
@@ -281,6 +349,22 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pages_are_asked_what_they_use() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-page-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("js")).unwrap();
+        std::fs::write(dir.join("index.html"), "<script src=js/a.js></script>").unwrap();
+        let asked = |dir| {
+            let mut asked = std::collections::BTreeSet::new();
+            super::page_requests(dir, 0, &mut asked);
+            asked.len()
+        };
+        assert_eq!(asked(&dir), 0);
+        std::fs::write(dir.join("js/a.js"), "window.wallpaperRegisterAudioListener(f); wallpaperRegisterMediaStatusListener(g)").unwrap();
+        assert_eq!(asked(&dir), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::*;
 
     #[test]

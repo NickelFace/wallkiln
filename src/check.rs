@@ -176,7 +176,7 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
     println!();
     let gaps = crate::support::scene_gaps(path);
     let how = if crate::plasma::live_ready() && crate::support::drawn_live(path) {
-        "drawn live, reacting to sound and the mouse"
+        "drawn live, as it changes with sound, the mouse, the time or the media player"
     } else {
         "effects and particles baked into a video loop"
     };
@@ -196,7 +196,15 @@ fn check_we_web(path: &Path, file_hint: Option<&str>) {
     if index.exists() {
         println!("  ✓  web entry point: {}", index.display());
         println!();
-        println!("  run:     ⚠  KDE Plasma only; no network, sound reaction or media info");
+        let gaps = crate::support::page_gaps(path);
+        if gaps.is_empty() {
+            println!("  run:     ✓  Works (a web page, without access to the internet)");
+        } else {
+            println!("  run:     ⚠  Partial (a web page, without access to the internet)");
+            for gap in gaps {
+                println!("           ⚠  {gap}");
+            }
+        }
     } else {
         println!("  ✗  No index.html found");
     }

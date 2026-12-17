@@ -37,6 +37,10 @@ pub struct Panel {
     values: Map<String, Value>,
     /// A scene must be rendered again to show changed values.
     pub stale: bool,
+    /// The setting a file dialog is open for, and where its answer comes from.
+    asking: Option<(String, std::sync::mpsc::Receiver<Result<String, ()>>)>,
+    /// What a shortcut can open besides files: (value, name), listed when first needed.
+    openable: Vec<(String, String)>,
 }
 
 impl Panel {
@@ -75,7 +79,16 @@ impl Panel {
                 values.extend(saved);
             }
         }
-        Some(Panel { folder: folder.to_path_buf(), kind: crate::library::project_kind(&project), defs, defaults, values, stale: false })
+        Some(Panel {
+            folder: folder.to_path_buf(),
+            kind: crate::library::project_kind(&project),
+            defs,
+            defaults,
+            values,
+            stale: false,
+            asking: None,
+            openable: Vec::new(),
+        })
     }
 
     pub fn is_scene(&self) -> bool {
@@ -107,6 +120,20 @@ impl Panel {
     pub fn draw(&mut self, ui: &mut egui::Ui) -> Action {
         let mut action = Action::None;
         let mut changed = false;
+        if let Some((name, answer)) = &self.asking {
+            match answer.try_recv() {
+                Ok(chosen) => {
+                    // An empty answer means the user cancelled.
+                    if let Some(path) = chosen.ok().filter(|p| !p.is_empty()) {
+                        self.values.insert(name.clone(), Value::String(path));
+                        changed = true;
+                    }
+                    self.asking = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.asking = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(200)),
+            }
+        }
         ui.horizontal(|ui| {
             ui.heading("Wallpaper settings");
         });
@@ -131,6 +158,21 @@ impl Panel {
                         continue;
                     }
                 }
+                if matches!(d.kind.as_str(), "usershortcut" | "scenetexture" | "file") {
+                    if d.kind == "usershortcut" && self.openable.is_empty() {
+                        self.openable = openable();
+                    }
+                    let (new, browse) =
+                        draw_choice(ui, d, &text(&self.values.get(&d.name).cloned().unwrap_or(Value::Null)), &self.openable);
+                    if let Some(v) = new {
+                        self.values.insert(d.name.clone(), Value::String(v));
+                        changed = true;
+                    }
+                    if browse && self.asking.is_none() {
+                        self.asking = Some((d.name.clone(), ask(d)));
+                    }
+                    continue;
+                }
                 changed |= draw_one(ui, d, &mut self.values);
             }
         });
@@ -145,6 +187,64 @@ impl Panel {
         }
         action
     }
+}
+
+/// What a shortcut can open besides a file: buttons of the media player and
+/// the installed programs.
+fn openable() -> Vec<(String, String)> {
+    #[cfg(target_os = "linux")]
+    {
+        let media = crate::shortcut::MEDIA.iter().map(|m| (m.0.to_owned(), m.1.to_owned()));
+        let programs = crate::shortcut::programs().into_iter().map(|p| (p.file.to_string_lossy().into_owned(), p.name));
+        media.chain(programs).collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
+/// Ask for a file without stopping the window.
+fn ask(d: &Def) -> std::sync::mpsc::Receiver<Result<String, ()>> {
+    let (send, answer) = std::sync::mpsc::channel();
+    let (title, pick) = if d.kind == "usershortcut" || d.def["fileType"].as_str().is_some_and(|t| t != "image") {
+        ("Choose a file", super::Pick::OpenFile)
+    } else {
+        ("Choose a picture", super::Pick::OpenPicture)
+    };
+    let start = dirs::home_dir().unwrap_or_default();
+    std::thread::spawn(move || send.send(super::ask_path(title, pick, &start)));
+    answer
+}
+
+/// A setting whose value is a file or something to open: the new value, and
+/// whether to ask for a file.
+fn draw_choice(ui: &mut egui::Ui, d: &Def, value: &str, openable: &[(String, String)]) -> (Option<String>, bool) {
+    let (mut new, mut browse) = (None, false);
+    let label = if d.label.is_empty() { &d.name } else { &d.label };
+    ui.label(label);
+    let name = openable.iter().find(|(v, _)| v == value).map(|(_, n)| n.clone());
+    let name = name.or_else(|| Path::new(value).file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Nothing".into());
+    ui.horizontal(|ui| {
+        if d.kind == "usershortcut" {
+            egui::ComboBox::from_id_salt(&d.name).selected_text(name).show_ui(ui, |ui| {
+                if ui.selectable_label(value.is_empty(), "Nothing").clicked() {
+                    new = Some(String::new());
+                }
+                for (v, n) in openable {
+                    if ui.selectable_label(v == value, n).clicked() {
+                        new = Some(v.clone());
+                    }
+                }
+            });
+        } else {
+            ui.label(RichText::new(name).weak()).on_hover_text(value);
+            if !value.is_empty() && ui.button("Remove").clicked() {
+                new = Some(String::new());
+            }
+        }
+        browse = ui.button("Choose file").clicked();
+    });
+    ui.add_space(4.0);
+    (new, browse)
 }
 
 /// One row; `true` when its value changed.

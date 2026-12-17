@@ -23,8 +23,10 @@ and has not been tested elsewhere.
 - **Web wallpapers** in an embedded Chromium (QtWebEngine). Pages get no network access, the cursor and
   left button are passed through, pages that ask for it get the sound spectrum, and what a page saves
   stays on disk.
+- **Scene scripts and text.** Scripts run in a sandbox with no files and no network. Scenes can show the
+  time and the track that is playing, follow the mouse, take clicks and play their own sounds.
 - **Wallpaper settings.** The window shows the settings a wallpaper offers (switches, sliders, colours,
-  choices) and keeps only what you change.
+  choices, pictures, and what a button of the wallpaper opens) and keeps only what you change.
 - **Different wallpapers per monitor.**
 - **Import** of videos, pictures, GIFs, HTML pages, ZIP archives, `scene.pkg` files and folders into a
   library under `~/.local/share/wallkiln/library`.
@@ -36,8 +38,8 @@ and has not been tested elsewhere.
 
 ## Not done yet
 
-Text other than the clock, scene scripts (and what they do with the mouse), some scene shaders and
-particle steps, and an editor. Run `wallkiln check <folder>` to see what a given wallpaper needs.
+Some scene shaders and particle steps, scripts, media and sounds on Windows, and an editor. Web pages
+get no internet access, on purpose. Run `wallkiln check <folder>` to see what a given wallpaper needs.
 
 ## Install
 

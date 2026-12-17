@@ -51,9 +51,15 @@ dirs = "5"
 lz4_flex = "0.11"
 # Headless OpenGL: runs the effect shaders that scenes bring with them.
 glow = "0.14"
+# Runs the scripts of scenes (QuickJS): no files, network or programs in there.
+rquickjs = { version = "0.15", default-features = false }
+# Draws the letters of a scene's text layers.
+ab_glyph = "0.2"
 
 # ── Linux: the tray over D-Bus and headless EGL ──────────────────────────────
 [target.'cfg(target_os = "linux")'.dependencies]
+# What the media player is playing (MPRIS).
+zbus = { version = "5", default-features = false, features = ["blocking-api", "tokio"] }
 ksni = { version = "0.3", features = ["blocking"] }
 khronos-egl = { version = "6", features = ["dynamic"] }
 eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }

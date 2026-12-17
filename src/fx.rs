@@ -212,6 +212,24 @@ impl Gpu {
         }
     }
 
+    /// Give back a texture that nothing uses any more.
+    pub fn forget(&self, t: Tex) {
+        // SAFETY: the texture belongs to this context.
+        unsafe { self.gl.delete_texture(t.id) };
+    }
+
+    pub fn forget_target(&self, t: Target) {
+        // SAFETY: the framebuffer belongs to this context.
+        unsafe { self.gl.delete_framebuffer(t.fbo) };
+        self.forget(t.tex);
+    }
+
+    pub fn forget_program(&self, p: glow::Program) {
+        self.uniforms.borrow_mut().retain(|(of, _), _| *of != p);
+        // SAFETY: the program belongs to this context.
+        unsafe { self.gl.delete_program(p) };
+    }
+
     pub fn program(&self, vert: &str, frag: &str) -> Result<glow::Program> {
         let gl = &self.gl;
         // SAFETY: standard shader compilation; failures are returned.

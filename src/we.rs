@@ -87,8 +87,8 @@ impl Settings {
                             o.insert("value".into(), resolved);
                         } else {
                             *v = resolved;
+                            return;
                         }
-                        return;
                     }
                 }
                 o.values_mut().for_each(|c| self.bind(c));
@@ -168,6 +168,11 @@ fn text(v: &Value) -> String {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
+}
+
+/// The value the user chose for a setting, never one the wallpaper brings.
+pub fn user_value(original: &Path, name: &str) -> Option<Value> {
+    read_values(&user_file(original)?).remove(name)
 }
 
 /// Where the values the user changed for a wallpaper are kept: a JSON object
@@ -282,7 +287,7 @@ mod tests {
             "night": {"user": {"name": "mode", "condition": "night"}, "value": false},
             "day": {"user": {"name": "mode", "condition": "day"}, "value": true},
             "three": {"user": {"name": "count", "condition": "3"}, "value": false},
-            "scripted": {"user": "zoom", "value": 1, "script": "x"},
+            "scripted": {"user": "zoom", "value": 1, "script": "x", "scriptproperties": {"z": {"user": "zoom", "value": 1}}},
             "plain": {"value": 7},
             "list": [{"user": "zoom", "value": 0}],
         });
@@ -292,7 +297,7 @@ mod tests {
         assert_eq!(v["night"], json!(true));
         assert_eq!(v["day"], json!(false));
         assert_eq!(v["three"], json!(true));
-        assert_eq!(v["scripted"], json!({"value": 2.0, "script": "x"}));
+        assert_eq!(v["scripted"], json!({"value": 2.0, "script": "x", "scriptproperties": {"z": 2.0}}));
         assert_eq!(v["plain"], json!({"value": 7}));
         assert_eq!(v["list"][0], json!(2.0));
     }

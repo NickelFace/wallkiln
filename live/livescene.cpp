@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "livescene.h"
 
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QQuickWindow>
 #include <QSGSimpleTextureNode>
 #include <atomic>
@@ -20,6 +22,8 @@ constexpr int HeightAt = 8;
 constexpr int ControlAt = 12;
 constexpr int SeqAt = 16;
 constexpr int PointerAt = 24;
+constexpr int PressesAt = 32;
+constexpr int ReleasesAt = 36;
 constexpr int DataAt = 64;
 
 template<typename T>
@@ -99,6 +103,27 @@ void LiveScene::writePointer()
     reinterpret_cast<std::atomic<float> *>(m_map + PointerAt + 4)->store(float(qBound(0.0, y, 1.0)), std::memory_order_relaxed);
 }
 
+// The renderer reads when it draws: counts keep a quick click that a flag would lose.
+void LiveScene::button(bool down)
+{
+    if (!m_map || down == m_down)
+        return;
+    m_down = down;
+    writePointer();
+    quint32 &count = down ? m_presses : m_releases;
+    reinterpret_cast<std::atomic<quint32> *>(m_map + (down ? PressesAt : ReleasesAt))->store(++count, std::memory_order_release);
+}
+
+// Requests of the scene's scripts, a line of JSON each.
+void LiveScene::listen()
+{
+    while (m_process && m_process->canReadLine()) {
+        const QJsonObject line = QJsonDocument::fromJson(m_process->readLine()).object();
+        if (line.contains(QLatin1String("sound")))
+            Q_EMIT sound(line.value(QLatin1String("sound")).toInt(), line.value(QLatin1String("do")).toString());
+    }
+}
+
 void LiveScene::componentComplete()
 {
     QQuickItem::componentComplete();
@@ -122,7 +147,7 @@ void LiveScene::restart()
     m_path = QStringLiteral("/dev/shm/wallkiln-live-%1-%2").arg(getpid()).arg(++count);
     auto *process = new QProcess(this);
     process->setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    process->setStandardOutputFile(QProcess::nullDevice());
+    connect(process, &QProcess::readyReadStandardOutput, this, &LiveScene::listen);
     connect(process, &QProcess::finished, this, [this, process](int code) {
         if (process != m_process)
             return;
@@ -173,6 +198,9 @@ void LiveScene::stop()
         unlink(m_path.toLocal8Bit().constData());
     m_path.clear();
     m_seq = 0;
+    m_down = false;
+    m_presses = 0;
+    m_releases = 0;
     setRunning(false);
 }
 

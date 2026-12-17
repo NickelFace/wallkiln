@@ -32,13 +32,19 @@ mod plasma;
 // On Windows the same calls show wallpapers through windows behind the desktop
 // icons, so the rest of the program does not need to know which system it runs on.
 mod library;
+#[cfg(target_os = "linux")]
+mod media;
 mod model;
 #[cfg(windows)]
 #[path = "win_plasma.rs"]
 mod plasma;
+mod script;
+#[cfg(target_os = "linux")]
+mod shortcut;
 mod sound;
 mod support;
 mod tex;
+mod text;
 mod we;
 mod web;
 #[cfg(windows)]
@@ -111,6 +117,11 @@ enum Command {
         #[arg(long)]
         shm: PathBuf,
     },
+
+    /// Write what the media player is playing for a web wallpaper, a line of
+    /// JSON for every change (the Plasma plugin starts this itself).
+    #[command(hide = true)]
+    Media,
 
     /// Save a frame of a scene as PNG, then exit.
     Screenshot {
@@ -223,6 +234,10 @@ fn main() -> Result<()> {
         Command::Spectrum { shm } => audio::share(&shm)?,
         #[cfg(not(unix))]
         Command::Spectrum { .. } => anyhow::bail!("the spectrum is shared only in KDE Plasma"),
+        #[cfg(target_os = "linux")]
+        Command::Media => media::tell()?,
+        #[cfg(not(target_os = "linux"))]
+        Command::Media => anyhow::bail!("the media player is watched only in KDE Plasma"),
 
         Command::Screenshot { out, wallpaper: folder, time } => {
             {

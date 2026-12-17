@@ -7,7 +7,8 @@ import QtMultimedia
 Item {
     id: sounds
 
-    // JSON from `wallkiln` (sound.rs): [{files, volume, mode, mintime, maxtime, silent}].
+    // JSON from `wallkiln` (sound.rs): [{id, files, volume, mode, mintime,
+    // maxtime, silent, held}].
     property string description
     property real volume: 1
     property bool paused: false
@@ -30,7 +31,18 @@ Item {
         }
     }
 
+    /// A script of the scene plays, pauses or stops the sound of a layer.
+    function command(layer, what) {
+        for (let i = 0; i < all.count; ++i) {
+            const track = all.itemAt(i)
+            if (track && track.modelData.id === layer)
+                track.command(what)
+        }
+    }
+
     Repeater {
+        id: all
+
         model: sounds.tracks
 
         Item {
@@ -60,6 +72,24 @@ Item {
                 pause.interval = Math.max(1, (lo + Math.random() * (hi - lo)) * 1000)
                 waiting = true
                 sync()
+            }
+
+            function command(what) {
+                if (files.length === 0)
+                    return
+                finished = what !== "play"
+                if (what === "play") {
+                    current = mode === "random" ? pick() : 0
+                    // From its start, also while it still sounds.
+                    if (player.playbackState !== MediaPlayer.PausedState)
+                        player.stop()
+                    playNext()
+                    return
+                }
+                waiting = false
+                sync()
+                if (what === "stop")
+                    player.stop()
             }
 
             function sync() {
@@ -117,7 +147,11 @@ Item {
                 if (files.length === 0)
                     return
                 current = mode === "random" ? pick() : 0
-                if (modelData.silent || false) {
+                if (modelData.held || false) {
+                    // Ready, so that it sounds at once when a script plays it.
+                    finished = true
+                    player.source = files[current]
+                } else if (modelData.silent || false) {
                     player.source = files[current]
                     waitThenPlay()
                 } else {

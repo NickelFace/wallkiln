@@ -1336,7 +1336,14 @@ fn check_status(original: &Path) -> WallpaperStatus {
                     WallpaperStatus::Partial(gaps)
                 }
             }
-            "web" => WallpaperStatus::Partial(vec!["web page: no network, sound reaction or media info".into()]),
+            "web" => {
+                let gaps = crate::support::page_gaps(path);
+                if gaps.is_empty() {
+                    WallpaperStatus::Works
+                } else {
+                    WallpaperStatus::Partial(gaps)
+                }
+            }
             "application" => WallpaperStatus::NotSupported("a Windows program, which cannot run here".into()),
             "" => WallpaperStatus::NotSupported("project.json does not say what kind of wallpaper it is".into()),
             other => WallpaperStatus::NotSupported(format!("Unsupported WE type: {other}")),
@@ -1358,6 +1365,8 @@ fn workshop_folders() -> Vec<PathBuf> {
 enum Pick {
     Folder,
     OpenWallpaper,
+    OpenPicture,
+    OpenFile,
     SaveZip,
 }
 
@@ -1366,6 +1375,8 @@ const WALLPAPER_FILES: [&str; 15] =
 
 /// Ask for a file or folder. An empty answer means the user cancelled;
 /// `Err` that there is no dialog.
+const PICTURE_FILES: [&str; 5] = ["png", "jpg", "jpeg", "bmp", "webp"];
+
 #[cfg(target_os = "linux")]
 fn ask_path(title: &str, pick: Pick, start: &Path) -> Result<String, ()> {
     let mut dialog = std::process::Command::new("kdialog");
@@ -1377,6 +1388,11 @@ fn ask_path(title: &str, pick: Pick, start: &Path) -> Result<String, ()> {
             let patterns: Vec<String> = WALLPAPER_FILES.iter().map(|e| format!("*.{e}")).collect();
             dialog.arg("--getopenfilename").arg(start).arg(format!("Wallpapers ({})", patterns.join(" ")))
         }
+        Pick::OpenPicture => {
+            let patterns: Vec<String> = PICTURE_FILES.iter().map(|e| format!("*.{e}")).collect();
+            dialog.arg("--getopenfilename").arg(start).arg(format!("Pictures ({})", patterns.join(" ")))
+        }
+        Pick::OpenFile => dialog.arg("--getopenfilename").arg(start),
     };
     match dialog.output() {
         Ok(out) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
@@ -1390,6 +1406,8 @@ fn ask_path(title: &str, pick: Pick, start: &Path) -> Result<String, ()> {
     let chosen = match pick {
         Pick::Folder => dialog.set_directory(start).pick_folder(),
         Pick::OpenWallpaper => dialog.set_directory(start).add_filter("Wallpapers", &WALLPAPER_FILES).pick_file(),
+        Pick::OpenPicture => dialog.set_directory(start).add_filter("Pictures", &PICTURE_FILES).pick_file(),
+        Pick::OpenFile => dialog.set_directory(start).pick_file(),
         Pick::SaveZip => {
             let dialog = dialog.add_filter("ZIP archive", &["zip"]);
             let dialog = match start.parent() {

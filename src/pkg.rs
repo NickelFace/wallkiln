@@ -386,82 +386,89 @@ fn parse_scene_json(payload: &[u8], entries: &HashMap<String, &[u8]>, scene: &mu
     };
     scene.total_objects = objects.len();
 
+    let json = |name: &str| -> Option<serde_json::Value> {
+        entries.get(name).and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).ok())
+    };
     for obj in objects {
-        let (x, y) = parse_vec3_xy(text(obj, "origin"));
-        // One number scales every axis.
-        let [scale_x, scale_y, _] = crate::we::vec3(&obj["scale"], [1.0; 3]);
-        let angle_z = parse_vec3_z(text(obj, "angles"));
-        let parent = obj.get("parent").and_then(|v| v.as_i64());
-        let visible = plain(obj, "visible").and_then(|v| v.as_bool()).unwrap_or(true);
+        let (node, layer) = read_object(obj, &json);
         if let Some(id) = obj.get("id").and_then(|v| v.as_i64()) {
-            scene.nodes.insert(id, Node { x, y, scale_x, scale_y, angle: angle_z, visible, parent });
+            scene.nodes.insert(id, node);
         }
-
-        // Image objects: "image" key is a non-null string pointing to a model JSON
-        let model_path = match obj.get("image").and_then(|v| v.as_str()) {
-            Some(p) => p,
-            None => continue, // particle / text / sound / other
-        };
-        scene.image_object_count += 1;
-
-        // Resolve: model JSON → material path → material JSON → texture + shader
-        let model_val: Option<serde_json::Value> =
-            entries.get(model_path).and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).ok());
-
-        let mat_path: Option<String> = model_val.as_ref().and_then(|m| m.get("material")).and_then(|v| v.as_str()).map(|s| s.to_owned());
-
-        let mat_val: Option<serde_json::Value> = mat_path
-            .as_deref()
-            .and_then(|p| entries.get(p))
-            .and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).ok());
-
-        // First texture of the first pass, prepend "materials/" and append ".tex"
-        let texture = mat_val
-            .as_ref()
-            .and_then(|m| m.pointer("/passes/0/textures/0"))
-            .and_then(|v| v.as_str())
-            .map(|stem| format!("materials/{stem}.tex"));
-
-        let shader = mat_val.as_ref().and_then(|m| m.pointer("/passes/0/shader")).and_then(|v| v.as_str()).map(|s| s.to_owned());
-
-        // Appearance
-        let opacity = extract_alpha(obj.get("alpha"));
-        let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_owned();
-        // Without its own size an image is as large as its model says.
-        let model_size = model_val.as_ref().and_then(|m| Some((m.get("width")?.as_f64()? as f32, m.get("height")?.as_f64()? as f32)));
-        let size = text(obj, "size").map(|s| parse_vec3_xy(Some(s))).or(model_size);
-        let alignment = text(obj, "alignment").unwrap_or("center").to_owned();
-        let brightness = plain(obj, "brightness").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-        let mut color = [brightness; 3];
-        if let Some(c) = text(obj, "color") {
-            for (dst, v) in color.iter_mut().zip(c.split_whitespace().filter_map(|v| v.parse::<f32>().ok())) {
-                *dst *= v;
-            }
+        if let Some(layer) = layer {
+            scene.image_object_count += 1;
+            scene.layers.push(layer);
         }
-        let additive = mat_val.as_ref().and_then(|m| m.pointer("/passes/0/blending")).and_then(|v| v.as_str()) == Some("additive");
-        let depth = text(obj, "parallaxDepth").map(|s| parse_vec3_xy(Some(s))).unwrap_or((0.0, 0.0));
-
-        scene.layers.push(PkgLayer {
-            id: obj.get("id").and_then(|v| v.as_i64()).unwrap_or(-1),
-            model: model_path.to_owned(),
-            name,
-            x,
-            y,
-            scale_x,
-            scale_y,
-            angle_z,
-            opacity,
-            visible,
-            texture,
-            shader,
-            parallax_depth: [depth.0, depth.1],
-            parent,
-            size,
-            color,
-            alignment,
-            additive,
-        });
     }
+}
+
+/// Where an object of scene.json is, and the layer it draws when it is a
+/// picture. `json` gives the files it refers to.
+pub fn read_object(obj: &serde_json::Value, json: &dyn Fn(&str) -> Option<serde_json::Value>) -> (Node, Option<PkgLayer>) {
+    let (x, y) = parse_vec3_xy(text(obj, "origin"));
+    // One number scales every axis.
+    let [scale_x, scale_y, _] = crate::we::vec3(&obj["scale"], [1.0; 3]);
+    let angle_z = parse_vec3_z(text(obj, "angles"));
+    let parent = obj.get("parent").and_then(|v| v.as_i64());
+    let visible = plain(obj, "visible").and_then(|v| v.as_bool()).unwrap_or(true);
+    let node = Node { x, y, scale_x, scale_y, angle: angle_z, visible, parent };
+
+    // Image objects: "image" key is a non-null string pointing to a model JSON
+    let model_path = match obj.get("image").and_then(|v| v.as_str()) {
+        Some(p) => p,
+        None => return (node, None), // particle / text / sound / other
+    };
+
+    // Resolve: model JSON → material path → material JSON → texture + shader
+    let model_val = json(model_path);
+    let mat_val = model_val.as_ref().and_then(|m| json(m.get("material")?.as_str()?));
+
+    // First texture of the first pass, prepend "materials/" and append ".tex"
+    let texture = mat_val
+        .as_ref()
+        .and_then(|m| m.pointer("/passes/0/textures/0"))
+        .and_then(|v| v.as_str())
+        .map(|stem| format!("materials/{stem}.tex"));
+
+    let shader = mat_val.as_ref().and_then(|m| m.pointer("/passes/0/shader")).and_then(|v| v.as_str()).map(|s| s.to_owned());
+
+    // Appearance
+    let opacity = extract_alpha(obj.get("alpha"));
+    let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+    // Without its own size an image is as large as its model says.
+    let model_size = model_val.as_ref().and_then(|m| Some((m.get("width")?.as_f64()? as f32, m.get("height")?.as_f64()? as f32)));
+    let size = text(obj, "size").map(|s| parse_vec3_xy(Some(s))).or(model_size);
+    let alignment = text(obj, "alignment").unwrap_or("center").to_owned();
+    let brightness = plain(obj, "brightness").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+    let mut color = [brightness; 3];
+    if let Some(c) = text(obj, "color") {
+        for (dst, v) in color.iter_mut().zip(c.split_whitespace().filter_map(|v| v.parse::<f32>().ok())) {
+            *dst *= v;
+        }
+    }
+    let additive = mat_val.as_ref().and_then(|m| m.pointer("/passes/0/blending")).and_then(|v| v.as_str()) == Some("additive");
+    let depth = text(obj, "parallaxDepth").map(|s| parse_vec3_xy(Some(s))).unwrap_or((0.0, 0.0));
+
+    let layer = PkgLayer {
+        id: obj.get("id").and_then(|v| v.as_i64()).unwrap_or(-1),
+        model: model_path.to_owned(),
+        name,
+        x,
+        y,
+        scale_x,
+        scale_y,
+        angle_z,
+        opacity,
+        visible,
+        texture,
+        shader,
+        parallax_depth: [depth.0, depth.1],
+        parent,
+        size,
+        color,
+        alignment,
+        additive,
+    };
+    (node, Some(layer))
 }
 
 // ── Value helpers ─────────────────────────────────────────────────────────────

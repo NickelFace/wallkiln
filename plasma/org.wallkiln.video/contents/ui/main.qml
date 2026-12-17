@@ -70,16 +70,30 @@ WallpaperItem {
         PointHandler {
             property point last
 
-            enabled: web.item !== null
+            enabled: web.item !== null || live.item !== null
             acceptedButtons: Qt.LeftButton
             onPointChanged: {
-                if (!active || !web.item)
+                if (!active)
                     return
+                if (!web.item) {
+                    if (!live.item)
+                        return
+                    live.item.pointer = live.item.mapFromItem(parent, point.position.x, point.position.y)
+                    live.item.button(true)
+                    return
+                }
                 last = web.item.mapFromItem(parent, point.position.x, point.position.y)
                 web.item.pointerButton(true, last)
                 web.item.pointerMoved(last)
             }
-            onActiveChanged: if (!active && web.item) web.item.pointerButton(false, last)
+            onActiveChanged: {
+                if (active)
+                    return
+                if (web.item)
+                    web.item.pointerButton(false, last)
+                else if (live.item)
+                    live.item.button(false)
+            }
         }
     }
 
@@ -153,6 +167,8 @@ WallpaperItem {
 
     // A new player for every scene, so nothing of the last one keeps playing.
     Loader {
+        id: sounds
+
         active: root.page === "" && root.configuration.Sound !== "" && root.volume > 0
         sourceComponent: SoundPlayer {
             description: root.configuration.Sound
@@ -162,9 +178,19 @@ WallpaperItem {
         }
     }
 
+    // Scripts of a live scene start and stop its sounds.
+    Connections {
+        target: live.item
+        function onSound(layer, what) {
+            if (sounds.item)
+                sounds.item.command(layer, what)
+        }
+    }
+
     ClockOverlay {
         anchors.fill: parent
-        description: root.configuration.Overlay
+        // A live scene draws its clocks itself.
+        description: root.liveShown ? "" : root.configuration.Overlay
         paused: root.paused
     }
 

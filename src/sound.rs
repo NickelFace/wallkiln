@@ -29,6 +29,10 @@ pub fn tracks(original: &Path, dir: &Path) -> Result<Option<String>> {
     };
     let root = json_of("scene.json").or_else(|| json_of("gifscene.json")).context("no scene.json")?;
 
+    // Scripts play these sounds, so nothing else starts them.
+    let mut scripts = Vec::new();
+    crate::support::find_scripts(&root, &mut scripts);
+    let played = scripts.iter().any(|s| s.contains(".play("));
     let mut tracks = Vec::new();
     for object in root["objects"].as_array().into_iter().flatten() {
         let Some(names) = object["sound"].as_array() else { continue };
@@ -54,14 +58,17 @@ pub fn tracks(original: &Path, dir: &Path) -> Result<Option<String>> {
             continue;
         }
         let volume = number(plain(&object["volume"])).unwrap_or(1.0).clamp(0.0, 1.0);
+        let silent = object["startsilent"].as_bool().unwrap_or(false);
         tracks.push(json!({
+            "id": object["id"],
             "files": files,
             "volume": volume,
             // loop: one after another forever; random: a random one, then a pause; single: once.
             "mode": object["playbackmode"].as_str().unwrap_or("loop"),
             "mintime": number(&object["mintime"]).unwrap_or(0.0),
             "maxtime": number(&object["maxtime"]).unwrap_or(0.0),
-            "silent": object["startsilent"].as_bool().unwrap_or(false),
+            "silent": silent,
+            "held": silent && played,
         }));
     }
     Ok((!tracks.is_empty()).then(|| Value::Array(tracks).to_string()))

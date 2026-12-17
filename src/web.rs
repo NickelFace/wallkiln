@@ -64,7 +64,22 @@ pub fn properties(original: &Path) -> anyhow::Result<String> {
     if let Some(file) = crate::we::user_file(original) {
         with_overrides(&mut properties, &file);
     }
+    for property in properties.as_object_mut().into_iter().flat_map(|all| all.values_mut()) {
+        let path = property["value"].as_str().filter(|_| property["type"] == "file").and_then(file_value);
+        if let Some(path) = path {
+            property["value"] = path.into();
+        }
+    }
     Ok(properties.to_string())
+}
+
+/// A file the user chose as pages expect it: they put `file:///` before it.
+fn file_value(path: &str) -> Option<String> {
+    let encoded = path.strip_prefix('/')?.bytes().map(|b| match b {
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b'~' => (b as char).to_string(),
+        b => format!("%{b:02X}"),
+    });
+    Some(encoded.collect())
 }
 
 /// Copy the wallpaper into `root/<folder name>` and return the page to open.
@@ -102,6 +117,12 @@ pub fn with_overrides(properties: &mut serde_json::Value, overrides: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_file_is_part_of_an_address() {
+        assert_eq!(file_value("/home/me/My #1 é.png").as_deref(), Some("home/me/My%20%231%20%C3%A9.png"));
+        assert_eq!(file_value("file.png"), None);
+    }
 
     #[test]
     fn policy_comes_before_anything_that_can_load() {
