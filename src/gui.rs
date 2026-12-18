@@ -533,11 +533,22 @@ impl WallkilnApp {
         if self.props.as_ref().map(|p| &p.folder) != selected.as_ref() {
             self.props = selected.as_deref().and_then(properties::Panel::load);
         }
-        let Some(panel) = self.props.as_mut() else { return };
+        let Some(entry) = self.selected.and_then(|i| self.library.get(i)) else { return };
         let mut action = properties::Action::None;
-        egui::SidePanel::right("properties").default_width(300.0).resizable(true).show(ctx, |ui| {
-            action = panel.draw(ui);
+        let mut apply = false;
+        egui::SidePanel::right("properties").default_width(320.0).min_width(240.0).resizable(true).show(ctx, |ui| {
+            apply = draw_details(ui, entry);
+            if let Some(panel) = self.props.as_mut() {
+                ui.add_space(10.0);
+                action = panel.draw(ui);
+            }
         });
+        if apply {
+            let path = entry.path.clone();
+            self.apply_wallpaper(&path);
+            return;
+        }
+        let Some(panel) = self.props.as_mut() else { return };
         let folder = panel.folder.clone();
         let is_scene = panel.is_scene();
         let shown = self.state.last_applied.as_ref() == Some(&folder);
@@ -753,7 +764,11 @@ impl WallkilnApp {
                 }
             }
             ui.separator();
-            let field = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("🔍 Search by name (Ctrl+F)").desired_width(220.0));
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("🔍 Search by name (Ctrl+F)")
+                    .desired_width((ui.available_width() - 140.0).clamp(80.0, 220.0)),
+            );
             if std::mem::take(&mut self.focus_search) {
                 field.request_focus();
             }
@@ -785,27 +800,86 @@ impl WallkilnApp {
             self.draw_empty(ui);
             return;
         }
+        const ROW_H: f32 = 52.0;
         egui::ScrollArea::vertical().id_salt("library_list").auto_shrink([false; 2]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             let mut apply = None;
-            for idx in shown {
+            for (row, idx) in shown.into_iter().enumerate() {
                 let entry = &self.library[idx];
-                let response = ui
-                    .horizontal(|ui| {
-                        let size = Vec2::new(64.0, 40.0);
-                        match &entry.texture {
-                            Some(tex) => {
-                                let source = egui::load::SizedTexture::new(tex.id(), size);
-                                ui.add(egui::Image::new(source).fit_to_exact_size(size));
-                            }
-                            None => {
-                                ui.allocate_exact_size(size, egui::Sense::hover());
-                            }
-                        }
-                        let folder = entry.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                        let text = format!("{}   ·   {}   ·   {folder}", entry.title, entry.kind);
-                        ui.selectable_label(self.selected == Some(idx) || self.marked.contains(&entry.path), text)
-                    })
-                    .inner;
+                let width = ui.available_width();
+                let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_H), egui::Sense::click());
+                if !ui.is_rect_visible(rect) {
+                    let path = entry.path.clone();
+                    if response.clicked() {
+                        self.select(idx, path, ui.input(|i| i.modifiers.command));
+                    }
+                    continue;
+                }
+                let selected = self.selected == Some(idx) || self.marked.contains(&entry.path);
+                let fill = if selected {
+                    Color32::from_rgb(0x3a, 0x2c, 0x2e)
+                } else if response.hovered() {
+                    theme::CARD_HOVER
+                } else if row % 2 == 1 {
+                    theme::CARD
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let painter = ui.painter_at(rect);
+                painter.rect_filled(rect, 4.0, fill);
+                if selected {
+                    // An ember bar on the left marks the picked row.
+                    painter.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(3.0, ROW_H)), 1.5, theme::EMBER);
+                }
+                painter.hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0_f32, theme::LINE.gamma_multiply(0.6)));
+
+                let thumb = egui::Rect::from_min_size(rect.min + Vec2::new(10.0, 5.0), Vec2::new(74.0, ROW_H - 10.0));
+                match &entry.texture {
+                    Some(tex) => {
+                        let s = tex.size();
+                        let uv = cover_uv(Vec2::new(s[0] as f32, s[1] as f32), thumb.size());
+                        egui::Image::new(egui::load::SizedTexture::new(tex.id(), thumb.size())).uv(uv).rounding(3.0).paint_at(ui, thumb);
+                    }
+                    None => {
+                        painter.rect_filled(thumb, 3.0, theme::DEEP);
+                    }
+                }
+
+                // Right: kind and state as pills; middle: title over the folder name.
+                let mut right = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(("list_pills", idx))
+                        .max_rect(egui::Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 24.0, 20.0)))
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                right.spacing_mut().item_spacing.x = 6.0;
+                theme::pill(&mut right, entry.status.badge_text(), entry.status.badge_color());
+                theme::pill(&mut right, &entry.kind, kind_color(&entry.kind));
+                let text_right = right.min_rect().left() - 16.0;
+
+                let text_left = thumb.right() + 12.0;
+                let text_w = (text_right - text_left).max(40.0);
+                let folder = entry.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                let title = ui.fonts(|f| {
+                    let mut job =
+                        egui::text::LayoutJob::simple_singleline(entry.title.clone(), egui::FontId::proportional(13.5), theme::TEXT);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                    f.layout_job(job)
+                });
+                let sub = ui.fonts(|f| {
+                    let mut job =
+                        egui::text::LayoutJob::simple_singleline(folder.to_owned(), egui::FontId::proportional(11.0), theme::FAINT);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                    f.layout_job(job)
+                });
+                painter.galley(egui::pos2(text_left, rect.top() + 8.0), title, theme::TEXT);
+                painter.galley(egui::pos2(text_left, rect.top() + 29.0), sub, theme::FAINT);
+
+                let response = match &entry.status {
+                    WallpaperStatus::Partial(msgs) => response.on_hover_text(msgs.join("\n")),
+                    WallpaperStatus::NotSupported(msg) => response.on_hover_text(msg),
+                    WallpaperStatus::Works => response,
+                };
                 let path = entry.path.clone();
                 if response.clicked() {
                     self.select(idx, path.clone(), ui.input(|i| i.modifiers.command));
@@ -901,15 +975,17 @@ impl WallkilnApp {
     }
 
     fn draw_library_grid(&mut self, ui: &mut egui::Ui) {
-        const CARD_W: f32 = 165.0;
-        const CARD_H: f32 = 215.0;
-        const PREVIEW_H: f32 = 105.0;
+        const MIN_CARD_W: f32 = 165.0;
         const GAP: f32 = 8.0;
 
         egui::ScrollArea::vertical().id_salt("library_scroll").auto_shrink([false; 2]).show(ui, |ui| {
-            // Calculate how many columns fit
-            let avail = ui.available_width();
-            let cols = ((avail + GAP) / (CARD_W + GAP)).max(1.0) as usize;
+            // As many columns as fit, then the cards share what is left, so the
+            // row ends at the window's edge. A margin stays for the border strokes
+            // and the scroll bar.
+            let avail = ui.available_width() - 6.0;
+            let (cols, card_w) = grid_columns(avail, MIN_CARD_W, GAP);
+            let preview_h = ((card_w - 12.0) * 9.0 / 16.0).round();
+            let card_h = preview_h + 68.0;
 
             let shown = self.shown();
             let entries_len = shown.len();
@@ -923,6 +999,8 @@ impl WallkilnApp {
 
             for row_start in (0..entries_len).step_by(cols) {
                 ui.horizontal(|ui| {
+                    // Gaps are added by hand: egui's spacing would come on top of them.
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(GAP);
                     for &idx in &shown[row_start..(row_start + cols).min(entries_len)] {
                         let entry = &self.library[idx];
@@ -951,19 +1029,22 @@ impl WallkilnApp {
                             .inner_margin(egui::Margin::same(6.0))
                             .show(ui, |ui| {
                                 ui.vertical(|ui| {
-                                    ui.set_width(CARD_W - 12.0);
-                                    ui.set_min_height(CARD_H - 12.0);
+                                    ui.set_width(card_w - 12.0);
+                                    ui.set_min_height(card_h - 12.0);
+                                    ui.spacing_mut().item_spacing.x = 8.0;
                                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
 
                                     // Preview area
-                                    let preview_size = Vec2::new(CARD_W - 12.0, PREVIEW_H);
+                                    let preview_size = Vec2::new(card_w - 12.0, preview_h);
                                     if let Some(tex) = &entry.texture {
                                         let tex_size = {
                                             let s = tex.size();
                                             Vec2::new(s[0] as f32, s[1] as f32)
                                         };
                                         let img_src = egui::load::SizedTexture::new(tex.id(), tex_size);
-                                        ui.add(egui::Image::new(img_src).max_size(preview_size).maintain_aspect_ratio(false).rounding(5.0));
+                                        let image =
+                                            egui::Image::new(img_src).uv(cover_uv(tex_size, preview_size)).maintain_aspect_ratio(false);
+                                        ui.add(image.fit_to_exact_size(preview_size).rounding(5.0));
                                     } else {
                                         let (rect, _) = ui.allocate_exact_size(preview_size, egui::Sense::hover());
                                         ui.painter().rect_filled(rect, 5.0, theme::DEEP);
@@ -986,15 +1067,11 @@ impl WallkilnApp {
 
                                     ui.add_space(5.0);
 
-                                    // Title (up to 22 chars)
-                                    let title: &str = &entry.title;
-                                    let title_disp = if title.chars().count() > 22 {
-                                        let s: String = title.chars().take(21).collect();
-                                        format!("{s}…")
-                                    } else {
-                                        title.to_owned()
-                                    };
-                                    ui.label(RichText::new(title_disp).strong().size(12.5).color(theme::TEXT));
+                                    // Cut with "…" at the card's edge (wrap mode above).
+                                    ui.add(
+                                        egui::Label::new(RichText::new(&entry.title).strong().size(12.5).color(theme::TEXT))
+                                            .selectable(false),
+                                    );
                                     ui.add_space(2.0);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1798,6 +1875,91 @@ pub fn run_gui(restore: bool, minimized: bool) -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("GUI error: {e}"))
 }
 
+/// The top of the right-hand panel: what the selected wallpaper is. True when
+/// the user asks to apply it.
+fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> bool {
+    ui.add_space(6.0);
+    let width = ui.available_width();
+    let size = Vec2::new(width, (width * 9.0 / 16.0).round());
+    match &entry.texture {
+        Some(tex) => {
+            let s = tex.size();
+            let uv = cover_uv(Vec2::new(s[0] as f32, s[1] as f32), size);
+            ui.add(
+                egui::Image::new(egui::load::SizedTexture::new(tex.id(), size))
+                    .uv(uv)
+                    .maintain_aspect_ratio(false)
+                    .fit_to_exact_size(size)
+                    .rounding(6.0),
+            );
+        }
+        None => {
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            ui.painter().rect_filled(rect, 6.0, theme::DEEP);
+        }
+    }
+    ui.add_space(6.0);
+    ui.add(egui::Label::new(RichText::new(&entry.title).strong().size(15.0).color(theme::TEXT)).wrap());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        theme::pill(ui, &entry.kind, kind_color(&entry.kind));
+        theme::pill(ui, entry.status.badge_text(), entry.status.badge_color());
+    });
+    match &entry.status {
+        WallpaperStatus::Works => {}
+        WallpaperStatus::Partial(msgs) => {
+            for m in msgs {
+                ui.label(RichText::new(format!("• {m}")).size(11.5).color(theme::FLAME));
+            }
+        }
+        WallpaperStatus::NotSupported(msg) => {
+            ui.label(RichText::new(msg).size(11.5).color(theme::ERROR));
+        }
+    }
+    ui.add_space(4.0);
+    egui::Grid::new("details").num_columns(2).spacing([10.0, 3.0]).show(ui, |ui| {
+        let folder = entry.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        ui.label(RichText::new("Folder").size(11.5).color(theme::FAINT));
+        ui.add(egui::Label::new(RichText::new(folder).size(11.5).color(theme::MUTED)).truncate());
+        ui.end_row();
+        ui.label(RichText::new("Path").size(11.5).color(theme::FAINT));
+        let path = entry.path.to_string_lossy();
+        ui.add(egui::Label::new(RichText::new(path.as_ref()).size(11.5).color(theme::MUTED)).truncate()).on_hover_text(path.as_ref());
+        ui.end_row();
+    });
+    ui.add_space(4.0);
+    let apply = ui.horizontal(|ui| {
+        let apply = ui.add(theme::primary("▶  Apply")).clicked();
+        if ui.button("Open folder").clicked() {
+            let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(&entry.path).spawn();
+        }
+        apply
+    });
+    ui.separator();
+    apply.inner
+}
+
+/// The part of a picture that fills `frame` without stretching it: the middle,
+/// with the sides (or top and bottom) cut off.
+fn cover_uv(picture: Vec2, frame: Vec2) -> egui::Rect {
+    let (pa, fa) = (picture.x / picture.y.max(1.0), frame.x / frame.y.max(1.0));
+    if pa > fa {
+        let w = fa / pa;
+        egui::Rect::from_min_max(egui::pos2((1.0 - w) / 2.0, 0.0), egui::pos2((1.0 + w) / 2.0, 1.0))
+    } else {
+        let h = pa / fa;
+        egui::Rect::from_min_max(egui::pos2(0.0, (1.0 - h) / 2.0), egui::pos2(1.0, (1.0 + h) / 2.0))
+    }
+}
+
+/// Columns of the tile view and the width of a card, so that `cols` cards and
+/// the gaps around them take exactly `avail`.
+fn grid_columns(avail: f32, min_card: f32, gap: f32) -> (usize, f32) {
+    let cols = (((avail - gap) / (min_card + gap)).floor() as usize).max(1);
+    let card = ((avail - gap * (cols as f32 + 1.0)) / cols as f32).floor().max(80.0);
+    (cols, card)
+}
+
 /// Every word of `search`, in any case, is in the title or the folder name.
 fn matches_search(search: &str, title: &str, folder: &str) -> bool {
     let (title, folder) = (title.to_lowercase(), folder.to_lowercase());
@@ -1812,6 +1974,14 @@ mod tests {
     fn autostart_quotes_a_path_with_spaces() {
         let entry = autostart_entry(Path::new("/opt/wallkiln/wallkiln"));
         assert!(entry.contains("Exec=\"/opt/wallkiln/wallkiln\" tray") || entry.contains("\" gui --minimized --restore"), "{entry}");
+    }
+
+    #[test]
+    fn tiles_never_reach_past_the_window() {
+        for avail in [170.0, 400.0, 1280.0, 1897.0, 3800.0] {
+            let (cols, card) = super::grid_columns(avail, 165.0, 8.0);
+            assert!(cols as f32 * card + (cols as f32 + 1.0) * 8.0 <= avail + 0.01, "{avail}");
+        }
     }
 
     #[test]
