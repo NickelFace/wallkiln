@@ -349,6 +349,7 @@ pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, liv
     let live_scene = live.map(|f| f.canonicalize()).transpose()?.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let program = if live.is_some() { std::env::current_exe()?.to_string_lossy().into_owned() } else { String::new() };
     let rules = live.map(crate::rules::for_folder).unwrap_or_default();
+    let game = if live.is_some_and(crate::rules::is_game) { "1" } else { "0" };
     // Every key is written, so nothing of the previous wallpaper stays on top.
     show(&[
         ("VideoUrl", &file_url(&video)),
@@ -361,6 +362,7 @@ pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, liv
         ("PauseOnBattery", battery),
         ("PauseOnLock", lock),
         ("Rules", &rules),
+        ("Game", game),
         ("LiveOff", "0"),
         ("WebUrl", ""),
     ])?;
@@ -483,6 +485,7 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
         ("PauseOnBattery", battery),
         ("PauseOnLock", lock),
         ("Rules", ""),
+        ("Game", "0"),
         ("LiveOff", "0"),
         ("WebUrl", &file_url(&page)),
     ])?;

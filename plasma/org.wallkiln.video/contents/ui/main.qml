@@ -22,6 +22,9 @@ WallpaperItem {
     readonly property bool hasLive: page === "" && root.configuration.LiveScene !== ""
     readonly property bool off: root.configuration.LiveOff === "1"
     readonly property string rules: root.configuration.Rules
+    // A game is only watched on the desktop and played in its own window.
+    readonly property bool game: hasLive && !off && root.configuration.Game === "1"
+    property bool playHovered: false
     property bool restarting: false
     property bool rulesShown: false
 
@@ -131,6 +134,11 @@ WallpaperItem {
             onPointChanged: {
                 if (!hovered)
                     return
+                if (root.game) {
+                    const p = playButton.mapFromItem(parent, point.position.x, point.position.y)
+                    root.playHovered = playButton.contains(p)
+                    return
+                }
                 if (web.item)
                     web.item.pointerMoved(web.item.mapFromItem(parent, point.position.x, point.position.y))
                 else if (live.item)
@@ -151,6 +159,13 @@ WallpaperItem {
                 if (root.rulesShown) {
                     root.rulesShown = false
                     swallowed = true
+                    return
+                }
+                if (root.game) {
+                    // Watched only: the click is the game's way in, or nothing.
+                    swallowed = true
+                    if (playButton.contains(playButton.mapFromItem(parent, point.position.x, point.position.y)))
+                        root.playGame()
                     return
                 }
                 if (!web.item) {
@@ -322,6 +337,31 @@ WallpaperItem {
             font.pixelSize: 20
             lineHeight: 1.25
             wrapMode: Text.WordWrap
+        }
+    }
+
+    // The way into a game, in the bottom right corner.
+    Rectangle {
+        id: playButton
+
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: 32
+        width: playLabel.implicitWidth + 48
+        height: 52
+        radius: 26
+        z: 100
+        visible: root.game
+        color: Qt.rgba(0.05, 0.06, 0.08, root.playHovered ? 0.85 : 0.55)
+        border.color: Qt.rgba(1, 1, 1, root.playHovered ? 0.6 : 0.3)
+
+        Text {
+            id: playLabel
+
+            anchors.centerIn: parent
+            text: "\u25B6  Play"
+            color: "white"
+            font.pixelSize: 20
         }
     }
 }

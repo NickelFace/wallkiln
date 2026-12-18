@@ -41,6 +41,9 @@
     <entry name="Rules" type="String">
       <default></default>
     </entry>
+    <entry name="Game" type="String">
+      <default>0</default>
+    </entry>
     <entry name="LiveOff" type="String">
       <default>0</default>
     </entry>

@@ -72,14 +72,8 @@ Window {
     Shortcut {
         sequences: ["Esc"]
         context: Qt.ApplicationShortcut
-        onActivated: {
-            if (win.rulesOpen)
-                win.rulesOpen = false
-            else if (win.mode === "game")
-                win.mode = "menu"
-            else if (win.mode === "menu")
-                win.mode = "game"
-        }
+        // Esc leaves the game for the desktop, from anywhere.
+        onActivated: Qt.quit()
     }
 
     // While playing: the way back to the menu, in the corner.
@@ -98,7 +92,7 @@ Window {
             id: menuLabel
 
             anchors.centerIn: parent
-            text: "Menu  (Esc)"
+            text: "Menu"
             color: "white"
             font.pixelSize: 16
         }
@@ -157,7 +151,7 @@ Window {
                     const lines = (play.rules || "").split("\n")
                     const body = lines.slice(1).join("\n").trim()
                     const keys = win.web ? "The mouse and the keyboard play." : "The mouse plays: move it, click and drag."
-                    return (body !== "" ? body + "\n\n" : "") + keys + " Esc or the Menu button pauses the game."
+                    return (body !== "" ? body + "\n\n" : "") + keys + " The Menu button pauses the game; Esc goes back to the desktop."
                 }
             }
 

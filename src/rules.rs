@@ -6,11 +6,11 @@
 use std::path::Path;
 
 /// How the mouse reaches every live wallpaper, whatever it is.
-const CONTROLS: &str = "Use the mouse on an empty part of the desktop: the wallpaper sees it move and \
-                        sees the left button. Icons and windows keep their clicks.\n\n\
-                        Right click on the desktop for Play (the game over the whole screen, \
-                        with its own menu), Restart (back to the first screen), How to Play \
-                        and Turn Off (it plays as a plain picture or video until turned on again).";
+const CONTROLS: &str = "On the desktop the game is only watched. To play it, click Play in the \
+                        bottom right corner (or right click on the desktop, Play): it opens over \
+                        the whole screen, and Esc brings the desktop back.\n\n\
+                        The desktop's right click menu also has Restart (back to the first screen), \
+                        How to Play and Turn Off (a plain picture or video until turned on again).";
 
 /// Rules written for wallpapers whose authors left none, by folder name.
 const KNOWN: [(&str, &str); 2] = [
@@ -44,6 +44,13 @@ pub fn about(folder: &Path) -> Option<String> {
         (!title.is_empty()).then_some(title)
     };
     own.or(known).or_else(title)
+}
+
+/// A game: on the desktop it is only watched, and played in a window of its
+/// own (Play). WallKiln knows its rules, or it brings its own `rules.txt`.
+pub fn is_game(folder: &Path) -> bool {
+    let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    folder.join("rules.txt").is_file() || KNOWN.iter().any(|(n, _)| *n == name)
 }
 
 /// The text the desktop shows: [`about`], then the controls every live
