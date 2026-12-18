@@ -5,6 +5,7 @@
 # drawn live by `wallkiln live` (a separate process) through a shared frame
 # file; AudioSpectrum gives web pages the spectrum `wallkiln spectrum` measures,
 # MediaNews what `wallkiln media` says about the media player.
+# wallkiln-play: a wallpaper as a game in a window of its own (Play.qml).
 # org.wallkiln.web: PageGuard, which lets web wallpapers reach the network but
 # not the disk. Built only with Qt WebEngine's headers (qt6-webengine-dev);
 # without it pages stay off the network.
@@ -27,6 +28,10 @@ qt_add_qml_module(wallkiln_live
 )
 target_link_libraries(wallkiln_live PRIVATE Qt6::Quick)
 
+qt_add_executable(wallkiln-play play.cpp)
+set_target_properties(wallkiln-play PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml/org/wallkiln/live)
+target_link_libraries(wallkiln-play PRIVATE Qt6::Quick)
+
 find_package(Qt6 6.5 QUIET COMPONENTS WebEngineQuick)
 if(Qt6WebEngineQuick_FOUND)
     qt_add_qml_module(wallkiln_web
@@ -37,6 +42,8 @@ if(Qt6WebEngineQuick_FOUND)
         SOURCES pageguard.h pageguard.cpp
     )
     target_link_libraries(wallkiln_web PRIVATE Qt6::Quick Qt6::WebEngineQuick)
+    target_link_libraries(wallkiln-play PRIVATE Qt6::WebEngineQuick)
+    target_compile_definitions(wallkiln-play PRIVATE WALLKILN_WEBENGINE)
 else()
     message(STATUS "Qt WebEngine headers not found: web wallpapers stay off the network (install qt6-webengine-dev)")
 endif()

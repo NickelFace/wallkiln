@@ -41,7 +41,33 @@ WallpaperItem {
         root.configuration.writeConfig()
     }
 
+    // The game over the whole screen, in a window of its own (wallkiln play).
+    function playGame() {
+        rulesShown = false
+        const program = root.configuration.LiveProgram || "wallkiln"
+        const g = root.parent.screenGeometry
+        const at = Math.round(g.x + g.width / 2) + "," + Math.round(g.y + g.height / 2)
+        launcher.connectSource("'" + program.replace(/'/g, "'\\''") + "' play --at " + at)
+    }
+
+    P5Support.DataSource {
+        id: launcher
+
+        engine: "executable"
+        onNewData: (source, data) => {
+            if (data["exit code"] !== 0)
+                console.warn("WallKiln play:", data.stderr)
+            disconnectSource(source)
+        }
+    }
+
     contextualActions: [
+        PlasmaCore.Action {
+            text: "Play"
+            icon.name: "input-gaming"
+            visible: (root.hasLive && !root.off) || root.page !== ""
+            onTriggered: root.playGame()
+        },
         PlasmaCore.Action {
             text: "Restart"
             icon.name: "view-refresh"

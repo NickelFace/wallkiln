@@ -113,6 +113,14 @@ enum Command {
     /// Check what WallKiln needs on this computer and say what is missing.
     Doctor,
 
+    /// Open the wallpaper of a screen as a game, in a window over the whole
+    /// screen, with its own menu (the desktop's menu starts this: Play).
+    Play {
+        /// A point of the screen, as x,y (default: the first screen with a wallpaper that moves)
+        #[arg(long)]
+        at: Option<String>,
+    },
+
     /// Write the spectrum of the sound that is playing for a web wallpaper
     /// (the Plasma plugin starts this itself, when the page asks for it).
     #[command(hide = true)]
@@ -240,6 +248,19 @@ fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
+        Command::Play { at } => {
+            let at = match at {
+                Some(at) => {
+                    let (x, y) = at.split_once(',').context("--at takes x,y")?;
+                    Some((x.trim().parse()?, y.trim().parse()?))
+                }
+                None => None,
+            };
+            plasma::play(at)?
+        }
+        #[cfg(not(target_os = "linux"))]
+        Command::Play { .. } => anyhow::bail!("games open in a window of their own only in KDE Plasma"),
         #[cfg(unix)]
         Command::Spectrum { shm } => audio::share(&shm)?,
         #[cfg(not(unix))]

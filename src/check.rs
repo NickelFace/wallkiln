@@ -216,10 +216,15 @@ fn check_we_web(path: &Path, file_hint: Option<&str>) {
         println!("  ✓  web entry point: {}", index.display());
         println!();
         let gaps = crate::support::page_gaps(path);
-        if gaps.is_empty() {
-            println!("  run:     ✓  Works (a web page, without access to the internet)");
+        let net = if crate::plasma::web_guard_ready() {
+            "internet through https only, its own files only"
         } else {
-            println!("  run:     ⚠  Partial (a web page, without access to the internet)");
+            "without access to the internet"
+        };
+        if gaps.is_empty() {
+            println!("  run:     ✓  Works (a web page, {net})");
+        } else {
+            println!("  run:     ⚠  Partial (a web page, {net})");
             for gap in gaps {
                 println!("           ⚠  {gap}");
             }

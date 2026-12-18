@@ -8,8 +8,9 @@ use std::path::Path;
 /// How the mouse reaches every live wallpaper, whatever it is.
 const CONTROLS: &str = "Use the mouse on an empty part of the desktop: the wallpaper sees it move and \
                         sees the left button. Icons and windows keep their clicks.\n\n\
-                        Right click on the desktop for Restart (back to the first screen), \
-                        How to Play and Turn Off (it plays as a plain picture or video until turned on again).";
+                        Right click on the desktop for Play (the game over the whole screen, \
+                        with its own menu), Restart (back to the first screen), How to Play \
+                        and Turn Off (it plays as a plain picture or video until turned on again).";
 
 /// Rules written for wallpapers whose authors left none, by folder name.
 const KNOWN: [(&str, &str); 2] = [
@@ -31,10 +32,9 @@ const KNOWN: [(&str, &str); 2] = [
     ),
 ];
 
-/// The text to show for the wallpaper in `folder`: its own `rules.txt` when it
-/// has one, else what WallKiln knows of it, then the controls every live
-/// wallpaper shares.
-pub fn for_folder(folder: &Path) -> String {
+/// What the wallpaper in `folder` is and how to play it: its own `rules.txt`
+/// when it has one, else what WallKiln knows of it, else its title.
+pub fn about(folder: &Path) -> Option<String> {
     let own = std::fs::read_to_string(folder.join("rules.txt")).ok().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
     let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let known = KNOWN.iter().find(|(n, _)| *n == name).map(|(_, t)| (*t).to_owned());
@@ -43,7 +43,13 @@ pub fn for_folder(folder: &Path) -> String {
         let title = serde_json::from_str::<serde_json::Value>(&project).ok()?.get("title")?.as_str()?.trim().to_owned();
         (!title.is_empty()).then_some(title)
     };
-    match own.or(known).or_else(title) {
+    own.or(known).or_else(title)
+}
+
+/// The text the desktop shows: [`about`], then the controls every live
+/// wallpaper shares.
+pub fn for_folder(folder: &Path) -> String {
+    match about(folder) {
         Some(about) => format!("{about}\n\n{CONTROLS}"),
         None => CONTROLS.to_owned(),
     }

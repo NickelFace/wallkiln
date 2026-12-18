@@ -16,7 +16,7 @@ cmake -S "$here" -B "$build" -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build "$build" -j"$(nproc)"
 mkdir -p "$dest"
 # A new file rather than overwriting the one a running Plasma has loaded.
-for f in qmldir wallkiln_live.qmltypes libwallkiln_live.so; do
+for f in qmldir wallkiln_live.qmltypes libwallkiln_live.so wallkiln-play; do
     cp "$build/qml/org/wallkiln/live/$f" "$dest/$f.new"
     mv "$dest/$f.new" "$dest/$f"
 done

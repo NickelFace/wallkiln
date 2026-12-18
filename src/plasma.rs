@@ -8,12 +8,13 @@
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 13] = [
+const FILES: [(&str, &str); 14] = [
+    ("contents/ui/Play.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Play.qml")),
     ("contents/ui/LiveView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/LiveView.qml")),
     ("contents/ui/SoundDevice.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundDevice.qml")),
     ("contents/ui/SoundPlayer.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundPlayer.qml")),
@@ -364,6 +365,93 @@ pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, liv
         ("WebUrl", ""),
     ])?;
     Ok(true)
+}
+
+/// The path a `file://` URL names.
+fn path_of_url(url: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let rest = url.strip_prefix("file://")?.as_bytes();
+    let mut bytes = Vec::with_capacity(rest.len());
+    let mut i = 0;
+    while i < rest.len() {
+        if rest[i] == b'%' && i + 2 < rest.len() {
+            if let Ok(b) = u8::from_str_radix(std::str::from_utf8(&rest[i + 1..i + 3]).ok()?, 16) {
+                bytes.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        bytes.push(rest[i]);
+        i += 1;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+}
+
+/// Open the wallpaper of the desktop at `at` (a point of the screen, or the
+/// first desktop with one) as a game, in a window over that whole screen.
+pub fn play(at: Option<(i32, i32)>) -> Result<()> {
+    let script = format!(
+        "const out = []; for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           const g = screenGeometry(d.screen); d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           out.push(JSON.stringify({{x: g.x, y: g.y, w: g.width, h: g.height, web: d.readConfig('WebUrl'), \
+             live: d.readConfig('LiveScene'), program: d.readConfig('LiveProgram'), properties: d.readConfig('WebProperties')}})); }} \
+         print(out.join('\\n'));"
+    );
+    let desktops: Vec<serde_json::Value> = evaluate(&script)?.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let text = |d: &serde_json::Value, k: &str| d[k].as_str().unwrap_or_default().to_owned();
+    let number = |d: &serde_json::Value, k: &str| d[k].as_i64().unwrap_or(0) as i32;
+    let has_game = |d: &&serde_json::Value| !text(d, "web").is_empty() || !text(d, "live").is_empty();
+    let desktop = match at {
+        Some((x, y)) => desktops.iter().find(|d| {
+            let (dx, dy) = (number(d, "x"), number(d, "y"));
+            x >= dx && y >= dy && x < dx + number(d, "w") && y < dy + number(d, "h")
+        }),
+        None => desktops.iter().find(has_game),
+    }
+    .filter(has_game)
+    .context("no wallpaper of WallKiln on that screen moves or takes the mouse")?;
+
+    let module = live_module().context("the org.wallkiln.live module is not installed: run live/install.sh")?;
+    let launcher = module.join("org/wallkiln/live/wallkiln-play");
+    anyhow::ensure!(launcher.is_file(), "wallkiln-play is not built: run live/install.sh again");
+    install()?;
+    let page = dirs::data_dir().context("no data directory")?.join("plasma/wallpapers").join(PLUGIN).join("contents/ui/Play.qml");
+    // One game at a time.
+    if Command::new("pgrep").args(["-x", "wallkiln-play"]).output().is_ok_and(|o| o.status.success()) {
+        println!("A game is already open.");
+        return Ok(());
+    }
+
+    let (kind, source, folder) = if text(desktop, "web").is_empty() {
+        let folder = PathBuf::from(text(desktop, "live"));
+        ("live", folder.to_string_lossy().into_owned(), Some(folder))
+    } else {
+        let url = text(desktop, "web");
+        let folder = path_of_url(&url).and_then(|p| p.parent().map(Path::to_path_buf));
+        ("web", url, folder)
+    };
+    let about = folder.as_deref().and_then(crate::rules::about).unwrap_or_default();
+    let title = about.lines().next().unwrap_or("WallKiln").to_owned();
+    let program = match text(desktop, "program") {
+        p if !p.is_empty() => p,
+        _ => std::env::current_exe()?.to_string_lossy().into_owned(),
+    };
+    Command::new(&launcher)
+        .arg(&page)
+        .env("WALLKILN_PLAY_KIND", kind)
+        .env("WALLKILN_PLAY_SOURCE", &source)
+        .env("WALLKILN_PLAY_PROGRAM", &program)
+        .env("WALLKILN_PLAY_PROPERTIES", text(desktop, "properties"))
+        .env("WALLKILN_PLAY_RULES", &about)
+        .env("WALLKILN_PLAY_TITLE", &title)
+        .env("WALLKILN_PLAY_X", number(desktop, "x").to_string())
+        .env("WALLKILN_PLAY_Y", number(desktop, "y").to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("starting {}", launcher.display()))?;
+    Ok(())
 }
 
 /// Show a web page with the user properties of its project.
