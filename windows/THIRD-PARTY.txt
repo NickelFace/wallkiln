@@ -12,6 +12,13 @@ FFmpeg (https://ffmpeg.org) renders scenes to video and converts GIFs.
   Source:  https://git.ffmpeg.org/ffmpeg.git ; "ffmpeg -version" shows the commit
   Build:   https://github.com/BtbN/FFmpeg-Builds (scripts and library sources)
 
+Every wallkiln.exe also carries WebView2Loader.dll from Microsoft's WebView2
+SDK (as shipped in the webview2-com-sys crate), unpacked to
+%LOCALAPPDATA%\wallkiln\bin to open web wallpapers.
+  License: the WebView2 SDK licence (BSD-style), Copyright (C) Microsoft
+           Corporation; https://www.nuget.org/packages/Microsoft.Web.WebView2
+  The WebView2 Runtime itself comes with Windows 11 (and most Windows 10).
+
 WallKiln itself is GPL-3.0-or-later; its source is at
 https://github.com/NickelFace/wallkiln . Both programs are unchanged.
 

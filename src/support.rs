@@ -72,6 +72,10 @@ pub fn page_gaps(folder: &Path) -> Vec<String> {
     if crate::plasma::live_ready() {
         asked.retain(|a| *a != PAGE_SOUND && *a != PAGE_MEDIA);
     }
+    #[cfg(windows)]
+    if crate::plasma::web_sound_ready() {
+        asked.remove(PAGE_SOUND);
+    }
     if crate::plasma::web_guard_ready() {
         asked.remove(PAGE_NETWORK);
     }

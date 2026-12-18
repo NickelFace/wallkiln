@@ -18,6 +18,13 @@
 //! pauses mpv while a maximised or full-screen window covers the monitor,
 //! through mpv's JSON IPC pipe. mpv runs in a job object, so it ends with the
 //! tray process.
+//!
+//! # Web wallpapers
+//! A page (`.html` in `shown.json`) is shown by a WebView2 made a child of the
+//! monitor's window instead of mpv. `win_web.js` runs in it first and gives
+//! the page Wallpaper Engine's calls; the tray process feeds it the sound
+//! spectrum (WASAPI loopback, `audio.rs`) 30 times a second and its settings
+//! from `<page>.wallkiln.json`, which `apply_web` writes beside the page.
 
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
@@ -172,6 +179,12 @@ pub fn clear_shown(screen: Option<u32>) -> Result<bool> {
     Ok(had)
 }
 
+/// Every file some monitor shows.
+pub fn shown_files() -> Vec<PathBuf> {
+    let shown = Shown::load();
+    shown.all.into_iter().chain(shown.screens.into_values()).collect()
+}
+
 /// The list as text, for telling which cached videos are in use.
 pub fn shown_text() -> Option<String> {
     std::fs::read_to_string(Shown::path()).ok()
@@ -293,7 +306,12 @@ fn register_class() {
 /// is a program, its window moved into ours.
 struct Slot {
     window: HWND,
-    mpv: Child,
+    /// mpv, or the program of the wallpaper; none for a page.
+    mpv: Option<Child>,
+    /// A web wallpaper, drawn by WebView2 in `window`.
+    web: Option<wry::WebView>,
+    /// When the page's settings file last changed.
+    settings_stamp: Option<SystemTime>,
     /// For a program: whether its window is in ours yet.
     adopted: Option<bool>,
     file: PathBuf,
@@ -305,15 +323,19 @@ struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        let _ = self.mpv.kill();
-        let _ = self.mpv.wait();
+        // The page goes before the window it lives in.
+        self.web = None;
+        if let Some(mpv) = self.mpv.as_mut() {
+            let _ = mpv.kill();
+            let _ = mpv.wait();
+        }
         // SAFETY: our own window.
         unsafe { DestroyWindow(self.window) };
     }
 }
 
 impl Slot {
-    fn new(worker: HWND, rect: RECT, file: &Path, number: usize, job: HANDLE) -> Result<Self> {
+    fn new(worker: HWND, rect: RECT, file: &Path, number: usize, job: HANDLE, context: &mut wry::WebContext) -> Result<Self> {
         // SAFETY: plain window calls; the window belongs to this thread.
         let window = unsafe {
             let mut corner = POINT { x: rect.left, y: rect.top };
@@ -335,6 +357,31 @@ impl Slot {
         };
         anyhow::ensure!(!window.is_null(), "cannot make a window behind the desktop icons");
         let pipe = format!(r"\\.\pipe\wallkiln-{}-{number}", std::process::id());
+        let page = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+        if page {
+            let web = match open_page(window, &rect, file, context) {
+                Ok(web) => web,
+                Err(e) => {
+                    // SAFETY: our own window.
+                    unsafe { DestroyWindow(window) };
+                    return Err(e);
+                }
+            };
+            let mut slot = Self {
+                window,
+                mpv: None,
+                web: Some(web),
+                settings_stamp: None,
+                adopted: None,
+                file: file.to_path_buf(),
+                rect,
+                pipe,
+                paused: false,
+                started: Instant::now(),
+            };
+            slot.give_settings();
+            return Ok(slot);
+        }
         if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
             let mut command = std::process::Command::new(file);
             command.current_dir(file.parent().unwrap_or(Path::new(".")));
@@ -357,7 +404,9 @@ impl Slot {
             }
             return Ok(Self {
                 window,
-                mpv: program,
+                mpv: Some(program),
+                web: None,
+                settings_stamp: None,
                 adopted: Some(false),
                 file: file.to_path_buf(),
                 rect,
@@ -400,7 +449,18 @@ impl Slot {
             use std::os::windows::io::AsRawHandle;
             AssignProcessToJobObject(job, mpv.as_raw_handle() as HANDLE);
         }
-        Ok(Self { window, mpv, adopted: None, file: file.to_path_buf(), rect, pipe, paused: false, started: Instant::now() })
+        Ok(Self {
+            window,
+            mpv: Some(mpv),
+            web: None,
+            settings_stamp: None,
+            adopted: None,
+            file: file.to_path_buf(),
+            rect,
+            pipe,
+            paused: false,
+            started: Instant::now(),
+        })
     }
 
     /// Move the program's window into ours once it has one, filling it.
@@ -422,7 +482,8 @@ impl Slot {
             }
             TRUE
         }
-        let mut find = Find { pid: self.mpv.id(), found: std::ptr::null_mut() };
+        let Some(pid) = self.mpv.as_ref().map(Child::id) else { return };
+        let mut find = Find { pid, found: std::ptr::null_mut() };
         // SAFETY: the callback only runs during the call; the windows are the program's.
         unsafe {
             EnumWindows(Some(each), &mut find as *mut _ as LPARAM);
@@ -445,6 +506,13 @@ impl Slot {
         if self.paused == pause {
             return;
         }
+        if let Some(web) = &self.web {
+            // Hidden, the page stops drawing (and its timers slow down).
+            let _ = web.evaluate_script(&format!("window.wallkilnPause && window.wallkilnPause({pause})"));
+            let _ = web.set_visible(!pause);
+            self.paused = pause;
+            return;
+        }
         let command = format!("{{\"command\":[\"set_property\",\"pause\",{pause}]}}\n");
         let sent = std::fs::OpenOptions::new().write(true).open(&self.pipe).and_then(|mut p| p.write_all(command.as_bytes()));
         if sent.is_ok() {
@@ -456,7 +524,113 @@ impl Slot {
     fn broken(&mut self) -> bool {
         // SAFETY: only asks whether the handle is still a window.
         let lost = unsafe { IsWindow(self.window) == 0 };
-        lost || self.mpv.try_wait().ok().flatten().is_some()
+        lost || self.mpv.as_mut().is_some_and(|m| m.try_wait().ok().flatten().is_some())
+    }
+
+    /// Give the page its settings again when `apply_web` or the window wrote
+    /// new ones.
+    fn give_settings(&mut self) {
+        let Some(web) = &self.web else { return };
+        let file = settings_file(&self.file);
+        let stamp = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        if stamp == self.settings_stamp {
+            return;
+        }
+        self.settings_stamp = stamp;
+        let values = std::fs::read_to_string(&file).ok().filter(|t| serde_json::from_str::<serde_json::Value>(t).is_ok());
+        let _ = web.evaluate_script(&format!("window.wallkilnSettings && window.wallkilnSettings({})", values.as_deref().unwrap_or("{}")));
+    }
+
+    /// Hand the page the latest sound spectrum.
+    fn give_sound(&self, values: &str) {
+        if let (Some(web), false) = (&self.web, self.paused) {
+            let _ = web.evaluate_script(values);
+        }
+    }
+}
+
+/// Where the settings of a page are kept: `index.html` → `index.html.wallkiln.json`.
+pub fn settings_file(page: &Path) -> PathBuf {
+    let mut name = page.file_name().unwrap_or_default().to_os_string();
+    name.push(".wallkiln.json");
+    page.with_file_name(name)
+}
+
+/// Our window, as the web view wants a parent named.
+struct Parent(HWND);
+
+impl raw_window_handle::HasWindowHandle for Parent {
+    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        let handle = std::num::NonZeroIsize::new(self.0 as isize).ok_or(raw_window_handle::HandleError::Unavailable)?;
+        let raw = raw_window_handle::RawWindowHandle::Win32(raw_window_handle::Win32WindowHandle::new(handle));
+        // SAFETY: the window outlives the web view: `Slot` drops the view first.
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) })
+    }
+}
+
+/// WebView2's loader, carried inside wallkiln.exe (see build.rs).
+const WEBVIEW2_LOADER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/WebView2Loader.dll"));
+
+/// Load WebView2Loader.dll before its first use: the import of it is
+/// delay-loaded and then finds this copy already in the process.
+fn load_webview2_loader() -> Result<()> {
+    static LOADED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    LOADED
+        .get_or_init(|| {
+            use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+            let dll = if WEBVIEW2_LOADER.is_empty() {
+                // A build without the copy: one beside wallkiln.exe.
+                PathBuf::from("WebView2Loader.dll")
+            } else {
+                let dir = run_dir().join("bin").join(format!("webview2-{}", WEBVIEW2_LOADER.len()));
+                let dll = dir.join("WebView2Loader.dll");
+                if !dll.is_file() {
+                    let part = dir.join(format!("WebView2Loader.{}.part", std::process::id()));
+                    std::fs::create_dir_all(&dir)
+                        .and_then(|_| std::fs::write(&part, WEBVIEW2_LOADER))
+                        .and_then(|_| std::fs::rename(&part, &dll))
+                        .map_err(|e| format!("cannot unpack WebView2Loader.dll: {e}"))?;
+                }
+                dll
+            };
+            // SAFETY: a plain library load; the module stays for the process.
+            let module = unsafe { LoadLibraryW(wide(&dll.to_string_lossy()).as_ptr()) };
+            if module.is_null() {
+                return Err(format!("cannot load {}", dll.display()));
+            }
+            Ok(())
+        })
+        .clone()
+        .map_err(|e| anyhow::anyhow!(e))
+}
+
+/// A WebView2 filling `window`, showing `page`.
+fn open_page(window: HWND, rect: &RECT, page: &Path, context: &mut wry::WebContext) -> Result<wry::WebView> {
+    use wry::dpi::{PhysicalPosition, PhysicalSize};
+    load_webview2_loader()?;
+    let size = PhysicalSize::new((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
+    let parent = Parent(window);
+    wry::WebViewBuilder::new_with_web_context(context)
+        .with_url(crate::plasma::file_url(page))
+        .with_initialization_script(include_str!("win_web.js"))
+        .with_bounds(wry::Rect { position: PhysicalPosition::new(0, 0).into(), size: size.into() })
+        .with_background_color((0, 0, 0, 255))
+        .with_autoplay(true)
+        .with_focused(false)
+        .with_devtools(false)
+        .build_as_child(&parent)
+        .context("cannot open the page in WebView2 (is the WebView2 Runtime installed?)")
+}
+
+/// Where WebView2 keeps its profile: not beside wallkiln.exe, which may be read-only.
+fn web_context() -> wry::WebContext {
+    let folder = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("wallkiln").join("webview2");
+    wry::WebContext::new(Some(folder))
+}
+
+impl Slot {
+    fn is_page(&self) -> bool {
+        self.web.is_some()
     }
 }
 
@@ -485,6 +659,9 @@ struct Host {
     stamp: Option<SystemTime>,
     /// Last failure per monitor, so a broken file is not retried every second.
     failed: BTreeMap<usize, (PathBuf, Instant)>,
+    web_context: wry::WebContext,
+    /// Listening to what plays, while some page is shown.
+    spectrum: Option<crate::audio::Spectrum>,
 }
 
 impl Host {
@@ -530,7 +707,7 @@ impl Host {
             if self.failed.get(&i).is_some_and(|(f, when)| f == file && when.elapsed() < Duration::from_secs(60)) {
                 continue;
             }
-            match Slot::new(worker, *rect, file, i, self.job) {
+            match Slot::new(worker, *rect, file, i, self.job, &mut self.web_context) {
                 Ok(slot) => self.slots[i] = Some(slot),
                 Err(e) => {
                     log::warn!("screen {}: {e:#}", i + 1);
@@ -542,7 +719,32 @@ impl Host {
             if let Some(slot) = slot {
                 slot.adopt();
                 slot.pause(covered);
+                slot.give_settings();
             }
+        }
+        let pages = self.slots.iter().flatten().any(Slot::is_page);
+        if pages && self.spectrum.is_none() {
+            self.spectrum = crate::audio::Spectrum::start();
+        } else if !pages {
+            self.spectrum = None;
+        }
+    }
+
+    /// Hand every page the latest sound spectrum.
+    fn give_sound(&self) {
+        let Some(spectrum) = &self.spectrum else { return };
+        let values = crate::audio::for_pages(&spectrum.now());
+        let mut js = String::with_capacity(1024);
+        js.push_str("window.wallkilnAudio && window.wallkilnAudio([");
+        for (i, v) in values.iter().enumerate() {
+            if i > 0 {
+                js.push(',');
+            }
+            js.push_str(&format!("{:.3}", v.clamp(0.0, 1.5)));
+        }
+        js.push_str("])");
+        for slot in self.slots.iter().flatten() {
+            slot.give_sound(&js);
         }
     }
 }
@@ -602,7 +804,15 @@ pub fn run_host() -> Result<()> {
     }
     let _tray = builder.build().context("creating the tray icon")?;
 
-    let mut host = Host { job: job(), worker: None, slots: Vec::new(), stamp: None, failed: BTreeMap::new() };
+    let mut host = Host {
+        job: job(),
+        worker: None,
+        slots: Vec::new(),
+        stamp: None,
+        failed: BTreeMap::new(),
+        web_context: web_context(),
+        spectrum: None,
+    };
     let mut paused_by_user = false;
     let mut next = Instant::now();
     loop {
@@ -640,6 +850,7 @@ pub fn run_host() -> Result<()> {
             }
             next = Instant::now() + Duration::from_millis(700);
         }
+        host.give_sound();
         std::thread::sleep(Duration::from_millis(30));
     }
 }

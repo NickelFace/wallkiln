@@ -131,7 +131,13 @@ Scenes are rendered to video the same way as on Linux.
   restores the wallpapers at login.
 - Wallpaper Engine wallpapers are found through the Steam path in the registry.
 
-Not on Windows yet: web wallpapers, the clock overlay of Future Clock-like scenes, and the desktop widget.
+- Web wallpapers open in WebView2 (part of Windows 11 and of most Windows 10 installs; otherwise install
+  the Microsoft Edge WebView2 Runtime). Pages that react to sound get the spectrum of what plays
+  (WASAPI loopback); a page is hidden, and so stops drawing, while a window covers its monitor.
+  They stay offline (no https), and do not yet see the media player or the mouse.
+
+Not on Windows yet: the clock overlay of Future Clock-like scenes, the desktop widget, the mouse and the
+media player for pages.
 This port has been built and checked under Wine (scene rendering, the window, applying a wallpaper),
 but not yet on a real Windows desktop.
 

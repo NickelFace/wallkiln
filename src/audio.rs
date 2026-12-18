@@ -9,8 +9,11 @@
 //! monitor), cut into windows of 2048 samples and turned into those bands.
 
 use std::f32::consts::PI;
+#[cfg(not(windows))]
 use std::io::Read;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
+#[cfg(not(windows))]
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 /// Band counts, in the order the values are kept: for each count its left
@@ -31,7 +34,8 @@ const HIGHEST_HZ: f32 = 16_000.0;
 /// The latest spectrum, kept up to date by a capture thread.
 pub struct Spectrum {
     values: Arc<Mutex<Vec<f32>>>,
-    capture: Child,
+    /// `parec`; on Windows the capture runs in a thread of its own instead.
+    capture: Option<Child>,
 }
 
 impl Spectrum {
@@ -42,6 +46,15 @@ impl Spectrum {
         if std::env::var_os("WALLKILN_FAKE_SPECTRUM").is_some() {
             return Self::fake();
         }
+        #[cfg(windows)]
+        return Self::loopback();
+        #[cfg(not(windows))]
+        return Self::parec();
+    }
+
+    /// Linux: the monitor of the default output, read with `parec`.
+    #[cfg(not(windows))]
+    fn parec() -> Option<Self> {
         let mut capture = Command::new("parec")
             .args(["--device=@DEFAULT_MONITOR@", "--format=float32le", "--channels=2", "--latency-msec=20"])
             .arg(format!("--rate={RATE}"))
@@ -65,12 +78,79 @@ impl Spectrum {
                 }
             }
         });
-        Some(Spectrum { values, capture })
+        Some(Spectrum { values, capture: Some(capture) })
+    }
+
+    /// Windows: what goes to the default output, captured with WASAPI in
+    /// loopback mode. Silence sends nothing at all, so a quiet stretch is
+    /// fed to the analyser as zeros and the bands fall back.
+    #[cfg(windows)]
+    fn loopback() -> Option<Self> {
+        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+        let values = Arc::new(Mutex::new(vec![0.0; VALUES]));
+        let shared = values.clone();
+        let (send, receive) = std::sync::mpsc::channel::<Vec<f32>>();
+        let (ready, started) = std::sync::mpsc::channel::<bool>();
+        // The stream must stay on the thread that made it.
+        std::thread::spawn(move || {
+            let made = (|| -> anyhow::Result<cpal::Stream> {
+                let device = cpal::default_host().default_output_device().ok_or_else(|| anyhow::anyhow!("no output device"))?;
+                let config = device.default_output_config()?;
+                anyhow::ensure!(config.sample_format() == cpal::SampleFormat::F32, "output is not float ({:?})", config.sample_format());
+                let channels = config.channels() as usize;
+                let stream = device.build_input_stream(
+                    config.config(),
+                    move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                        // Only the front left and right of every frame.
+                        let stereo = data.chunks_exact(channels.max(1)).flat_map(|f| [f[0], *f.get(1).unwrap_or(&f[0])]).collect();
+                        let _ = send.send(stereo);
+                    },
+                    |e| log::warn!("sound capture: {e}"),
+                    None,
+                )?;
+                stream.play()?;
+                Ok(stream)
+            })();
+            match made {
+                Ok(stream) => {
+                    let _ = ready.send(true);
+                    // Kept alive while this thread waits for ever.
+                    let _keep = stream;
+                    loop {
+                        std::thread::park();
+                    }
+                }
+                Err(e) => {
+                    log::warn!("no sound reaction: {e:#}");
+                    let _ = ready.send(false);
+                }
+            }
+        });
+        if !started.recv().unwrap_or(false) {
+            return None;
+        }
+        std::thread::spawn(move || {
+            let mut analyser = Analyser::new();
+            let mut pending: Vec<f32> = Vec::new();
+            loop {
+                match receive.recv_timeout(std::time::Duration::from_millis(60)) {
+                    Ok(samples) => pending.extend(samples),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => pending.extend(std::iter::repeat_n(0.0, HOP * 2)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+                while pending.len() >= HOP * 2 {
+                    let now = analyser.push(pending.drain(..HOP * 2)).to_vec();
+                    if let Ok(mut v) = shared.lock() {
+                        v.copy_from_slice(&now);
+                    }
+                }
+            }
+        });
+        Some(Spectrum { values, capture: None })
     }
 
     /// Two beats a second, loudest in the bass, as sine tones would give.
     fn fake() -> Option<Self> {
-        let capture = Command::new("sleep").arg("infinity").stdout(Stdio::null()).spawn().ok()?;
         let values = Arc::new(Mutex::new(vec![0.0; VALUES]));
         let shared = values.clone();
         std::thread::spawn(move || {
@@ -95,7 +175,7 @@ impl Spectrum {
                 std::thread::sleep(std::time::Duration::from_secs_f32(HOP as f32 / RATE as f32));
             }
         });
-        Some(Spectrum { values, capture })
+        Some(Spectrum { values, capture: None })
     }
 
     /// The bands of `count` (16, 32 or 64) for the left or right channel.
@@ -118,8 +198,10 @@ impl Spectrum {
 
 impl Drop for Spectrum {
     fn drop(&mut self) {
-        let _ = self.capture.kill();
-        let _ = self.capture.wait();
+        if let Some(capture) = self.capture.as_mut() {
+            let _ = capture.kill();
+            let _ = capture.wait();
+        }
     }
 }
 

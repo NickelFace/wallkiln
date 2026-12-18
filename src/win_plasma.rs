@@ -50,8 +50,14 @@ pub fn set_pauses(_battery: bool, _lock: bool) -> Result<()> {
     Ok(())
 }
 
-/// Web pages are not shown on Windows yet.
-pub fn set_web_properties(_properties: &str) -> Result<()> {
+/// New settings for the pages on the desktop: the tray process notices the
+/// file change and hands them over.
+pub fn set_web_properties(properties: &str) -> Result<()> {
+    for page in crate::win::shown_files() {
+        if page.extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm")) {
+            std::fs::write(crate::win::settings_file(&page), properties)?;
+        }
+    }
     Ok(())
 }
 
@@ -103,8 +109,17 @@ pub fn sound_outputs() -> Vec<(String, String)> {
     Vec::new()
 }
 
-pub fn apply_web(_page: &Path, _properties: &str) -> Result<bool> {
-    anyhow::bail!("web wallpapers cannot be shown on Windows yet")
+/// Show a page (prepared by `web::prepare`) in WebView2, with its settings
+/// written beside it for the tray process.
+pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
+    std::fs::write(crate::win::settings_file(page), properties).context("writing the settings of the page")?;
+    show(page)?;
+    Ok(true)
+}
+
+/// Pages hear the sound on Windows (WASAPI loopback in the tray process).
+pub fn web_sound_ready() -> bool {
+    true
 }
 
 /// `file:///C:/…` URL with every unusual byte percent-encoded.

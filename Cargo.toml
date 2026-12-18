@@ -75,6 +75,11 @@ tray-icon = "0.19"
 flate2 = "1"
 rfd = { version = "0.15", default-features = false }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# Web wallpapers: a WebView2 inside the window behind the desktop icons.
+wry = { version = "0.53", default-features = false, features = ["os-webview"] }
+raw-window-handle = "0.6"
+# What is playing, for pages that react to sound (WASAPI loopback).
+cpal = "0.18"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
