@@ -72,11 +72,58 @@ pub fn page_gaps(folder: &Path) -> Vec<String> {
     if crate::plasma::live_ready() {
         asked.retain(|a| *a != PAGE_SOUND && *a != PAGE_MEDIA);
     }
+    if crate::plasma::web_guard_ready() {
+        asked.remove(PAGE_NETWORK);
+    }
     asked.into_iter().map(str::to_owned).collect()
 }
 
 const PAGE_SOUND: &str = "web page: hears silence instead of the music";
 const PAGE_MEDIA: &str = "web page: does not see what the media player plays";
+const PAGE_NETWORK: &str = "web page: cannot reach the internet (weather, lyrics, web fonts); qt6-webengine-dev lets it";
+
+/// A page that loads something from the internet: a script that fetches an
+/// address written in its code, or a tag or stylesheet that loads one.
+/// Addresses in comments (licences, credits) have no quote before them, and
+/// the ones libraries name (XML namespaces, their own documentation) load nothing.
+fn uses_network(text: &str) -> bool {
+    const NAMES_ONLY: [&str; 9] = [
+        "w3.org",
+        "www.w3.org",
+        "schema.org",
+        "purl.org",
+        "ns.adobe.com",
+        "github.com",
+        "angular.io",
+        "reactjs.org",
+        "developer.mozilla.org",
+    ];
+    let lower = text.to_ascii_lowercase();
+    let hosts = |after: &str| -> Vec<String> {
+        lower
+            .match_indices(after)
+            .map(|(at, m)| {
+                lower[at + m.len()..].split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')).next().unwrap_or("").to_owned()
+            })
+            .filter(|h| h.contains('.') && !NAMES_ONLY.contains(&h.as_str()))
+            .collect()
+    };
+    let loads =
+        ["src=\"", "src='", "<link href=\"", "href=\"", "@import url(\"", "@import url('", "@import url(", "@import \"", "@import '"];
+    let tag_loads = loads.iter().any(|l| {
+        ["https://", "http://"].iter().any(|scheme| {
+            let pattern = format!("{l}{scheme}");
+            lower.match_indices(&pattern).any(|(at, _)| {
+                // A plain link (<a href>) is followed by the user, not loaded.
+                let tag = &lower[lower[..at].rfind('<').unwrap_or(at)..at];
+                !(tag.starts_with("<a ") || tag.starts_with("<a\n")) && !hosts(&pattern).is_empty()
+            })
+        })
+    });
+    let fetches = ["fetch(", "new xmlhttprequest", "new websocket(", "$.ajax", "$.get", "axios"];
+    let quoted = ["\"https://", "'https://", "`https://", "\"http://", "'http://", "`http://", "\"wss://", "'wss://", "`wss://"];
+    tag_loads || (fetches.iter().any(|f| lower.contains(f)) && quoted.iter().any(|q| !hosts(q).is_empty()))
+}
 
 /// Read the scripts of a page for the parts of Wallpaper Engine they call.
 fn page_requests(dir: &Path, depth: u32, asked: &mut BTreeSet<&'static str>) {
@@ -87,8 +134,10 @@ fn page_requests(dir: &Path, depth: u32, asked: &mut BTreeSet<&'static str>) {
         if kind.is_dir() && depth < 8 {
             page_requests(&path, depth + 1, asked);
         }
-        let script =
-            path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["js", "mjs", "html", "htm"].contains(&e.to_lowercase().as_str()));
+        let script = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| ["js", "mjs", "html", "htm", "css"].contains(&e.to_lowercase().as_str()));
         if !kind.is_file() || !script || entry.metadata().is_ok_and(|m| m.len() > MOST) {
             continue;
         }
@@ -102,6 +151,9 @@ fn page_requests(dir: &Path, depth: u32, asked: &mut BTreeSet<&'static str>) {
             if text.contains(word) {
                 asked.insert(gap);
             }
+        }
+        if uses_network(&text) {
+            asked.insert(PAGE_NETWORK);
         }
     }
 }
@@ -349,6 +401,16 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_that_loads_from_the_internet_is_told_apart() {
+        assert!(super::uses_network("const u = `https://api.open-meteo.com/v1?x=1`; fetch(u)"));
+        assert!(super::uses_network("<link href=\"https://fonts.googleapis.com/css2\" rel=stylesheet>"));
+        assert!(!super::uses_network("// See https://github.com/x/y\nfetch('data.json')"));
+        assert!(!super::uses_network("<a href=\"https://example.com\">site</a>"));
+        assert!(super::uses_network("@import url(\"https://fonts.googleapis.com/css?family=R\");"));
+        assert!(!super::uses_network("var x=new XMLHttpRequest; e.createElementNS(\"http://www.w3.org/2000/svg\",\"svg\")"));
+    }
+
     #[test]
     fn pages_are_asked_what_they_use() {
         let dir = std::env::temp_dir().join(format!("wallkiln-page-{}", std::process::id()));

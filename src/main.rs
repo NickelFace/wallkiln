@@ -31,6 +31,8 @@ mod pkg;
 mod plasma;
 #[cfg(target_os = "linux")]
 mod program;
+#[cfg(target_os = "linux")]
+mod rules;
 // On Windows the same calls show wallpapers through windows behind the desktop
 // icons, so the rest of the program does not need to know which system it runs on.
 mod library;

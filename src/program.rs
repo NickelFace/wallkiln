@@ -55,12 +55,13 @@ pub fn apply_to_plasma(folder: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A second of video made from the preview picture, or black without one.
+/// Two seconds of video made from the preview picture, or black without one.
+/// A clip of one frame plays black between its loops.
 fn still(folder: &Path) -> Result<PathBuf> {
     let dir = dirs::data_dir().context("no data directory")?.join("wallkiln/programs");
     std::fs::create_dir_all(&dir)?;
     let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let out = dir.join(format!("{name}.mp4"));
+    let out = dir.join(format!("{name}-2s.mp4"));
     if out.exists() {
         return Ok(out);
     }
@@ -73,7 +74,7 @@ fn still(folder: &Path) -> Result<PathBuf> {
         None => ffmpeg.args(["-f", "lavfi", "-i", "color=black:s=1280x720"]),
     };
     let made =
-        ffmpeg.args(["-t", "1", "-r", "1", "-an", "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]).arg(&out).status();
+        ffmpeg.args(["-t", "2", "-r", "10", "-an", "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]).arg(&out).status();
     anyhow::ensure!(made.is_ok_and(|s| s.success()), "ffmpeg could not make a picture of the program");
     Ok(out)
 }
@@ -154,11 +155,12 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         let (w, h) = (w.to_string(), h.to_string());
         wine.args(["-popupwindow", "-screen-fullscreen", "0", "-screen-width", &w, "-screen-height", &h]);
     }
-    let wine = Reaped(wine.spawn().context("cannot start Wine")?);
-    let group = wine.0.id() as i32;
-    let signal = |s: i32| unsafe {
+    let mut running = Reaped(wine.spawn().context("cannot start Wine")?);
+    let mut group = running.0.id() as i32;
+    let signal = |group: i32, s: i32| unsafe {
         libc::kill(-group, s);
     };
+    let mut restarts = 0u32;
 
     let (conn, screen) = x11rb::connect(Some(&display)).context("cannot reach the hidden X server")?;
     let root = conn.setup().roots[screen].root;
@@ -185,27 +187,38 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
     let (mut seq, mut word) = (0u64, [0u8; 4]);
     let (mut paused, mut clicks, mut last_at) = (false, None::<[u32; 2]>, None::<(i16, i16)>);
     let mut placed = std::time::Instant::now() - std::time::Duration::from_secs(10);
+    let mut started = std::time::Instant::now();
     let result = (|| -> Result<()> {
         loop {
             let began = std::time::Instant::now();
             if std::os::unix::process::parent_id() != parent {
                 return Ok(());
             }
-            let wine_alive = unsafe { libc::kill(group, 0) } == 0;
-            anyhow::ensure!(wine_alive, "the program ended");
+            // A program that ends (it crashed, or was closed) is started again.
+            if running.0.try_wait()?.is_some() {
+                restarts += 1;
+                anyhow::ensure!(restarts <= 5, "the program keeps ending");
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                running = Reaped(wine.spawn().context("cannot start Wine")?);
+                group = running.0.id() as i32;
+                placed = std::time::Instant::now() - std::time::Duration::from_secs(10);
+            } else if began.duration_since(started).as_secs() > 60 {
+                restarts = 0;
+                started = began;
+            }
             file.read_exact_at(&mut word, shared::CONTROL_AT)?;
             match u32::from_le_bytes(word) {
                 2 => return Ok(()),
                 1 => {
                     if !paused {
-                        signal(libc::SIGSTOP);
+                        signal(group, libc::SIGSTOP);
                         paused = true;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     continue;
                 }
                 _ if paused => {
-                    signal(libc::SIGCONT);
+                    signal(group, libc::SIGCONT);
                     paused = false;
                 }
                 _ => {}
@@ -246,6 +259,14 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
                     *to = [from[2], from[1], from[0], 255];
                 }
             }
+            // Until the program draws, its screen is black: the viewer keeps
+            // showing the preview meanwhile.
+            if seq == 0 && !px.as_chunks::<4>().0.iter().step_by(997).any(|p| p[0] > 8 || p[1] > 8 || p[2] > 8) {
+                if let Some(rest) = step.checked_sub(began.elapsed()) {
+                    std::thread::sleep(rest);
+                }
+                continue;
+            }
             seq += 1;
             file.write_all_at(&px, shared::DATA_AT + (seq % 2) * frame_len)?;
             file.write_all_at(&seq.to_le_bytes(), shared::SEQ_AT)?;
@@ -256,17 +277,12 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
     })();
 
     if paused {
-        signal(libc::SIGCONT);
+        signal(group, libc::SIGCONT);
     }
-    signal(libc::SIGTERM);
-    drop(wine);
-    // Wine's server outlives its programs for a while; this prefix is ours alone.
-    let server = ["/usr/lib/i386-linux-gnu/wine/wineserver", "/usr/lib/x86_64-linux-gnu/wine/wineserver", "/usr/lib/wine/wineserver"]
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| "wineserver".into());
-    let _ = Command::new(server).arg("-k").env("WINEPREFIX", &prefix).stderr(Stdio::null()).status();
+    signal(group, libc::SIGTERM);
+    drop(running);
+    // Wine's server leaves by itself once its programs are gone. Killing it
+    // would also end a program that another screen has just started.
     drop(xvfb);
     let _ = std::fs::remove_file(out);
     result

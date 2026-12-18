@@ -3,6 +3,7 @@
 import QtQuick
 import QtQuick.Window
 import org.kde.plasma.plasmoid
+import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
 
 WallpaperItem {
@@ -15,6 +16,51 @@ WallpaperItem {
     }
     // New on every Apply, so choosing a wallpaper again gives it another try.
     readonly property string attempt: page + " " + root.configuration.WebStamp
+
+    // A wallpaper that takes the mouse can be started again, explained and
+    // turned off from the desktop's menu (right click).
+    readonly property bool hasLive: page === "" && root.configuration.LiveScene !== ""
+    readonly property bool off: root.configuration.LiveOff === "1"
+    readonly property string rules: root.configuration.Rules
+    property bool restarting: false
+    property bool rulesShown: false
+
+    function restart() {
+        rulesShown = false
+        if (page !== "") {
+            load()
+            return
+        }
+        restarting = true
+        Qt.callLater(() => restarting = false)
+    }
+
+    function setOff(value) {
+        rulesShown = false
+        root.configuration.LiveOff = value ? "1" : "0"
+        root.configuration.writeConfig()
+    }
+
+    contextualActions: [
+        PlasmaCore.Action {
+            text: "Restart"
+            icon.name: "view-refresh"
+            visible: (root.hasLive && !root.off) || root.page !== ""
+            onTriggered: root.restart()
+        },
+        PlasmaCore.Action {
+            text: "How to Play"
+            icon.name: "help-about"
+            visible: root.rules !== ""
+            onTriggered: root.rulesShown = true
+        },
+        PlasmaCore.Action {
+            text: root.off ? "Turn On" : "Turn Off"
+            icon.name: root.off ? "media-playback-start" : "media-playback-stop"
+            visible: root.hasLive
+            onTriggered: root.setOff(!root.off)
+        }
+    ]
 
     function load() {
         web.active = false
@@ -69,12 +115,18 @@ WallpaperItem {
         // It only watches the button: icons and widgets get the click as usual.
         PointHandler {
             property point last
+            property bool swallowed: false
 
-            enabled: web.item !== null || live.item !== null
+            enabled: web.item !== null || live.item !== null || root.rulesShown
             acceptedButtons: Qt.LeftButton
             onPointChanged: {
-                if (!active)
+                if (!active || swallowed)
                     return
+                if (root.rulesShown) {
+                    root.rulesShown = false
+                    swallowed = true
+                    return
+                }
                 if (!web.item) {
                     if (!live.item)
                         return
@@ -89,6 +141,10 @@ WallpaperItem {
             onActiveChanged: {
                 if (active)
                     return
+                if (swallowed) {
+                    swallowed = false
+                    return
+                }
                 if (web.item)
                     web.item.pointerButton(false, last)
                 else if (live.item)
@@ -142,7 +198,9 @@ WallpaperItem {
 
     VideoView {
         anchors.fill: parent
-        visible: root.page === "" && !root.liveShown
+        // Kept shown under a live scene, which covers it: hidden and shown
+        // again, it was black until the scene's first frame.
+        visible: root.page === ""
         source: root.configuration.VideoUrl
         // Under a live scene the video only waits, in case the scene fails.
         paused: root.paused || root.liveShown
@@ -155,7 +213,7 @@ WallpaperItem {
         id: live
 
         anchors.fill: parent
-        active: root.page === "" && root.configuration.LiveScene !== ""
+        active: root.hasLive && !root.off && !root.restarting
         source: "LiveView.qml"
         onLoaded: {
             item.program = Qt.binding(() => root.configuration.LiveProgram)
@@ -169,7 +227,7 @@ WallpaperItem {
     Loader {
         id: sounds
 
-        active: root.page === "" && root.configuration.Sound !== "" && root.volume > 0
+        active: root.page === "" && root.configuration.Sound !== "" && root.volume > 0 && !root.off && !root.restarting
         sourceComponent: SoundPlayer {
             description: root.configuration.Sound
             volume: root.volume
@@ -214,6 +272,30 @@ WallpaperItem {
             item.properties = Qt.binding(() => root.configuration.WebProperties)
             item.program = Qt.binding(() => root.configuration.LiveProgram)
             item.paused = Qt.binding(() => root.paused)
+        }
+    }
+
+    // How to play, over the wallpaper until the next click.
+    Rectangle {
+        anchors.centerIn: parent
+        width: Math.min(parent.width * 0.6, 760)
+        height: rulesText.implicitHeight + 64
+        visible: root.rulesShown
+        z: 100
+        radius: 16
+        color: Qt.rgba(0.06, 0.07, 0.09, 0.88)
+        border.color: Qt.rgba(1, 1, 1, 0.18)
+
+        Text {
+            id: rulesText
+
+            anchors.fill: parent
+            anchors.margins: 32
+            text: root.rules + "\n\nClick anywhere to close."
+            color: "white"
+            font.pixelSize: 20
+            lineHeight: 1.25
+            wrapMode: Text.WordWrap
         }
     }
 }
