@@ -235,6 +235,20 @@ enum Command {
         setup: PathBuf,
         #[arg(long)]
         into: PathBuf,
+        /// The file with the secret key (see `release-key`)
+        #[arg(long)]
+        key: PathBuf,
+    },
+
+    /// Make the key that signs releases. Keep the secret file to yourself, with a
+    /// copy in a safe place: without it nobody gets updates any more.
+    ReleaseKey {
+        /// The new file for the secret key
+        #[arg(long)]
+        secret: PathBuf,
+        /// The file for the public key, which is built into WallKiln
+        #[arg(long)]
+        public: PathBuf,
     },
 
     /// Say where the library is, or move it to another folder.
@@ -420,8 +434,13 @@ fn main() -> Result<()> {
             println!("{} version {}, {:.1} MB, is ready in {}", item.id, item.version, item.bytes as f64 / 1e6, into.join("v1").display());
         }
 
-        Command::Release { setup, into } => {
-            let release = update::prepare(&setup, &into)?;
+        Command::ReleaseKey { secret, public } => {
+            update::make_key(&secret, &public)?;
+            println!("The secret key is in {}. Keep it to yourself, and a copy in a safe place.", secret.display());
+        }
+
+        Command::Release { setup, into, key } => {
+            let release = update::prepare(&setup, &into, &key)?;
             println!("WallKiln {}, {:.1} MB, is ready in {}", release.version, release.bytes as f64 / 1e6, into.join("v1").display());
         }
 

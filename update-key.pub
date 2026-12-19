@@ -1,0 +1,2 @@
+# Public keys that may sign a release (Ed25519), one a line. `wallkiln release-key` adds one.
+e2ee7f6c9c3627b8008a09f17fe3e88c57bff702de485cf3d5a552251b3a0a83

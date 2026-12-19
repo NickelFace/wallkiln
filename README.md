@@ -192,8 +192,11 @@ A catalogue is a folder of plain files that any web server can serve:
 
 ```bash
 wallkiln publish <wallpaper> --into <folder> --author <name> --license <license>   # put a wallpaper into it
-wallkiln release WallKiln-Setup-<version>.exe --into <folder>                      # and the newest WallKiln
+wallkiln release WallKiln-Setup-<version>.exe --into <folder> --key <secret key>    # and the newest WallKiln
 ```
+
+A release is signed. WallKiln offers only updates signed with a key in `update-key.pub`, which is built into it, so
+somebody who can write to the server still cannot make anybody install something. `wallkiln release-key` makes a key.
 
 Both only prepare the folder; uploading its `v1` is up to you. Wallpapers from the Workshop and programs are refused.
 

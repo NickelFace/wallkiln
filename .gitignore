@@ -6,3 +6,6 @@
 *.tex
 /windows/installer/stage/
 /windows/installer/output/
+
+# Secret keys: never commit
+*.key
