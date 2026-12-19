@@ -318,7 +318,12 @@ fn main() -> Result<()> {
             // A scene converted to .mp4 is its animation, baked into a loop.
             anyhow::ensure!(out.extension().is_some_and(|e| e == "mp4"), "the output must be an .mp4 file");
             match animate::render(&src, &out, animate::SECONDS)? {
-                Some(r) => println!("effects and particle systems: {}, skipped: {}", r.effects, r.skipped.len()),
+                Some(r) => {
+                    println!("effects and particle systems: {}, skipped: {}", r.effects, r.skipped.len());
+                    for why in &r.skipped {
+                        println!("  skipped: {why}");
+                    }
+                }
                 None => anyhow::bail!("nothing moves in this scene"),
             }
         }
