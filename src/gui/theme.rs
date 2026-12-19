@@ -31,15 +31,6 @@ pub fn text(ui: &egui::Ui) -> Color32 {
     }
 }
 
-/// The same for text that matters less.
-pub fn muted(ui: &egui::Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        MUTED
-    } else {
-        Color32::from_gray(0x60)
-    }
-}
-
 pub fn apply(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.override_text_color = Some(TEXT);

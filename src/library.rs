@@ -310,19 +310,6 @@ fn slot(root: &Path, name: &str, source: &Path) -> Result<Slot> {
     }
 }
 
-/// Put a wallpaper that WallKiln itself brings (its files, project.json among
-/// them) into the library. `source` names it, so that it is there only once.
-pub fn install_files(root: &Path, name: &str, source: &str, files: &[(&str, &[u8])]) -> Result<PathBuf> {
-    let slot = slot(root, name, Path::new(source))?;
-    for (file, bytes) in files {
-        std::fs::write(slot.part.join(file), bytes)?;
-    }
-    let mut project = read_project(&slot.part)?;
-    project.as_object_mut().context("bad project.json")?.insert("source".into(), source.into());
-    std::fs::write(slot.part.join("project.json"), serde_json::to_string_pretty(&project)?)?;
-    slot.commit()
-}
-
 /// Write a wallpaper made in the editor: `fill` puts its files into a folder
 /// that takes the place of `folder`, or of a new one named `name`, once it is
 /// complete.
@@ -828,6 +815,7 @@ pub fn resolve_preset(folder: &Path) -> (PathBuf, serde_json::Map<String, serde_
                 // The wallpaper itself goes before one that takes its place.
                 workshop_sibling(parent, id, is_workshop_item)
                     .or_else(|| downloaded(id))
+                    .or_else(|| crate::standin::folder(id))
                     .or_else(|| workshop_sibling(parent, id, takes_place_of))
                     .or_else(|| installed_stand_in(id))
             }

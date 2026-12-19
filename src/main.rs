@@ -56,7 +56,7 @@ mod web;
 mod win;
 #[cfg(windows)]
 mod win_web;
-mod workshop;
+mod standin;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -173,12 +173,6 @@ enum Command {
         print_url: bool,
     },
 
-    /// WallKiln's own workshop: built-in wallpapers and those in a shared folder.
-    Workshop {
-        #[command(subcommand)]
-        action: WorkshopAction,
-    },
-
     /// Copy every Wallpaper Engine wallpaper (Workshop, bundled, your own) that
     /// the library does not have yet.
     ImportWallpaperEngine,
@@ -212,25 +206,6 @@ enum Command {
         /// Open the window minimised (used for autostart).
         #[arg(long)]
         minimized: bool,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-enum WorkshopAction {
-    /// Show what can be installed.
-    List,
-    /// Install a wallpaper into the library, by its id in the list.
-    Install { id: String },
-    /// Install what the presets in the library lack, where there is a stand-in.
-    InstallMissing,
-    /// Pack a wallpaper folder into the shared folder.
-    Publish { path: PathBuf },
-    /// Show the shared folder, or choose it.
-    Folder {
-        path: Option<PathBuf>,
-        /// Use no shared folder any more
-        #[arg(long)]
-        forget: bool,
     },
 }
 
@@ -349,7 +324,6 @@ fn main() -> Result<()> {
 
         Command::Editor { path, print_url } => editor::run(path.as_deref(), print_url)?,
 
-        Command::Workshop { action } => run_workshop(action)?,
 
         Command::ImportWallpaperEngine => {
             let root = library::root().context("no data directory")?;
@@ -397,55 +371,6 @@ fn main() -> Result<()> {
 }
 
 // ── Wallpaper runners ─────────────────────────────────────────────────────────
-
-fn run_workshop(action: WorkshopAction) -> Result<()> {
-    let catalogue = workshop::catalogue();
-    let library = library::root().context("no data directory")?;
-    let items = || -> Result<Vec<workshop::Item>> {
-        let mut items = workshop::built_in();
-        if let Some(folder) = &catalogue {
-            items.extend(workshop::list(folder)?);
-        }
-        Ok(items)
-    };
-    match action {
-        WorkshopAction::List => {
-            for i in items()? {
-                println!("{}\t{}\t{}\t{}", i.id, i.kind, i.title, if i.is_built_in() { "built in" } else { "shared folder" });
-            }
-        }
-        WorkshopAction::Install { id } => {
-            let item = items()?.into_iter().find(|i| i.id == id).with_context(|| format!("no wallpaper {id}: see `wallkiln workshop list`"))?;
-            for folder in item.install(&library)? {
-                println!("{}", folder.display());
-            }
-        }
-        WorkshopAction::InstallMissing => {
-            for preset in gui::known_folders() {
-                // Asked anew each time: the one before may have brought it.
-                let Some(id) = library::missing_dependency(&preset) else { continue };
-                match workshop::stand_in(&id, catalogue.as_deref()) {
-                    Some(item) => {
-                        item.install(&library)?;
-                        println!("{}: installed {} in place of {id}", preset.display(), item.title);
-                    }
-                    None => println!("{}: nothing here takes the place of {id}", preset.display()),
-                }
-            }
-        }
-        WorkshopAction::Publish { path } => {
-            let folder = catalogue.context("no shared folder yet: wallkiln workshop folder <PATH>")?;
-            println!("{}", workshop::publish(&path, &folder)?);
-        }
-        WorkshopAction::Folder { forget: true, .. } => workshop::set_catalogue(None)?,
-        WorkshopAction::Folder { path: Some(path), .. } => {
-            anyhow::ensure!(path.is_dir(), "{} is not a folder", path.display());
-            workshop::set_catalogue(Some(&std::path::absolute(path)?))?;
-        }
-        WorkshopAction::Folder { path: None, .. } => println!("{}", catalogue.map_or("none".into(), |c| c.display().to_string())),
-    }
-    Ok(())
-}
 
 fn run_we_wallpaper(original: &std::path::Path, allow_program: bool, allow_internet: bool) -> Result<()> {
     let (path, _) = library::resolve_preset(original);

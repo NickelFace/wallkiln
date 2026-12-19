@@ -61,7 +61,7 @@ impl Panel {
                 let def = Def {
                     name: name.clone(),
                     kind: p["type"].as_str().unwrap_or("").to_lowercase(),
-                    label: label(p["text"].as_str().unwrap_or(name)),
+                    label: named(p["text"].as_str().unwrap_or(name), name, p["type"].as_str()),
                     def: p.clone(),
                 };
                 (p["order"].as_i64().unwrap_or(i64::MAX), def)
@@ -330,7 +330,7 @@ fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>) -> bool
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|o| (label(o["label"].as_str().unwrap_or("")), o["value"].clone()))
+                .map(|o| (named(o["label"].as_str().unwrap_or(""), &text(&o["value"]), None), o["value"].clone()))
                 .collect();
             let shown = options.iter().find(|(_, v)| loose_eq(v, &value)).map_or_else(|| text(&value), |(l, _)| l.clone());
             egui::ComboBox::from_id_salt(&d.name).selected_text(shown).show_ui(ui, |ui| {
@@ -360,6 +360,21 @@ fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>) -> bool
             true
         }
         None => false,
+    }
+}
+
+/// The label of a setting without Chinese: what else it says, or else the name
+/// of the setting. A heading or note only in Chinese is left out (empty).
+fn named(raw: &str, name: &str, kind: Option<&str>) -> String {
+    if !super::words::has_chinese(raw) {
+        return label(raw);
+    }
+    // Both languages often stand in lines of their own, so tags part them.
+    let parts: Vec<&str> = raw.split(['<', '>']).enumerate().filter(|(i, _)| i % 2 == 0).map(|(_, part)| part).collect();
+    match super::words::without_chinese(parts.iter().copied()) {
+        Some(rest) => label(&rest),
+        None if kind.is_some_and(|k| k.eq_ignore_ascii_case("text")) => String::new(),
+        None => super::words::readable(name),
     }
 }
 
@@ -501,6 +516,14 @@ mod tests {
         assert!(condition_holds("count.value >= 12", &v));
         assert!(!condition_holds("missing.value", &v));
         assert!(condition_holds("someFunction(a)", &v));
+    }
+
+    #[test]
+    fn labels_are_shown_without_chinese() {
+        assert_eq!(named("<br />旋转角度<br />Rotation angle<br />", "a", Some("slider")), "Rotation angle");
+        assert_eq!(named("<font color=#4183F5> 背景颜色 </font>", "backgroundcolor", Some("color")), "Background color");
+        assert_eq!(named("<h5>说明</h5>", "note", Some("text")), "");
+        assert_eq!(named("Zoom", "zoom", Some("slider")), "Zoom");
     }
 
     #[test]

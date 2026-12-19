@@ -134,7 +134,7 @@ function drawFields() {
     const f = [head(TYPES[l.type].name)], letters = l.type === 'text' || l.type === 'clock';
     if (l.type !== 'text') f.push(line(l, 'name', T('Name', 'Название')));
     if (l.type === 'text') f.push(line(l, 'text', T('Text', 'Текст'), true));
-    if (l.type === 'clock') { f.push(choose(l, 'lang', T('Language', 'Язык даты'), [['', T('Of the computer', 'Как на компьютере')], ['ru', 'Русский'], ['en', 'English'], ['uk', 'Українська'], ['de', 'Deutsch'], ['fr', 'Français'], ['es', 'Español'], ['zh', '中文'], ['ja', '日本語']]),
+    if (l.type === 'clock') { f.push(choose(l, 'lang', T('Language', 'Язык даты'), [['', T('Of the computer', 'Как на компьютере')], ['ru', 'Русский'], ['en', 'English'], ['uk', 'Українська'], ['de', 'Deutsch'], ['fr', 'Français'], ['es', 'Español']]),
         choose(l, 'format', T('Shows', 'Показывает'), FORMATS), line(l, 'format', T('Pattern', 'Шаблон'))); f[f.length - 1].title = 'HH H hh h mm ss A · dddd ddd D DD · MMMM MMM MM M · YYYY YY · [' + T('plain text', 'обычный текст') + ']'; }
     if (letters) {
         f.push(slide(l, 'size', T('Size', 'Размер'), 8, 600), choose(l, 'font', T('Font', 'Шрифт'), FONTS));

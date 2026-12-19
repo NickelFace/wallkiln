@@ -2242,7 +2242,22 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
     };
     // The video begins after these; its end fades into them, so that it goes
     // on where it began.
-    let head: Vec<Vec<u8>> = (0..fade).map(&mut at).collect();
+    // The window that started this reads these lines to draw its progress bar.
+    let report = std::env::var_os("WALLKILN_PROGRESS").is_some();
+    let mut shown = None;
+    let mut progress = |drawn: u32| {
+        let percent = drawn * 100 / (fade + frames);
+        if report && shown != Some(percent) {
+            shown = Some(percent);
+            eprintln!("progress {percent}");
+        }
+    };
+    progress(0);
+    let mut head: Vec<Vec<u8>> = Vec::with_capacity(fade as usize);
+    for i in 0..fade {
+        head.push(at(i));
+        progress(i + 1);
+    }
 
     // Own name per process: a cancelled render may still be flushing its file.
     let part = out.with_extension(format!("{}.part.mp4", std::process::id()));
@@ -2261,16 +2276,9 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
         .spawn()
         .context("starting ffmpeg (is it installed?)")?;
     let mut pipe = ffmpeg.stdin.take().context("no pipe to ffmpeg")?;
-    // The window that started an export reads this to draw its progress bar.
-    let report = std::env::var_os("WALLKILN_PROGRESS").is_some();
-    let mut shown = 0;
     for i in 0..frames {
-        let percent = (i + 1) * 100 / frames;
-        if report && percent != shown {
-            shown = percent;
-            eprintln!("progress {percent}");
-        }
         let mut px = at(fade + i);
+        progress(fade + i + 1);
         if let Some(begin) = (fade + i).checked_sub(frames).and_then(|j| head.get(j as usize).map(|h| (j, h))) {
             let new = begin.0 * 256 / fade;
             for (p, n) in px.iter_mut().zip(begin.1) {

@@ -42,7 +42,7 @@ and has not been tested elsewhere.
 
 ## Not done yet
 
-Some scene shaders and particle steps, sounds played by scene scripts on Windows, and an editor. Run `wallkiln check <folder>` to see what a given wallpaper needs.
+Some scene shaders and particle steps, and sounds played by scene scripts on Windows. Run `wallkiln check <folder>` to see what a given wallpaper needs.
 
 ## Install
 
@@ -101,7 +101,6 @@ Other commands:
 wallkiln run <folder or video>      # apply a wallpaper
 wallkiln add <file or folder>       # import into the library
 wallkiln export <folder> out.zip    # pack a wallpaper (--as-video for scenes)
-wallkiln workshop list              # wallpapers to install (see Workshop)
 wallkiln check <folder>             # what works for this wallpaper
 wallkiln doctor                     # what WallKiln needs on this computer
 wallkiln cache --clean              # delete rendered videos no screen shows
@@ -179,31 +178,16 @@ wallkiln editor                      # a new wallpaper
 wallkiln editor <wallpaper folder>   # change one
 ```
 
-## Workshop
-The Workshop button opens WallKiln's own workshop, which needs neither Steam nor an account:
+## Presets
 
-- **Built in:** *Rolling Clock* and *Sound Rings*. Each can take the place of a Wallpaper Engine wallpaper that
-  a preset is made from and that is not here. They were drawn anew and understand the preset's main settings,
-  so the result is like the original, not the same. If the original is in the library or
-  where Steam keeps it, the preset uses that.
-- **Shared folder:** any folder, such as one a cloud drive or network share syncs. *Publish selected* packs a library
-  wallpaper into it; everybody who chose the same folder can install it. WallKiln itself makes no
-  connection. It does not publish wallpapers marked as Workshop content, or presets.
-
-```bash
-wallkiln workshop list
-wallkiln workshop install <id>
-wallkiln workshop install-missing    # stand-ins for every preset that lacks its wallpaper
-wallkiln workshop folder <folder>    # choose the shared folder (--forget: none)
-wallkiln workshop publish <wallpaper folder>
-```
-
-In the folder a wallpaper is `<id>.zip`, its picture and `<id>.json`. A wallpaper names the Workshop
-numbers it can stand in for as `"stands_for": ["123"]` in its `project.json`.
+A Wallpaper Engine preset changes the settings of another wallpaper. When that one is neither in the library nor where
+Steam keeps it, WallKiln uses one of its own in its place, if it has one: for a clock and for rings that move with
+the sound. They are part of the preset, not wallpapers of the library. They were drawn anew, so the result is like the
+original, not the same.
 
 ## Wallpapers and rights
 
-WallKiln contains only the wallpapers in `workshop/`, which were drawn for it and have its license, and it
+WallKiln contains only the two stand-ins in `workshop/`, which were drawn for it and have its license, and it
 never downloads any. Otherwise it only reads files already on your machine, and you are responsible for having the right to use them. Third-party wallpapers must not be
 redistributed through this repository. The shader helper headers are written from scratch.
 
