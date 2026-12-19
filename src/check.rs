@@ -195,7 +195,7 @@ fn check_we_application(path: &Path) {
     #[cfg(target_os = "linux")]
     let (program, missing) = (crate::program::program(path), crate::program::missing());
     #[cfg(windows)]
-    let (program, missing) = (crate::win::program(path), None::<&str>);
+    let (program, missing) = (crate::gui::wallpaper_program(path), None::<&str>);
     let Some(program) = program else {
         println!("  ✗  the Windows program named in project.json is missing");
         println!("  run:     ✗  Missing program");

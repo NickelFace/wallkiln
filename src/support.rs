@@ -169,6 +169,13 @@ pub fn drawn_live(folder: &Path) -> bool {
     analyse(folder).1
 }
 
+/// Whether scripts of the scene do what no video can show: tell the time,
+/// take clicks, follow the media player.
+#[cfg(windows)]
+pub fn scripts_need_live(folder: &Path) -> bool {
+    analyse(folder).0.iter().any(|g| g.starts_with(SCRIPTS))
+}
+
 const SOUND: &str = "reacts to sound";
 const MOUSE: &str = "follows the mouse:";
 const SCRIPTS: &str = "scripts that need the live scene:";

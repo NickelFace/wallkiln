@@ -106,6 +106,19 @@ struct LibEntry {
     texture: Option<TextureHandle>,
 }
 
+/// The columns of the list view.
+const COLUMNS: [&str; 2] = ["Name", "Type"];
+
+impl LibEntry {
+    /// The text of one of `COLUMNS`.
+    fn column(&self, column: usize) -> &str {
+        match column {
+            0 => &self.title,
+            _ => &self.kind,
+        }
+    }
+}
+
 // ── App ───────────────────────────────────────────────────────────────────────
 
 pub struct WallkilnApp {
@@ -124,6 +137,8 @@ pub struct WallkilnApp {
     search: String,             // words the title or folder name must contain
     focus_search: bool,
     list_view: bool,
+    sort: (usize, bool),  // list view: the column (of COLUMNS) it is sorted by, and whether backwards
+    columns: [f32; 2],    // list view: each column's share of the width
     picking: Option<std::sync::mpsc::Receiver<Result<String, ()>>>, // open file dialog
     importing: Option<std::sync::mpsc::Receiver<Result<Vec<PathBuf>, String>>>,
     marked: std::collections::HashSet<PathBuf>, // Ctrl+A / Ctrl+click: wallpapers to export together
@@ -135,6 +150,7 @@ pub struct WallkilnApp {
     export_rights: usize,
     export_percent: std::sync::Arc<std::sync::atomic::AtomicU32>, // of the wallpaper being exported, read from its process
     confirm_remove: Option<PathBuf>,                              // a library copy waiting for "move to trash?"
+    confirm_program: Option<(PathBuf, PathBuf)>,                  // a wallpaper that is a program, and the program, waiting for "allow?"
     previews: Previews,                                           // pictures decoded off the drawing thread
     plugin_updated: bool,                                         // Plasma still runs an older copy of the plugin
     props: Option<properties::Panel>,                             // settings of the selected wallpaper
@@ -191,6 +207,8 @@ impl WallkilnApp {
             search: String::new(),
             focus_search: false,
             list_view: false,
+            sort: (0, false),
+            columns: [0.75, 0.25],
             picking: None,
             importing: None,
             marked: Default::default(),
@@ -202,6 +220,7 @@ impl WallkilnApp {
             export_rights: 0,
             export_percent: Default::default(),
             confirm_remove: None,
+            confirm_program: None,
             previews: Previews::start(cc.egui_ctx.clone()),
             plugin_updated: crate::plasma::plugin_waits_for_restart(),
             props: None,
@@ -562,6 +581,8 @@ impl WallkilnApp {
             }
             properties::Action::Changed => {}
             properties::Action::Apply => self.apply_wallpaper(&folder),
+            properties::Action::Reload if shown => self.apply_wallpaper(&folder),
+            properties::Action::Reload => {}
         }
     }
 
@@ -598,7 +619,45 @@ impl WallkilnApp {
 
     // ── Wallpaper control ─────────────────────────────────────────────────────
 
+    /// A wallpaper that is a program runs only after the user said yes to it.
+    fn draw_confirm_program(&mut self, ctx: &egui::Context) {
+        let Some((folder, program)) = self.confirm_program.clone() else { return };
+        let title = folder_info(&folder).0;
+        egui::Window::new("Run a program?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
+            ctx,
+            |ui| {
+                ui.label(format!(
+                    "\"{title}\" is not a picture or a page but a program:\n{}\n\n\
+                     WallKiln would start it behind your desktop icons. It runs with your rights and can do \
+                     whatever a program you start yourself can do, so allow it only if you trust where it came from. \
+                     WallKiln asks again if the program changes.",
+                    program.display()
+                ));
+                ui.horizontal(|ui| {
+                    if ui.add(theme::primary("Allow and apply")).clicked() {
+                        self.confirm_program = None;
+                        #[cfg(windows)]
+                        match crate::win::allow_program(&program) {
+                            Ok(()) => self.apply_wallpaper(&folder),
+                            Err(e) => self.status_msg = format!("Could not allow {title}: {e:#}"),
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_program = None;
+                    }
+                });
+            },
+        );
+    }
+
     fn apply_wallpaper(&mut self, path: &Path) {
+        #[cfg(windows)]
+        if let Some(program) = wallpaper_program(path) {
+            if !crate::win::program_allowed(&program) {
+                self.confirm_program = Some((path.to_path_buf(), program));
+                return;
+            }
+        }
         // Replace whatever is running: one wallpaper process at a time.
         if send_socket_cmd("stop") {
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -692,7 +751,7 @@ impl WallkilnApp {
             if let Some(logo) = &self.logo {
                 ui.add(egui::Image::new(egui::load::SizedTexture::new(logo.id(), Vec2::splat(24.0))));
             }
-            ui.label(RichText::new("WallKiln").strong().size(16.0).color(theme::TEXT));
+            ui.label(RichText::new("WallKiln").strong().size(16.0).color(theme::text(ui)));
             ui.add_space(12.0);
 
             // Add folder text field
@@ -795,86 +854,29 @@ impl WallkilnApp {
     }
 
     fn draw_library_list(&mut self, ui: &mut egui::Ui) {
-        let shown = self.shown();
+        let mut shown = self.shown();
         if shown.is_empty() {
             self.draw_empty(ui);
             return;
         }
-        const ROW_H: f32 = 52.0;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        list_header(ui, &mut self.columns, &mut self.sort);
+        let (column, backwards) = self.sort;
+        shown.sort_by_cached_key(|&i| {
+            let entry = &self.library[i];
+            (entry.column(column).to_lowercase(), entry.title.to_lowercase())
+        });
+        if backwards {
+            shown.reverse();
+        }
         egui::ScrollArea::vertical().id_salt("library_list").auto_shrink([false; 2]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut apply = None;
+            // The rows touch, so that every point of the list belongs to one.
             for (row, idx) in shown.into_iter().enumerate() {
                 let entry = &self.library[idx];
-                let width = ui.available_width();
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_H), egui::Sense::click());
-                if !ui.is_rect_visible(rect) {
-                    let path = entry.path.clone();
-                    if response.clicked() {
-                        self.select(idx, path, ui.input(|i| i.modifiers.command));
-                    }
-                    continue;
-                }
-                let selected = self.selected == Some(idx) || self.marked.contains(&entry.path);
-                let fill = if selected {
-                    Color32::from_rgb(0x3a, 0x2c, 0x2e)
-                } else if response.hovered() {
-                    theme::CARD_HOVER
-                } else if row % 2 == 1 {
-                    theme::CARD
-                } else {
-                    Color32::TRANSPARENT
-                };
-                let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 4.0, fill);
-                if selected {
-                    // An ember bar on the left marks the picked row.
-                    painter.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(3.0, ROW_H)), 1.5, theme::EMBER);
-                }
-                painter.hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0_f32, theme::LINE.gamma_multiply(0.6)));
-
-                let thumb = egui::Rect::from_min_size(rect.min + Vec2::new(10.0, 5.0), Vec2::new(74.0, ROW_H - 10.0));
-                match &entry.texture {
-                    Some(tex) => {
-                        let s = tex.size();
-                        let uv = cover_uv(Vec2::new(s[0] as f32, s[1] as f32), thumb.size());
-                        egui::Image::new(egui::load::SizedTexture::new(tex.id(), thumb.size())).uv(uv).rounding(3.0).paint_at(ui, thumb);
-                    }
-                    None => {
-                        painter.rect_filled(thumb, 3.0, theme::DEEP);
-                    }
-                }
-
-                // Right: kind and state as pills; middle: title over the folder name.
-                let mut right = ui.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt(("list_pills", idx))
-                        .max_rect(egui::Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 24.0, 20.0)))
-                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                );
-                right.spacing_mut().item_spacing.x = 6.0;
-                theme::pill(&mut right, entry.status.badge_text(), entry.status.badge_color());
-                theme::pill(&mut right, &entry.kind, kind_color(&entry.kind));
-                let text_right = right.min_rect().left() - 16.0;
-
-                let text_left = thumb.right() + 12.0;
-                let text_w = (text_right - text_left).max(40.0);
-                let folder = entry.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                let title = ui.fonts(|f| {
-                    let mut job =
-                        egui::text::LayoutJob::simple_singleline(entry.title.clone(), egui::FontId::proportional(13.5), theme::TEXT);
-                    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-                    f.layout_job(job)
-                });
-                let sub = ui.fonts(|f| {
-                    let mut job =
-                        egui::text::LayoutJob::simple_singleline(folder.to_owned(), egui::FontId::proportional(11.0), theme::FAINT);
-                    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-                    f.layout_job(job)
-                });
-                painter.galley(egui::pos2(text_left, rect.top() + 8.0), title, theme::TEXT);
-                painter.galley(egui::pos2(text_left, rect.top() + 29.0), sub, theme::FAINT);
-
+                let picked = self.selected == Some(idx) || self.marked.contains(&entry.path);
+                let response = list_row(ui, entry, &self.columns, row % 2 == 1, picked);
                 let response = match &entry.status {
                     WallpaperStatus::Partial(msgs) => response.on_hover_text(msgs.join("\n")),
                     WallpaperStatus::NotSupported(msg) => response.on_hover_text(msg),
@@ -1351,6 +1353,7 @@ impl eframe::App for WallkilnApp {
         // Settings modal
         self.draw_settings(ctx);
         self.draw_confirm_remove(ctx);
+        self.draw_confirm_program(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1359,6 +1362,121 @@ impl eframe::App for WallkilnApp {
     }
 }
 
+/// Where the columns begin and end in a row, given their shares of its width.
+fn column_edges(row: egui::Rect, columns: &[f32; 2]) -> [f32; 3] {
+    let mut edges = [row.left(); 3];
+    for i in 0..COLUMNS.len() {
+        edges[i + 1] = edges[i] + row.width() * columns[i];
+    }
+    edges
+}
+
+/// One line of text from `left` up to `right`, cut short where it does not fit.
+fn cell(ui: &egui::Ui, text: &str, left: f32, right: f32, middle: f32, color: Color32) {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.0));
+    let galley = ui.fonts(|f| f.layout_job(job));
+    ui.painter().galley(egui::pos2(left, middle - galley.size().y / 2.0), galley, color);
+}
+
+/// The head of the list view: a click on a column sorts by it, a second one
+/// turns the order round; the lines between the columns can be dragged.
+fn list_header(ui: &mut egui::Ui, columns: &mut [f32; 2], sort: &mut (usize, bool)) {
+    const LEAST: f32 = 0.06;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), egui::Sense::hover());
+    let edges = column_edges(rect, columns);
+    let line = ui.visuals().widgets.noninteractive.bg_stroke;
+    for (i, name) in COLUMNS.iter().enumerate() {
+        let area = egui::Rect::from_x_y_ranges(edges[i]..=edges[i + 1], rect.y_range());
+        let response = ui.interact(area, ui.id().with(("column", i)), egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *name));
+        if response.hovered() {
+            let hover = if ui.visuals().dark_mode { theme::CARD_HOVER } else { Color32::from_gray(0xd6) };
+            ui.painter().rect_filled(area, 0.0, hover);
+        }
+        let arrow = match *sort {
+            (column, false) if column == i => "  ⏶",
+            (column, true) if column == i => "  ⏷",
+            _ => "",
+        };
+        cell(ui, &format!("{name}{arrow}"), area.left() + 8.0, area.right() - 8.0, area.center().y, ui.visuals().text_color());
+        if response.clicked() {
+            *sort = (i, sort.0 == i && !sort.1);
+        }
+    }
+    for i in 0..COLUMNS.len() - 1 {
+        let x = edges[i + 1];
+        let grip = egui::Rect::from_x_y_ranges(x - 4.0..=x + 4.0, rect.y_range());
+        let response = ui.interact(grip, ui.id().with(("column edge", i)), egui::Sense::drag());
+        if response.hovered() || response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if let Some(mouse) = response.interact_pointer_pos().filter(|_| response.dragged()) {
+            let both = columns[i] + columns[i + 1];
+            let left = ((mouse.x - edges[i]) / rect.width().max(1.0)).clamp(LEAST, (both - LEAST).max(LEAST));
+            columns[i] = left;
+            columns[i + 1] = both - left;
+        }
+        ui.painter().vline(x, rect.y_range(), line);
+    }
+    ui.painter().hline(rect.x_range(), rect.bottom(), line);
+}
+
+/// One wallpaper of the list view: the whole width of the row takes clicks.
+/// Every second row is shaded (`odd`), to tell the rows apart.
+fn list_row(ui: &mut egui::Ui, entry: &LibEntry, columns: &[f32; 2], odd: bool, picked: bool) -> egui::Response {
+    const ROW_H: f32 = 52.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), egui::Sense::click());
+    response.widget_info(|| {
+        let text = format!("{}, {}", entry.title, entry.kind);
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, picked, text)
+    });
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let dark = ui.visuals().dark_mode;
+    let fill = match (picked, response.hovered(), odd) {
+        (true, ..) if dark => Color32::from_rgb(0x3a, 0x2c, 0x2e),
+        (true, ..) => Color32::from_rgb(0xf7, 0xdc, 0xcd),
+        (_, true, _) if dark => theme::CARD_HOVER,
+        (_, true, _) => Color32::from_gray(0xd6),
+        (_, _, true) if dark => theme::CARD,
+        (_, _, true) => Color32::from_gray(0xe8),
+        _ if dark => Color32::TRANSPARENT,
+        _ => Color32::WHITE,
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, fill);
+    if picked {
+        // An ember bar on the left marks the picked row.
+        painter.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(3.0, ROW_H)), 1.5, theme::EMBER);
+    }
+    let thumb = egui::Rect::from_min_size(rect.min + Vec2::new(10.0, 5.0), Vec2::new(74.0, ROW_H - 10.0));
+    match &entry.texture {
+        Some(tex) => {
+            let s = tex.size();
+            let uv = cover_uv(Vec2::new(s[0] as f32, s[1] as f32), thumb.size());
+            egui::Image::new(egui::load::SizedTexture::new(tex.id(), thumb.size())).uv(uv).rounding(3.0).paint_at(ui, thumb);
+        }
+        None => {
+            painter.rect_filled(thumb, 3.0, theme::DEEP);
+        }
+    }
+    let edges = column_edges(rect, columns);
+    cell(ui, entry.column(0), thumb.right() + 12.0, edges[1] - 8.0, rect.center().y, theme::text(ui));
+    let place = egui::Rect::from_min_max(egui::pos2(edges[1] + 8.0, rect.center().y - 10.0), egui::pos2(edges[2], rect.center().y + 10.0));
+    let mut pills =
+        ui.new_child(egui::UiBuilder::new().id_salt("pills").max_rect(place).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    pills.set_clip_rect(place.intersect(ui.clip_rect()));
+    pills.spacing_mut().item_spacing.x = 6.0;
+    theme::pill(&mut pills, &entry.kind, kind_color(&entry.kind));
+    // Only what does not fully work is worth a word.
+    if !matches!(entry.status, WallpaperStatus::Works) {
+        theme::pill(&mut pills, entry.status.badge_text(), entry.status.badge_color());
+    }
+    response
+}
 // ── Status checking ───────────────────────────────────────────────────────────
 
 fn check_status(original: &Path) -> WallpaperStatus {
@@ -1375,7 +1493,14 @@ fn check_status(original: &Path) -> WallpaperStatus {
         let kind = crate::library::project_kind(&proj);
         if kind.is_empty() {
             if let Some(id) = proj["dependency"].as_str().filter(|d| !d.is_empty()) {
-                return WallpaperStatus::NotSupported(format!("a preset of Workshop wallpaper {id}, which is not downloaded"));
+                if crate::library::preset_video(path).is_some() {
+                    return WallpaperStatus::Partial(vec![format!(
+                        "a preset of Workshop wallpaper {id}, which is not here: only the preset's own video plays"
+                    )]);
+                }
+                return WallpaperStatus::NotSupported(format!(
+                    "a preset of Workshop wallpaper {id}, which is not here; import that wallpaper too"
+                ));
             }
         }
 
@@ -1442,9 +1567,13 @@ fn application_status(path: &Path) -> WallpaperStatus {
     }
 }
 
+/// It runs after the user allows it, and pauses and is muted like the others.
 #[cfg(windows)]
 fn application_status(path: &Path) -> WallpaperStatus {
-    crate::win::application_status(path)
+    match wallpaper_program(path) {
+        Some(_) => WallpaperStatus::Works,
+        None => WallpaperStatus::NotSupported("the program it names is missing".into()),
+    }
 }
 
 /// Folders downloaded by Wallpaper Engine; empty without Steam.
@@ -1596,8 +1725,20 @@ fn move_to_trash(path: &Path) -> anyhow::Result<()> {
 }
 
 #[cfg(windows)]
-fn move_to_trash(_path: &Path) -> anyhow::Result<()> {
-    anyhow::bail!("moving to the Recycle Bin is not done on Windows yet; delete the folder in Explorer")
+fn move_to_trash(path: &Path) -> anyhow::Result<()> {
+    crate::win::move_to_recycle_bin(path)
+}
+
+/// The program of a wallpaper that is one (Wallpaper Engine's "application").
+#[cfg(windows)]
+pub(crate) fn wallpaper_program(folder: &Path) -> Option<PathBuf> {
+    let base = crate::library::resolve_preset(folder).0;
+    let project = crate::library::read_project(&base).ok()?;
+    if crate::library::project_kind(&project) != "application" {
+        return None;
+    }
+    let program = crate::library::inside(&base, project["file"].as_str()?)?;
+    (program.is_file() && program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))).then_some(program)
 }
 
 fn find_ext(dir: &Path, exts: &[&str]) -> Option<PathBuf> {
@@ -1857,8 +1998,10 @@ pub fn run_gui(restore: bool, minimized: bool) -> anyhow::Result<()> {
                 crate::desktop::icon_rgba(crate::desktop::ICON_256)
                     .map_or_else(egui::IconData::default, |(rgba, width, height)| egui::IconData { rgba, width, height }),
             ))
-            .with_inner_size([1024.0, 650.0])
+            .with_inner_size([1024.0, 600.0])
             .with_min_inner_size([640.0, 420.0]),
+        // Otherwise the action bar may start below the edge of a small screen.
+        centered: true,
         ..Default::default()
     };
 
@@ -1899,7 +2042,7 @@ fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> bool {
         }
     }
     ui.add_space(6.0);
-    ui.add(egui::Label::new(RichText::new(&entry.title).strong().size(15.0).color(theme::TEXT)).wrap());
+    ui.add(egui::Label::new(RichText::new(&entry.title).strong().size(15.0).color(theme::text(ui))).wrap());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         theme::pill(ui, &entry.kind, kind_color(&entry.kind));
@@ -1919,12 +2062,12 @@ fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> bool {
     ui.add_space(4.0);
     egui::Grid::new("details").num_columns(2).spacing([10.0, 3.0]).show(ui, |ui| {
         let folder = entry.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        ui.label(RichText::new("Folder").size(11.5).color(theme::FAINT));
-        ui.add(egui::Label::new(RichText::new(folder).size(11.5).color(theme::MUTED)).truncate());
+        ui.label(RichText::new("Folder").size(11.5).color(theme::muted(ui)));
+        ui.add(egui::Label::new(RichText::new(folder).size(11.5).color(theme::muted(ui))).truncate());
         ui.end_row();
-        ui.label(RichText::new("Path").size(11.5).color(theme::FAINT));
+        ui.label(RichText::new("Path").size(11.5).color(theme::muted(ui)));
         let path = entry.path.to_string_lossy();
-        ui.add(egui::Label::new(RichText::new(path.as_ref()).size(11.5).color(theme::MUTED)).truncate()).on_hover_text(path.as_ref());
+        ui.add(egui::Label::new(RichText::new(path.as_ref()).size(11.5).color(theme::muted(ui))).truncate()).on_hover_text(path.as_ref());
         ui.end_row();
     });
     ui.add_space(4.0);
@@ -1970,6 +2113,8 @@ fn matches_search(search: &str, title: &str, folder: &str) -> bool {
 mod tests {
     use super::*;
 
+    // Uses Unix sockets, symlinks or the zip and unzip programs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn autostart_quotes_a_path_with_spaces() {
         let entry = autostart_entry(Path::new("/opt/wallkiln/wallkiln"));
@@ -2006,6 +2151,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    // Uses Unix sockets, symlinks or the zip and unzip programs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_second_window_replaces_a_stale_socket() {
         let socket = std::env::temp_dir().join(format!("wallkiln-test-{}.sock", std::process::id()));

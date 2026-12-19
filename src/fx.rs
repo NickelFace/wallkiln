@@ -114,6 +114,24 @@ unsafe fn context() -> Result<glow::Context> {
     );
     anyhow::ensure!(!window.is_null(), "no window for OpenGL");
     let dc = GetDC(window);
+    set_pixel_format(dc)?;
+    let rc = wglCreateContext(dc);
+    anyhow::ensure!(!rc.is_null() && wglMakeCurrent(dc, rc) != 0, "no OpenGL context");
+    let library = LoadLibraryA(c"opengl32.dll".as_ptr().cast());
+    Ok(glow::Context::from_loader_function_cstr(|name| {
+        // Old functions come from the library, newer ones from the driver.
+        match wglGetProcAddress(name.as_ptr().cast()) {
+            Some(f) if !matches!(f as usize, 1 | 2 | 3 | usize::MAX) => f as *const _,
+            _ => GetProcAddress(library, name.as_ptr().cast()).map_or(std::ptr::null(), |f| f as *const _),
+        }
+    }))
+}
+
+/// The pixel format of every window this context draws into: one context can
+/// draw only into windows of the same format.
+#[cfg(windows)]
+unsafe fn set_pixel_format(dc: windows_sys::Win32::Graphics::Gdi::HDC) -> Result<()> {
+    use windows_sys::Win32::Graphics::OpenGL::*;
     let wanted = PIXELFORMATDESCRIPTOR {
         nSize: std::mem::size_of::<PIXELFORMATDESCRIPTOR>() as u16,
         nVersion: 1,
@@ -126,16 +144,63 @@ unsafe fn context() -> Result<glow::Context> {
     };
     let format = ChoosePixelFormat(dc, &wanted);
     anyhow::ensure!(format != 0 && SetPixelFormat(dc, format, &wanted) != 0, "no OpenGL pixel format");
-    let rc = wglCreateContext(dc);
-    anyhow::ensure!(!rc.is_null() && wglMakeCurrent(dc, rc) != 0, "no OpenGL context");
-    let library = LoadLibraryA(c"opengl32.dll".as_ptr().cast());
-    Ok(glow::Context::from_loader_function_cstr(|name| {
-        // Old functions come from the library, newer ones from the driver.
-        match wglGetProcAddress(name.as_ptr().cast()) {
-            Some(f) if !matches!(f as usize, 1 | 2 | 3 | usize::MAX) => f as *const _,
-            _ => GetProcAddress(library, name.as_ptr().cast()).map_or(std::ptr::null(), |f| f as *const _),
+    Ok(())
+}
+
+/// A window that a scene is drawn into live, with the context of `Gpu`.
+#[cfg(windows)]
+pub struct Screen {
+    pub window: windows_sys::Win32::Foundation::HWND,
+    dc: windows_sys::Win32::Graphics::Gdi::HDC,
+}
+
+#[cfg(windows)]
+impl Gpu {
+    /// Draw from now on into `window` as well (a window of this process).
+    pub fn screen(&self, window: windows_sys::Win32::Foundation::HWND) -> Result<Screen> {
+        use windows_sys::Win32::Graphics::Gdi::GetDC;
+        use windows_sys::Win32::Graphics::OpenGL::*;
+        // SAFETY: plain WGL calls on a window of this thread.
+        unsafe {
+            let rc = wglGetCurrentContext();
+            anyhow::ensure!(!rc.is_null(), "no OpenGL context");
+            let dc = GetDC(window);
+            set_pixel_format(dc)?;
+            anyhow::ensure!(wglMakeCurrent(dc, rc) != 0, "the window cannot be drawn into");
+            Ok(Screen { window, dc })
         }
-    }))
+    }
+
+    /// Show `canvas` on the screen, filling a `w`×`h` window and cropping
+    /// what does not fit, like the videos.
+    pub fn present(&self, screen: &Screen, canvas: Target, w: i32, h: i32) {
+        let (cw, ch) = (canvas.tex.w as f32, canvas.tex.h as f32);
+        let scale = (w as f32 / cw).max(h as f32 / ch);
+        let (sw, sh) = (w as f32 / scale, h as f32 / scale);
+        let (sx, sy) = ((cw - sw) / 2.0, (ch - sh) / 2.0);
+        // SAFETY: framebuffers of this context; the window's DC is current.
+        unsafe {
+            let gl = &self.gl;
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(canvas.fbo));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
+            gl.viewport(0, 0, w, h);
+            // The canvas keeps its top row first; the window's bottom row is first.
+            gl.blit_framebuffer(
+                sx as i32,
+                sy as i32,
+                (sx + sw) as i32,
+                (sy + sh) as i32,
+                0,
+                h,
+                w,
+                0,
+                glow::COLOR_BUFFER_BIT,
+                glow::LINEAR,
+            );
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            windows_sys::Win32::Graphics::OpenGL::SwapBuffers(screen.dc);
+        }
+    }
 }
 
 impl Gpu {

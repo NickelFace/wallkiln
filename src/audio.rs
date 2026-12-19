@@ -6,14 +6,12 @@
 //! Wallpaper Engine hands shaders `g_AudioSpectrum16Left`, `…32…` and `…64…`
 //! (and `Right`): loudness of logarithmic frequency bands, about 0 to 1. Here
 //! the sound going to the default output is captured with `parec` (from its
-//! monitor), cut into windows of 2048 samples and turned into those bands.
+//! monitor) on Linux and through WASAPI loopback on Windows, cut into windows
+//! of 2048 samples and turned into those bands.
 
 use std::f32::consts::PI;
-#[cfg(not(windows))]
-use std::io::Read;
 use std::process::Child;
-#[cfg(not(windows))]
-use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Band counts, in the order the values are kept: for each count its left
@@ -34,8 +32,9 @@ const HIGHEST_HZ: f32 = 16_000.0;
 /// The latest spectrum, kept up to date by a capture thread.
 pub struct Spectrum {
     values: Arc<Mutex<Vec<f32>>>,
-    /// `parec`; on Windows the capture runs in a thread of its own instead.
     capture: Option<Child>,
+    /// Tells a capture thread of this process to end.
+    stop: Arc<AtomicBool>,
 }
 
 impl Spectrum {
@@ -52,9 +51,10 @@ impl Spectrum {
         return Self::parec();
     }
 
-    /// Linux: the monitor of the default output, read with `parec`.
     #[cfg(not(windows))]
     fn parec() -> Option<Self> {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
         let mut capture = Command::new("parec")
             .args(["--device=@DEFAULT_MONITOR@", "--format=float32le", "--channels=2", "--latency-msec=20"])
             .arg(format!("--rate={RATE}"))
@@ -78,86 +78,37 @@ impl Spectrum {
                 }
             }
         });
-        Some(Spectrum { values, capture: Some(capture) })
+        Some(Spectrum { values, capture: Some(capture), stop: Default::default() })
     }
 
-    /// Windows: what goes to the default output, captured with WASAPI in
-    /// loopback mode. Silence sends nothing at all, so a quiet stretch is
-    /// fed to the analyser as zeros and the bands fall back.
+    /// Windows: what goes to the default output, through WASAPI loopback.
     #[cfg(windows)]
     fn loopback() -> Option<Self> {
-        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
         let values = Arc::new(Mutex::new(vec![0.0; VALUES]));
-        let shared = values.clone();
-        let (send, receive) = std::sync::mpsc::channel::<Vec<f32>>();
-        let (ready, started) = std::sync::mpsc::channel::<bool>();
-        // The stream must stay on the thread that made it.
+        let stop = Arc::new(AtomicBool::new(false));
+        let (shared, done) = (values.clone(), stop.clone());
         std::thread::spawn(move || {
-            let made = (|| -> anyhow::Result<cpal::Stream> {
-                let device = cpal::default_host().default_output_device().ok_or_else(|| anyhow::anyhow!("no output device"))?;
-                let config = device.default_output_config()?;
-                anyhow::ensure!(config.sample_format() == cpal::SampleFormat::F32, "output is not float ({:?})", config.sample_format());
-                let channels = config.channels() as usize;
-                let stream = device.build_input_stream(
-                    config.config(),
-                    move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                        // Only the front left and right of every frame.
-                        let stereo = data.chunks_exact(channels.max(1)).flat_map(|f| [f[0], *f.get(1).unwrap_or(&f[0])]).collect();
-                        let _ = send.send(stereo);
-                    },
-                    |e| log::warn!("sound capture: {e}"),
-                    None,
-                )?;
-                stream.play()?;
-                Ok(stream)
-            })();
-            match made {
-                Ok(stream) => {
-                    let _ = ready.send(true);
-                    // Kept alive while this thread waits for ever.
-                    let _keep = stream;
-                    loop {
-                        std::thread::park();
-                    }
+            while !done.load(Ordering::Relaxed) {
+                // Ends when the output goes away or changes; then the new default is taken.
+                if let Err(e) = loopback::run(&shared, &done) {
+                    log::debug!("sound capture: {e}");
                 }
-                Err(e) => {
-                    log::warn!("no sound reaction: {e:#}");
-                    let _ = ready.send(false);
-                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
             }
         });
-        if !started.recv().unwrap_or(false) {
-            return None;
-        }
-        std::thread::spawn(move || {
-            let mut analyser = Analyser::new();
-            let mut pending: Vec<f32> = Vec::new();
-            loop {
-                match receive.recv_timeout(std::time::Duration::from_millis(60)) {
-                    Ok(samples) => pending.extend(samples),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => pending.extend(std::iter::repeat_n(0.0, HOP * 2)),
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-                while pending.len() >= HOP * 2 {
-                    let now = analyser.push(pending.drain(..HOP * 2)).to_vec();
-                    if let Ok(mut v) = shared.lock() {
-                        v.copy_from_slice(&now);
-                    }
-                }
-            }
-        });
-        Some(Spectrum { values, capture: None })
+        Some(Spectrum { values, capture: None, stop })
     }
 
     /// Two beats a second, loudest in the bass, as sine tones would give.
     fn fake() -> Option<Self> {
         let values = Arc::new(Mutex::new(vec![0.0; VALUES]));
-        let shared = values.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (shared, done) = (values.clone(), stop.clone());
         std::thread::spawn(move || {
             let start = std::time::Instant::now();
             let mut analyser = Analyser::new();
             let mut t = 0usize;
-            loop {
+            while !done.load(Ordering::Relaxed) {
                 let beat = (start.elapsed().as_secs_f32() * 2.0).fract();
                 let loud = (1.0 - beat).powi(3);
                 let samples: Vec<f32> = (t..t + HOP)
@@ -175,7 +126,7 @@ impl Spectrum {
                 std::thread::sleep(std::time::Duration::from_secs_f32(HOP as f32 / RATE as f32));
             }
         });
-        Some(Spectrum { values, capture: None })
+        Some(Spectrum { values, capture: None, stop })
     }
 
     /// The bands of `count` (16, 32 or 64) for the left or right channel.
@@ -198,10 +149,114 @@ impl Spectrum {
 
 impl Drop for Spectrum {
     fn drop(&mut self) {
-        if let Some(capture) = self.capture.as_mut() {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(capture) = &mut self.capture {
             let _ = capture.kill();
             let _ = capture.wait();
         }
+    }
+}
+
+/// WASAPI loopback: the mix going to the default output, as 48 kHz float stereo.
+#[cfg(windows)]
+mod loopback {
+    use super::{Analyser, HOP, RATE};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::*;
+
+    pub fn run(shared: &Arc<Mutex<Vec<f32>>>, stop: &AtomicBool) -> windows::core::Result<()> {
+        // SAFETY: COM calls on objects made here, on this thread only; the
+        // buffer WASAPI lends is read within its length and given back.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+            // Windows converts the mix to this format itself.
+            let format = WAVEFORMATEX {
+                wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
+                nChannels: 2,
+                nSamplesPerSec: RATE,
+                nAvgBytesPerSec: RATE * 8,
+                nBlockAlign: 8,
+                wBitsPerSample: 32,
+                cbSize: 0,
+            };
+            client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                2_000_000, // 200 ms, in units of 100 ns
+                0,
+                &format,
+                None,
+            )?;
+            let capture: IAudioCaptureClient = client.GetService()?;
+            client.Start()?;
+            let mut analyser = Analyser::new();
+            let mut pending: Vec<f32> = Vec::new();
+            let mut heard = Instant::now();
+            let hop = Duration::from_secs_f32(HOP as f32 / RATE as f32);
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+                while capture.GetNextPacketSize()? > 0 {
+                    let mut data = std::ptr::null_mut();
+                    let (mut frames, mut flags) = (0u32, 0u32);
+                    capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+                    let count = frames as usize * 2;
+                    if flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data.is_null() {
+                        pending.extend(std::iter::repeat_n(0.0, count));
+                    } else {
+                        pending.extend_from_slice(std::slice::from_raw_parts(data as *const f32, count));
+                    }
+                    capture.ReleaseBuffer(frames)?;
+                    heard = Instant::now();
+                }
+                // Nothing plays: Windows sends nothing, so silence is made up.
+                if heard.elapsed() > hop {
+                    pending.extend(std::iter::repeat_n(0.0, HOP * 2));
+                    heard = Instant::now();
+                }
+                while pending.len() >= HOP * 2 {
+                    let now = analyser.push(pending.drain(..HOP * 2));
+                    if let Ok(mut v) = shared.lock() {
+                        v.copy_from_slice(now);
+                    }
+                }
+            }
+            let _ = client.Stop();
+            Ok(())
+        }
+    }
+}
+
+/// Mute or unmute what process `pid` plays on the default output, as the
+/// volume mixer does. `false` when it plays nothing (yet).
+#[cfg(windows)]
+pub fn mute_process(pid: u32, mute: bool) -> bool {
+    use windows::core::Interface;
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::*;
+    // SAFETY: COM calls on objects made here, on this thread only.
+    unsafe {
+        let found = (|| -> windows::core::Result<bool> {
+            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+            let sessions = manager.GetSessionEnumerator()?;
+            let mut found = false;
+            for i in 0..sessions.GetCount()? {
+                let control = sessions.GetSession(i)?.cast::<IAudioSessionControl2>()?;
+                if control.GetProcessId().ok() == Some(pid) {
+                    control.cast::<ISimpleAudioVolume>()?.SetMute(mute, std::ptr::null())?;
+                    found = true;
+                }
+            }
+            Ok(found)
+        })();
+        found.unwrap_or(false)
     }
 }
 

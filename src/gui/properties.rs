@@ -24,6 +24,8 @@ pub enum Action {
     Changed,
     /// Render and show the wallpaper again with its values.
     Apply,
+    /// Show the wallpaper again if it is on the desktop: its page must start over.
+    Reload,
 }
 
 pub struct Panel {
@@ -37,6 +39,8 @@ pub struct Panel {
     values: Map<String, Value>,
     /// A scene must be rendered again to show changed values.
     pub stale: bool,
+    /// For a web wallpaper on Windows: whether the user lets it use the internet.
+    internet: Option<bool>,
     /// The setting a file dialog is open for, and where its answer comes from.
     asking: Option<(String, std::sync::mpsc::Receiver<Result<String, ()>>)>,
     /// What a shortcut can open besides files: (value, name), listed when first needed.
@@ -48,7 +52,8 @@ impl Panel {
     pub fn load(folder: &Path) -> Option<Panel> {
         let (base, preset) = crate::library::resolve_preset(folder);
         let project = crate::library::read_project(&base).ok()?;
-        let props = project["general"]["properties"].as_object()?;
+        let none = Map::new();
+        let props = project["general"]["properties"].as_object().unwrap_or(&none);
         let mut defs: Vec<(i64, Def)> = props
             .iter()
             .filter(|(name, _)| *name != "schemecolor")
@@ -65,7 +70,12 @@ impl Panel {
             .collect();
         defs.sort_by_key(|(order, d)| (*order, d.name.clone()));
         let defs: Vec<Def> = defs.into_iter().map(|(_, d)| d).collect();
-        if defs.is_empty() {
+        let kind = crate::library::project_kind(&project);
+        #[cfg(windows)]
+        let internet = (kind == "web").then(|| crate::win::internet_allowed(folder));
+        #[cfg(not(windows))]
+        let internet = None;
+        if defs.is_empty() && internet.is_none() {
             return None;
         }
         let mut defaults = crate::we::Settings::from_project(&project).values().clone();
@@ -81,11 +91,12 @@ impl Panel {
         }
         Some(Panel {
             folder: folder.to_path_buf(),
-            kind: crate::library::project_kind(&project),
+            kind,
             defs,
             defaults,
             values,
             stale: false,
+            internet,
             asking: None,
             openable: Vec::new(),
         })
@@ -150,6 +161,20 @@ impl Panel {
                 }
             }
         });
+        #[cfg(windows)]
+        if let Some(on) = self.internet.as_mut() {
+            let answer = ui.checkbox(on, "Let this page use the internet").on_hover_text(
+                "Off: the page sees only its own files, nothing leaves the computer. \
+                 On: it may reach secure (https) sites, for weather, lyrics or news; \
+                 those sites then see your address. Turn it on only for pages you trust.",
+            );
+            if answer.changed() {
+                match crate::win::allow_internet(&self.folder, *on) {
+                    Ok(()) => action = Action::Reload,
+                    Err(e) => log::warn!("the choice cannot be saved: {e:#}"),
+                }
+            }
+        }
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for d in &self.defs {
@@ -192,14 +217,9 @@ impl Panel {
 /// What a shortcut can open besides a file: buttons of the media player and
 /// the installed programs.
 fn openable() -> Vec<(String, String)> {
-    #[cfg(target_os = "linux")]
-    {
-        let media = crate::shortcut::MEDIA.iter().map(|m| (m.0.to_owned(), m.1.to_owned()));
-        let programs = crate::shortcut::programs().into_iter().map(|p| (p.file.to_string_lossy().into_owned(), p.name));
-        media.chain(programs).collect()
-    }
-    #[cfg(not(target_os = "linux"))]
-    Vec::new()
+    let media = crate::shortcut::MEDIA.iter().map(|m| (m.0.to_owned(), m.1.to_owned()));
+    let programs = crate::shortcut::programs().into_iter().map(|p| (p.file.to_string_lossy().into_owned(), p.name));
+    media.chain(programs).collect()
 }
 
 /// Ask for a file without stopping the window.

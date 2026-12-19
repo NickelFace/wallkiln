@@ -1,0 +1,25 @@
+The WallKiln installer puts two other programs and one library next to
+wallkiln.exe. The programs are unchanged and run as programs of their own.
+
+WebView2Loader.dll (Microsoft Edge WebView2 SDK) starts Windows' WebView2
+runtime, which shows web wallpapers.
+  License: the WebView2 SDK license, which allows redistributing this file:
+           https://www.nuget.org/packages/Microsoft.Web.WebView2/ (License)
+  Taken from the webview2-com-sys crate: https://crates.io/crates/webview2-com-sys
+
+mpv (https://mpv.io), a media player, plays the wallpapers.
+  License: GPL version 2 or later (this build includes GPL parts).
+  Source:  https://github.com/mpv-player/mpv
+  Build:   https://github.com/shinchiro/mpv-winbuild-cmake (scripts and the
+           sources of every library it uses)
+
+FFmpeg (https://ffmpeg.org) renders scenes to video and converts GIFs.
+  License: GPL version 3 or later (the "gpl" build, with libx264).
+  Source:  https://git.ffmpeg.org/ffmpeg.git ; "ffmpeg -version" shows the commit
+  Build:   https://github.com/BtbN/FFmpeg-Builds (scripts and library sources)
+
+WallKiln itself is GPL-3.0-or-later; its source is at
+https://github.com/NickelFace/wallkiln . The text of the GPL is in LICENSE.
+
+Files used for this build:
+@SOURCES@

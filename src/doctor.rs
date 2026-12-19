@@ -112,6 +112,12 @@ fn checks() -> Vec<Check> {
             hint: "Put ffmpeg.exe next to wallkiln.exe or on PATH.",
             required: true,
         },
+        Check {
+            ok: crate::win_web::available(),
+            what: "Microsoft Edge WebView2 runtime: web wallpapers, clocks and sounds of scenes",
+            hint: "Install the WebView2 runtime from Microsoft (Windows 11 has it; most Windows 10 do too).",
+            required: false,
+        },
     ]
 }
 

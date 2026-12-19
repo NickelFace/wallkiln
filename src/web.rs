@@ -11,15 +11,25 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
+#[cfg(not(windows))]
 const POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" \
     content=\"default-src file: data: blob: 'unsafe-inline' 'unsafe-eval'\">";
+/// On Windows the page is served from a made-up host of its own (`win_web.rs`),
+/// which is `'self'`; every other host stays out of reach.
+#[cfg(windows)]
+const POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" \
+    content=\"default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'\">";
+/// For a page the user let use the internet: secure hosts too.
+#[cfg(windows)]
+const ONLINE_POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" \
+    content=\"default-src 'self' https: wss: data: blob: 'unsafe-inline' 'unsafe-eval'\">";
 /// With PageGuard watching the disk the page may also use https and wss.
+#[cfg(not(windows))]
 const ONLINE_POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" \
     content=\"default-src file: data: blob: https: wss: 'unsafe-inline' 'unsafe-eval'\">";
 
 /// The policy goes first, only a doctype may stay in front of it.
-fn with_policy(html: &str, online: bool) -> String {
-    let policy = if online { ONLINE_POLICY } else { POLICY };
+fn with_policy(html: &str, policy: &str) -> String {
     let body = html.trim_start_matches('\u{feff}');
     let lead = body.len() - body.trim_start().len();
     let rest = &body[lead..];
@@ -28,7 +38,7 @@ fn with_policy(html: &str, online: bool) -> String {
     format!("{}{policy}{}", &body[..at], &body[at..])
 }
 
-fn copy(from: &Path, to: &Path, depth: usize, online: bool) -> Result<()> {
+fn copy(from: &Path, to: &Path, depth: usize, policy: &str) -> Result<()> {
     anyhow::ensure!(depth < 16, "folders nested too deeply");
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
@@ -37,12 +47,12 @@ fn copy(from: &Path, to: &Path, depth: usize, online: bool) -> Result<()> {
         let kind = entry.file_type()?;
         let (source, target) = (entry.path(), to.join(entry.file_name()));
         if kind.is_dir() {
-            copy(&source, &target, depth + 1, online)?;
+            copy(&source, &target, depth + 1, policy)?;
         } else if kind.is_file() {
             let extension = source.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
             if matches!(extension.as_str(), "html" | "htm" | "xhtml") {
                 let bytes = std::fs::read(&source)?;
-                std::fs::write(&target, with_policy(&String::from_utf8_lossy(&bytes), online))?;
+                std::fs::write(&target, with_policy(&String::from_utf8_lossy(&bytes), policy))?;
             } else {
                 std::fs::copy(&source, &target).with_context(|| format!("copying {}", source.display()))?;
             }
@@ -57,14 +67,8 @@ fn copy(from: &Path, to: &Path, depth: usize, online: bool) -> Result<()> {
 pub fn properties(original: &Path) -> anyhow::Result<String> {
     let (base, preset) = crate::library::resolve_preset(original);
     let mut properties = crate::library::read_project(&base)?["general"]["properties"].take();
-    for (name, mut value) in preset {
+    for (name, value) in preset {
         if let Some(property) = properties.get_mut(&name).and_then(|p| p.as_object_mut()) {
-            // A preset brings its files along; its values name them from its own folder.
-            if property.get("type").and_then(|t| t.as_str()) == Some("file") {
-                if let Some(own) = value.as_str().and_then(|v| crate::library::inside(original, v)).and_then(|p| p.canonicalize().ok()) {
-                    value = own.to_string_lossy().into_owned().into();
-                }
-            }
             property.insert("value".into(), value);
         }
     }
@@ -74,37 +78,80 @@ pub fn properties(original: &Path) -> anyhow::Result<String> {
     if let Some(file) = crate::we::user_file(original) {
         with_overrides(&mut properties, &file);
     }
-    for property in properties.as_object_mut().into_iter().flat_map(|all| all.values_mut()) {
-        let path = property["value"].as_str().filter(|_| property["type"] == "file").and_then(file_value);
-        if let Some(path) = path {
-            property["value"] = path.into();
-        }
-    }
     Ok(properties.to_string())
 }
 
-/// A file the user chose as pages expect it: they put `file:///` before it.
-fn file_value(path: &str) -> Option<String> {
-    let encoded = path.strip_prefix('/')?.bytes().map(|b| match b {
-        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b'~' => (b as char).to_string(),
-        b => format!("%{b:02X}"),
-    });
-    Some(encoded.collect())
-}
-
 /// Copy the wallpaper into `root/<folder name>` and return the page to open.
-/// `online`: PageGuard is installed, so the page may reach the network.
-pub fn prepare(folder: &Path, page: &str, root: &Path, online: bool) -> Result<PathBuf> {
+/// `internet`: the page may reach secure hosts (on Windows because the user
+/// let it, on Linux because PageGuard is installed).
+pub fn prepare(folder: &Path, page: &str, root: &Path, internet: bool) -> Result<PathBuf> {
+    let policy = if internet { ONLINE_POLICY } else { POLICY };
     let folder = folder.canonicalize()?;
     let source = folder.join(page).canonicalize().with_context(|| format!("no page {page}"))?;
     let relative = source.strip_prefix(&folder).context("the page lies outside the wallpaper folder")?;
     let name = folder.file_name().context("bad wallpaper folder")?;
     let target = root.join(name);
-    if target.exists() {
-        std::fs::remove_dir_all(&target)?;
+    // A page that is being shown keeps its folder busy on Windows, and a file
+    // can stay busy a while after it: the new copy then goes beside it.
+    let name = name.to_string_lossy();
+    let candidates: Vec<PathBuf> = std::iter::once(target)
+        .chain((2..=COPIES).map(|n| root.join(format!("{name}{SECOND}{n}"))))
+        .collect();
+    let mut first_error = None;
+    let mut found = None;
+    'search: for tries in [1, TRIES] {
+        for c in &candidates {
+            match clear(c, tries) {
+                Ok(()) => {
+                    found = Some(c.clone());
+                    break 'search;
+                }
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
     }
-    copy(&folder, &target, 0, online)?;
+    let target = match (found, first_error) {
+        (Some(t), _) => t,
+        (None, Some(e)) => return Err(e),
+        (None, None) => unreachable!("there is always a candidate"),
+    };
+    copy(&folder, &target, 0, policy)?;
     Ok(target.join(relative))
+}
+
+/// Copies of a page beside the first, named `<name>~2` … `<name>~<COPIES>`,
+/// used while the first is busy.
+pub const SECOND: &str = "~";
+const COPIES: u32 = 6;
+
+/// The folder name of the first copy, for a folder that may be another copy.
+pub fn first_copy(name: &str) -> &str {
+    match name.rsplit_once(SECOND) {
+        Some((base, n)) if n.parse::<u32>().is_ok_and(|n| (2..=COPIES).contains(&n)) => base,
+        _ => name,
+    }
+}
+
+/// On Windows a file lets go a little after the page that read it (or after
+/// a virus scanner has looked at it): a few more tries, a quarter second apart.
+const TRIES: u32 = if cfg!(windows) { 8 } else { 1 };
+
+fn clear(target: &Path, tries: u32) -> Result<()> {
+    for attempt in 1..=tries {
+        if !target.exists() {
+            return Ok(());
+        }
+        match std::fs::remove_dir_all(target) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt == tries => {
+                return Err(e).with_context(|| format!("removing the old copy {}", target.display()));
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
+        }
+    }
+    Ok(())
 }
 
 /// Put the user's own values over the defaults of project.json. `overrides` is
@@ -130,37 +177,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_preset_gives_the_page_its_own_files() {
-        let root = std::env::temp_dir().join(format!("wallkiln-presetfile-{}", std::process::id()));
-        let (base, preset) = (root.join("100"), root.join("200"));
-        std::fs::create_dir_all(&base).unwrap();
-        std::fs::create_dir_all(preset.join("files")).unwrap();
-        std::fs::write(preset.join("files/clip.webm"), b"").unwrap();
-        std::fs::write(
-            base.join("project.json"),
-            r#"{"type":"web","file":"index.html","general":{"properties":{"clip":{"type":"file","value":""}}}}"#,
-        )
-        .unwrap();
-        std::fs::write(preset.join("project.json"), r#"{"dependency":"100","preset":{"clip":"files/clip.webm"}}"#).unwrap();
-        let properties: serde_json::Value = serde_json::from_str(&super::properties(&preset).unwrap()).unwrap();
-        let value = properties["clip"]["value"].as_str().unwrap().to_owned();
-        assert!(value.ends_with("200/files/clip.webm") && !value.starts_with('/'), "{value}");
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn a_chosen_file_is_part_of_an_address() {
-        assert_eq!(file_value("/home/me/My #1 é.png").as_deref(), Some("home/me/My%20%231%20%C3%A9.png"));
-        assert_eq!(file_value("file.png"), None);
-    }
-
-    #[test]
     fn policy_comes_before_anything_that_can_load() {
         for page in ["<!DOCTYPE html>\n<html><script src=x></script>", "\u{feff}<script></script>", "Grüße"] {
-            let out = with_policy(page, false);
+            let out = with_policy(page, POLICY);
             let at = out.find("Content-Security-Policy").unwrap();
             assert!(out.find("<script").is_none_or(|s| at < s), "{out}");
         }
-        assert!(with_policy("<!doctype html><p>", false).starts_with("<!doctype html><meta"));
+        assert!(with_policy("<!doctype html><p>", POLICY).starts_with("<!doctype html><meta"));
+    }
+
+    #[test]
+    fn only_the_online_policy_names_other_hosts() {
+        assert!(!POLICY.contains("https:"));
+        assert!(ONLINE_POLICY.contains("https:") && !ONLINE_POLICY.contains("http: "));
     }
 }

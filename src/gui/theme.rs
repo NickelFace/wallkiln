@@ -22,6 +22,24 @@ pub const CARD_HOVER: Color32 = Color32::from_rgb(0x2e, 0x32, 0x4b);
 pub const LINE: Color32 = Color32::from_rgb(0x3a, 0x3e, 0x58);
 pub const ERROR: Color32 = Color32::from_rgb(0xe5, 0x6b, 0x5d);
 
+/// The colour of text on the window itself, which is light when the system is.
+pub fn text(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        TEXT
+    } else {
+        Color32::from_gray(0x28)
+    }
+}
+
+/// The same for text that matters less.
+pub fn muted(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        MUTED
+    } else {
+        Color32::from_gray(0x60)
+    }
+}
+
 pub fn apply(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.override_text_color = Some(TEXT);

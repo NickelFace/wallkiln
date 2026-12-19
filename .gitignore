@@ -4,3 +4,5 @@
 *.mp4
 *.pkg
 *.tex
+/windows/installer/stage/
+/windows/installer/output/

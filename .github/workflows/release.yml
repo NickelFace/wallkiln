@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: WallKiln Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# On a version tag (v0.2.0): build the .deb and wallkiln.exe and put them on
+# On a version tag (v0.2.0): build the .deb, wallkiln.exe and its installer and put them on
 # a GitHub pre-release, with the notes from docs/releases/<tag>.md. Make it a
 # full release by hand once it has run on a real Windows desktop.
 
@@ -59,14 +59,74 @@ jobs:
           mkdir -p out
           cp target/x86_64-pc-windows-gnu/release/wallkiln.exe out/
           cp LICENSE out/
-          cd out && zip -q "../wallkiln-${GITHUB_REF_NAME}-windows-x86_64.zip" wallkiln.exe LICENSE
+          # A GNU build loads the WebView2 loader as a DLL; it comes with the webview2-com-sys crate.
+          cp "$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -path '*webview2-com-sys-*/x64/WebView2Loader.dll' | head -n 1)" out/
+          cd out && zip -q "../wallkiln-${GITHUB_REF_NAME}-windows-x86_64.zip" wallkiln.exe WebView2Loader.dll LICENSE
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: wallkiln-*-windows-x86_64.zip
 
+  installer:
+    needs: windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: in
+      - name: mpv and ffmpeg
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Downloads the one asset that matches and checks it against the digest GitHub gives.
+          function Get-Asset($repo, $pattern) {
+            $release = gh api "repos/$repo/releases/latest" | ConvertFrom-Json
+            $asset = $release.assets | Where-Object name -match $pattern | Select-Object -First 1
+            if (-not $asset) { throw "no $pattern in $repo" }
+            $file = "$env:RUNNER_TEMP\$($asset.name)"
+            Invoke-WebRequest $asset.browser_download_url -OutFile $file
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            if ($asset.digest -ne "sha256:$hash") { throw "wrong checksum of $($asset.name)" }
+            [pscustomobject]@{ File = $file; Note = "$($asset.browser_download_url)`n  sha256 $hash" }
+          }
+          $mpv = Get-Asset shinchiro/mpv-winbuild-cmake '^mpv-x86_64-[0-9].*\.7z$'
+          $ffmpeg = Get-Asset BtbN/FFmpeg-Builds '^ffmpeg-master-latest-win64-gpl\.zip$'
+          7z e -y "-o$env:RUNNER_TEMP\tools" $mpv.File mpv.exe
+          if ($LASTEXITCODE) { throw "cannot unpack mpv" }
+          7z e -y "-o$env:RUNNER_TEMP\tools" $ffmpeg.File ffmpeg.exe -r
+          if ($LASTEXITCODE) { throw "cannot unpack ffmpeg" }
+          "$($mpv.Note)`n$($ffmpeg.Note)" | Set-Content "$env:RUNNER_TEMP\sources.txt"
+      - name: Build the installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+          Expand-Archive (Get-Item in\*.zip).FullName app
+          windows\installer\build.ps1 -WallKiln app\wallkiln.exe -License LICENSE `
+            -Mpv "$env:RUNNER_TEMP\tools\mpv.exe" -Ffmpeg "$env:RUNNER_TEMP\tools\ffmpeg.exe" -WebView2Loader app\WebView2Loader.dll `
+            -Version $env:GITHUB_REF_NAME.TrimStart('v') -Icon assets\wallkiln.ico `
+            -Sources (Get-Content "$env:RUNNER_TEMP\sources.txt" -Raw)
+      - name: Install it and look for what WallKiln needs
+        run: |
+          $setup = (Get-Item windows\installer\output\*.exe).FullName
+          $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($p.ExitCode) { throw "Setup failed with code $($p.ExitCode)" }
+          $p = Start-Process "$env:LOCALAPPDATA\Programs\WallKiln\wallkiln.exe" doctor -Wait -PassThru
+          if ($p.ExitCode) { throw "wallkiln doctor found something missing" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: windows/installer/output/*.exe
+
   release:
-    needs: [deb, windows]
+    needs: [deb, windows, installer]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -82,6 +142,8 @@ jobs:
         run: |
           notes="docs/releases/${GITHUB_REF_NAME}.md"
           [ -f "$notes" ] || notes=/dev/null
+          # Windows gets one file, the installer: the ZIP lacks mpv and ffmpeg.
+          rm dist/*-windows-x86_64.zip
           (cd dist && sha256sum * > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" dist/* --prerelease \
             --title "WallKiln ${GITHUB_REF_NAME#v}" --notes-file "$notes"

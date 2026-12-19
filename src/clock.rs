@@ -23,6 +23,44 @@ pub fn is_clock(object: &Value) -> bool {
 /// JSON describing the clocks of a scene folder, for the plugin. Fonts and
 /// masks it refers to are placed in `dir`. `None` when there is no clock.
 pub fn overlay(original: &Path, dir: &Path) -> Result<Option<String>> {
+    describe(original, dir, &|path| Some(crate::plasma::file_url(path)))
+}
+
+/// The same for a scene exported as a video: fonts and masks lie in `dir`,
+/// beside the video, and go by their names. It is kept as "clock" in the
+/// project.json of the export, where `of_video` finds it.
+pub fn portable(original: &Path, dir: &Path) -> Result<Option<Value>> {
+    let text = describe(original, dir, &|path| {
+        let name = path.file_name()?;
+        let here = dir.join(name);
+        if path != here {
+            std::fs::copy(path, &here).ok()?;
+        }
+        Some(name.to_str()?.to_owned())
+    })?;
+    Ok(text.map(|t| serde_json::from_str(&t)).transpose()?)
+}
+
+/// The clock of a video wallpaper (see `portable`), for the plugin. An item
+/// may also be one digit of the time, drawn with segments: `"digit"` counts
+/// in HHMMSS from 0.
+pub fn of_video(folder: &Path, project: &Value) -> Option<String> {
+    let mut clock = project.get("clock").filter(|c| c.is_object())?.clone();
+    if !["width", "height"].iter().all(|k| clock[*k].as_f64().is_some_and(|n| n > 0.0)) {
+        return None;
+    }
+    let items = clock["items"].as_array_mut()?;
+    items.retain(Value::is_object);
+    for item in items.iter_mut() {
+        for key in ["font", "mask"] {
+            let file = item[key].as_str().and_then(|n| crate::library::inside(folder, n)).filter(|p| p.is_file());
+            item[key] = file.map(|p| crate::plasma::file_url(&p)).into();
+        }
+    }
+    (!items.is_empty()).then(|| clock.to_string())
+}
+
+fn describe(original: &Path, dir: &Path, name_of: &dyn Fn(&Path) -> Option<String>) -> Result<Option<String>> {
     let (folder, settings) = crate::we::Settings::of(original);
     let folder = folder.as_path();
     let pkg = package_path(folder);
@@ -82,7 +120,7 @@ pub fn overlay(original: &Path, dir: &Path) -> Result<Option<String>> {
                 }
                 let path = dir.join(format!("mask-{}.png", Path::new(name).file_name()?.to_str()?));
                 out.save(&path).ok()?;
-                Some(crate::plasma::file_url(&path))
+                name_of(&path)
             });
 
         let padding = object["padding"].as_f64().unwrap_or(0.0) as f32;
@@ -108,7 +146,7 @@ pub fn overlay(original: &Path, dir: &Path) -> Result<Option<String>> {
             "width": w,
             "height": h,
             "padding": padding,
-            "font": font(folder, object["font"].as_str().unwrap_or(""), &entries, dir).map(|p| crate::plasma::file_url(&p)),
+            "font": font(folder, object["font"].as_str().unwrap_or(""), &entries, dir).and_then(|p| name_of(&p)),
             "color": format!("#{:02x}{:02x}{:02x}", channel(0), channel(1), channel(2)),
             "alpha": plain(&object["alpha"]).as_f64().unwrap_or(1.0),
             "halign": halign,
@@ -141,4 +179,29 @@ fn font(folder: &Path, name: &str, entries: &std::collections::HashMap<String, V
         None => folder.canonicalize().ok()?.ancestors().nth(4)?.join("common/wallpaper_engine/assets").join(name),
     };
     path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_video_names_only_files_of_its_own_folder() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-clock-{}", std::process::id()));
+        let folder = dir.join("wallpaper");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("digits.ttf"), b"x").unwrap();
+        std::fs::write(dir.join("secret.ttf"), b"x").unwrap();
+        let item = |font: &str| json!({ "x": 1, "y": 2, "width": 3, "height": 4, "font": font });
+        let project = json!({ "clock": { "width": 1920, "height": 1080, "items": [item("digits.ttf"), item("../secret.ttf")] } });
+        let clock: Value = serde_json::from_str(&of_video(&folder, &project).unwrap()).unwrap();
+        assert!(clock["items"][0]["font"].as_str().unwrap().ends_with("/digits.ttf"));
+        assert!(clock["items"][1]["font"].is_null());
+        let digit = json!({ "clock": { "width": 1920, "height": 1080, "items": [{ "digit": 3, "x": 1, "y": 2, "width": 3, "height": 4 }] } });
+        let clock: Value = serde_json::from_str(&of_video(&folder, &digit).unwrap()).unwrap();
+        assert_eq!(clock["items"][0]["digit"], 3);
+        assert!(of_video(&folder, &json!({ "type": "video" })).is_none());
+        assert!(of_video(&folder, &json!({ "clock": { "items": [item("digits.ttf")] } })).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

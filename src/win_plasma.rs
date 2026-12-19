@@ -3,11 +3,12 @@
 
 //! win_plasma.rs — the calls of `plasma.rs`, for Windows.
 //!
-//! The rest of the program asks "Plasma" to show a picture or a video. On
-//! Windows the request is written down for the tray process (`win.rs`), which
-//! keeps a window behind the desktop icons on every monitor and plays the file
-//! there with mpv.
+//! The rest of the program asks "Plasma" to show a picture, a video or a
+//! page. On Windows the request is written down for the tray process
+//! (`win.rs`), which keeps a window behind the desktop icons on every monitor
+//! and shows it there: videos and pictures with mpv, pages with WebView2.
 
+use crate::win::Show;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -19,7 +20,7 @@ pub fn set_target_screen(screen: u32) {
     let _ = SCREEN.set(screen);
 }
 
-/// Windows always has a desktop to show videos on.
+/// Windows always has a desktop to show wallpapers on.
 pub fn is_plasma() -> bool {
     true
 }
@@ -33,32 +34,29 @@ pub(crate) fn plain(path: &Path) -> PathBuf {
     }
 }
 
-fn show(file: &Path) -> Result<()> {
-    let file = file.canonicalize().with_context(|| format!("no file at {}", file.display()))?;
-    crate::win::set_shown(SCREEN.get().copied(), &plain(&file))?;
+fn real(path: &Path) -> Result<PathBuf> {
+    Ok(plain(&path.canonicalize().with_context(|| format!("no file at {}", path.display()))?))
+}
+
+fn show(what: Show) -> Result<()> {
+    crate::win::set_shown(SCREEN.get().copied(), what)?;
     crate::win::ensure_host();
     Ok(())
 }
 
 /// Show a still picture.
 pub fn apply_image(image: &Path) -> Result<()> {
-    show(image)
+    show(Show::File(real(image)?))
 }
 
-/// The Windows player does not pause yet.
+/// The tray process reads the pauses from the settings itself.
 pub fn set_pauses(_battery: bool, _lock: bool) -> Result<()> {
     Ok(())
 }
 
-/// New settings for the pages on the desktop: the tray process notices the
-/// file change and hands them over.
+/// Give the web wallpaper shown now new settings.
 pub fn set_web_properties(properties: &str) -> Result<()> {
-    for page in crate::win::shown_files() {
-        if page.extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm")) {
-            std::fs::write(crate::win::settings_file(&page), properties)?;
-        }
-    }
-    Ok(())
+    crate::win::set_page_properties(properties)
 }
 
 /// Windows has no plugin that waits for a restart.
@@ -75,51 +73,308 @@ pub fn restore_previous(screen: Option<u32>) -> Result<bool> {
     crate::win::clear_shown(screen)
 }
 
-/// Scenes are not drawn live on Windows: they always play as videos.
+/// A scene that reacts to sound or to the mouse is drawn live by the tray's
+/// own `wallkiln live`, which needs no module of anybody else.
 pub fn live_ready() -> bool {
-    false
+    true
 }
 
+/// A page reaches the internet when the user allows it; WebView2 keeps it
+/// away from the disk.
 pub fn web_guard_ready() -> bool {
-    false
+    true
+}
+
+/// Pages hear the sound on Windows (WASAPI loopback in the tray process).
+pub fn web_sound_ready() -> bool {
+    true
 }
 
 pub fn use_live_module() -> Result<bool> {
     Ok(false)
 }
 
-/// Play a video. A scene that reacts to sound (`_live`) plays as its video.
-pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, _live: Option<&Path>) -> Result<bool> {
-    if overlay.is_some() {
-        log::info!("the clock of this scene is not drawn on Windows yet");
+/// Play a video. A scene that reacts to sound or the mouse (`live`) is drawn
+/// live, its video kept for when that cannot run. A scene with a clock or with
+/// sounds of its own plays in a page that draws the clock and plays the sounds
+/// over the video; any other video plays in mpv.
+pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, live: Option<&Path>) -> Result<bool> {
+    let video = real(video)?;
+    // Drawn live, a scene shows its clock itself, by its own scripts. Its
+    // sounds are played only over the video, so one with sounds stays a video
+    // unless that would miss what its scripts do.
+    let scripted = live.is_some_and(|f| crate::support::scripts_need_live(&crate::we::Settings::of(f).0));
+    if live.is_some() && sound.is_some() && scripted {
+        log::info!("this scene is drawn live; its own sounds are not played on Windows then");
     }
-    if sound.is_some() {
-        log::info!("the sounds of this scene are not played on Windows yet");
+    if (live.is_some() && (sound.is_none() || scripted)) || (overlay.is_none() && sound.is_none()) {
+        let show_it = match live {
+            Some(folder) => Show::Live { live: real(folder)?, video },
+            None => Show::File(video),
+        };
+        show(show_it)?;
+        return Ok(true);
     }
-    show(video)?;
+    if live.is_some() {
+        log::info!("this scene has sounds of its own, so it plays as its video, with them");
+    }
+    show(scene_page(&video, overlay, sound)?)?;
     Ok(true)
 }
 
-/// Sounds are not played on Windows yet, so there is nothing to change.
+/// The page that shows a scene's video with its clock and sounds.
+fn scene_page(video: &Path, overlay: Option<&str>, sound: Option<&str>) -> Result<Show> {
+    let videos = video.parent().context("bad video path")?.to_path_buf();
+    let mut folders = vec![videos.clone()];
+    // Fonts and masks of the clock lie beside the video; sounds in their own folder.
+    let mut overlay = overlay.unwrap_or("null").to_owned();
+    let mut sound = sound.unwrap_or("[]").to_owned();
+    let to_host = |text: &mut String, folder: &Path| {
+        let from = format!("{}/", file_url(folder));
+        let to = format!("https://{}/", crate::win_web::host_name(folder));
+        *text = text.replace(&from, &to);
+    };
+    to_host(&mut overlay, &videos);
+    if let Some(sounds) = sound_folder(&sound) {
+        to_host(&mut sound, &sounds);
+        folders.push(sounds);
+    }
+    let name = video.file_stem().context("bad video name")?.to_string_lossy().into_owned();
+    let page = videos.join(format!("{name}.html"));
+    let video_url = crate::win_web::url_path(&videos, video).context("bad video name")?;
+    let data = serde_json::json!({
+        "video": video_url,
+        "overlay": serde_json::from_str::<serde_json::Value>(&overlay).unwrap_or_default(),
+        "sounds": serde_json::from_str::<serde_json::Value>(&sound).unwrap_or_default(),
+    });
+    // `</` cannot end the script early: JSON may write it as `<\/`.
+    let data = data.to_string().replace("</", "<\\/");
+    std::fs::write(&page, SCENE_PAGE.replace("/*DATA*/null", &data)).with_context(|| format!("writing {}", page.display()))?;
+    Ok(Show::Page { page, folders, properties: String::new(), mouse: false, internet: false })
+}
+
+/// The folder of the first sound file named in the description from `sound.rs`.
+fn sound_folder(description: &str) -> Option<PathBuf> {
+    let tracks: serde_json::Value = serde_json::from_str(description).ok()?;
+    let url = tracks.as_array()?.iter().find_map(|t| t["files"][0].as_str())?;
+    let path = file_path(url)?;
+    Some(path.parent()?.to_path_buf())
+}
+
+/// The path behind a URL made by `file_url`.
+fn file_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file:///")?;
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            out.push(u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(PathBuf::from(String::from_utf8(out).ok()?.replace('/', "\\")))
+}
+
+/// Video, clock and sounds of a scene. The clock is drawn as on Plasma
+/// (ClockOverlay.qml), the sounds are played as there (SoundPlayer.qml).
+const SCENE_PAGE: &str = r#"<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src https: data: blob: 'unsafe-inline'">
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+canvas { position: fixed; }
+</style></head>
+<body>
+<video id="video" autoplay loop muted playsinline></video>
+<script>
+const DATA = /*DATA*/null;
+const video = document.getElementById('video');
+video.src = DATA.video;
+const players = [];
+let paused = false;
+
+// ── Clock ──
+const scene = DATA.overlay;
+const clocks = [];
+if (scene && scene.items) {
+    scene.items.forEach(function (item, i) {
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        const clock = { item: item, canvas: c, family: 'monospace', mask: null };
+        if (item.font) {
+            const face = new FontFace('wallkiln' + i, 'url("' + item.font + '")');
+            face.load().then(function (f) { document.fonts.add(f); clock.family = 'wallkiln' + i; draw(); }).catch(function () {});
+        }
+        if (item.mask) {
+            const m = new Image();
+            m.onload = function () { clock.mask = m; draw(); };
+            m.src = item.mask;
+        }
+        clocks.push(clock);
+    });
+}
+function two(n) { return ('0' + n).slice(-2); }
+function time(item) {
+    const now = new Date();
+    let hours = now.getHours();
+    if (!item.h24) hours = hours % 12 || 12;
+    let text = two(hours) + item.delimiter + two(now.getMinutes());
+    if (item.seconds) text += item.delimiter + two(now.getSeconds());
+    return text;
+}
+// One digit of a seven-segment display, filling a box of w by h.
+const SEGMENTS = ['abcdef', 'bc', 'abged', 'abgcd', 'fgbc', 'afgcd', 'afgedc', 'abc', 'abcdefg', 'abcdfg'];
+function segments(g, digit, w, h) {
+    const t = Math.min(w, h) * 0.23, r = t / 2, gap = t * 0.1;
+    const l = r, x = w - r, top = r, mid = h / 2, low = h - r;
+    const ends = { a: [l, top, x, top], g: [l, mid, x, mid], d: [l, low, x, low],
+        f: [l, top, l, mid], b: [x, top, x, mid], e: [l, mid, l, low], c: [x, mid, x, low] };
+    for (const s of SEGMENTS[digit]) {
+        let [x0, y0, x1, y1] = ends[s];
+        g.beginPath();
+        if (y0 === y1) {
+            x0 += gap; x1 -= gap;
+            g.moveTo(x0, y0); g.lineTo(x0 + r, y0 - r); g.lineTo(x1 - r, y0 - r);
+            g.lineTo(x1, y0); g.lineTo(x1 - r, y0 + r); g.lineTo(x0 + r, y0 + r);
+        } else {
+            y0 += gap; y1 -= gap;
+            g.moveTo(x0, y0); g.lineTo(x0 + r, y0 + r); g.lineTo(x0 + r, y1 - r);
+            g.lineTo(x0, y1); g.lineTo(x0 - r, y1 - r); g.lineTo(x0 - r, y0 + r);
+        }
+        g.closePath(); g.fill();
+    }
+}
+function draw() {
+    if (!scene) return;
+    const W = innerWidth, H = innerHeight, ratio = devicePixelRatio || 1;
+    const k = Math.max(W / scene.width, H / scene.height);
+    for (const clock of clocks) {
+        const it = clock.item, c = clock.canvas;
+        const w = it.width * k, h = it.height * k;
+        c.style.left = ((W - scene.width * k) / 2 + it.x * k) + 'px';
+        c.style.top = ((H - scene.height * k) / 2 + it.y * k) + 'px';
+        c.style.width = w + 'px'; c.style.height = h + 'px';
+        c.style.opacity = it.alpha == null ? 1 : it.alpha;
+        c.width = Math.max(1, Math.round(w * ratio)); c.height = Math.max(1, Math.round(h * ratio));
+        const g = c.getContext('2d');
+        g.setTransform(ratio, 0, 0, ratio, 0, 0);
+        g.clearRect(0, 0, w, h);
+        if (it.digit != null) {
+            const all = time({ h24: it.h24 !== false, delimiter: '', seconds: true });
+            g.fillStyle = it.color || '#ffffff';
+            segments(g, +all[it.digit] || 0, w, h);
+            continue;
+        }
+        const pad = it.padding * k, text = time(it);
+        // The box was made to fit the text, so fit the text to it.
+        g.font = '100px ' + clock.family;
+        const m = g.measureText(text);
+        const size = Math.max(4, Math.min(h - 2 * pad, 100 * (w - 2 * pad) / Math.max(1, m.width)));
+        g.font = size + 'px ' + clock.family;
+        g.fillStyle = it.color;
+        g.textAlign = it.halign === 'left' ? 'left' : it.halign === 'right' ? 'right' : 'center';
+        g.textBaseline = it.valign === 'top' ? 'top' : it.valign === 'bottom' ? 'bottom' : 'middle';
+        const x = it.halign === 'left' ? pad : it.halign === 'right' ? w - pad : w / 2;
+        const y = it.valign === 'top' ? pad : it.valign === 'bottom' ? h - pad : h / 2;
+        g.fillText(text, x, y);
+        if (clock.mask) {
+            g.globalCompositeOperation = 'destination-in';
+            g.drawImage(clock.mask, 0, 0, w, h);
+            g.globalCompositeOperation = 'source-over';
+        }
+    }
+}
+draw();
+addEventListener('resize', draw);
+setInterval(function () { if (!paused) draw(); }, 1000);
+
+// ── Sounds ──
+for (const track of (DATA.sounds || [])) {
+    const files = track.files || [];
+    if (!files.length) continue;
+    const mode = track.mode || 'loop';
+    const audio = new Audio();
+    audio.volume = Math.max(0, Math.min(1, track.volume == null ? 1 : track.volume));
+    audio.loop = mode === 'loop' && files.length === 1;
+    const t = { audio: audio, current: 0, waiting: null, finished: false };
+    const pick = function () { return files.length > 1 ? Math.floor(Math.random() * files.length) : 0; };
+    const playNext = function () { t.waiting = null; audio.src = files[t.current]; if (!paused) audio.play().catch(function () {}); };
+    const waitThenPlay = function () {
+        const lo = Math.max(0, track.mintime || 0), hi = Math.max(lo, track.maxtime || 0);
+        t.waiting = setTimeout(function () { t.current = pick(); playNext(); }, Math.max(1, (lo + Math.random() * (hi - lo)) * 1000));
+    };
+    audio.addEventListener('ended', function () {
+        if (audio.loop) return;
+        if (mode === 'loop') { t.current = (t.current + 1) % files.length; playNext(); }
+        else if (mode === 'random') waitThenPlay();
+        else t.finished = true;
+    });
+    t.current = mode === 'random' ? pick() : 0;
+    if (track.silent) waitThenPlay(); else playNext();
+    players.push(t);
+}
+
+window.wallkilnPause = function (p) {
+    paused = p;
+    if (p) { video.pause(); for (const t of players) t.audio.pause(); }
+    else {
+        video.play().catch(function () {});
+        for (const t of players) if (!t.finished && !t.waiting && t.audio.src) t.audio.play().catch(function () {});
+        draw();
+    }
+};
+</script>
+</body></html>
+"#;
+
+/// Outputs mpv can play sound on.
+pub fn sound_outputs() -> Vec<(String, String)> {
+    crate::win::sound_outputs()
+}
+
+/// The tray process reads sound and output from the settings itself.
 pub fn set_sound(_on: bool, _output: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn sound_outputs() -> Vec<(String, String)> {
-    Vec::new()
+/// Show a web page, a copy made by `web::prepare`, with the user properties of its project.
+pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
+    apply_web_online(page, properties, false)
 }
 
-/// Show a page (prepared by `web::prepare`) in WebView2, with its settings
-/// written beside it for the tray process.
-pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
-    std::fs::write(crate::win::settings_file(page), properties).context("writing the settings of the page")?;
-    show(page)?;
+/// Show a web wallpaper; `internet`: the user lets it use the internet (and
+/// its copy was made with the policy that allows that).
+pub fn apply_web_online(page: &Path, properties: &str, internet: bool) -> Result<bool> {
+    anyhow::ensure!(crate::win_web::available(), "web wallpapers need the WebView2 runtime from Microsoft, which is not installed");
+    let page = real(page)?;
+    // The copy's folder is the wallpaper's folder: `prepare` puts it in root/<name>.
+    let folder = web_folder(&page).context("the page is not in a copy made by WallKiln")?;
+    show(Show::Page { page, folders: vec![folder], properties: properties.to_owned(), mouse: true, internet })?;
     Ok(true)
 }
 
-/// Pages hear the sound on Windows (WASAPI loopback in the tray process).
-pub fn web_sound_ready() -> bool {
-    true
+/// The top folder of a web wallpaper's copy: the child of the `web` folder that holds the page.
+fn web_folder(page: &Path) -> Option<PathBuf> {
+    let root = dirs::data_dir()?.join("wallkiln").join("web");
+    let root = plain(&root.canonicalize().ok()?);
+    let relative = page.strip_prefix(&root).ok()?;
+    Some(root.join(relative.components().next()?))
+}
+
+/// Run a wallpaper that is a program, after the user has allowed it.
+pub fn apply_program(program: &Path) -> Result<()> {
+    let program = real(program)?;
+    anyhow::ensure!(
+        crate::win::program_allowed(&program),
+        "this wallpaper is a program ({}); it runs only after you allow it: apply it in the WallKiln window, or add --allow-program",
+        program.display()
+    );
+    show(Show::Program { program })
 }
 
 /// `file:///C:/…` URL with every unusual byte percent-encoded.
@@ -151,4 +406,27 @@ pub fn screens() -> Vec<Screen> {
             label: format!("Screen {} ({}x{} at {},{})", i + 1, m.right - m.left, m.bottom - m.top, m.left, m.top),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_urls_turn_back_into_paths() {
+        let path = Path::new(r"C:\Users\Ма ксим\sounds\a#b.mp3");
+        assert_eq!(file_path(&file_url(path)).unwrap(), path);
+    }
+
+    #[test]
+    fn sound_folder_is_found() {
+        let url = file_url(Path::new(r"C:\x\sounds\scene\rain.ogg"));
+        let tracks = format!(r#"[{{"files": ["{url}"], "volume": 1}}]"#);
+        assert_eq!(sound_folder(&tracks).unwrap(), Path::new(r"C:\x\sounds\scene"));
+    }
+
+    #[test]
+    fn the_scene_page_takes_its_data() {
+        assert_eq!(SCENE_PAGE.matches("/*DATA*/null").count(), 1);
+    }
 }

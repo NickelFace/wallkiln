@@ -42,8 +42,7 @@ and has not been tested elsewhere.
 
 ## Not done yet
 
-Some scene shaders and particle steps, scripts, media and sounds on Windows, and an editor. Web pages
-get no internet access, on purpose. Run `wallkiln check <folder>` to see what a given wallpaper needs.
+Some scene shaders and particle steps, sounds played by scene scripts on Windows, and an editor. Run `wallkiln check <folder>` to see what a given wallpaper needs.
 
 ## Install
 
@@ -120,26 +119,33 @@ The widget installs with `kpackagetool6 -t Plasma/Applet -i plasma/org.wallkiln.
 ## Windows
 
 WallKiln also builds for Windows 10 and 11. There it puts a window behind the desktop icons on every
-monitor (the `WorkerW` window Explorer makes for wallpapers) and plays the wallpaper in it with mpv.
-Scenes are rendered to video the same way as on Linux.
+monitor (the `WorkerW` window Explorer makes for wallpapers) and shows the wallpaper in it:
 
-- Put `mpv.exe` and `ffmpeg.exe` next to `wallkiln.exe`, or install them so they are on `PATH`.
-  mpv plays the wallpapers; ffmpeg is needed to render scenes and to import GIFs.
+| Wallpaper | On Windows |
+| --- | --- |
+| Video, picture, GIF | mpv, with the video's sound when Sound is on |
+| Scene | rendered to a video loop as on Linux; a clock and the scene's own sounds play over it in a page |
+| Scene that reacts to sound or the mouse | drawn live with OpenGL by `wallkiln live`, from the sound going to the speakers (WASAPI loopback) and the cursor; its video plays if that cannot start. A scene that also has a clock or sounds of its own plays as its video with them |
+| Web page | the WebView2 runtime, with the wallpaper's settings, the mouse, the sound spectrum and what the media controls show (title, artist, album art, playing or paused, position). No internet unless you allow it for that page |
+| Program (Wallpaper Engine "application") | runs inside the wallpaper window after you allow it; Unity programs draw into it directly. It is stopped while covered and muted when Sound is off |
+| Preset whose wallpaper is missing | its own video, when it brought one |
+
+- The installer (`WallKiln-Setup-<version>.exe`) brings `mpv.exe`, `ffmpeg.exe` and
+  `WebView2Loader.dll`. Built by hand, put all three next to `wallkiln.exe`.
 - `wallkiln.exe gui` opens the library. The first wallpaper you apply starts the tray process,
-  which keeps the wallpapers on screen and pauses a monitor while a maximized or fullscreen window covers it.
+  which keeps the wallpapers on screen. It pauses a monitor while a maximized or fullscreen window covers
+  it, and every monitor on battery and on the lock screen when Settings say so.
+- A wallpaper that is a program runs with your rights, so WallKiln asks before the first start and
+  again when the program changes. `wallkiln run FOLDER --allow-program` allows it from the command line.
+- A web page sees only its own files. "Let this page use the internet" in its settings (or
+  `wallkiln run FOLDER --allow-internet`) lets that one page reach https sites, in a browser profile of
+  its own; the sites then see your address.
 - Settings, Start at login adds the tray process to the `Run` key of the current user, and it
   restores the wallpapers at login.
 - Wallpaper Engine wallpapers are found through the Steam path in the registry.
+- Remove moves a library copy to the Recycle Bin.
 
-- Web wallpapers open in WebView2 (part of Windows 11 and of most Windows 10 installs; otherwise install
-  the Microsoft Edge WebView2 Runtime). Pages that react to sound get the spectrum of what plays
-  (WASAPI loopback); a page is hidden, and so stops drawing, while a window covers its monitor.
-  They stay offline (no https), and do not yet see the media player or the mouse.
-
-Not on Windows yet: the clock overlay of Future Clock-like scenes, the desktop widget, the mouse and the
-media player for pages.
-This port has been built and checked under Wine (scene rendering, the window, applying a wallpaper),
-but not yet on a real Windows desktop.
+Not on Windows yet: the desktop widget.
 
 To build it from Linux with Docker:
 
@@ -149,8 +155,12 @@ windows/build.sh
 
 `windows/build.sh --bundle` makes a single `wallkiln.exe` (about 150 MB) with mpv and ffmpeg inside, so
 nothing has to be installed. It downloads both programs (needs `gh`, `curl` and `7z`), and they are
-unpacked to `%LOCALAPPDATA%\wallkiln\bin` on first use. Anyone you pass that exe to also needs the
+unpacked to `%LOCALAPPDATA%\wallkiln\bin` on first use. `WebView2Loader.dll` (from the
+`webview2-com-sys` crate) still has to lie next to it. Anyone you pass that exe to also needs the
 license and source information from `windows/THIRD-PARTY.txt`.
+
+On Windows itself it builds with Rust and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw):
+`cargo build --release --target x86_64-pc-windows-gnullvm`; `.cargo/config.toml` picks its linker.
 
 ## Wallpapers and rights
 

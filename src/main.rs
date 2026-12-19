@@ -36,14 +36,14 @@ mod rules;
 // On Windows the same calls show wallpapers through windows behind the desktop
 // icons, so the rest of the program does not need to know which system it runs on.
 mod library;
-#[cfg(target_os = "linux")]
+#[cfg_attr(windows, path = "win_media.rs")]
 mod media;
 mod model;
 #[cfg(windows)]
 #[path = "win_plasma.rs"]
 mod plasma;
 mod script;
-#[cfg(target_os = "linux")]
+#[cfg_attr(windows, path = "win_shortcut.rs")]
 mod shortcut;
 mod sound;
 mod support;
@@ -53,6 +53,8 @@ mod we;
 mod web;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod win_web;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -81,6 +83,12 @@ enum Command {
         /// Plasma screen number, starting at 0 (default: every screen)
         #[arg(long)]
         screen: Option<u32>,
+        /// Allow a wallpaper that is a program (Windows) to run from now on
+        #[arg(long)]
+        allow_program: bool,
+        /// Let a web wallpaper (Windows) use the internet from now on
+        #[arg(long)]
+        allow_internet: bool,
     },
 
     /// Render a scene into a video loop.
@@ -107,7 +115,10 @@ enum Command {
         path: PathBuf,
         /// Frame file to write, under /dev/shm
         #[arg(long)]
-        shm: PathBuf,
+        shm: Option<PathBuf>,
+        /// On Windows: the wallpaper window of the tray to draw into
+        #[arg(long)]
+        window: Option<isize>,
     },
 
     /// Check what WallKiln needs on this computer and say what is missing.
@@ -193,10 +204,12 @@ fn main() -> Result<()> {
     win::attach_console();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("wallkiln=info")).init();
 
-    let cli = Cli::parse();
+    // A double click in Explorer passes no command: open the window.
+    let double_clicked = cfg!(windows) && std::env::args_os().len() == 1;
+    let cli = if double_clicked { Cli::parse_from(["wallkiln", "gui"]) } else { Cli::parse() };
 
     match cli.command {
-        Command::Run { path, screen } => {
+        Command::Run { path, screen, allow_program, allow_internet } => {
             if let Some(n) = screen {
                 plasma::set_target_screen(n);
             }
@@ -205,9 +218,9 @@ fn main() -> Result<()> {
             let is_video =
                 path.is_file() && path.extension().is_some_and(|e| ["mp4", "webm", "mkv", "avi"].iter().any(|v| e.eq_ignore_ascii_case(v)));
             if is_video {
-                run_video(&path)?;
+                run_video(&path, None)?;
             } else if path.join("project.json").is_file() {
-                run_we_wallpaper(&path)?;
+                run_we_wallpaper(&path, allow_program, allow_internet)?;
             } else {
                 anyhow::bail!("{} is neither a wallpaper folder with project.json nor a video", path.display());
             }
@@ -234,15 +247,16 @@ fn main() -> Result<()> {
         }
 
         #[cfg(unix)]
-        Command::Live { path, shm } => {
+        Command::Live { path, shm, .. } => {
+            let shm = shm.context("--shm is needed")?;
             if program::program(&library::resolve_preset(&path).0).is_some() {
                 program::live(&path, &shm)?
             } else {
                 animate::live(&path, &shm)?
             }
         }
-        #[cfg(not(unix))]
-        Command::Live { .. } => anyhow::bail!("live scenes are drawn only in KDE Plasma"),
+        #[cfg(windows)]
+        Command::Live { path, window, .. } => animate::live_window(&path, window.context("--window is needed")?)?,
         Command::Doctor => {
             if !doctor::run() {
                 std::process::exit(1);
@@ -343,23 +357,54 @@ fn main() -> Result<()> {
 
 // ── Wallpaper runners ─────────────────────────────────────────────────────────
 
-fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
+fn run_we_wallpaper(original: &std::path::Path, allow_program: bool, allow_internet: bool) -> Result<()> {
     let (path, _) = library::resolve_preset(original);
     let path = path.as_path();
     let project = library::read_project(path)?;
     let file = project["file"].as_str().map(str::to_owned);
+    #[cfg(not(windows))]
+    let _ = allow_program;
 
     let we_type = library::project_kind(&project);
     match we_type.as_str() {
+        // A preset whose wallpaper is not here: show what it brought itself.
+        "" if project["dependency"].as_str().is_some_and(|d| !d.is_empty()) => {
+            let id = project["dependency"].as_str().unwrap_or_default();
+            match library::preset_video(path) {
+                Some(video) => {
+                    log::warn!("Workshop wallpaper {id}, which this preset is made from, is not here: playing the preset's own video");
+                    run_video(&video, None)
+                }
+                None => anyhow::bail!(
+                    "this is a preset of Workshop wallpaper {id}, which is not here; import that wallpaper (its folder or ZIP) too"
+                ),
+            }
+        }
+        #[cfg(windows)]
+        "application" => {
+            let file = file.context("project.json names no program")?;
+            let program = library::inside(path, &file).context("the program is missing or lies outside the wallpaper folder")?;
+            anyhow::ensure!(
+                program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")),
+                "{} is not a Windows program",
+                program.display()
+            );
+            if allow_program {
+                win::allow_program(&program)?;
+            }
+            plasma::apply_program(&program)?;
+            log::info!("Program set as the wallpaper");
+            Ok(())
+        }
         "video" => {
             if let Some(vp) = file.as_deref().and_then(|f| library::inside(path, f)) {
-                return run_video(&vp);
+                return run_video(&vp, clock::of_video(path, &project).as_deref());
             }
             for entry in std::fs::read_dir(path)?.flatten() {
                 let p = entry.path();
                 let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
                 if matches!(ext.as_str(), "mp4" | "webm" | "mkv") {
-                    return run_video(&p);
+                    return run_video(&p, clock::of_video(path, &project).as_deref());
                 }
             }
             anyhow::bail!("No video file found in WE folder {}", path.display());
@@ -383,8 +428,27 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
         "web" => {
             let properties = web::properties(original)?;
             let root = dirs::data_dir().context("no data directory")?.join("wallkiln/web");
-            let page = web::prepare(path, file.as_deref().unwrap_or("index.html"), &root, plasma::web_guard_ready())?;
-            if !plasma::apply_web(&page, &properties)? {
+            #[cfg(windows)]
+            let internet = {
+                if allow_internet {
+                    win::allow_internet(original, true)?;
+                }
+                win::internet_allowed(original)
+            };
+            // In Plasma the guard decides it, for every page.
+            #[cfg(not(windows))]
+            let internet = {
+                if allow_internet {
+                    log::warn!("--allow-internet works only on Windows");
+                }
+                plasma::web_guard_ready()
+            };
+            let page = web::prepare(path, file.as_deref().unwrap_or("index.html"), &root, internet)?;
+            #[cfg(windows)]
+            let shown = plasma::apply_web_online(&page, &properties, internet)?;
+            #[cfg(not(windows))]
+            let shown = plasma::apply_web(&page, &properties)?;
+            if !shown {
                 anyhow::bail!("web wallpapers need KDE Plasma");
             }
             log::info!("Web page set as the wallpaper");
@@ -406,20 +470,13 @@ fn run_we_wallpaper(original: &std::path::Path) -> Result<()> {
             log::info!("Program set as the wallpaper");
             Ok(())
         }
-        #[cfg(windows)]
-        "application" => {
-            let exe = win::program(path).context("the wallpaper names no Windows program in its folder")?;
-            plasma::apply_image(&exe)?;
-            log::info!("Program set as the wallpaper");
-            Ok(())
-        }
         // Refuse instead of covering the desktop with a placeholder.
         other => anyhow::bail!("'{other}' wallpapers cannot be shown yet"),
     }
 }
 
-fn run_video(path: &std::path::Path) -> Result<()> {
-    if plasma::apply_video(path, None, None, None)? {
+fn run_video(path: &std::path::Path, clock: Option<&str>) -> Result<()> {
+    if plasma::apply_video(path, clock, None, None)? {
         log::info!("Video set as the wallpaper");
         return Ok(());
     }

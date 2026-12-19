@@ -420,6 +420,12 @@ pub fn export(folder: &Path, out: &Path, scene_as_video: bool) -> Result<bool> {
                 if let Some(preview) = preview {
                     baked["preview"] = preview.into();
                 }
+                // A video cannot tell the time: the clock goes along to be drawn over it.
+                match crate::clock::portable(&folder, &stage) {
+                    Ok(Some(clock)) => baked["clock"] = clock,
+                    Ok(None) => {}
+                    Err(e) => log::warn!("the clock is left out of the export: {e:#}"),
+                }
                 project = baked;
                 as_video = true;
             }
@@ -629,6 +635,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    // Uses Unix sockets, symlinks or the zip and unzip programs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_exported_wallpaper_comes_back_without_your_path() {
         let tmp = temp("export");
@@ -649,6 +657,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    // Uses Unix sockets, symlinks or the zip and unzip programs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_page_comes_alone_and_a_site_folder_without_links() {
         let tmp = temp("web");
@@ -665,6 +675,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    // Uses Unix sockets, symlinks or the zip and unzip programs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn only_files_inside_the_wallpaper_are_named() {
         let tmp = temp("inside");
@@ -713,6 +725,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    // Uses Unix sockets, symlinks or the zip and unzip programs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_broken_archive_keeps_the_former_import() {
         let tmp = temp("reimport");
@@ -766,13 +780,48 @@ pub fn resolve_preset(folder: &Path) -> (PathBuf, serde_json::Map<String, serde_
     let Some(project) = read_project(folder).ok() else { return (folder.to_path_buf(), Default::default()) };
     let has_type = !project_kind(&project).is_empty();
     let dependency = project["dependency"].as_str().filter(|d| !d.is_empty() && !d.contains(['/', '\\', '.']));
-    match (has_type, dependency, folder.parent()) {
-        (false, Some(id), Some(parent)) if parent.join(id).join("project.json").is_file() => {
-            let values = project["preset"].as_object().cloned().unwrap_or_default();
-            (parent.join(id), values)
+    let base = match (has_type, dependency, folder.parent()) {
+        (false, Some(id), Some(parent)) => {
+            if parent.join(id).join("project.json").is_file() {
+                Some(parent.join(id))
+            } else {
+                // In the library folders are named after titles, not numbers.
+                workshop_sibling(parent, id)
+            }
         }
-        _ => (folder.to_path_buf(), Default::default()),
+        _ => None,
+    };
+    match base {
+        Some(base) => (base, project["preset"].as_object().cloned().unwrap_or_default()),
+        None => (folder.to_path_buf(), Default::default()),
     }
+}
+
+/// The folder beside the others whose project.json is Workshop item `id`.
+fn workshop_sibling(parent: &Path, id: &str) -> Option<PathBuf> {
+    std::fs::read_dir(parent).ok()?.flatten().map(|e| e.path()).find(|p| {
+        read_project(p).is_ok_and(|project| {
+            let workshop = &project["workshopid"];
+            (workshop.as_str() == Some(id) || workshop.as_u64().is_some_and(|n| n.to_string() == id)) && !project_kind(&project).is_empty()
+        })
+    })
+}
+
+/// A video that a preset brought itself (Wallpaper Engine keeps a user's own
+/// background video in it), for when the wallpaper it is made from is missing.
+pub fn preset_video(folder: &Path) -> Option<PathBuf> {
+    let is_video = |p: &Path| p.is_file() && matches!(extension(p).as_str(), "mp4" | "webm" | "mkv" | "avi" | "mov");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(std::fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_video(p)));
+        } else if is_video(&path) {
+            found.push(path);
+        }
+    }
+    // The biggest one is the background, not a short clip.
+    found.into_iter().max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
 }
 
 #[cfg(test)]

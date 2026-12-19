@@ -1167,7 +1167,6 @@ impl Renderer {
     }
 
     /// The cover of a new track; the last one is kept for fading.
-    #[cfg(unix)]
     fn set_cover(&mut self, cover: Option<image::RgbaImage>) {
         let new = cover.and_then(|c| self.gpu.texture(c.width(), c.height(), Some(c.as_raw()), false).ok());
         let [last, before] = &mut self.covers;
@@ -2307,6 +2306,176 @@ pub mod shared {
     pub const DATA_AT: u64 = 64;
 }
 
+/// Draw a scene live into a window of its own inside the host's wallpaper
+/// window `parent`, reacting to the sound that is playing and to the mouse.
+/// The host pauses it with the window property `PAUSE_PROPERTY`; it ends
+/// when that window is gone.
+#[cfg(windows)]
+pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let parent = parent as HWND;
+    // SAFETY: a process-wide setting with no pointers.
+    unsafe {
+        use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let quality = Quality::from_config();
+    let mut built = build(folder, quality, true)?;
+    for s in &built.skipped {
+        log::info!("skipped {s}");
+    }
+    let mut asked = std::mem::take(&mut built.started);
+    let r = &mut built.renderer;
+    let size = |w: HWND| {
+        let mut rc: RECT = unsafe { std::mem::zeroed() };
+        // SAFETY: the out pointer is valid for the call.
+        unsafe { GetClientRect(w, &mut rc) };
+        (rc.right - rc.left, rc.bottom - rc.top)
+    };
+    let (mut w, mut h) = size(parent);
+    // SAFETY: registers a plain class and makes a child window of the host's;
+    // a second registration fails harmlessly.
+    let window = unsafe {
+        let class: Vec<u16> = "WallKilnLive\0".encode_utf16().collect();
+        let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSW {
+            style: CS_OWNDC,
+            lpfnWndProc: Some(DefWindowProcW),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        RegisterClassW(&wc);
+        CreateWindowExW(
+            WS_EX_NOACTIVATE,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | WS_VISIBLE | WS_DISABLED,
+            0,
+            0,
+            w,
+            h,
+            parent,
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        )
+    };
+    anyhow::ensure!(!window.is_null(), "no window to draw the scene into");
+    let screen = r.gpu.screen(window)?;
+    let mut spectrum = crate::audio::Spectrum::start();
+    let property: Vec<u16> = format!("{}\0", crate::win::PAUSE_PROPERTY).encode_utf16().collect();
+    let start = Instant::now();
+    let step = Duration::from_secs_f32(1.0 / quality.fps as f32);
+    let (cw, ch) = (r.canvas.tex.w as f32, r.canvas.tex.h as f32);
+    let media = r.scripts.is_some().then(crate::media::watch);
+    let mut stored = Stored { file: stored_file(folder), waiting: None, since: start };
+    // What scripts count: how long the scene was drawn, without pauses.
+    let (mut runtime, mut last) = (0.0f32, start);
+    let mut held = false;
+    loop {
+        let began = Instant::now();
+        // SAFETY: the usual message loop and window queries of this thread.
+        unsafe {
+            if IsWindow(parent) == 0 {
+                break;
+            }
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if !GetPropW(parent, property.as_ptr()).is_null() {
+                // Nothing is listened to while nothing is drawn.
+                spectrum = None;
+                std::thread::sleep(Duration::from_millis(200));
+                last = Instant::now();
+                continue;
+            }
+        }
+        if spectrum.is_none() {
+            spectrum = crate::audio::Spectrum::start();
+        }
+        let now = size(parent);
+        if now != (w, h) {
+            (w, h) = now;
+            // SAFETY: our own window.
+            unsafe { MoveWindow(window, 0, 0, w, h, 0) };
+        }
+        if let Some(s) = &spectrum {
+            *r.audio.borrow_mut() = s.now();
+        }
+        // The mouse, as a point of the canvas: the window shows its middle.
+        let mut at = POINT { x: 0, y: 0 };
+        let mut corner = POINT { x: 0, y: 0 };
+        // SAFETY: out pointers valid for the calls.
+        let pointer = unsafe {
+            GetCursorPos(&mut at) != 0 && {
+                windows_sys::Win32::Graphics::Gdi::ClientToScreen(parent, &mut corner);
+                crate::win::over_desktop(at)
+            }
+        }
+        .then(|| {
+            let scale = (w as f32 / cw).max(h as f32 / ch);
+            let (x, y) = ((at.x - corner.x) as f32, (at.y - corner.y) as f32);
+            let u = ((cw - w as f32 / scale) / 2.0 + x / scale) / cw;
+            let v = ((ch - h as f32 / scale) / 2.0 + y / scale) / ch;
+            [u, v]
+        })
+        .filter(|[u, v]| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v));
+        r.set_pointer(pointer, 1.0 / quality.fps as f32);
+        // Particle numbers grow with time and lose precision in f32 after
+        // about an hour of a busy system: start over every half hour.
+        let time = start.elapsed().as_secs_f32() % WRAP;
+        if let Some(scripts) = &r.scripts {
+            let mut input = crate::script::Input { dt: last.elapsed().as_secs_f32().min(0.25), ..Default::default() };
+            runtime += input.dt;
+            input.time = runtime;
+            input.mouse = pointer.map(|[x, y]| [x * r.stage.cw, (1.0 - y) * r.stage.ch]);
+            // A press counts on the desktop only; its release anywhere.
+            // SAFETY: reads the state of a key.
+            let down = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(1) } < 0;
+            if down != held && (held || pointer.is_some()) {
+                held = down;
+                input.buttons.push(down);
+            }
+            if scripts.listens {
+                let audio = r.audio.borrow();
+                let side = |n, right| crate::audio::Spectrum::bands(&audio, n, right).to_vec();
+                input.audio = Some(
+                    crate::audio::COUNTS.iter().map(|&n| (n.to_string(), serde_json::json!([side(n, false), side(n, true)]))).collect(),
+                );
+            }
+            for news in media.iter().flat_map(|m| m.try_iter()) {
+                input.events.extend(news.events);
+                if let Some(cover) = news.cover {
+                    r.set_cover(cover);
+                }
+            }
+            asked.extend(r.step(&input));
+        }
+        last = Instant::now();
+        for a in asked.drain(..) {
+            match a {
+                Change::Sound(layer, what) => log::debug!("sound {layer} ({what}): scripts play no sounds on Windows yet"),
+                Change::Open(name) => open_chosen(folder, &name),
+                Change::Store(all) => stored.waiting = Some(all),
+                _ => {}
+            }
+        }
+        stored.write(false);
+        r.frame(time);
+        r.gpu.present(&screen, r.canvas, w, h);
+        if let Some(rest) = step.checked_sub(began.elapsed()) {
+            std::thread::sleep(rest);
+        }
+    }
+    stored.write(true);
+    Ok(())
+}
+
 /// Draw a scene live into the file `out` (best under /dev/shm), RGBA top row
 /// first, for the Plasma plugin to show; with the spectrum of what is playing.
 /// Sounds that scripts play are told to it on the standard output, a line of
@@ -2427,14 +2596,12 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
 }
 
 /// What scripts keep, written a little later: a drag changes it all the time.
-#[cfg(unix)]
 struct Stored {
     file: Option<PathBuf>,
     waiting: Option<Value>,
     since: std::time::Instant,
 }
 
-#[cfg(unix)]
 impl Stored {
     fn write(&mut self, now: bool) {
         /// A script may not fill the disk.
@@ -2458,7 +2625,6 @@ impl Stored {
 
 /// The button's presses (`true`) and releases since the counts in `known`,
 /// which take turns.
-#[cfg(unix)]
 pub fn presses(known: &mut [u32; 2], now: [u32; 2]) -> Vec<bool> {
     let mut out = Vec::new();
     // The viewer counts up; anything else is not worth catching up with.
@@ -2479,7 +2645,6 @@ pub fn presses(known: &mut [u32; 2], now: [u32; 2]) -> Vec<bool> {
 }
 
 /// Open what the user chose for a setting.
-#[cfg(target_os = "linux")]
 fn open_chosen(folder: &Path, name: &str) {
     let chosen = crate::we::user_value(folder, name);
     let Some(value) = chosen.as_ref().and_then(Value::as_str).filter(|v| !v.is_empty()) else {
