@@ -78,7 +78,29 @@ pub fn properties(original: &Path) -> anyhow::Result<String> {
     if let Some(file) = crate::we::user_file(original) {
         with_overrides(&mut properties, &file);
     }
+    real_switches(&mut properties);
     Ok(properties.to_string())
+}
+
+/// Some project.json files write a switch as text (`"value": "true"`).
+/// Wallpaper Engine gives the page a real `true`, and pages compare with `===`.
+fn real_switches(properties: &mut serde_json::Value) {
+    for property in properties.as_object_mut().into_iter().flat_map(|p| p.values_mut()) {
+        if property["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("bool")) {
+            if let Some(value) = property.get_mut("value") {
+                real_switch(value);
+            }
+        }
+    }
+}
+
+/// Make `"true"` and `"false"` the values they name; anything else stays.
+pub fn real_switch(value: &mut serde_json::Value) {
+    match value.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("true") => *value = true.into(),
+        Some("false") => *value = false.into(),
+        _ => {}
+    }
 }
 
 /// Copy the wallpaper into `root/<folder name>` and return the page to open.
@@ -117,6 +139,21 @@ pub fn prepare(folder: &Path, page: &str, root: &Path, internet: bool) -> Result
     };
     copy(&folder, &target, 0, policy)?;
     Ok(target.join(relative))
+}
+
+/// A preset keeps files of its own (a background video, pictures) in `files`,
+/// and its values name them from there. Put them beside `page`'s copy, which
+/// `prepare` made in `root`.
+pub fn add_preset_files(preset: &Path, page: &Path, root: &Path, internet: bool) -> Result<()> {
+    let files = preset.join("files");
+    // Not through a link: it could lead to any folder of the user.
+    if !std::fs::symlink_metadata(&files).is_ok_and(|m| m.file_type().is_dir()) {
+        return Ok(());
+    }
+    let copy_name = page.strip_prefix(root)?.components().next().context("the page lies outside its copy")?;
+    let target = root.join(copy_name).join("files");
+    anyhow::ensure!(!target.exists(), "the wallpaper has a folder of that name itself");
+    copy(&files, &target, 0, if internet { ONLINE_POLICY } else { POLICY })
 }
 
 /// Copies of a page beside the first, named `<name>~2` … `<name>~<COPIES>`,
@@ -182,6 +219,41 @@ mod tests {
             assert!(out.find("<script").is_none_or(|s| at < s), "{out}");
         }
         assert!(with_policy("<!doctype html><p>", POLICY).starts_with("<!doctype html><meta"));
+    }
+
+    #[test]
+    fn switches_written_as_text_become_real_ones() {
+        let mut p = serde_json::json!({
+            "rings": {"type": "bool", "value": "true"},
+            "cycle": {"type": "bool", "value": "false"},
+            "plain": {"type": "bool", "value": true},
+            "empty": {"type": "bool"},
+            "title": {"type": "textinput", "value": "true"},
+            "height": {"type": "slider", "value": "150"},
+        });
+        real_switches(&mut p);
+        assert_eq!(p["rings"]["value"], true);
+        assert_eq!(p["cycle"]["value"], false);
+        assert_eq!(p["plain"]["value"], true);
+        assert!(p["empty"].get("value").is_none());
+        assert_eq!(p["title"]["value"], "true");
+        assert_eq!(p["height"]["value"], "150");
+    }
+
+    #[test]
+    fn the_files_of_a_preset_lie_beside_the_page() {
+        let tmp = std::env::temp_dir().join(format!("wallkiln-preset-files-{}", std::process::id()));
+        let (base, preset, root) = (tmp.join("Base"), tmp.join("Preset"), tmp.join("web"));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(preset.join("files")).unwrap();
+        std::fs::write(base.join("index.html"), "<p>").unwrap();
+        std::fs::write(preset.join("files/a.webm"), "v").unwrap();
+        let page = prepare(&base, "index.html", &root, false).unwrap();
+        add_preset_files(&preset, &page, &root, false).unwrap();
+        assert_eq!(std::fs::read(page.with_file_name("files").join("a.webm")).unwrap(), b"v");
+        // A preset without files adds nothing.
+        add_preset_files(&base, &page, &root, false).unwrap();
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]

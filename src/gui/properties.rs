@@ -89,6 +89,14 @@ impl Panel {
                 values.extend(saved);
             }
         }
+        // As the page gets them: "false" written as text is off, not on.
+        for d in defs.iter().filter(|d| d.kind == "bool") {
+            for set in [&mut defaults, &mut values] {
+                if let Some(value) = set.get_mut(&d.name) {
+                    crate::web::real_switch(value);
+                }
+            }
+        }
         Some(Panel {
             folder: folder.to_path_buf(),
             kind,

@@ -101,6 +101,7 @@ Other commands:
 wallkiln run <folder or video>      # apply a wallpaper
 wallkiln add <file or folder>       # import into the library
 wallkiln export <folder> out.zip    # pack a wallpaper (--as-video for scenes)
+wallkiln workshop list              # wallpapers to install (see Workshop)
 wallkiln check <folder>             # what works for this wallpaper
 wallkiln doctor                     # what WallKiln needs on this computer
 wallkiln cache --clean              # delete rendered videos no screen shows
@@ -162,10 +163,48 @@ license and source information from `windows/THIRD-PARTY.txt`.
 On Windows itself it builds with Rust and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw):
 `cargo build --release --target x86_64-pc-windows-gnullvm`; `.cargo/config.toml` picks its linker.
 
+## Editor
+
+The Create button opens an editor for wallpapers of your own (Edge on Windows, the default browser elsewhere; it
+talks only to WallKiln on this computer). A wallpaper is made of layers: pictures, videos, text, clocks and dates,
+shapes, particles (snow, rain, stars, fireflies, dust, bubbles) and bars that follow the sound. Layers can move,
+follow the mouse and beat with the bass. Start from a sample or your own file.
+
+Edit in the details panel opens a wallpaper made there again; pictures and videos (MP4, WebM) open as a copy.
+Scenes and other people's web pages cannot be edited. A layer marked "In settings" can be hidden, recoloured and
+reworded in WallKiln without the editor.
+
+```
+wallkiln editor                      # a new wallpaper
+wallkiln editor <wallpaper folder>   # change one
+```
+
+## Workshop
+The Workshop button opens WallKiln's own workshop, which needs neither Steam nor an account:
+
+- **Built in:** *Rolling Clock* and *Sound Rings*. Each can take the place of a Wallpaper Engine wallpaper that
+  a preset is made from and that is not here. They were drawn anew and understand the preset's main settings,
+  so the result is like the original, not the same. If the original is in the library or
+  where Steam keeps it, the preset uses that.
+- **Shared folder:** any folder, such as one a cloud drive or network share syncs. *Publish selected* packs a library
+  wallpaper into it; everybody who chose the same folder can install it. WallKiln itself makes no
+  connection. It does not publish wallpapers marked as Workshop content, or presets.
+
+```bash
+wallkiln workshop list
+wallkiln workshop install <id>
+wallkiln workshop install-missing    # stand-ins for every preset that lacks its wallpaper
+wallkiln workshop folder <folder>    # choose the shared folder (--forget: none)
+wallkiln workshop publish <wallpaper folder>
+```
+
+In the folder a wallpaper is `<id>.zip`, its picture and `<id>.json`. A wallpaper names the Workshop
+numbers it can stand in for as `"stands_for": ["123"]` in its `project.json`.
+
 ## Wallpapers and rights
 
-WallKiln contains no wallpapers and never downloads any. It only reads files already on your machine,
-and you are responsible for having the right to use them. Third-party wallpapers must not be
+WallKiln contains only the wallpapers in `workshop/`, which were drawn for it and have its license, and it
+never downloads any. Otherwise it only reads files already on your machine, and you are responsible for having the right to use them. Third-party wallpapers must not be
 redistributed through this repository. The shader helper headers are written from scratch.
 
 WallKiln is not affiliated with or endorsed by Wallpaper Engine, Valve or Steam.

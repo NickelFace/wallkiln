@@ -310,6 +310,43 @@ fn slot(root: &Path, name: &str, source: &Path) -> Result<Slot> {
     }
 }
 
+/// Put a wallpaper that WallKiln itself brings (its files, project.json among
+/// them) into the library. `source` names it, so that it is there only once.
+pub fn install_files(root: &Path, name: &str, source: &str, files: &[(&str, &[u8])]) -> Result<PathBuf> {
+    let slot = slot(root, name, Path::new(source))?;
+    for (file, bytes) in files {
+        std::fs::write(slot.part.join(file), bytes)?;
+    }
+    let mut project = read_project(&slot.part)?;
+    project.as_object_mut().context("bad project.json")?.insert("source".into(), source.into());
+    std::fs::write(slot.part.join("project.json"), serde_json::to_string_pretty(&project)?)?;
+    slot.commit()
+}
+
+/// Write a wallpaper made in the editor: `fill` puts its files into a folder
+/// that takes the place of `folder`, or of a new one named `name`, once it is
+/// complete.
+pub fn write_wallpaper(
+    root: &Path,
+    folder: Option<&Path>,
+    name: &str,
+    source: &str,
+    fill: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    let slot = match folder {
+        Some(folder) => {
+            let own = folder.file_name().context("bad wallpaper folder")?.to_string_lossy().into_owned();
+            let part = folder.with_file_name(format!(".{own}.part"));
+            let _ = std::fs::remove_dir_all(&part);
+            std::fs::create_dir_all(&part)?;
+            Slot { folder: folder.to_path_buf(), part }
+        }
+        None => slot(root, if name.is_empty() { "wallpaper" } else { name }, Path::new(source))?,
+    };
+    fill(&slot.part)?;
+    slot.commit()
+}
+
 fn describe(folder: &Path, title: &str, kind: &str, file: &str, preview: Option<&str>, source: &Path) -> Result<()> {
     let mut project = serde_json::json!({
         "title": title,
@@ -390,6 +427,8 @@ pub fn rights_note(folder: &Path) -> Option<&'static str> {
     let project = read_project(folder).ok()?;
     let from_workshop = !project["workshopid"].is_null()
         || !project["workshopurl"].is_null()
+        // A picture or video from there, changed in the editor.
+        || project["made_from_workshop"] == true
         || folder.to_string_lossy().contains("workshop/content")
         || project["source"].as_str().is_some_and(|s| s.contains("workshop/content") || s.contains("wallpaper_engine"));
     from_workshop.then_some("Made with Wallpaper Engine content: pass it on only with the author's permission.")
@@ -786,7 +825,11 @@ pub fn resolve_preset(folder: &Path) -> (PathBuf, serde_json::Map<String, serde_
                 Some(parent.join(id))
             } else {
                 // In the library folders are named after titles, not numbers.
-                workshop_sibling(parent, id)
+                // The wallpaper itself goes before one that takes its place.
+                workshop_sibling(parent, id, is_workshop_item)
+                    .or_else(|| downloaded(id))
+                    .or_else(|| workshop_sibling(parent, id, takes_place_of))
+                    .or_else(|| installed_stand_in(id))
             }
         }
         _ => None,
@@ -797,14 +840,59 @@ pub fn resolve_preset(folder: &Path) -> (PathBuf, serde_json::Map<String, serde_
     }
 }
 
-/// The folder beside the others whose project.json is Workshop item `id`.
-fn workshop_sibling(parent: &Path, id: &str) -> Option<PathBuf> {
-    std::fs::read_dir(parent).ok()?.flatten().map(|e| e.path()).find(|p| {
-        read_project(p).is_ok_and(|project| {
-            let workshop = &project["workshopid"];
-            (workshop.as_str() == Some(id) || workshop.as_u64().is_some_and(|n| n.to_string() == id)) && !project_kind(&project).is_empty()
-        })
-    })
+/// Workshop wallpaper `id` for a preset that lies apart from it: copied from
+/// Wallpaper Engine, or where Steam keeps it.
+fn downloaded(id: &str) -> Option<PathBuf> {
+    // Tests must not depend on what this computer has in Steam.
+    if cfg!(test) {
+        return None;
+    }
+    let root = root()?;
+    let steam = steam_libraries().into_iter().map(|apps| apps.join("workshop/content/431960").join(id));
+    std::iter::once(root.join(WE_FOLDER).join(id)).chain(steam).find(|p| read_project(p).is_ok_and(|project| !project_kind(&project).is_empty()))
+}
+
+/// One in the library's own folder, for a preset that lies elsewhere.
+fn installed_stand_in(id: &str) -> Option<PathBuf> {
+    // Nor on what is in the user's library.
+    if cfg!(test) {
+        return None;
+    }
+    workshop_sibling(&root()?, id, takes_place_of)
+}
+
+fn takes_place_of(project: &serde_json::Value, id: &str) -> bool {
+    stands_for(project).iter().any(|s| s == id)
+}
+
+fn is_workshop_item(project: &serde_json::Value, id: &str) -> bool {
+    let workshop = &project["workshopid"];
+    workshop.as_str() == Some(id) || workshop.as_u64().is_some_and(|n| n.to_string() == id)
+}
+
+/// Numbers of the Workshop wallpapers that a wallpaper made for WallKiln can
+/// take the place of, for presets whose own one is missing.
+pub fn stands_for(project: &serde_json::Value) -> Vec<String> {
+    project["stands_for"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(str::to_owned).collect()
+}
+
+/// The number of the Workshop wallpaper a preset is made from, when neither
+/// that nor anything in its place is here.
+pub fn missing_dependency(folder: &Path) -> Option<String> {
+    let project = read_project(folder).ok()?;
+    let id = project["dependency"].as_str().filter(|d| !d.is_empty())?;
+    (project_kind(&project).is_empty() && resolve_preset(folder).0 == folder).then(|| id.to_owned())
+}
+
+/// The folder among those in `parent` whose project.json `fits` Workshop item `id`.
+fn workshop_sibling(parent: &Path, id: &str, fits: impl Fn(&serde_json::Value, &str) -> bool) -> Option<PathBuf> {
+    std::fs::read_dir(parent)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        // Unfinished imports (".name.part") are not wallpapers yet.
+        .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+        .find(|p| read_project(p).is_ok_and(|project| fits(&project, id) && !project_kind(&project).is_empty()))
 }
 
 /// A video that a preset brought itself (Wallpaper Engine keeps a user's own

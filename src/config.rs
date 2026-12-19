@@ -44,6 +44,10 @@ pub struct Config {
     /// Pause wallpapers while the screen is locked.
     #[serde(default = "yes")]
     pub pause_on_lock: bool,
+
+    /// Folder of the Workshop's catalogue (`workshop.rs`); empty for none.
+    #[serde(default)]
+    pub catalogue: String,
 }
 
 fn default_fps() -> u32 {
@@ -65,6 +69,7 @@ impl Default for Config {
             render_size: default_size(),
             pause_on_battery: true,
             pause_on_lock: true,
+            catalogue: String::new(),
         }
     }
 }

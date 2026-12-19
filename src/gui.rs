@@ -21,6 +21,7 @@
 
 mod properties;
 mod theme;
+mod workshop;
 
 use eframe::egui;
 use egui::{Color32, RichText, TextureHandle, Vec2};
@@ -104,6 +105,10 @@ struct LibEntry {
     status: WallpaperStatus,
     preview_path: Option<PathBuf>,
     texture: Option<TextureHandle>,
+    /// The editor can open it.
+    editable: bool,
+    /// A wallpaper that can take the place of the missing one this preset is made from.
+    stand_in: Option<crate::workshop::Item>,
 }
 
 /// The columns of the list view.
@@ -122,8 +127,14 @@ impl LibEntry {
 // ── App ───────────────────────────────────────────────────────────────────────
 
 pub struct WallkilnApp {
+    workshop: Option<workshop::View>, // the Workshop page, while it is open
+    publishing: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    choosing_catalogue: bool, // the open dialog asks for the Workshop's shared folder
+    edited: (std::sync::mpsc::Sender<Edited>, std::sync::mpsc::Receiver<Edited>), // what open editors tell
     state: GuiState,
     library: Vec<LibEntry>,
+    /// Second copies of wallpapers in `library`, not listed but remembered.
+    twins: Vec<PathBuf>,
     selected: Option<usize>,
     settings_open: bool,
     sound_outputs: Vec<(String, String)>, // read when Settings opens
@@ -156,6 +167,13 @@ pub struct WallkilnApp {
     props: Option<properties::Panel>,                             // settings of the selected wallpaper
     logo: Option<TextureHandle>,                                  // for the top bar and the empty library
     hovered: Option<usize>,                                       // card under the mouse in the last frame
+}
+
+/// What an editor window tells this one.
+enum Edited {
+    Saved(PathBuf),
+    Applied(PathBuf),
+    Failed(String),
 }
 
 /// Preview pictures are decoded on a thread of their own: reading dozens of
@@ -193,7 +211,12 @@ impl WallkilnApp {
 
         let state = load_gui_state();
         let mut app = Self {
+            workshop: None,
+            publishing: None,
+            choosing_catalogue: false,
+            edited: std::sync::mpsc::channel(),
             library: Vec::new(),
+            twins: Vec::new(),
             selected: None,
             settings_open: false,
             sound_outputs: Vec::new(),
@@ -288,7 +311,143 @@ impl WallkilnApp {
             let _ = self.previews.ask.send(p.clone());
         }
 
-        self.library.push(LibEntry { path, title, kind, status, preview_path, texture: None });
+        let editable = crate::editor::can_edit(&path);
+        // Built-in ones only: the shared folder may be slow to read.
+        let stand_in = crate::library::missing_dependency(&path).and_then(|id| crate::workshop::stand_in(&id, None));
+        self.library.push(LibEntry { path, title, kind, status, preview_path, texture: None, editable, stand_in });
+    }
+
+    /// Open the editor, a window of its own, for a new wallpaper or for `folder`.
+    fn open_editor(&mut self, ctx: &egui::Context, folder: Option<&Path>) {
+        let mut command = std::process::Command::new(crate::desktop::executable());
+        command.arg("editor").args(folder).stdin(std::process::Stdio::null());
+        match command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+            Ok(mut child) => {
+                self.status_msg = "The editor opens in a window of its own.".into();
+                let (send, ctx) = (self.edited.0.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    use std::io::{BufRead, Read};
+                    let errors = child.stderr.take().map(|mut e| {
+                        std::thread::spawn(move || {
+                            let mut text = String::new();
+                            let _ = e.read_to_string(&mut text);
+                            text
+                        })
+                    });
+                    if let Some(out) = child.stdout.take() {
+                        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                            let told = line.strip_prefix("saved ").map(|p| Edited::Saved(p.into()));
+                            let told = told.or_else(|| line.strip_prefix("applied ").map(|p| Edited::Applied(p.into())));
+                            if let Some(told) = told {
+                                let _ = send.send(told);
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                    if !child.wait().is_ok_and(|s| s.success()) {
+                        let text = errors.and_then(|e| e.join().ok()).unwrap_or_default();
+                        let why = text.lines().find(|l| l.starts_with("Error: ")).unwrap_or("Error: it ended early").to_owned();
+                        let _ = send.send(Edited::Failed(format!("The editor could not go on. {why}")));
+                        ctx.request_repaint();
+                    }
+                });
+            }
+            Err(e) => self.status_msg = format!("Failed to start: {e}"),
+        }
+    }
+
+    /// Take in what the editors have saved.
+    fn read_edited(&mut self) {
+        while let Ok(told) = self.edited.1.try_recv() {
+            match told {
+                Edited::Saved(folder) => {
+                    let title = folder_info(&folder).0;
+                    self.show_imported(Ok(vec![folder]));
+                    self.status_msg = format!("{title} is saved in the library.");
+                }
+                Edited::Applied(folder) => {
+                    self.state.last_applied = Some(folder);
+                    save_gui_state(&self.state);
+                    self.status_msg = "Wallpaper applied.".into();
+                }
+                Edited::Failed(why) => self.status_msg = why,
+            }
+        }
+    }
+
+    /// Install from the Workshop, off the drawing thread.
+    fn install_item(&mut self, item: crate::workshop::Item) {
+        if self.importing.is_some() {
+            self.status_msg = "Still importing the previous one.".into();
+            return;
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        self.importing = Some(receive);
+        self.status_msg = format!("Installing {}...", item.title);
+        std::thread::spawn(move || {
+            let added = crate::library::root().ok_or_else(|| anyhow::anyhow!("no data directory")).and_then(|root| item.install(&root));
+            let _ = send.send(added.map_err(|e| format!("Could not install {}: {e:#}", item.title)));
+        });
+    }
+
+    /// Put the selected wallpaper into the shared folder, off the drawing thread:
+    /// a scene is rendered first.
+    fn publish_selected(&mut self) {
+        let Some(entry) = self.selected.and_then(|i| self.library.get(i)) else { return };
+        let Some(folder) = crate::workshop::catalogue() else { return };
+        let (path, title) = (entry.path.clone(), entry.title.clone());
+        let (send, receive) = std::sync::mpsc::channel();
+        self.publishing = Some(receive);
+        self.status_msg = format!("Publishing {title}...");
+        std::thread::spawn(move || {
+            let done = crate::workshop::publish(&path, &folder);
+            let _ = send.send(match done {
+                Ok(id) => Ok(format!("{title} is in the shared folder as {id}.")),
+                Err(e) => Err(format!("Could not publish {title}: {e:#}")),
+            });
+        });
+    }
+
+    fn draw_workshop(&mut self, ui: &mut egui::Ui) {
+        let selected = self.selected.and_then(|i| self.library.get(i)).map(|e| e.title.clone());
+        let busy = self.importing.is_some() || self.publishing.is_some();
+        let Some(view) = self.workshop.as_mut() else { return };
+        let action = view.draw(ui, selected.as_deref(), busy);
+        match action {
+            workshop::Action::None => {}
+            workshop::Action::Close => self.workshop = None,
+            workshop::Action::Install(item) => self.install_item(item),
+            workshop::Action::Remove(copy) => self.confirm_remove = Some(copy),
+            workshop::Action::Publish => self.publish_selected(),
+            workshop::Action::Choose => {
+                if self.picking.is_none() {
+                    self.pick(true);
+                    self.choosing_catalogue = true;
+                }
+            }
+            workshop::Action::Forget => self.use_catalogue(ui.ctx(), None),
+        }
+    }
+
+    fn use_catalogue(&mut self, ctx: &egui::Context, folder: Option<&Path>) {
+        if let Err(e) = crate::workshop::set_catalogue(folder) {
+            self.status_msg = format!("The shared folder could not be saved: {e:#}");
+        }
+        if let Some(view) = self.workshop.as_mut() {
+            view.refresh(ctx);
+        }
+    }
+
+    /// Presets may work now that another wallpaper has come, or no longer.
+    fn recheck_presets(&mut self) {
+        for entry in &mut self.library {
+            if crate::library::read_project(&entry.path).is_ok_and(|p| p["dependency"].is_string()) {
+                entry.kind = folder_info(&entry.path).1;
+                entry.status = check_status(&entry.path);
+                entry.stand_in = crate::library::missing_dependency(&entry.path).and_then(|id| crate::workshop::stand_in(&id, None));
+            }
+        }
+        self.props = None;
     }
 
     /// Import a file, archive or folder, off the drawing thread: converting
@@ -343,6 +502,34 @@ impl WallkilnApp {
     /// once: as the copy.
     fn drop_superseded(&mut self) {
         self.library.retain(|e| crate::library::imported_copy(&e.path).is_none_or(|copy| copy == e.path));
+        self.drop_twins();
+    }
+
+    /// The same wallpaper from a ZIP and from Steam is listed once. No file is
+    /// touched, and the other copy comes back when the listed one goes.
+    fn drop_twins(&mut self) {
+        let steam = crate::library::wallpaper_engine_folders();
+        let copies: Vec<Copy> = self
+            .library
+            .iter()
+            .map(|e| Copy {
+                title: e.title.trim().to_lowercase(),
+                kind: &e.kind,
+                usable: !matches!(e.status, WallpaperStatus::NotSupported(_)),
+                steam: steam.contains(&e.path),
+            })
+            .collect();
+        let drop = second_copies(&copies);
+        let mut at = 0;
+        let twins = &mut self.twins;
+        self.library.retain(|e| {
+            at += 1;
+            if drop.contains(&(at - 1)) {
+                twins.push(e.path.clone());
+                return false;
+            }
+            true
+        });
     }
 
     fn show_imported(&mut self, added: Result<Vec<PathBuf>, String>) {
@@ -359,7 +546,12 @@ impl WallkilnApp {
             self.add_path(folder.clone());
         }
         self.drop_superseded();
-        self.selected = folders.first().and_then(|f| self.library.iter().position(|e| &e.path == f));
+        self.recheck_presets();
+        // The new one may be listed as its other copy.
+        self.selected = folders.first().and_then(|f| {
+            let title = folder_info(f).0;
+            self.library.iter().position(|e| &e.path == f).or_else(|| self.library.iter().position(|e| e.title == title))
+        });
         self.sync_state();
         // Show it even if another kind only was listed.
         self.filter = "all";
@@ -541,8 +733,16 @@ impl WallkilnApp {
 
     fn drop_entry(&mut self, path: &Path) {
         self.library.retain(|e| e.path != path);
+        // What it stood for may have been the only other copy.
+        for twin in std::mem::take(&mut self.twins) {
+            if twin.exists() {
+                self.add_path(twin);
+            }
+        }
+        self.drop_twins();
         self.selected = None;
         self.marked.remove(path);
+        self.recheck_presets();
         self.sync_state();
     }
 
@@ -555,13 +755,33 @@ impl WallkilnApp {
         let Some(entry) = self.selected.and_then(|i| self.library.get(i)) else { return };
         let mut action = properties::Action::None;
         let mut apply = false;
+        let mut install = false;
+        let mut edit = false;
         egui::SidePanel::right("properties").default_width(320.0).min_width(240.0).resizable(true).show(ctx, |ui| {
             apply = draw_details(ui, entry);
+            if entry.editable {
+                edit = ui.button("Edit...").on_hover_text("Change it in the editor. A picture or video is opened as a copy").clicked();
+            }
+            if let Some(item) = &entry.stand_in {
+                let button = ui.add_enabled(self.importing.is_none(), theme::primary(&format!("Install \"{}\"", item.title)));
+                install = button.on_hover_text("WallKiln's own wallpaper in place of the missing one; this preset then uses it").clicked();
+            }
             if let Some(panel) = self.props.as_mut() {
                 ui.add_space(10.0);
                 action = panel.draw(ui);
             }
         });
+        if edit {
+            let path = entry.path.clone();
+            self.open_editor(ctx, Some(&path));
+            return;
+        }
+        if install {
+            if let Some(item) = entry.stand_in.clone() {
+                self.install_item(item);
+            }
+            return;
+        }
         if apply {
             let path = entry.path.clone();
             self.apply_wallpaper(&path);
@@ -600,6 +820,9 @@ impl WallkilnApp {
                             Ok(()) => {
                                 self.drop_entry(&path);
                                 self.status_msg = format!("{title} is in the trash.");
+                                if let Some(view) = self.workshop.as_mut() {
+                                    view.refresh(ctx);
+                                }
                             }
                             Err(e) => self.status_msg = format!("Could not move {title} to the trash: {e:#}"),
                         }
@@ -613,7 +836,8 @@ impl WallkilnApp {
     }
 
     fn sync_state(&mut self) {
-        self.state.library_paths = self.library.iter().map(|e| e.path.clone()).collect();
+        // The twins too: some are known from this list only.
+        self.state.library_paths = self.library.iter().map(|e| &e.path).chain(&self.twins).cloned().collect();
         save_gui_state(&self.state);
     }
 
@@ -782,6 +1006,17 @@ impl WallkilnApp {
                     self.import_wallpaper_engine();
                 }
             });
+
+            if ui.button("Create").on_hover_text("Make your own wallpaper from pictures, text, clocks, particles and sound").clicked() {
+                self.open_editor(ui.ctx(), None);
+            }
+            if ui
+                .selectable_label(self.workshop.is_some(), "Workshop")
+                .on_hover_text("Wallpapers to install: built in, or from a folder you share")
+                .clicked()
+            {
+                self.workshop = if self.workshop.is_some() { None } else { Some(workshop::View::open(ui.ctx())) };
+            }
 
             ui.separator();
 
@@ -1292,7 +1527,13 @@ impl eframe::App for WallkilnApp {
         }
         if let Some(picked) = self.picking.as_ref().and_then(|r| r.try_recv().ok()) {
             self.picking = None;
+            let catalogue = std::mem::take(&mut self.choosing_catalogue);
             match picked {
+                Ok(path) if catalogue => {
+                    if !path.is_empty() {
+                        self.use_catalogue(ctx, Some(Path::new(&path)));
+                    }
+                }
                 Ok(path) if !path.is_empty() && self.save_for.is_some() => self.start_export(PathBuf::from(path)),
                 Ok(path) if !path.is_empty() => self.add_entry(PathBuf::from(path)),
                 Ok(_) => self.save_for = None,
@@ -1305,8 +1546,19 @@ impl eframe::App for WallkilnApp {
         if let Some(added) = self.importing.as_ref().and_then(|r| r.try_recv().ok()) {
             self.importing = None;
             self.show_imported(added);
+            if let Some(view) = self.workshop.as_mut() {
+                view.refresh(ctx);
+            }
         }
-        if self.importing.is_some() {
+        self.read_edited();
+        if let Some(done) = self.publishing.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.publishing = None;
+            self.status_msg = done.unwrap_or_else(|e| e);
+            if let Some(view) = self.workshop.as_mut() {
+                view.refresh(ctx);
+            }
+        }
+        if self.importing.is_some() || self.publishing.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
@@ -1337,10 +1589,16 @@ impl eframe::App for WallkilnApp {
             ui.add_space(3.0);
         });
 
-        self.draw_properties(ctx);
+        if self.workshop.is_none() {
+            self.draw_properties(ctx);
+        }
 
         // Central panel: library grid
         egui::CentralPanel::default().show(ctx, |ui| {
+            if self.workshop.is_some() {
+                self.draw_workshop(ui);
+                return;
+            }
             self.draw_filter_bar(ui);
             ui.separator();
             if self.list_view {
@@ -1574,6 +1832,30 @@ fn application_status(path: &Path) -> WallpaperStatus {
         Some(_) => WallpaperStatus::Works,
         None => WallpaperStatus::NotSupported("the program it names is missing".into()),
     }
+}
+
+/// What tells copies of one wallpaper apart.
+struct Copy<'a> {
+    title: String,
+    kind: &'a str,
+    usable: bool,
+    /// Lies where Wallpaper Engine keeps its wallpapers.
+    steam: bool,
+}
+
+/// Which entries are second copies of another: one in Steam and one elsewhere,
+/// of the same title. The library's stays, unless it is only the rendered
+/// video of a scene that Steam has itself, or cannot be shown.
+fn second_copies(copies: &[Copy]) -> std::collections::HashSet<usize> {
+    let mut drop = std::collections::HashSet::new();
+    for (s, ours) in copies.iter().enumerate().filter(|(_, c)| c.steam) {
+        for (l, other) in copies.iter().enumerate().filter(|(_, c)| !c.steam && c.title == ours.title) {
+            let original = matches!(ours.kind, "scene" | "application") && other.kind != ours.kind;
+            let steam_stays = ours.usable && (original || !other.usable);
+            drop.insert(if steam_stays { l } else { s });
+        }
+    }
+    drop
 }
 
 /// Folders downloaded by Wallpaper Engine; empty without Steam.
@@ -1833,6 +2115,18 @@ fn load_gui_state() -> GuiState {
     }
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// Every wallpaper the window lists: the library, and folders that lie
+/// elsewhere (the library of earlier versions on Windows among them).
+pub fn known_folders() -> Vec<PathBuf> {
+    let mut found = crate::library::folders();
+    for path in load_gui_state().library_paths {
+        if !found.contains(&path) && path.join("project.json").is_file() {
+            found.push(path);
+        }
+    }
+    found
 }
 
 fn save_gui_state(state: &GuiState) {
@@ -2127,6 +2421,25 @@ mod tests {
             let (cols, card) = super::grid_columns(avail, 165.0, 8.0);
             assert!(cols as f32 * card + (cols as f32 + 1.0) * 8.0 <= avail + 0.01, "{avail}");
         }
+    }
+
+    #[test]
+    fn a_wallpaper_from_steam_and_from_a_zip_is_listed_once() {
+        let copy = |title: &str, kind: &'static str, usable, steam| Copy { title: title.into(), kind, usable, steam };
+        let copies = [
+            copy("rain", "web", true, false),
+            copy("rain", "web", true, true), // the same page: the library's stays
+            copy("beach", "video", true, false), // only the video of the scene below
+            copy("beach", "scene", true, true),
+            copy("clock", "unknown", false, false), // cannot be shown
+            copy("clock", "web", true, true),
+            copy("ori", "video", true, true), // in Steam only
+            copy("twice", "video", true, false), // two of the user's own: both stay
+            copy("twice", "video", true, false),
+        ];
+        let mut dropped: Vec<usize> = second_copies(&copies).into_iter().collect();
+        dropped.sort();
+        assert_eq!(dropped, [1, 2, 4]);
     }
 
     #[test]
