@@ -95,7 +95,7 @@ pub fn can_edit(folder: &Path) -> bool {
 /// window, say the address instead.
 pub fn run(folder: Option<&Path>, print_url: bool) -> Result<()> {
     let root = crate::library::root().context("no data directory")?;
-    let data = root.parent().context("no data directory")?.join("editor");
+    let data = dirs::data_dir().context("no data directory")?.join("wallkiln").join("editor");
     forget_old(&data);
     let dir = data.join(std::process::id().to_string());
     let _ = std::fs::remove_dir_all(&dir);

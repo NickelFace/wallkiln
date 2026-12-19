@@ -47,6 +47,7 @@ mod script;
 #[cfg_attr(windows, path = "win_shortcut.rs")]
 mod shortcut;
 mod sound;
+mod storage;
 mod support;
 mod tex;
 mod text;
@@ -203,6 +204,13 @@ enum Command {
     Cache {
         #[arg(long)]
         clean: bool,
+    },
+
+    /// Say where the library is, or move it to another folder.
+    Library {
+        /// The new folder. Copies are checked before the old ones go to the trash.
+        #[arg(long)]
+        move_to: Option<PathBuf>,
     },
 
     /// Show the tray icon.
@@ -374,6 +382,13 @@ fn main() -> Result<()> {
             let (files, bytes) = animate::cache(clean)?;
             let what = if clean { "deleted" } else { "rendered videos" };
             println!("{what}: {files}, {:.1} MB", bytes as f64 / 1e6);
+        }
+
+        Command::Library { move_to } => {
+            if let Some(to) = move_to {
+                println!("{} wallpapers are in the new library", storage::move_library(&to)?);
+            }
+            println!("{}", library::root().context("no data directory")?.display());
         }
 
         Command::Tray => desktop::run_tray()?,

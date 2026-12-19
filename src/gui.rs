@@ -21,6 +21,7 @@
 
 mod properties;
 mod progress;
+mod storage;
 mod theme;
 mod words;
 
@@ -155,6 +156,8 @@ enum Asked {
     Apply,
     Edit,
     Rename,
+    /// Copy what only Steam has of it into the library.
+    Keep,
 }
 
 // ── App ───────────────────────────────────────────────────────────────────────
@@ -196,6 +199,7 @@ pub struct WallkilnApp {
     exported: progress::Progress, // of the wallpaper being exported
     confirm_remove: Option<PathBuf>,                              // a library copy waiting for "move to trash?"
     renaming: Option<(PathBuf, String)>, // a wallpaper and the name being typed for it
+    storage: storage::Storage,
     confirm_program: Option<(PathBuf, PathBuf)>,                  // a wallpaper that is a program, and the program, waiting for "allow?"
     previews: Previews,                                           // pictures decoded off the drawing thread
     plugin_updated: bool,                                         // Plasma still runs an older copy of the plugin
@@ -280,6 +284,7 @@ impl WallkilnApp {
             exported: Default::default(),
             confirm_remove: None,
             renaming: None,
+            storage: Default::default(),
             confirm_program: None,
             previews: Previews::start(cc.egui_ctx.clone()),
             plugin_updated: crate::plasma::plugin_waits_for_restart(),
@@ -305,20 +310,7 @@ impl WallkilnApp {
             set_autostart(true);
         }
 
-        // Load library from persisted paths
-        for p in &state.library_paths {
-            app.add_path(p.clone());
-        }
-        // Videos the user has added.
-        for p in crate::library::folders() {
-            app.add_path(p);
-        }
-        // Whatever is already downloaded from the Workshop, when there is any.
-        for p in workshop_folders() {
-            app.add_path(p);
-        }
-        app.drop_superseded();
-        app.status_msg.clear();
+        app.load_library();
 
         if restore {
             if let Some(path) = state.last_applied.clone() {
@@ -331,6 +323,15 @@ impl WallkilnApp {
 
     // ── Library management ────────────────────────────────────────────────────
 
+    /// Everything the window lists: what it listed before, the library, and Steam.
+    fn load_library(&mut self) {
+        for p in self.state.library_paths.clone().into_iter().chain(crate::library::folders()).chain(workshop_folders()) {
+            self.add_path(p);
+        }
+        self.drop_superseded();
+        self.status_msg.clear();
+    }
+
     fn add_path(&mut self, path: PathBuf) {
         if !path.exists() {
             self.status_msg = format!("Path not found: {}", path.display());
@@ -342,7 +343,7 @@ impl WallkilnApp {
         }
         // What stands in for a missing wallpaper belongs to its preset; earlier
         // versions installed it into the library.
-        if crate::library::read_project(&path).is_ok_and(|p| p["source"].as_str().is_some_and(|s| s.starts_with(crate::standin::SOURCE))) {
+        if crate::standin::is_one(&path) {
             return;
         }
 
@@ -486,6 +487,23 @@ impl WallkilnApp {
                 .ok_or_else(|| anyhow::anyhow!("no data directory"))
                 .and_then(|root| crate::library::import(&path, &root));
             let _ = send.send(added.map_err(|e| format!("{e:#}")));
+        });
+    }
+
+    fn keep_from_steam(&mut self, path: &Path) {
+        if self.importing.is_some() {
+            self.status_msg = "Still importing the previous one.".into();
+            return;
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        self.importing = Some(receive);
+        self.status_msg = "Copying from Steam…".into();
+        let folders = crate::library::only_in_steam(path);
+        std::thread::spawn(move || {
+            let kept = crate::library::root()
+                .ok_or_else(|| anyhow::anyhow!("no data directory"))
+                .and_then(|root| crate::library::keep(&folders, &root));
+            let _ = send.send(kept.map_err(|e| format!("{e:#}")));
         });
     }
 
@@ -774,6 +792,7 @@ impl WallkilnApp {
             Asked::Nothing => {}
             Asked::Apply => return self.apply_wallpaper(&path),
             Asked::Edit => return self.open_editor(ctx, Some(&path)),
+            Asked::Keep => return self.keep_from_steam(&path),
             Asked::Rename => {
                 self.renaming = Some((path, entry.title.clone()));
                 return;
@@ -1514,6 +1533,8 @@ impl WallkilnApp {
                         });
                     ui.end_row();
 
+                    self.draw_storage_rows(ui);
+
                     ui.label("Keep rendered scenes:").on_hover_text("A scene shown again is not rendered again. The oldest go first");
                     egui::ComboBox::from_id_salt("video_cache_cb")
                         .selected_text(format!("up to {} GB", self.state.settings.video_cache_gb))
@@ -1550,7 +1571,8 @@ impl WallkilnApp {
                     }
                 });
             });
-        self.settings_open = open;
+        // The rows may have closed it as well.
+        self.settings_open &= open;
     }
 }
 
@@ -1618,6 +1640,12 @@ impl eframe::App for WallkilnApp {
         self.follow_settings(ctx);
         self.load_pending_previews(ctx);
 
+        if self.library_moves() {
+            egui::CentralPanel::default().show(ctx, |_| {});
+            self.draw_storage(ctx);
+            return;
+        }
+
         // Top toolbar
         egui::TopBottomPanel::top("top_bar").min_height(36.0).show(ctx, |ui| {
             ui.add_space(4.0);
@@ -1649,6 +1677,7 @@ impl eframe::App for WallkilnApp {
         self.draw_settings(ctx);
         self.draw_confirm_remove(ctx);
         self.draw_rename(ctx);
+        self.draw_storage(ctx);
         self.draw_confirm_program(ctx);
     }
 
@@ -2043,14 +2072,14 @@ fn in_library(path: &Path) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn move_to_trash(path: &Path) -> anyhow::Result<()> {
+pub(crate) fn move_to_trash(path: &Path) -> anyhow::Result<()> {
     let status = std::process::Command::new("gio").arg("trash").arg(path).status()?;
     anyhow::ensure!(status.success(), "gio trash failed ({status})");
     Ok(())
 }
 
 #[cfg(windows)]
-fn move_to_trash(path: &Path) -> anyhow::Result<()> {
+pub(crate) fn move_to_trash(path: &Path) -> anyhow::Result<()> {
     crate::win::move_to_recycle_bin(path)
 }
 
@@ -2161,6 +2190,9 @@ fn load_gui_state() -> GuiState {
 }
 
 fn save_gui_state(state: &GuiState) {
+    if !storage::may_save() {
+        return;
+    }
     let path = gui_state_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -2392,6 +2424,11 @@ fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> Asked {
         ui.menu_button("…", |ui| {
             if ui.button("Rename").clicked() {
                 asked = Asked::Rename;
+                ui.close_menu();
+            }
+            let steam = !crate::library::only_in_steam(&entry.path).is_empty();
+            if steam && ui.button("Copy from Steam").on_hover_text("It stays in the library when Steam removes it").clicked() {
+                asked = Asked::Keep;
                 ui.close_menu();
             }
             if ui.button("Open folder").clicked() {

@@ -15,6 +15,11 @@ use std::path::{Path, PathBuf};
 /// installed into the library; the window no longer lists those.
 pub const SOURCE: &str = "wallkiln:";
 
+/// Whether `folder` is a copy of one, as earlier versions put them into the library.
+pub fn is_one(folder: &std::path::Path) -> bool {
+    crate::library::read_project(folder).is_ok_and(|p| p["source"].as_str().is_some_and(|s| s.starts_with(SOURCE)))
+}
+
 struct BuiltIn {
     id: &'static str,
     files: &'static [(&'static str, &'static [u8])],

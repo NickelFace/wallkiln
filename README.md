@@ -103,6 +103,7 @@ wallkiln add <file or folder>       # import into the library
 wallkiln export <folder> out.zip    # pack a wallpaper (--as-video for scenes)
 wallkiln check <folder>             # what works for this wallpaper
 wallkiln doctor                     # what WallKiln needs on this computer
+wallkiln library                    # where the library is (--move-to <folder>: move it)
 wallkiln cache --clean              # delete rendered videos no screen shows
 wallkiln convert <scene> --out x.mp4
 wallkiln tray                       # tray icon only

@@ -1267,6 +1267,9 @@ pub fn run_host() -> Result<()> {
     register_class();
     // Unpacked now, so that the first wallpaper does not wait for it.
     let _ = bundled("mpv");
+    if let Some(shown) = shown_text() {
+        std::thread::spawn(move || crate::storage::clear_leftovers(&shown));
+    }
 
     let open = MenuItem::new("Open WallKiln", true, None);
     let pause = MenuItem::new("Pause wallpapers", true, None);
@@ -1431,7 +1434,8 @@ pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
         let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
         op.wFunc = FO_DELETE;
         op.pFrom = from.as_ptr();
-        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16;
+        // Asks before anything that the bin cannot take would be deleted for good.
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING) as u16;
         let r = SHFileOperationW(&mut op);
         if op.fAnyOperationsAborted != 0 {
             -1

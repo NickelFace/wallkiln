@@ -20,8 +20,32 @@ const PAGES: [&str; 2] = ["html", "htm"];
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_FILES: usize = 20_000;
 
+pub fn default_root() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("wallkiln").join("library"))
+}
+
+/// The folder from the settings, read once: it is asked for each wallpaper.
+static ROOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Where everything imported is kept.
 pub fn root() -> Option<PathBuf> {
-    Some(dirs::data_dir()?.join("wallkiln/library"))
+    // Tests must not depend on the settings of this computer.
+    if cfg!(test) {
+        return default_root();
+    }
+    let mut known = ROOT.lock().ok()?;
+    if known.is_none() {
+        let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+        *known = config.library.or_else(default_root);
+    }
+    known.clone()
+}
+
+/// The library has moved: read its place again.
+pub fn forget_root() {
+    if let Ok(mut known) = ROOT.lock() {
+        *known = None;
+    }
 }
 
 /// The `project.json` of a wallpaper folder. Some are saved with a byte order
@@ -160,27 +184,56 @@ pub fn import_wallpaper_engine(root: &Path) -> Result<WeImport> {
             report.already += 1;
             continue;
         }
-        // Copy beside it first, so that a cancelled copy never looks finished.
-        let part = target.join(format!(".{}.part", name.to_string_lossy()));
-        let _ = std::fs::remove_dir_all(&part);
-        let copied = copy_tree(&source, &part, &mut (0, 0), 0).and_then(|_| {
-            let mut project = read_project(&part)?;
-            if let Some(o) = project.as_object_mut() {
-                o.insert("source".into(), source.to_string_lossy().into());
-            }
-            std::fs::write(part.join("project.json"), serde_json::to_string_pretty(&project)?)?;
-            std::fs::rename(&part, &copy)?;
-            Ok(())
-        });
-        match copied {
-            Ok(()) => report.copied.push(copy),
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&part);
-                report.failed.push(format!("{}: {e:#}", source.display()));
-            }
+        match copy_from_steam(&source, &target) {
+            Ok(copy) => report.copied.push(copy),
+            Err(e) => report.failed.push(format!("{}: {e:#}", source.display())),
         }
     }
     Ok(report)
+}
+
+/// Copy one wallpaper of Wallpaper Engine into `target`, under its own folder name.
+fn copy_from_steam(source: &Path, target: &Path) -> Result<PathBuf> {
+    let name = source.file_name().context("bad wallpaper folder")?;
+    let copy = target.join(name);
+    // Copy beside it first, so that a cancelled copy never looks finished.
+    let part = target.join(format!(".{}.part", name.to_string_lossy()));
+    let _ = std::fs::remove_dir_all(&part);
+    let copied = copy_tree(source, &part, &mut (0, 0), 0).and_then(|_| {
+        let mut project = read_project(&part)?;
+        if let Some(o) = project.as_object_mut() {
+            o.insert("source".into(), source.to_string_lossy().into());
+        }
+        std::fs::write(part.join("project.json"), serde_json::to_string_pretty(&project)?)?;
+        std::fs::rename(&part, &copy)?;
+        Ok(())
+    });
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(&part);
+    }
+    copied.map(|_| copy)
+}
+
+/// What of a wallpaper only Steam has: itself, and for a preset the wallpaper
+/// it is made from.
+pub fn only_in_steam(folder: &Path) -> Vec<PathBuf> {
+    let base = resolve_preset(folder).0;
+    let steam = steam_libraries();
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let mut found: Vec<PathBuf> = Vec::new();
+    for p in [folder.to_path_buf(), base] {
+        if steam.iter().any(|s| real(&p).starts_with(s)) && imported_copy(&p).is_none() && !found.contains(&p) {
+            found.push(p);
+        }
+    }
+    found
+}
+
+/// Copy those into the library, so that they stay when Steam removes them.
+pub fn keep(folders: &[PathBuf], root: &Path) -> Result<Vec<PathBuf>> {
+    let target = root.join(WE_FOLDER);
+    std::fs::create_dir_all(&target)?;
+    folders.iter().map(|f| copy_from_steam(f, &target)).collect()
 }
 
 /// Import anything supported and return the wallpaper folders it gave.
