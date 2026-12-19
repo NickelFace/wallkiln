@@ -3,8 +3,13 @@
 //
 // Draws a wallpaper made in WallKiln's editor: the same code in the editor and
 // on the desktop, so both look alike. A design is
-//   { format: 1, width, height, background, fps, layers: [ { id, type, … } ] }
-// with the first layer at the back; x and y are a layer's middle.
+//   { format, width, height, background, fps, length, layers: [ { id, type, … } ] }
+// with the first layer at the back; x and y are a layer's middle. Format 2 has
+// more: a layer may have keyframes,
+//   keys: { place: [ { t, x, y, e }, … ], size: […], rot: […], opacity: […], color: […] }
+// each with its time in seconds, the values it sets, and how the way to the
+// next one goes (e). They repeat after `length` seconds. `group` and
+// `groups` are for the editor only.
 'use strict';
 class WallKilnPlayer {
     constructor(canvas, design, options) {
@@ -24,6 +29,8 @@ class WallKilnPlayer {
         this.last = 0;
         this.start = performance.now();
         this.user = {}; // values from the wallpaper's settings
+        this.at = 0; // seconds into the keyframes
+        this.playing = !this.options.editing;
         this.set(design);
     }
 
@@ -96,8 +103,9 @@ class WallKilnPlayer {
     // ── Time ──
     shown(l) { return this.value(l, 'visible') !== false; }
     moves() {
+        if (this.options.editing && this.playing) return true;
         return this.design.layers.some(l => this.shown(l) && (['video', 'particles', 'sound'].includes(l.type) ||
-            (l.anim && l.anim !== 'none') || l.bass > 0)) ||
+            (l.anim && l.anim !== 'none') || l.bass > 0 || (l.keys && this.playing))) ||
             (Math.abs(this.look.x - this.mouse.x) + Math.abs(this.look.y - this.mouse.y) > 0.002 && this.design.layers.some(l => l.parallax));
     }
     // Draw soon; goes on by itself while something moves.
@@ -123,9 +131,14 @@ class WallKilnPlayer {
 
     // ── Drawing ──
     draw(now) {
+        const since = Math.max(0, now - this.last); // also when the browser draws seldom
         const passed = Math.min(200, Math.max(1, now - this.last));
         this.last = now;
         this.time = (now - this.start) / 1000;
+        // On the desktop the keyframes follow the clock; in the editor they run when played.
+        const length = this.length();
+        if (!this.options.editing) this.at = this.time % length;
+        else if (this.playing) this.at = (this.at + since / 1000) % length;
         const keep = Math.exp(-passed / 60);
         let low = 0;
         for (let i = 0; i < 128; i++) {
@@ -141,22 +154,55 @@ class WallKilnPlayer {
         g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.filter = 'none'; g.shadowBlur = 0; g.shadowColor = 'transparent';
         g.fillStyle = d.background || '#000'; g.fillRect(0, 0, W, H);
         // The design fills every screen; what does not fit is cut at its edges.
-        const k = this.options.contain ? Math.min(W / d.width, H / d.height) : Math.max(W / d.width, H / d.height);
-        this.scale = k; this.left = (W - d.width * k) / 2; this.top = (H - d.height * k) / 2;
+        const look = this.options.view || { zoom: 1, x: 0, y: 0 }; // the editor may look closer
+        const k = (this.options.contain ? Math.min(W / d.width, H / d.height) : Math.max(W / d.width, H / d.height)) * look.zoom;
+        this.scale = k; this.left = (W - d.width * k) / 2 + look.x; this.top = (H - d.height * k) / 2 + look.y;
         for (const l of d.layers) {
             if (!this.shown(l)) continue;
             g.save();
             try { this.layer(g, l, k); } catch (e) { console.error(l.type, e); }
             g.restore();
         }
+        if (this.options.drawn) this.options.drawn();
+    }
+
+    // ── Keyframes ──
+    length() { const s = +this.design.length; return s > 0 ? Math.min(600, s) : 10; }
+    // The layer with the values its keyframes give it at this moment.
+    now(l) {
+        if (!l.keys) return l;
+        const o = { ...l };
+        for (const track in l.keys) {
+            const keys = l.keys[track];
+            if (!Array.isArray(keys) || !keys.length) continue;
+            let i = keys.length - 1;
+            while (i > 0 && keys[i].t > this.at) i--;
+            const a = keys[i], b = keys[i + 1];
+            const part = b && this.at > a.t ? WallKilnPlayer.ease(a.e, (this.at - a.t) / (b.t - a.t)) : 0;
+            for (const name in a) if (name !== 't' && name !== 'e') o[name] = part ? WallKilnPlayer.between(a[name], b[name], part) : a[name];
+        }
+        return o;
+    }
+    static ease(kind, x) {
+        switch (kind) {
+            case 'in': return x * x * x;
+            case 'out': return 1 - (1 - x) ** 3;
+            case 'in-out': return x < 0.5 ? 4 * x * x * x : 1 - (2 - 2 * x) ** 3 / 2;
+            default: return x;
+        }
+    }
+    static between(a, b, part) {
+        if (typeof a === 'number' && typeof b === 'number') return a + (b - a) * part;
+        const rgb = c => /^#[0-9a-f]{6}$/i.test(c) ? [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)) : null, p = rgb(a), q = rgb(b);
+        return p && q ? '#' + p.map((v, i) => Math.round(v + (q[i] - v) * part).toString(16).padStart(2, '0')).join('') : a;
     }
 
     // Where a layer is right now, with its motion.
     place(l) {
         const p = { x: l.x, y: l.y, rot: (l.rot || 0) * Math.PI / 180, size: 1, alpha: (l.opacity == null ? 100 : l.opacity) / 100 };
         const t = this.time * (l.speed || 50) / 50, a = (l.amount == null ? 50 : l.amount) / 50;
-        // In the editor a picked layer keeps still, so that it can be moved.
-        if (l.anim && l.anim !== 'none' && this.options.still !== l.id) {
+        // In the editor picked layers keep still, so that they can be moved.
+        if (l.anim && l.anim !== 'none' && !(this.options.still && this.options.still.includes(l.id))) {
             if (l.anim === 'float') p.y += Math.sin(t * 1.3) * 24 * a;
             else if (l.anim === 'sway') p.x += Math.sin(t) * 40 * a;
             else if (l.anim === 'pulse') p.size *= 1 + Math.sin(t * 2) * 0.06 * a;
@@ -171,6 +217,7 @@ class WallKilnPlayer {
     }
 
     layer(g, l, k) {
+        l = this.now(l);
         const p = this.place(l);
         g.translate(this.left, this.top);
         g.scale(k, k);

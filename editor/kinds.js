@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// kinds.js — what a layer can be, and the samples a wallpaper can start from.
+'use strict';
+const COMMON = { visible: true, opacity: 100, rot: 0, anim: 'none', speed: 50, amount: 50, parallax: 0, bass: 0, blur: 0, glow: 0, glowColor: '#000000', blend: 'source-over' };
+const LETTERS = { size: 90, font: 'Segoe UI', weight: 400, italic: false, color: '#ffffff', align: 'center', spacing: 0, stroke: 0, strokeColor: '#000000' };
+const TYPES = {
+    image: { name: T('Picture', 'Картинка'), sign: '▣', pick: 'image/png,image/jpeg,image/webp,image/gif,image/bmp', make: { fit: 'cover', radius: 0 } },
+    video: { name: T('Video', 'Видео'), sign: '▶', pick: 'video/mp4,video/webm', make: { fit: 'cover', radius: 0, volume: 0, rate: 100 } },
+    text: { name: T('Text', 'Текст'), sign: 'T', make: { text: T('Your text', 'Ваш текст'), ...LETTERS } },
+    clock: { name: T('Clock, date', 'Часы, дата'), sign: '◷', make: { format: 'HH:mm', lang: RU ? 'ru' : '', ...LETTERS, size: 220, weight: 300 } },
+    analog: { name: T('Dial clock', 'Циферблат'), sign: '◔', make: { w: 420, h: 420, color: '#ffffff', color2: '#ff8a4c', seconds: true, ticks: true } },
+    shape: {
+        name: T('Shape', 'Фигура'), sign: '■',
+        make: { w: 500, h: 300, shape: 'rect', fill: true, color: '#d9713c', color2: '#2b2f45', gradient: 'none', angle: 180, clear: false, radius: 24, stroke: 0, strokeColor: '#ffffff' },
+    },
+    particles: { name: T('Particles', 'Частицы'), sign: '✦', make: { kind: 'snow', count: 180, grain: 50, flow: 50, color: '#ffffff' } },
+    sound: { name: T('Sound', 'Эквалайзер'), sign: '▥', make: { w: 1100, h: 260, kind: 'bars', count: 64, thickness: 60, gain: 100, color: '#ffc24b', color2: '#d9713c', gradient: 'none', angle: 180 } },
+};
+const FULL = ['image', 'video', 'particles']; // as large as the wallpaper at first
+
+const ANIMS = [['none', T('None', 'Нет')], ['float', T('Float', 'Парит')], ['sway', T('Sway', 'Плывёт')], ['swing', T('Swing', 'Качается')], ['pulse', T('Pulse', 'Пульсирует')],
+    ['zoom', T('Slow zoom', 'Медленный наезд')], ['spin', T('Spin', 'Вращается')], ['blink', T('Blink', 'Мерцает')]];
+const BLENDS = [['source-over', T('Normal', 'Обычное')], ['screen', T('Screen', 'Экран')], ['lighter', T('Add light', 'Свечение')], ['multiply', T('Multiply', 'Умножение')],
+    ['overlay', T('Overlay', 'Перекрытие')], ['soft-light', T('Soft light', 'Мягкий свет')]];
+const FONTS = ['Segoe UI', 'Bahnschrift', 'Arial', 'Georgia', 'Times New Roman', 'Trebuchet MS', 'Verdana', 'Impact', 'Consolas', 'Segoe Script', 'Comic Sans MS'].map(f => [f, f]);
+const FORMATS = [['HH:mm', '23:59'], ['HH:mm:ss', '23:59:59'], ['h:mm A', '11:59 PM'], ['dddd', T('Weekday', 'День недели')], ['D MMMM', T('Day and month', 'Число и месяц')],
+    ['dddd, D MMMM', T('Weekday, day, month', 'День недели, число')], ['DD.MM.YYYY', '31.12.2026']];
+const EASES = [['linear', T('Even', 'Ровно')], ['in', T('Slow start', 'Плавное начало')], ['out', T('Slow end', 'Плавный конец')], ['in-out', T('Slow start and end', 'Плавно с обеих сторон')]];
+
+const blank = (layers, more) => ({ format: 1, width: 1920, height: 1080, background: '#101426', fps: 30, layers, ...more });
+const layer = (id, type, more) => ({ id, type, name: TYPES[type].name, x: 960, y: 540, ...(FULL.includes(type) ? { w: 1920, h: 1080 } : {}), ...COMMON, ...TYPES[type].make, ...more });
+const sky = (a, b, angle) => layer('l1', 'shape', { name: T('Sky', 'Небо'), w: 1920, h: 1080, radius: 0, color: a, color2: b, gradient: 'linear', angle: angle || 180, locked: true });
+const fade = (...points) => ({ opacity: points.map(([t, opacity, e]) => ({ t, opacity, e: e || 'linear' })) });
+
+const TEMPLATES = [
+    [T('Empty', 'Пустые'), () => blank([])],
+    [T('Evening clock', 'Вечерние часы'), () => blank([
+        sky('#28315c', '#e2825a'),
+        layer('l2', 'shape', { name: T('Sun', 'Солнце'), shape: 'ellipse', x: 960, y: 800, w: 460, h: 460, color: '#ffd9a0', color2: '#ff9a5c', gradient: 'linear', glow: 90, glowColor: '#ffb070' }),
+        layer('l3', 'shape', { name: T('Ground', 'Земля'), x: 960, y: 990, w: 1920, h: 360, radius: 0, color: '#2a2140', color2: '#171226', gradient: 'linear' }),
+        layer('l4', 'particles', { kind: 'fireflies', count: 45, y: 800, h: 560, color: '#ffe0a0' }),
+        layer('l5', 'clock', { y: 330, size: 250, weight: 300, expose: true }),
+        layer('l6', 'clock', { name: T('Date', 'Дата'), y: 510, size: 54, format: 'dddd, D MMMM' }),
+    ])],
+    [T('Snowy night', 'Снежная ночь'), () => blank([
+        sky('#0b1230', '#3c5a8c'),
+        layer('l2', 'particles', { name: T('Stars', 'Звёзды'), kind: 'stars', count: 220, y: 300, h: 600 }),
+        layer('l3', 'shape', { name: T('Moon', 'Луна'), shape: 'ellipse', x: 1480, y: 240, w: 190, h: 190, color: '#f4f1de', glow: 80, glowColor: '#bcd0ff' }),
+        layer('l4', 'shape', { name: T('Hill', 'Холм'), shape: 'ellipse', x: 500, y: 1180, w: 2100, h: 620, color: '#c3d4ee', color2: '#7e9ac6', gradient: 'linear' }),
+        layer('l5', 'shape', { name: T('Hill', 'Холм'), shape: 'ellipse', x: 1600, y: 1210, w: 1900, h: 560, color: '#e8f0fc', color2: '#9db5da', gradient: 'linear' }),
+        layer('l6', 'particles', { count: 260 }),
+    ])],
+    [T('Day and night', 'День и ночь'), () => blank([
+        sky('#4d8fd1', '#f2d6b0'),
+        layer('l2', 'shape', { name: T('Night', 'Ночь'), w: 1920, h: 1080, radius: 0, color: '#070b1f', color2: '#25305e', gradient: 'linear', locked: true,
+            keys: fade([0, 0], [12, 0, 'in-out'], [18, 100], [32, 100, 'in-out'], [38, 0]) }),
+        layer('l3', 'particles', { name: T('Stars', 'Звёзды'), kind: 'stars', count: 220, y: 320, h: 640,
+            keys: fade([0, 0], [15, 0, 'in-out'], [20, 100], [30, 100, 'in-out'], [35, 0]) }),
+        layer('l4', 'shape', { name: T('Sun', 'Солнце'), shape: 'ellipse', x: 960, y: 260, w: 240, h: 240, color: '#fff3c4', glow: 100, glowColor: '#ffd27a',
+            keys: {
+                place: [{ t: 0, x: 960, y: 260, e: 'in' }, { t: 17, x: 1700, y: 1250, e: 'linear' }, { t: 33, x: 220, y: 1250, e: 'out' }, { t: 50, x: 960, y: 260, e: 'linear' }],
+                color: [{ t: 0, color: '#fff3c4', e: 'in' }, { t: 16, color: '#ff8a4c', e: 'linear' }, { t: 34, color: '#ff8a4c', e: 'out' }, { t: 50, color: '#fff3c4', e: 'linear' }],
+            } }),
+        layer('l5', 'shape', { name: T('Hill', 'Холм'), shape: 'ellipse', x: 960, y: 1230, w: 2700, h: 640, color: '#2f4a3a', color2: '#16251f', gradient: 'linear', locked: true }),
+        layer('l6', 'clock', { y: 560, size: 210, weight: 300, expose: true }),
+    ], { format: 2, length: 50 })],
+    [T('Music', 'Музыка'), () => blank([
+        sky('#120c24', '#3a1c4e', 135),
+        layer('l2', 'particles', { kind: 'dust', count: 120, color: '#d7b6ff' }),
+        layer('l3', 'sound', { kind: 'ring', w: 900, h: 900, count: 120, color: '#ff8a5c', glow: 24, glowColor: '#ff5c8a', expose: true }),
+        layer('l4', 'clock', { size: 150, weight: 300, bass: 40 }),
+    ])],
+    [T('Rain and text', 'Дождь и текст'), () => blank([
+        sky('#1f2a36', '#4b6070'),
+        layer('l2', 'particles', { kind: 'rain', count: 320, color: '#bcd4e6' }),
+        layer('l3', 'text', { text: T('Slow down', 'Не спеши'), size: 170, weight: 300, spacing: 12, anim: 'float', amount: 25, expose: true }),
+    ])],
+    [T('From my file…', 'Из моего файла…'), null],
+];

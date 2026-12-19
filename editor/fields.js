@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// fields.js — the settings of what is picked, on the right.
+'use strict';
+
+// ── Kinds of fields ── `all` are the objects a field changes: layers, or the design.
+const seen = (o, key) => o === design ? o[key] : player.now(o)[key];
+const put = (all, key, v) => { for (const o of all) if (o === design) o[key] = v; else write(o, key, v); };
+
+function slide(all, key, label, low, high, step) {
+    const value = seen(all[0], key) || 0, whole = key === 'opacity' || key === 'volume';
+    const range = el('input', { type: 'range', min: low, max: high, step: step || 1, value });
+    const num = el('input', { type: 'number', step: step || 1, value: round(value, 2), ariaLabel: label });
+    range.oninput = () => { num.value = range.value; put(all, key, +range.value); change(); drawTimeline(); };
+    num.oninput = () => {
+        if (num.value === '' || !isFinite(+num.value)) return;
+        // Typed numbers may go beyond the slider, but not beyond sense.
+        const v = clamp(+num.value, low < 0 ? -1e5 : low, whole ? high : Math.max(high, 1e4));
+        range.value = v; put(all, key, v); change(); drawTimeline();
+    };
+    num.dataset.key = key;
+    return field(label, el('span', { className: 'slide' }, range, num));
+}
+function choose(all, key, label, options) {
+    const value = seen(all[0], key), s = el('select', {}, ...options.map(([v, t]) => el('option', { value: v, textContent: t })));
+    if (!options.some(([v]) => String(v) === String(value))) s.append(el('option', { value, textContent: value }));
+    s.value = value;
+    s.onchange = () => { put(all, key, typeof options[0][0] === 'number' ? +s.value : s.value); change(true); drawFields(); };
+    return field(label, s);
+}
+function color(all, key, label) {
+    const value = seen(all[0], key), i = el('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(value) ? value : '#ffffff' });
+    i.oninput = () => { put(all, key, i.value); change(); drawTimeline(); };
+    i.dataset.key = key;
+    return field(label, i);
+}
+function check(all, key, label, hint) {
+    const i = el('input', { type: 'checkbox', checked: !!all[0][key] });
+    i.onchange = () => { put(all, key, i.checked); change(true); drawFields(); };
+    const f = field(label, i); if (hint) f.title = hint;
+    return f;
+}
+function line(l, key, label, big) {
+    const i = big ? el('textarea', { value: l[key] || '', rows: 3 }) : el('input', { type: 'text', value: l[key] || '' });
+    i.oninput = () => { l[key] = i.value; change(); if (key === 'name' || key === 'text') drawLayers(); };
+    return field(label, i);
+}
+// The present values in the fields that are there, without making them anew.
+function syncFields() {
+    const l = only() || picks()[0]; if (!l) return;
+    const o = player.now(l);
+    for (const i of document.querySelectorAll('#fields input[data-key]')) {
+        if (o[i.dataset.key] == null || i === document.activeElement) continue;
+        if (i.type === 'color') i.value = o[i.dataset.key]; else { i.value = round(o[i.dataset.key], 2); i.previousSibling.value = i.value; }
+    }
+}
+
+// ── Aligning ──
+function shift(l, dx, dy) { const o = player.now(l); if (dx) write(l, 'x', round(o.x + dx)); if (dy) write(l, 'y', round(o.y + dy)); }
+// One layer, or one group, goes to the edges of the wallpaper; several go to each other's.
+function align(how) {
+    const all = free(); if (!all.length) return;
+    const whole = all.length === 1 || isGroup(), frame = whole ? { x1: 0, y1: 0, x2: design.width, y2: design.height } : bounds(all);
+    const move = new Map(all.map(l => [l, bounds(whole ? all : [l])]));
+    for (const [l, b] of move) shift(l,
+        { left: frame.x1 - b.x1, centre: (frame.x1 + frame.x2 - b.x1 - b.x2) / 2, right: frame.x2 - b.x2 }[how],
+        { top: frame.y1 - b.y1, middle: (frame.y1 + frame.y2 - b.y1 - b.y2) / 2, bottom: frame.y2 - b.y2 }[how]);
+    change(true); drawFields(); drawTimeline();
+}
+// The same space between neighbours; the outer two stay.
+function spread(axis) {
+    const all = free().map(l => ({ l, b: bounds([l]) })), from = axis + '1', to = axis + '2';
+    if (all.length < 3) return;
+    all.sort((p, q) => p.b[from] + p.b[to] - q.b[from] - q.b[to]);
+    const filled = all.reduce((sum, p) => sum + p.b[to] - p.b[from], 0), gap = (all[all.length - 1].b[to] - all[0].b[from] - filled) / (all.length - 1);
+    let at = all[0].b[from];
+    for (const { l, b } of all) { const d = at - b[from]; shift(l, axis === 'x' ? d : 0, axis === 'y' ? d : 0); at += b[to] - b[from] + gap; }
+    change(true); drawFields(); drawTimeline();
+}
+function alignRow() {
+    const b = (sign, hint, how) => el('button', { className: 'icon', textContent: sign, title: hint, ariaLabel: hint, onclick: () => align(how) });
+    const r = el('div', { className: 'row tools' }, b('⇤', T('Left', 'По левому краю'), 'left'), b('↔', T('Centre across', 'По центру'), 'centre'), b('⇥', T('Right', 'По правому краю'), 'right'),
+        b('⤒', T('Top', 'По верху'), 'top'), b('↕', T('Centre down', 'По середине'), 'middle'), b('⤓', T('Bottom', 'По низу'), 'bottom'));
+    if (picked.length > 2 && !isGroup()) r.append(
+        el('button', { textContent: T('Spread across', 'Распределить ↔'), onclick: () => spread('x') }), el('button', { textContent: T('Spread down', 'Распределить ↕'), onclick: () => spread('y') }));
+    return r;
+}
+
+// ── What is shown for what is picked ──
+function drawFields() {
+    const box = $('fields'), l = only();
+    box.replaceChildren(...(l ? layerFields(l) : picked.length ? severalFields(picks()) : wallpaperFields()));
+}
+
+function wallpaperFields() {
+    const d = [design];
+    return [head(T('Wallpaper', 'Обои')), color(d, 'background', T('Background', 'Фон')),
+        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]),
+        note(T('Pick a layer to change it. Drag to move, pull a corner to resize, the round handle to turn. Shift and a click picks several, Shift and a drag draws a frame around them.',
+            'Выберите слой, чтобы изменить его. Тяните, чтобы двигать; за угол — менять размер; за круглую ручку — поворачивать. Shift и щелчок выбирают несколько слоёв, Shift и протягивание — рамкой.')),
+        note(T('Ctrl+C, Ctrl+V copy and paste, Ctrl+D doubles, Ctrl+G groups, Delete removes, arrows move by a pixel. Space plays the timeline. Ctrl and the wheel zoom, the wheel moves the view, Ctrl+0 shows all.',
+            'Ctrl+C и Ctrl+V — копировать и вставить, Ctrl+D — удвоить, Ctrl+G — в группу, Delete — удалить, стрелки двигают на пиксель. Пробел запускает шкалу времени. Ctrl и колесо меняют масштаб, колесо двигает вид, Ctrl+0 — всё целиком.'))];
+}
+
+function severalFields(all) {
+    return [head(isGroup() ? (design.groups || {})[all[0].group] || T('Group', 'Группа') : T('Layers picked: ', 'Выбрано слоёв: ') + all.length), alignRow(),
+        slide(all, 'opacity', T('Opacity, %', 'Непрозрачность, %'), 0, 100), slide(all, 'parallax', T('Follow mouse', 'За мышью'), -100, 100),
+        choose(all, 'blend', T('Blending', 'Наложение'), BLENDS),
+        row(...(isGroup() ? [] : [el('button', { textContent: T('Group', 'В группу'), onclick: group })]),
+            ...(all.some(l => l.group) ? [el('button', { textContent: T('Ungroup', 'Разгруппировать'), onclick: ungroup })] : []),
+            el('button', { textContent: T('Duplicate', 'Копировать'), onclick: duplicate }), el('button', { textContent: T('Delete', 'Удалить'), onclick: remove }))];
+}
+
+function letterFields(l, a) {
+    const f = [slide(a, 'size', T('Size', 'Размер'), 8, 600), choose(a, 'font', T('Font', 'Шрифт'), FONTS),
+        row(el('button', { textContent: l.fontAsset ? T('Change own font…', 'Сменить свой шрифт…') : T('Own font…', 'Свой шрифт…'), onclick: () => browse('.ttf,.otf,.woff,.woff2', names => { l.fontAsset = names[0]; change(true); drawFields(); }) }),
+            ...(l.fontAsset ? [el('button', { textContent: T('Remove font', 'Убрать шрифт'), onclick: () => { delete l.fontAsset; change(true); drawFields(); } })] : [])),
+        choose(a, 'weight', T('Weight', 'Насыщенность'), [[100, T('Thin', 'Тонкий')], [300, T('Light', 'Лёгкий')], [400, T('Regular', 'Обычный')], [600, T('Semibold', 'Полужирный')], [800, T('Bold', 'Жирный')]]),
+        check(a, 'italic', T('Italic', 'Курсив')), color(a, 'color', T('Colour', 'Цвет')),
+        choose(a, 'align', T('Align', 'Выравнивание'), [['left', T('Left', 'Слева')], ['center', T('Centre', 'По центру')], ['right', T('Right', 'Справа')]]),
+        slide(a, 'spacing', T('Spacing', 'Интервал'), -20, 100), slide(a, 'stroke', T('Outline', 'Обводка'), 0, 30)];
+    if (l.stroke) f.push(color(a, 'strokeColor', T('Outline colour', 'Цвет обводки')));
+    return f;
+}
+
+// What only layers of one type have.
+const OWN_FIELDS = {
+    text: (l, a) => [line(l, 'text', T('Text', 'Текст'), true), ...letterFields(l, a)],
+    clock: (l, a) => {
+        const pattern = line(l, 'format', T('Pattern', 'Шаблон'));
+        pattern.title = 'HH H hh h mm ss A · dddd ddd D DD · MMMM MMM MM M · YYYY YY · [' + T('plain text', 'обычный текст') + ']';
+        return [choose(a, 'lang', T('Language', 'Язык даты'), [['', T('Of the computer', 'Как на компьютере')], ['ru', 'Русский'], ['en', 'English'], ['uk', 'Українська'], ['de', 'Deutsch'], ['fr', 'Français'], ['es', 'Español']]),
+            choose(a, 'format', T('Shows', 'Показывает'), FORMATS), pattern, ...letterFields(l, a)];
+    },
+    image: (l, a) => [
+        row(el('button', { textContent: T('Replace file…', 'Заменить файл…'), onclick: () => browse(TYPES[l.type].pick, names => { l.asset = names[0]; change(true); }) }),
+            el('button', { textContent: T('Fill the screen', 'На весь экран'), onclick: () => { for (const [k, v] of Object.entries({ x: design.width / 2, y: design.height / 2, w: design.width, h: design.height, rot: 0 })) write(l, k, v); change(true); drawFields(); drawTimeline(); } })),
+        choose(a, 'fit', T('Fit', 'Вписать'), [['cover', T('Fill, cut edges', 'Заполнить, обрезав края')], ['contain', T('Whole picture', 'Целиком')], ['stretch', T('Stretch', 'Растянуть')]]),
+        slide(a, 'radius', T('Round corners', 'Скругление'), 0, 540)],
+    video: (l, a) => [...OWN_FIELDS.image(l, a), slide(a, 'volume', T('Volume', 'Громкость'), 0, 100), slide(a, 'rate', T('Speed, %', 'Скорость, %'), 10, 300)],
+    shape: (l, a) => [
+        choose(a, 'shape', T('Shape', 'Форма'), [['rect', T('Rectangle', 'Прямоугольник')], ['ellipse', T('Ellipse', 'Эллипс')]]), check(a, 'fill', T('Fill', 'Заливка')),
+        ...(l.shape === 'rect' ? [slide(a, 'radius', T('Round corners', 'Скругление'), 0, 540)] : []),
+        slide(a, 'stroke', T('Outline', 'Обводка'), 0, 60), ...(l.stroke ? [color(a, 'strokeColor', T('Outline colour', 'Цвет обводки'))] : []), color(a, 'color', T('Colour', 'Цвет')), ...gradientFields(l, a)],
+    particles: (l, a) => [
+        choose(a, 'kind', T('Kind', 'Вид'), [['snow', T('Snow', 'Снег')], ['rain', T('Rain', 'Дождь')], ['stars', T('Stars', 'Звёзды')], ['fireflies', T('Fireflies', 'Светлячки')], ['dust', T('Dust', 'Пыль')], ['bubbles', T('Bubbles', 'Пузыри')]]),
+        slide(a, 'count', T('How many', 'Количество'), 5, 800), slide(a, 'grain', T('Size', 'Размер'), 5, 200), slide(a, 'flow', T('Speed', 'Скорость'), 0, 200), color(a, 'color', T('Colour', 'Цвет'))],
+    sound: (l, a) => [
+        choose(a, 'kind', T('Kind', 'Вид'), [['bars', T('Bars', 'Столбики')], ['mirror', T('Both ways', 'В обе стороны')], ['ring', T('Ring', 'Кольцо')], ['wave', T('Wave', 'Волна')]]),
+        slide(a, 'count', T('Bars', 'Столбиков'), 8, 200), slide(a, 'thickness', T('Thickness, %', 'Толщина, %'), 5, 100), slide(a, 'gain', T('Height, %', 'Высота, %'), 10, 300), color(a, 'color', T('Colour', 'Цвет')), ...gradientFields(l, a)],
+    analog: (l, a) => [check(a, 'seconds', T('Second hand', 'Секундная стрелка')), check(a, 'ticks', T('Minute marks', 'Деления минут')), color(a, 'color', T('Colour', 'Цвет')), color(a, 'color2', T('Second hand', 'Секундная'))],
+};
+function gradientFields(l, a) {
+    const f = [choose(a, 'gradient', T('Gradient', 'Градиент'), [['none', T('None', 'Нет')], ['linear', T('Straight', 'Прямой')], ['radial', T('Round', 'Круговой')]])];
+    if (l.gradient !== 'none') f.push(color(a, 'color2', T('Second colour', 'Второй цвет')), check(a, 'clear', T('Fade to clear', 'В прозрачность')));
+    if (l.gradient === 'linear') f.push(slide(a, 'angle', T('Angle', 'Угол'), 0, 360));
+    return f;
+}
+
+function layerFields(l) {
+    const a = [l], f = [head(TYPES[l.type].name)];
+    if (l.type !== 'text') f.push(line(l, 'name', T('Name', 'Название')));
+    f.push(...OWN_FIELDS[l.type](l, a));
+    f.push(head(T('Place', 'Положение')), alignRow(), slide(a, 'x', T('Across', 'По горизонтали'), 0, design.width), slide(a, 'y', T('Down', 'По вертикали'), 0, design.height));
+    if (l.size == null) f.push(slide(a, 'w', T('Width', 'Ширина'), 4, design.width), slide(a, 'h', T('Height', 'Высота'), 4, design.height));
+    f.push(slide(a, 'rot', T('Turn', 'Поворот'), -180, 180), slide(a, 'opacity', T('Opacity, %', 'Непрозрачность, %'), 0, 100));
+    f.push(head(T('Motion', 'Движение')), choose(a, 'anim', T('Ready-made', 'Готовое'), ANIMS));
+    if (l.anim !== 'none') f.push(slide(a, 'speed', T('Speed', 'Скорость'), 1, 200), slide(a, 'amount', T('How much', 'Сила'), 1, 200),
+        note(T('A picked layer keeps still. Click beside it to see the motion.', 'Выбранный слой стоит на месте. Щёлкните мимо него, чтобы увидеть движение.')));
+    f.push(slide(a, 'parallax', T('Follow mouse', 'За мышью'), -100, 100), slide(a, 'bass', T('Beat with bass', 'В такт басам'), 0, 200));
+    f.push(head(T('Look', 'Эффекты')), slide(a, 'blur', T('Blur', 'Размытие'), 0, 80), slide(a, 'glow', T('Glow, shadow', 'Свечение, тень'), 0, 120),
+        ...(l.glow ? [color(a, 'glowColor', T('Its colour', 'Цвет свечения'))] : []), choose(a, 'blend', T('Blending', 'Наложение'), BLENDS));
+    f.push(head(T('For others', 'Для других')), check(a, 'expose', T('In settings', 'В настройках'), T('People can show or hide this layer and change its colour and text in WallKiln', 'В WallKiln можно будет скрыть слой, сменить его цвет и текст')));
+    f.push(row(el('button', { textContent: T('Duplicate', 'Копировать'), onclick: duplicate }), el('button', { textContent: T('Delete', 'Удалить'), onclick: remove }),
+        ...(l.group ? [el('button', { textContent: T('Take out of the group', 'Убрать из группы'), onclick: ungroup })] : [])));
+    return f;
+}

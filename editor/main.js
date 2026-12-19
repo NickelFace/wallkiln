@@ -1,0 +1,108 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// main.js — keys, the first window, and starting the editor.
+'use strict';
+
+// ── Keys ── Ctrl+C, Ctrl+X and Ctrl+V are in files.js.
+addEventListener('keydown', e => {
+    if (document.querySelector('dialog[open]')) return;
+    const ctrl = e.ctrlKey || e.metaKey, arrow = e.code.startsWith('Arrow');
+    if (ctrl && e.code === 'KeyS') { e.preventDefault(); save(); return; }
+    if (typing()) return;
+    const does = act => { e.preventDefault(); act(); };
+    if (ctrl) {
+        const act = { KeyZ: e.shiftKey ? redo : undo, KeyY: redo, KeyD: duplicate, KeyG: e.shiftKey ? ungroup : group, Digit0: zoomAll, Numpad0: zoomAll, Equal: () => zoomBy(1.25), NumpadAdd: () => zoomBy(1.25), Minus: () => zoomBy(0.8), NumpadSubtract: () => zoomBy(0.8),
+            KeyA: () => select(design.layers.filter(l => !l.locked && l.visible !== false).map(l => l.id)) }[e.code];
+        if (act) does(act);
+    } else if (e.code === 'Delete' || e.code === 'Backspace') does(() => removeKey() || remove());
+    else if (e.code === 'Escape') { if (pickedKey) { pickedKey = null; drawTimeline(); } else select([]); }
+    // On a button the space bar presses it.
+    else if (e.code === 'Space' && document.activeElement.tagName !== 'BUTTON') does(() => play(!player.playing));
+    else if (arrow && document.activeElement === over && free().length) does(() => {
+        const n = e.shiftKey ? 10 : 1, dx = { ArrowLeft: -n, ArrowRight: n }[e.code] || 0, dy = { ArrowUp: -n, ArrowDown: n }[e.code] || 0;
+        play(false); for (const l of free()) shift(l, dx, dy);
+        change(); syncFields(); drawTimeline();
+    });
+});
+
+// ── The first window ──
+function demoSound(t) {
+    return Array.from({ length: 128 }, (_, i) => {
+        const x = i % 64;
+        return Math.max(0, Math.exp(-x / 24) * (0.35 + 0.6 * Math.abs(Math.sin(x * 1.3 + t * 2.1) * Math.cos(x * 0.5 - t * 1.4))) * (0.7 + 0.3 * Math.sin(t * 7)));
+    });
+}
+function sample(make) {
+    const c = el('canvas', { width: 400, height: 225 });
+    if (!make) { const g = c.getContext('2d'); g.fillStyle = '#a3a6bb'; g.font = '300 96px Segoe UI'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('＋', 200, 112); return c; }
+    const d = make(), p = new WallKilnPlayer(c, d, { editing: true });
+    // Where something happens: a fifth into the keyframes.
+    p.at = p.length() * 0.22; p.heard = demoSound(1); p.paused = true;
+    for (let i = 0; i < 12; i++) p.draw(performance.now() + i * 100);
+    return c;
+}
+function showStart() {
+    const d = $('start'), cards = d.querySelector('.cards');
+    d.querySelector('h1').textContent = T('New wallpaper', 'Новые обои');
+    d.querySelector('p').textContent = T('Start from a sample or from your own picture or video. Everything can be changed.', 'Начните с образца, своей картинки или видео. Потом можно изменить всё.');
+    $('start-language').textContent = RU ? 'English' : 'По-русски'; $('start-language').onclick = () => $('language').click();
+    cards.replaceChildren(...TEMPLATES.map(([name, make]) => el('button', { onclick: () => {
+        d.close();
+        if (make) { begin(make()); dirty = !!design.layers.length; if (design.layers.some(l => l.keys)) play(true); }
+        else browse(TYPES.image.pick + ',' + TYPES.video.pick, names => { for (const n of names) add(kindOf(n), { asset: n }); });
+    } }, sample(make), el('span', { textContent: name }))));
+    d.showModal();
+}
+
+function begin(d) {
+    design = d; picked = []; pickedKey = null; history = [JSON.stringify(design)]; future = [];
+    if (player) { player.at = 0; player.set(design); } else player = new WallKilnPlayer(view, design, { editing: true, contain: true, view: look, drawn: () => { if (player && player.playing) moved(); } });
+    fit(); refresh();
+}
+
+// ── Start ──
+function words() {
+    document.documentElement.lang = RU ? 'ru' : 'en';
+    document.title = T('WallKiln editor', 'Редактор WallKiln');
+    for (const [id, text] of [['save', T('Save', 'Сохранить')], ['apply', T('Put on desktop', 'На рабочий стол')], ['about', T('Description…', 'Описание…')], ['add-head', T('Add', 'Добавить')],
+        ['layers-head', T('Layers, front first', 'Слои, верхний — первый')], ['info-ok', T('Done', 'Готово')]]) $(id).textContent = text;
+    for (const [id, text] of [['undo', T('Undo (Ctrl+Z)', 'Отменить (Ctrl+Z)')], ['redo', T('Redo (Ctrl+Y)', 'Вернуть (Ctrl+Y)')], ['zoom-out', T('Smaller (Ctrl+−)', 'Мельче (Ctrl+−)')],
+        ['zoom-in', T('Larger (Ctrl++)', 'Крупнее (Ctrl++)')], ['zoom-value', T('Show all (Ctrl+0)', 'Всё целиком (Ctrl+0)')]]) $(id).title = $(id).ariaLabel = text;
+    $('title').ariaLabel = T('Name of the wallpaper', 'Название обоев'); $('title').placeholder = T('My wallpaper', 'Мои обои');
+    $('demo-label').lastElementChild.textContent = T('Sample sound', 'Пример звука');
+    $('demo-label').title = T('Let sound layers move in the editor. On the desktop they follow the sound that is playing.', 'Чтобы слои со звуком двигались в редакторе. На рабочем столе они следуют за настоящим звуком.');
+    $('info').querySelector('h1').textContent = T('Description', 'Описание'); $('info').querySelector('label span').textContent = T('What others read about the wallpaper', 'Что прочитают об обоях другие');
+    $('language').textContent = RU ? 'EN' : 'RU'; $('language').title = RU ? 'English' : 'По-русски';
+}
+function actions() {
+    for (const [type, t] of Object.entries(TYPES)) $('add').append(el('button', { textContent: t.sign + '  ' + t.name, onclick: () => t.pick ? browse(t.pick, names => { for (const n of names) add(type, { asset: n }); }) : add(type) }));
+    $('language').onclick = () => { document.cookie = 'wallkiln_language=' + (RU ? 'en' : 'ru') + '; path=/; max-age=31536000; samesite=strict'; location.reload(); };
+    $('undo').onclick = undo; $('redo').onclick = redo;
+    $('zoom-out').onclick = () => zoomBy(0.8); $('zoom-in').onclick = () => zoomBy(1.25); $('zoom-value').onclick = zoomAll;
+    $('save').onclick = () => save();
+    $('apply').onclick = async () => { if (await save(true)) try { await send('apply', ''); status(T('It is on your desktop.', 'Обои на рабочем столе.')); } catch (e) { status(e.message, true); } };
+    $('about').onclick = () => { $('describe').value = describe; $('info').showModal(); }; $('info-ok').onclick = () => $('info').close();
+    $('describe').oninput = () => { describe = $('describe').value; dirty = true; };
+    $('title').oninput = () => { title = $('title').value; dirty = true; };
+}
+async function main() {
+    words(); actions(); startTimeline();
+    addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
+    addEventListener('pagehide', () => navigator.sendBeacon('bye'));
+    const ping = () => fetch('ping', { method: 'POST' });
+    setInterval(() => ping().catch(() => status(T('WallKiln closed the editor: your changes can no longer be saved.', 'WallKiln закрыл редактор: изменения уже не сохранить.'), true)), 5000);
+    ping(); new EventSource('alive');
+
+    const got = await (await fetch('design')).json();
+    title = got.title || ''; describe = got.description || ''; $('title').value = title;
+    begin(got.design || blank([]));
+    new ResizeObserver(fit).observe(stage);
+    setInterval(() => { if ($('demo').checked && design.layers.some(l => l.type === 'sound' || l.bass > 0)) { player.heard = demoSound(performance.now() / 1000); player.wake(); } else player.heard.fill(0); }, 40);
+    // The box of a clock changes with the time.
+    setInterval(() => { if (!drag) drawOver(); }, 1000);
+    document.fonts.ready.then(() => { player.wake(); drawOver(); });
+    if (got.fresh) showStart();
+    if (got.copy) status(T('A copy: the original stays as it is.', 'Это копия: оригинал останется как был.'));
+}
+main().catch(e => status(e.message, true));

@@ -23,6 +23,18 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const PLAYER: &str = include_str!("../editor/player.js");
+/// The scripts of the editor's page, in the order it loads them.
+const SCRIPTS: [(&str, &str); 9] = [
+    ("ui.js", include_str!("../editor/ui.js")),
+    ("kinds.js", include_str!("../editor/kinds.js")),
+    ("state.js", include_str!("../editor/state.js")),
+    ("layers.js", include_str!("../editor/layers.js")),
+    ("fields.js", include_str!("../editor/fields.js")),
+    ("stage.js", include_str!("../editor/stage.js")),
+    ("timeline.js", include_str!("../editor/timeline.js")),
+    ("files.js", include_str!("../editor/files.js")),
+    ("main.js", include_str!("../editor/main.js")),
+];
 const DESIGN_START: &str = "const WALLKILN_DESIGN = ";
 /// How `source` in project.json begins for a wallpaper made here.
 const SOURCE: &str = "wallkiln-editor:";
@@ -177,7 +189,8 @@ fn read_design(folder: &Path) -> Result<Value> {
 }
 
 fn check_design(design: &Value) -> Result<()> {
-    anyhow::ensure!(design["format"] == 1, "made by a newer WallKiln");
+    // 2 has keyframes and groups, which WallKiln knows since 0.4.0.
+    anyhow::ensure!(design["format"] == 1 || design["format"] == 2, "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     let layers = design["layers"].as_array().context("the design has no layers")?;
@@ -491,10 +504,12 @@ fn answer(server: &Server, mut stream: TcpStream) -> Result<()> {
 }
 
 fn get(server: &Server, stream: &mut TcpStream, route: &str, request: &Request) -> Result<()> {
+    if let Some((_, script)) = SCRIPTS.iter().find(|(name, _)| *name == route) {
+        return send(stream, "text/javascript; charset=utf-8", script.as_bytes());
+    }
     match route {
         "" => send(stream, "text/html; charset=utf-8", include_bytes!("../editor/editor.html")),
         "editor.css" => send(stream, "text/css; charset=utf-8", include_bytes!("../editor/editor.css")),
-        "editor.js" => send(stream, "text/javascript; charset=utf-8", include_bytes!("../editor/editor.js")),
         "player.js" => send(stream, "text/javascript; charset=utf-8", PLAYER.as_bytes()),
         // Open as long as the page is, also while the browser lets it sleep.
         "alive" => {
@@ -686,6 +701,21 @@ mod tests {
         assert!(copy.copy && copy.folder.is_none());
         assert_ne!(save(&mut copy, &root, &json!({"title": "Моё: утро", "design": design(json!([]))})).unwrap(), folder);
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn designs_of_this_and_earlier_versions_are_opened() {
+        let of = |format: Value| check_design(&json!({"format": format, "width": 1920, "height": 1080, "layers": []})).is_ok();
+        assert!(of(json!(1)) && of(json!(2)));
+        assert!(!of(json!(3)) && !of(Value::Null));
+    }
+
+    #[test]
+    fn the_page_loads_every_script_there_is() {
+        let page = include_str!("../editor/editor.html");
+        let loaded: Vec<&str> = page.split("<script src=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+        let served: Vec<&str> = std::iter::once("player.js").chain(SCRIPTS.iter().map(|(name, _)| *name)).collect();
+        assert_eq!(loaded, served);
     }
 
     #[test]

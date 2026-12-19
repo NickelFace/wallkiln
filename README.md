@@ -168,7 +168,8 @@ On Windows itself it builds with Rust and [llvm-mingw](https://github.com/mstors
 The Create button opens an editor for wallpapers of your own (Edge on Windows, the default browser elsewhere; it
 talks only to WallKiln on this computer). A wallpaper is made of layers: pictures, videos, text, clocks and dates,
 shapes, particles (snow, rain, stars, fireflies, dust, bubbles) and bars that follow the sound. Layers can move,
-follow the mouse and beat with the bass. Start from a sample or your own file.
+follow the mouse and beat with the bass. On the timeline their place, size, turn, opacity and colour change with
+keyframes. Start from a sample or your own file.
 
 Edit in the details panel opens a wallpaper made there again; pictures and videos (MP4, WebM) open as a copy.
 Scenes and other people's web pages cannot be edited. A layer marked "In settings" can be hidden, recoloured and
