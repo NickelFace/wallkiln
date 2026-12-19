@@ -59,6 +59,8 @@ struct GuiSettings {
     /// Rendered scenes: frames per second (30 or 60) and the longer side.
     render_fps: u32,
     render_size: u32,
+    /// How many gigabytes rendered scenes may take.
+    video_cache_gb: u32,
 }
 
 impl Default for GuiSettings {
@@ -71,6 +73,7 @@ impl Default for GuiSettings {
             pause_on_lock: true,
             render_fps: 30,
             render_size: 1920,
+            video_cache_gb: 2,
         }
     }
 }
@@ -129,6 +132,23 @@ impl LibEntry {
     }
 }
 
+/// A scene whose settings changed is drawn live with the new ones at once, and
+/// its video is rendered when the user has stopped changing them.
+#[cfg(windows)]
+struct Retune {
+    folder: PathBuf,
+    changed: std::time::Instant,
+    /// It is drawn live with its latest settings.
+    tried: bool,
+}
+
+#[cfg(windows)]
+impl Retune {
+    /// A slider gives many values a second: the scene starts over once it rests.
+    const TRY_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
+    const RENDER_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+}
+
 /// What the details panel was asked to do with its wallpaper.
 enum Asked {
     Nothing,
@@ -151,6 +171,8 @@ pub struct WallkilnApp {
     add_folder_buf: String,               // text field for Add Folder
     daemon_process: Option<Child>,        // child `wallkiln run` process
     applying: progress::Progress, // of the scene that process renders, if it does
+    #[cfg(windows)]
+    retune: Option<Retune>, // a scene whose settings have just changed
     preparing: Option<(Child, String)>,   // child `wallkiln convert` and its title
     prepared: progress::Progress, // of the scene being prepared
     status_msg: String,                   // status bar message
@@ -233,6 +255,8 @@ impl WallkilnApp {
             add_folder_buf: String::new(),
             daemon_process: None,
             applying: Default::default(),
+            #[cfg(windows)]
+            retune: None,
             preparing: None,
             prepared: Default::default(),
             status_msg: String::new(),
@@ -767,6 +791,14 @@ impl WallkilnApp {
                     self.status_msg = format!("The page could not be given the new values: {e:#}");
                 }
             }
+            #[cfg(windows)]
+            properties::Action::Changed if is_scene => {
+                // A render with the settings from before is of no use any more.
+                if self.retune.as_ref().is_some_and(|r| r.folder == folder) || shown {
+                    self.stop_rendering();
+                }
+                self.retune = Some(Retune { folder, changed: std::time::Instant::now(), tried: false });
+            }
             properties::Action::Changed => {}
             properties::Action::Apply => self.apply_wallpaper(&folder),
             properties::Action::Reload if shown => self.apply_wallpaper(&folder),
@@ -852,10 +884,10 @@ impl WallkilnApp {
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
 
-        // Kill previous subprocess
-        if let Some(mut child) = self.daemon_process.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        self.stop_rendering();
+        #[cfg(windows)]
+        {
+            self.retune = None;
         }
 
         let exe = crate::desktop::executable();
@@ -875,12 +907,56 @@ impl WallkilnApp {
         }
     }
 
-    /// Stop applying, and put back what the desktop showed before WallKiln.
-    fn stop_wallpaper(&mut self) {
-        send_socket_cmd("stop");
+    fn stop_rendering(&mut self) {
         if let Some(mut child) = self.daemon_process.take() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+    }
+
+    #[cfg(windows)]
+    fn follow_settings(&mut self, ctx: &egui::Context) {
+        let Some(retune) = &mut self.retune else { return };
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let rested = retune.changed.elapsed();
+        if !retune.tried && rested >= Retune::TRY_AFTER {
+            retune.tried = true;
+            match crate::plasma::try_live(&retune.folder) {
+                Ok(crate::win::Tried::UntilRendered) => {}
+                Ok(_) => self.retune = None,
+                Err(e) => {
+                    self.status_msg = format!("The scene could not be given the new values: {e:#}");
+                    self.retune = None;
+                }
+            }
+        } else if retune.tried && rested >= Retune::RENDER_AFTER {
+            self.render_retuned();
+        }
+    }
+
+    /// Render the video of a scene with its new settings; it takes the place
+    /// of the live scene when it is ready.
+    #[cfg(windows)]
+    fn render_retuned(&mut self) {
+        let Some(retune) = self.retune.take() else { return };
+        self.stop_rendering();
+        match progress::Progress::spawn(std::process::Command::new(crate::desktop::executable()).arg("refresh").arg(&retune.folder)) {
+            Ok((child, progress)) => {
+                self.daemon_process = Some(child);
+                self.applying = progress;
+                self.status_msg = "Rendering with the new settings…".into();
+            }
+            Err(e) => self.status_msg = format!("Failed to start: {e}"),
+        }
+    }
+
+    /// Stop applying, and put back what the desktop showed before WallKiln.
+    fn stop_wallpaper(&mut self) {
+        send_socket_cmd("stop");
+        self.stop_rendering();
+        #[cfg(windows)]
+        {
+            self.retune = None;
         }
         self.status_msg = match crate::plasma::restore_previous(self.target_screen) {
             Ok(true) => "Stopped: the wallpaper from before WallKiln is back.".into(),
@@ -1438,6 +1514,16 @@ impl WallkilnApp {
                         });
                     ui.end_row();
 
+                    ui.label("Keep rendered scenes:").on_hover_text("A scene shown again is not rendered again. The oldest go first");
+                    egui::ComboBox::from_id_salt("video_cache_cb")
+                        .selected_text(format!("up to {} GB", self.state.settings.video_cache_gb))
+                        .show_ui(ui, |ui| {
+                            for size in [1, 2, 5, 10, 20] {
+                                ui.selectable_value(&mut self.state.settings.video_cache_gb, size, format!("up to {size} GB"));
+                            }
+                        });
+                    ui.end_row();
+
                     ui.label("Start at login:");
                     let prev_login = self.state.settings.start_at_login;
                     ui.checkbox(&mut self.state.settings.start_at_login, "");
@@ -1528,6 +1614,8 @@ impl eframe::App for WallkilnApp {
                 self.marked.clear();
             }
         }
+        #[cfg(windows)]
+        self.follow_settings(ctx);
         self.load_pending_previews(ctx);
 
         // Top toolbar
@@ -1566,6 +1654,11 @@ impl eframe::App for WallkilnApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.sync_state();
+        // The desktop would go on drawing the scene live, which costs more than its video.
+        #[cfg(windows)]
+        if self.retune.as_ref().is_some_and(|r| crate::plasma::try_live(&r.folder).is_ok_and(|t| t == crate::win::Tried::UntilRendered)) {
+            self.render_retuned();
+        }
         // Don't kill the daemon on GUI exit — it keeps running as background wallpaper
     }
 }
@@ -2101,6 +2194,7 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.pause_on_lock = settings.pause_on_lock;
         cfg.render_fps = settings.render_fps;
         cfg.render_size = settings.render_size;
+        cfg.video_cache_gb = settings.video_cache_gb;
         if pauses {
             if let Err(e) = crate::plasma::set_pauses(settings.pause_on_battery, settings.pause_on_lock) {
                 log::warn!("the pauses cannot be changed: {e:#}");

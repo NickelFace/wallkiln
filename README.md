@@ -124,7 +124,7 @@ monitor (the `WorkerW` window Explorer makes for wallpapers) and shows the wallp
 | Wallpaper | On Windows |
 | --- | --- |
 | Video, picture, GIF | mpv, with the video's sound when Sound is on |
-| Scene | rendered to a video loop as on Linux; a clock and the scene's own sounds play over it in a page |
+| Scene | rendered to a video loop as on Linux; a clock and the scene's own sounds play over it in a page; drawn live while its settings change |
 | Scene that reacts to sound or the mouse | drawn live with OpenGL by `wallkiln live`, from the sound going to the speakers (WASAPI loopback) and the cursor; its video plays if that cannot start. A scene that also has a clock or sounds of its own plays as its video with them |
 | Web page | the WebView2 runtime, with the wallpaper's settings, the mouse, the sound spectrum and what the media controls show (title, artist, album art, playing or paused, position). No internet unless you allow it for that page |
 | Program (Wallpaper Engine "application") | runs inside the wallpaper window after you allow it; Unity programs draw into it directly. It is stopped while covered and muted when Sound is off |

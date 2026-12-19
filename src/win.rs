@@ -142,23 +142,67 @@ pub enum Show {
         /// The user let this page use the internet.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         internet: bool,
+        /// The scene this page shows, by the folder the user picked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scene: Option<PathBuf>,
     },
     /// A wallpaper that is a program of its own (Wallpaper Engine's "application").
     Program { program: PathBuf },
     /// A scene that reacts to sound or to the mouse, drawn live by
     /// `wallkiln live`; its rendered video plays when that cannot run.
-    Live { live: PathBuf, video: PathBuf },
+    Live {
+        live: PathBuf,
+        video: PathBuf,
+        /// Another one for each change of settings: the scene starts over.
+        #[serde(default)]
+        revision: u64,
+        /// Only until the video with the new settings is rendered.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        trying: bool,
+    },
+    /// The video (or picture) of a scene, which is in the folder `scene`.
+    Scene { scene: PathBuf, file: PathBuf },
 }
 
 impl Show {
-    /// The file that has to be there for this to be shown.
+    /// Whether what it shows is still there.
+    fn there(&self) -> bool {
+        match self {
+            Show::Live { live, .. } => live.is_dir(),
+            _ => self.needed().is_file(),
+        }
+    }
+
+    /// The file it plays; for a live scene, when that cannot run.
     fn needed(&self) -> &Path {
         match self {
             Show::File(f) => f,
             Show::Page { page, .. } => page,
             Show::Program { program } => program,
             Show::Live { video, .. } => video,
+            Show::Scene { file, .. } => file,
         }
+    }
+
+    /// The folder of the scene that is shown, in whatever way.
+    fn scene(&self) -> Option<&Path> {
+        match self {
+            Show::Live { live, .. } => Some(live),
+            Show::Scene { scene, .. } => Some(scene),
+            Show::Page { scene, .. } => scene.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The scene drawn live with the settings it has now.
+    fn live_now(&self, revision: u64) -> Option<Show> {
+        let live = self.scene()?.to_path_buf();
+        let (video, trying) = match self {
+            Show::Live { video, trying, .. } => (video.clone(), *trying),
+            Show::Page { page, .. } => (page.with_extension("mp4"), true),
+            _ => (self.needed().to_path_buf(), true),
+        };
+        Some(Show::Live { live, video, revision, trying })
     }
 
     /// Whether `other` can be shown by the view made for `self`, perhaps
@@ -169,6 +213,7 @@ impl Show {
                 Show::Page { page: a, folders: fa, mouse: ma, internet: ia, .. },
                 Show::Page { page: b, folders: fb, mouse: mb, internet: ib, .. },
             ) => a == b && fa == fb && ma == mb && ia == ib,
+            (Show::Live { live: a, revision: ra, .. }, Show::Live { live: b, revision: rb, .. }) => a == b && ra == rb,
             _ => self == other,
         }
     }
@@ -235,6 +280,59 @@ pub fn set_page_properties(properties: &str) -> Result<()> {
         shown.save()?;
     }
     Ok(())
+}
+
+/// What became of new settings of a scene.
+#[derive(Debug, PartialEq)]
+pub enum Tried {
+    /// No screen shows it.
+    NotShown,
+    /// It is always drawn live, and now with the new settings.
+    Live,
+    /// It is drawn live until `wallkiln refresh` has rendered its video.
+    UntilRendered,
+}
+
+impl Shown {
+    fn try_live(&mut self, folder: &Path, revision: u64) -> Tried {
+        let mut tried = Tried::NotShown;
+        for show in self.all.iter_mut().chain(self.screens.values_mut()).filter(|s| s.scene() == Some(folder)) {
+            let Some(now) = show.live_now(revision) else { continue };
+            match now {
+                Show::Live { trying: true, .. } => tried = Tried::UntilRendered,
+                _ if tried == Tried::NotShown => tried = Tried::Live,
+                _ => {}
+            }
+            *show = now;
+        }
+        tried
+    }
+
+    fn replace_scene(&mut self, folder: &Path, new: &Show) {
+        for show in self.all.iter_mut().chain(self.screens.values_mut()).filter(|s| s.scene() == Some(folder)) {
+            *show = new.clone();
+        }
+    }
+}
+
+/// Settings of the scene in `folder` changed: draw it live with them wherever
+/// it is shown, at once, instead of playing the video made before.
+pub fn try_live(folder: &Path) -> Result<Tried> {
+    let mut shown = Shown::load();
+    let revision = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
+    let tried = shown.try_live(folder, revision);
+    if tried != Tried::NotShown {
+        shown.save()?;
+    }
+    Ok(tried)
+}
+
+/// Show `new` wherever the scene in `folder` is shown, and nowhere else: the
+/// user may have chosen another wallpaper while it was rendered.
+pub fn replace_scene(folder: &Path, new: &Show) -> Result<()> {
+    let mut shown = Shown::load();
+    shown.replace_scene(folder, new);
+    shown.save()
 }
 
 /// Stop showing anything on one monitor, or on all of them; the host then
@@ -540,13 +638,15 @@ enum View {
     /// A scene drawn live by `wallkiln live` into a window of its own in ours.
     Live {
         child: Child,
+        /// It could not be drawn, and `child` renders its video instead.
+        rendering: bool,
     },
 }
 
 impl Drop for View {
     fn drop(&mut self) {
         // A paused program is ended as it is: ending a process needs no resuming.
-        if let View::Mpv { child, .. } | View::Program { child, .. } | View::Live { child } = self {
+        if let View::Mpv { child, .. } | View::Program { child, .. } | View::Live { child, .. } = self {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -572,6 +672,10 @@ struct Slot {
     paused: bool,
     muted: bool,
     started: Instant,
+    /// What showed the same scene before, seen until this one has drawn.
+    before: Option<Box<Slot>>,
+    /// When this one was first found to have a window to draw into.
+    drawing: Option<Instant>,
     window: OwnedWindow,
 }
 
@@ -584,7 +688,6 @@ fn mpv_command(pipe: &str, command: &str) -> bool {
 struct Start<'a> {
     worker: HWND,
     rect: RECT,
-    number: usize,
     job: HANDLE,
     config: &'a crate::config::Config,
 }
@@ -614,8 +717,8 @@ impl Slot {
         anyhow::ensure!(!window.is_null(), "cannot make a window behind the desktop icons");
         let muted = !start.config.sound;
         let view = match show {
-            Show::File(file) => Self::mpv(window, file, start),
-            Show::Page { page, folders, properties, mouse, internet } => {
+            Show::File(file) | Show::Scene { file, .. } => Self::mpv(window, file, start),
+            Show::Page { page, folders, properties, mouse, internet, .. } => {
                 let page = crate::win_web::Page {
                     folders: folders.clone(),
                     page: page.clone(),
@@ -633,7 +736,7 @@ impl Slot {
         // A program starts with its sound on, and is muted once it plays.
         let muted = muted && !matches!(view, Ok(View::Program { .. }));
         let window = OwnedWindow(window);
-        Ok(Self { view: view?, show: show.clone(), rect, paused: false, muted, started: Instant::now(), window })
+        Ok(Self { view: view?, show: show.clone(), rect, paused: false, muted, started: Instant::now(), before: None, drawing: None, window })
     }
 
     fn live(window: HWND, folder: &Path, start: &Start) -> Result<View> {
@@ -646,19 +749,67 @@ impl Slot {
             .spawn()
             .context("cannot start drawing the scene")?;
         assign(start.job, &child);
-        Ok(View::Live { child })
+        Ok(View::Live { child, rendering: false })
+    }
+
+    /// Stay behind `old`, which shows the same scene, until this one has drawn:
+    /// otherwise each change of a setting would show an empty window first.
+    fn begin_behind(&mut self, mut old: Slot) {
+        // One that has not drawn yet leaves its place to the one it waited behind.
+        let old = match old.before.take() {
+            Some(before) => before,
+            None => Box::new(old),
+        };
+        // SAFETY: two windows of this thread.
+        unsafe { SetWindowPos(self.window.0, old.window.0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        self.before = Some(old);
+    }
+
+    /// Take away what was shown before once this one has had the time to draw.
+    fn come_forward(&mut self) {
+        if self.before.is_none() {
+            return;
+        }
+        if self.drawing.is_none() {
+            // SAFETY: looks for a child of our own window; each kind of view makes one.
+            let child = unsafe { FindWindowExW(self.window.0, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) };
+            self.drawing = (!child.is_null()).then(Instant::now);
+        }
+        let needs = Duration::from_millis(if matches!(self.view, View::Web(_)) { 2000 } else { 800 });
+        if self.drawing.is_some_and(|d| d.elapsed() > needs) || self.started.elapsed() > Duration::from_secs(20) {
+            if let Some(before) = self.before.take() {
+                // Ending what plays in it takes a moment, in which it would be seen empty.
+                // SAFETY: a window of this thread.
+                unsafe { ShowWindow(before.window.0, SW_HIDE) };
+            }
+        }
     }
 
     /// A live scene that could not run: its video plays instead, in the same
     /// window, and the slot keeps saying what it shows so it is not restarted.
     fn fall_back(&mut self, start: &Start) {
-        let Show::Live { live, video } = &self.show else { return };
-        let View::Live { child } = &mut self.view else { return };
+        let Show::Live { live, video, .. } = &self.show else { return };
+        let View::Live { child, rendering } = &mut self.view else { return };
         if child.try_wait().ok().flatten().is_none() {
             return;
         }
+        let video = if video.is_file() { video.clone() } else { crate::animate::video_path(live).unwrap_or_else(|_| video.clone()) };
+        if !video.is_file() {
+            if !std::mem::replace(rendering, true) {
+                log::warn!("the scene {} cannot be drawn live here; its video is rendered", live.display());
+                let mut command = std::process::Command::new(crate::desktop::executable());
+                match command.arg("convert").arg(live).stdin(std::process::Stdio::null()).spawn() {
+                    Ok(started) => {
+                        assign(start.job, &started);
+                        *child = started;
+                    }
+                    Err(e) => log::warn!("it cannot be rendered: {e}"),
+                }
+            }
+            return;
+        }
         log::warn!("the scene {} cannot be drawn live here; its video plays", live.display());
-        match Self::mpv(self.window.0, video, start) {
+        match Self::mpv(self.window.0, &video, start) {
             Ok(view) => {
                 self.view = view;
                 self.paused = false;
@@ -669,7 +820,9 @@ impl Slot {
     }
 
     fn mpv(window: HWND, file: &Path, start: &Start) -> Result<View> {
-        let pipe = format!(r"\\.\pipe\wallkiln-{}-{}", std::process::id(), start.number);
+        // Two may play at one monitor for a moment (`begin_behind`).
+        static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let pipe = format!(r"\\.\pipe\wallkiln-{}-{}", std::process::id(), STARTED.fetch_add(1, Ordering::Relaxed));
         let mut command = crate::desktop::tool("mpv");
         command
             .arg(format!("--wid={}", window as isize))
@@ -722,6 +875,9 @@ impl Slot {
     }
 
     fn pause(&mut self, pause: bool) {
+        if let Some(before) = &mut self.before {
+            before.pause(pause);
+        }
         if self.paused == pause {
             return;
         }
@@ -787,6 +943,7 @@ impl Slot {
     /// Run the page's timers and mouse; move a program's window into ours.
     /// `false` when the view has died.
     fn tick(&mut self, now: Instant) -> bool {
+        self.come_forward();
         match &mut self.view {
             View::Web(web) => web.tick(now),
             View::Program { child, adopted } if !*adopted => {
@@ -943,9 +1100,9 @@ impl Host {
         self.slots.truncate(monitors.len());
         for (i, rect) in monitors.iter().enumerate() {
             if let Some(slot) = &mut self.slots[i] {
-                slot.fall_back(&Start { worker, rect: *rect, number: i, job: self.job, config: &self.settings.config });
+                slot.fall_back(&Start { worker, rect: *rect, job: self.job, config: &self.settings.config });
             }
-            let wanted = shown.get(i as u32).filter(|s| s.needed().is_file());
+            let wanted = shown.get(i as u32).filter(|s| s.there());
             let keep = match (&mut self.slots[i], wanted) {
                 (Some(slot), Some(show)) => {
                     let same = slot.show.same_view(show) && same_rect(&slot.rect, rect);
@@ -964,14 +1121,20 @@ impl Host {
             if keep {
                 continue;
             }
-            self.slots[i] = None;
+            let old = self.slots[i].take();
             let Some(show) = wanted else { continue };
+            let old = old.filter(|o| show.scene().is_some() && o.show.scene() == show.scene() && same_rect(&o.rect, rect));
             if self.failed.get(&i).is_some_and(|(s, when)| s == show && when.elapsed() < Duration::from_secs(60)) {
                 continue;
             }
-            let start = Start { worker, rect: *rect, number: i, job: self.job, config: &self.settings.config };
+            let start = Start { worker, rect: *rect, job: self.job, config: &self.settings.config };
             match Slot::new(&start, show) {
-                Ok(slot) => self.slots[i] = Some(slot),
+                Ok(mut slot) => {
+                    if let Some(old) = old {
+                        slot.begin_behind(old);
+                    }
+                    self.slots[i] = Some(slot)
+                }
                 Err(e) => {
                     log::warn!("screen {}: {e:#}", i + 1);
                     self.failed.insert(i, (show.clone(), Instant::now()));
@@ -1393,6 +1556,7 @@ mod tests {
                 properties: "{}".into(),
                 mouse: true,
                 internet: false,
+                scene: None,
             }),
             screens: [(2, Show::Program { program: "C:\\p\\sheep.exe".into() })].into(),
         };
@@ -1403,10 +1567,36 @@ mod tests {
 
     #[test]
     fn new_settings_keep_the_page() {
-        let a = Show::Page { page: "p".into(), folders: vec!["f".into()], properties: "{}".into(), mouse: true, internet: false };
-        let b = Show::Page { page: "p".into(), folders: vec!["f".into()], properties: "{\"x\":1}".into(), mouse: true, internet: false };
+        let a = Show::Page { page: "p".into(), folders: vec!["f".into()], properties: "{}".into(), mouse: true, internet: false, scene: None };
+        let b = Show::Page { page: "p".into(), folders: vec!["f".into()], properties: "{\"x\":1}".into(), mouse: true, internet: false, scene: None };
         assert!(a.same_view(&b));
         assert!(!a.same_view(&Show::File("p".into())));
+    }
+
+    #[test]
+    fn a_scene_is_drawn_live_until_its_video_is_made() {
+        let scene = Path::new("C:\\scene");
+        let video = |n: &str| Show::Scene { scene: scene.into(), file: n.into() };
+        let other = Show::File("other.mp4".into());
+        let mut shown = Shown { all: Some(video("a.mp4")), screens: [(1, other.clone())].into() };
+        assert_eq!(shown.try_live(Path::new("C:\\else"), 1), Tried::NotShown);
+        assert_eq!(shown.try_live(scene, 1), Tried::UntilRendered);
+        let first = shown.all.clone().unwrap();
+        assert_eq!(first.needed(), Path::new("a.mp4"));
+        // Saved and read again it is the same; another change starts it over.
+        let mut shown: Shown = serde_json::from_str(&serde_json::to_string(&shown).unwrap()).unwrap();
+        assert!(first.same_view(shown.all.as_ref().unwrap()));
+        assert_eq!(shown.try_live(scene, 2), Tried::UntilRendered);
+        assert!(!first.same_view(shown.all.as_ref().unwrap()));
+        shown.replace_scene(scene, &video("b.mp4"));
+        assert_eq!((shown.all, shown.screens.remove(&1)), (Some(video("b.mp4")), Some(other)));
+    }
+
+    #[test]
+    fn a_scene_that_is_always_live_stays_so() {
+        let mut shown: Shown = serde_json::from_str(r#"{"all": {"live": "s", "video": "v.mp4"}, "screens": {}}"#).unwrap();
+        assert_eq!(shown.try_live(Path::new("s"), 7), Tried::Live);
+        assert_eq!(shown.all, Some(Show::Live { live: "s".into(), video: "v.mp4".into(), revision: 7, trying: false }));
     }
 
     #[test]

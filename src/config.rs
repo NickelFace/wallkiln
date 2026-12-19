@@ -37,6 +37,10 @@ pub struct Config {
     #[serde(default = "default_size")]
     pub render_size: u32,
 
+    /// Rendered scenes may take this many gigabytes; then the oldest go.
+    #[serde(default = "default_cache")]
+    pub video_cache_gb: u32,
+
     /// Pause wallpapers while the computer runs on battery.
     #[serde(default = "yes")]
     pub pause_on_battery: bool,
@@ -44,7 +48,6 @@ pub struct Config {
     /// Pause wallpapers while the screen is locked.
     #[serde(default = "yes")]
     pub pause_on_lock: bool,
-
 }
 
 fn default_fps() -> u32 {
@@ -52,6 +55,9 @@ fn default_fps() -> u32 {
 }
 fn default_size() -> u32 {
     1920
+}
+fn default_cache() -> u32 {
+    2
 }
 fn yes() -> bool {
     true
@@ -64,6 +70,7 @@ impl Default for Config {
             sound_output: String::new(),
             render_fps: default_fps(),
             render_size: default_size(),
+            video_cache_gb: default_cache(),
             pause_on_battery: true,
             pause_on_lock: true,
         }

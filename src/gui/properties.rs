@@ -161,7 +161,8 @@ impl Panel {
                 self.reset();
                 changed = true;
             }
-            if self.is_scene() {
+            // On Windows the desktop follows the settings by itself.
+            if self.is_scene() && !cfg!(windows) {
                 let apply = ui.add_enabled(self.stale, super::theme::primary("Apply to desktop"));
                 if apply.on_hover_text("A scene is rendered again with these values").clicked() {
                     action = Action::Apply;

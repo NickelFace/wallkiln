@@ -51,6 +51,7 @@ mod support;
 mod tex;
 mod text;
 mod we;
+mod video_cache;
 mod web;
 #[cfg(windows)]
 mod win;
@@ -91,6 +92,15 @@ enum Command {
         /// Let a web wallpaper (Windows) use the internet from now on
         #[arg(long)]
         allow_internet: bool,
+    },
+
+    /// Render a scene with its present settings and show the video wherever the
+    /// scene is shown now (the window starts this after a setting changed).
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Refresh {
+        /// The folder the user picked
+        path: PathBuf,
     },
 
     /// Render a scene into a video loop.
@@ -236,6 +246,12 @@ fn main() -> Result<()> {
             } else {
                 anyhow::bail!("{} is neither a wallpaper folder with project.json nor a video", path.display());
             }
+        }
+
+        #[cfg(windows)]
+        Command::Refresh { path } => {
+            plasma::only_refresh();
+            run_we_wallpaper(&path, false, false)?
         }
 
         Command::Convert { src, out } => {
@@ -426,6 +442,8 @@ fn run_we_wallpaper(original: &std::path::Path, allow_program: bool, allow_inter
         }
         // The scene reads the preset's values itself, from the folder picked.
         "scene" => {
+            #[cfg(windows)]
+            plasma::set_scene(original)?;
             match animate::apply_to_plasma(original) {
                 Ok(true) => {
                     log::info!("Scene set as an animated wallpaper");
