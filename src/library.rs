@@ -670,6 +670,18 @@ fn archive(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     }
 }
 
+/// Unpack a wallpaper whose files are at the top of the archive into `to`.
+pub fn unpack(zip: &Path, to: &Path) -> Result<()> {
+    let (files, bytes) = zip_size(zip)?;
+    anyhow::ensure!(files <= MAX_FILES && bytes <= MAX_BYTES, "the archive is too large");
+    let unpacked = to.join("unpacked");
+    std::fs::create_dir_all(&unpacked)?;
+    // copy_tree leaves links behind.
+    let done = unzip(zip, &unpacked).and_then(|_| copy_tree(&unpacked, to, &mut (0, 0), 0));
+    let _ = std::fs::remove_dir_all(&unpacked);
+    done
+}
+
 /// Copy plain files and folders. Links are left out: they could point at any
 /// file of the user.
 fn copy_tree(from: &Path, to: &Path, total: &mut (usize, u64), depth: usize) -> Result<()> {

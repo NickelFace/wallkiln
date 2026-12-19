@@ -180,6 +180,23 @@ wallkiln editor                      # a new wallpaper
 wallkiln editor <wallpaper folder>   # change one
 ```
 
+## Discover
+
+The Discover page lists wallpapers to download from the catalogue at `https://wallkiln.maks.top`. A download is compared
+with its checksum before it is opened, programs are refused, and what is downloaded works without the internet. The list
+is read when the page is opened. On Windows the window also asks there for a newer WallKiln when it opens, and shows
+**Update** when there is one; Settings turns that off. Nothing about you is sent. `catalogue` in `config.toml` names
+another catalogue.
+
+A catalogue is a folder of plain files that any web server can serve:
+
+```bash
+wallkiln publish <wallpaper> --into <folder> --author <name> --license <license>   # put a wallpaper into it
+wallkiln release WallKiln-Setup-<version>.exe --into <folder>                      # and the newest WallKiln
+```
+
+Both only prepare the folder; uploading its `v1` is up to you. Wallpapers from the Workshop and programs are refused.
+
 ## Presets
 
 A Wallpaper Engine preset changes the settings of another wallpaper. When that one is neither in the library nor where
@@ -189,8 +206,8 @@ original, not the same.
 
 ## Wallpapers and rights
 
-WallKiln contains only the two stand-ins in `workshop/`, which were drawn for it and have its license, and it
-never downloads any. Otherwise it only reads files already on your machine, and you are responsible for having the right to use them. Third-party wallpapers must not be
+WallKiln contains only the two stand-ins in `workshop/`, which were drawn for it and have its license. It
+downloads only what you choose in Discover. Otherwise it only reads files already on your machine, and you are responsible for having the right to use them. Third-party wallpapers must not be
 redistributed through this repository. The shader helper headers are written from scratch.
 
 WallKiln is not affiliated with or endorsed by Wallpaper Engine, Valve or Steam.

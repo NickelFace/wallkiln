@@ -24,6 +24,10 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library: Option<PathBuf>,
 
+    /// Where Discover finds its wallpapers, when it is another place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<String>,
+
     /// Play scene sounds and the sound track of videos. Off unless the user
     /// turns it on: a wallpaper that starts playing music surprises.
     #[serde(default)]
@@ -71,6 +75,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             library: None,
+            catalogue: None,
             sound: false,
             sound_output: String::new(),
             render_fps: default_fps(),

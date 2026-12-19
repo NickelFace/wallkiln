@@ -36,10 +36,11 @@ pub fn may_save() -> bool {
     !HANDS_OFF.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     match bytes as f64 / 1e6 {
         mb if mb >= 1000.0 => format!("{:.1} GB", mb / 1000.0),
-        mb => format!("{mb:.0} MB"),
+        mb if mb >= 1.0 => format!("{mb:.0} MB"),
+        mb => format!("{:.0} KB", (mb * 1000.0).max(1.0)),
     }
 }
 

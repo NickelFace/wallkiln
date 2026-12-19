@@ -102,7 +102,7 @@ pub fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
 /// Messages that tell of a failure are shown in the error colour.
 pub fn message_color(message: &str) -> Color32 {
     let m = message.to_lowercase();
-    if ["fail", "could not", "cannot", "can't", "error", "not found", "no video was made"].iter().any(|w| m.contains(w)) {
+    if ["fail", "could not", "cannot", "can't", "error", "not found", "no video was made", "damaged"].iter().any(|w| m.contains(w)) {
         ERROR
     } else {
         MUTED

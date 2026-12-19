@@ -37,7 +37,7 @@ const SCRIPTS: [(&str, &str); 9] = [
 ];
 const DESIGN_START: &str = "const WALLKILN_DESIGN = ";
 /// How `source` in project.json begins for a wallpaper made here.
-const SOURCE: &str = "wallkiln-editor:";
+pub const SOURCE: &str = "wallkiln-editor:";
 /// What browsers show, with their types. Anything else is refused.
 const ASSETS: [(&str, &str); 12] = [
     ("png", "image/png"),

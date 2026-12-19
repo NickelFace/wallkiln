@@ -17,6 +17,7 @@
 
 mod animate;
 mod audio;
+mod catalogue;
 mod check;
 mod clock;
 mod compose;
@@ -52,6 +53,7 @@ mod support;
 mod tex;
 mod text;
 mod we;
+mod update;
 mod video_cache;
 mod web;
 #[cfg(windows)]
@@ -204,6 +206,35 @@ enum Command {
     Cache {
         #[arg(long)]
         clean: bool,
+    },
+
+    /// Put a wallpaper into a folder laid out like the catalogue of Discover,
+    /// to be uploaded. Nothing is sent anywhere.
+    Publish {
+        /// Wallpaper folder
+        folder: PathBuf,
+        /// The catalogue's folder; made when it is not there
+        #[arg(long)]
+        into: PathBuf,
+        #[arg(long)]
+        author: String,
+        /// For example "CC BY 4.0"
+        #[arg(long)]
+        license: String,
+        /// Its name in the catalogue: small letters, digits, dashes
+        #[arg(long)]
+        id: Option<String>,
+        /// The author of a wallpaper not made in the editor allows it to be passed on
+        #[arg(long)]
+        permitted: bool,
+    },
+
+    /// Put a WallKiln-Setup-<version>.exe into the catalogue's folder as the newest
+    /// version, to be uploaded. Nothing is sent anywhere.
+    Release {
+        setup: PathBuf,
+        #[arg(long)]
+        into: PathBuf,
     },
 
     /// Say where the library is, or move it to another folder.
@@ -382,6 +413,16 @@ fn main() -> Result<()> {
             let (files, bytes) = animate::cache(clean)?;
             let what = if clean { "deleted" } else { "rendered videos" };
             println!("{what}: {files}, {:.1} MB", bytes as f64 / 1e6);
+        }
+
+        Command::Publish { folder, into, author, license, id, permitted } => {
+            let item = catalogue::prepare(&folder, &into, &catalogue::About { author, license, id, permitted })?;
+            println!("{} version {}, {:.1} MB, is ready in {}", item.id, item.version, item.bytes as f64 / 1e6, into.join("v1").display());
+        }
+
+        Command::Release { setup, into } => {
+            let release = update::prepare(&setup, &into)?;
+            println!("WallKiln {}, {:.1} MB, is ready in {}", release.version, release.bytes as f64 / 1e6, into.join("v1").display());
         }
 
         Command::Library { move_to } => {

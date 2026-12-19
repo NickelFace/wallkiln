@@ -20,9 +20,12 @@
 //! ```
 
 mod properties;
+mod discover;
 mod progress;
 mod storage;
 mod theme;
+#[cfg(windows)]
+mod update;
 mod words;
 
 use eframe::egui;
@@ -55,6 +58,8 @@ struct GuiSettings {
     sound: bool,
     sound_output: String,
     start_at_login: bool,
+    /// Ask the catalogue's server for a newer version when the window opens.
+    look_for_updates: bool,
     pause_on_battery: bool,
     pause_on_lock: bool,
     /// Rendered scenes: frames per second (30 or 60) and the longer side.
@@ -70,6 +75,7 @@ impl Default for GuiSettings {
             sound: false,
             sound_output: String::new(),
             start_at_login: false,
+            look_for_updates: true,
             pause_on_battery: true,
             pause_on_lock: true,
             render_fps: 30,
@@ -200,6 +206,9 @@ pub struct WallkilnApp {
     confirm_remove: Option<PathBuf>,                              // a library copy waiting for "move to trash?"
     renaming: Option<(PathBuf, String)>, // a wallpaper and the name being typed for it
     storage: storage::Storage,
+    discover: discover::Discover,
+    #[cfg(windows)]
+    update: update::Update,
     confirm_program: Option<(PathBuf, PathBuf)>,                  // a wallpaper that is a program, and the program, waiting for "allow?"
     previews: Previews,                                           // pictures decoded off the drawing thread
     plugin_updated: bool,                                         // Plasma still runs an older copy of the plugin
@@ -285,6 +294,9 @@ impl WallkilnApp {
             confirm_remove: None,
             renaming: None,
             storage: Default::default(),
+            discover: Default::default(),
+            #[cfg(windows)]
+            update: Default::default(),
             confirm_program: None,
             previews: Previews::start(cc.egui_ctx.clone()),
             plugin_updated: crate::plasma::plugin_waits_for_restart(),
@@ -311,6 +323,10 @@ impl WallkilnApp {
         }
 
         app.load_library();
+        #[cfg(windows)]
+        if state.settings.look_for_updates {
+            app.update.ask(&cc.egui_ctx);
+        }
 
         if restore {
             if let Some(path) = state.last_applied.clone() {
@@ -1041,9 +1057,11 @@ impl WallkilnApp {
             }
             ui.label(RichText::new("WallKiln").strong().size(16.0).color(theme::text(ui)));
             ui.add_space(12.0);
+            self.draw_pages(ui);
+            ui.separator();
 
             // Add folder text field
-            let re = ui.add(egui::TextEdit::singleline(&mut self.add_folder_buf).hint_text("File or folder path…").desired_width(320.0));
+            let re = ui.add(egui::TextEdit::singleline(&mut self.add_folder_buf).hint_text("File or folder path…").desired_width(220.0));
             if ui.button("+ Add").clicked() || (re.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                 let path = PathBuf::from(self.add_folder_buf.trim());
                 if !path.as_os_str().is_empty() {
@@ -1087,6 +1105,9 @@ impl WallkilnApp {
                     self.sound_outputs = crate::plasma::sound_outputs();
                 }
             }
+
+            #[cfg(windows)]
+            self.draw_update(ui);
         });
     }
 
@@ -1188,62 +1209,69 @@ impl WallkilnApp {
         });
     }
 
+    fn draw_library_actions(&mut self, ui: &mut egui::Ui) {
+        let can_act = self.selected.is_some();
+
+        if ui.add_enabled(can_act, theme::primary("▶  Apply")).clicked() {
+            if let Some(path) = self.selected.and_then(|i| self.library.get(i)).map(|e| e.path.clone()) {
+                self.apply_wallpaper(&path);
+            }
+        }
+
+        if self.screens.len() > 1 {
+            let current = self
+                .screens
+                .iter()
+                .find(|s| Some(s.index) == self.target_screen)
+                .map_or("All screens", |s| s.label.as_str())
+                .to_owned();
+            let before = self.target_screen;
+            egui::ComboBox::from_id_salt("screen").selected_text(current).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.target_screen, None, "All screens");
+                for s in &self.screens {
+                    ui.selectable_value(&mut self.target_screen, Some(s.index), &s.label);
+                }
+            });
+            if self.target_screen != before {
+                self.state.target_screen = Some(self.target_screen.map_or("all".to_owned(), |n| n.to_string()));
+                save_gui_state(&self.state);
+            }
+        }
+
+        // Only scenes on Plasma are played from a rendered video.
+        let can_prepare = self.preparing.is_none()
+            && crate::plasma::is_plasma()
+            && self.selected.and_then(|i| self.library.get(i)).is_some_and(|e| e.kind == "scene");
+        if ui
+            .add_enabled(can_prepare, egui::Button::new("⟳ Prepare video"))
+            .on_hover_text("Render the scene now, so that Apply is instant later")
+            .clicked()
+        {
+            self.prepare_selected();
+        }
+
+        let can_export = self.exporting.is_none() && self.picking.is_none() && (can_act || !self.marked.is_empty());
+        let label = if self.marked.len() > 1 { format!("Export ({})…", self.marked.len()) } else { "Export…".to_string() };
+        if ui
+            .add_enabled(can_export, egui::Button::new(label))
+            .on_hover_text("Save as a ZIP to pass on. A scene is saved as its rendered video. Ctrl+A or Ctrl+click picks several.")
+            .clicked()
+        {
+            self.export_selected();
+        }
+
+        if can_act && ui.button("Remove").clicked() {
+            self.remove_selected();
+        }
+
+    }
+
     fn draw_action_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let can_act = self.selected.is_some();
-
-            if ui.add_enabled(can_act, theme::primary("▶  Apply")).clicked() {
-                if let Some(path) = self.selected.and_then(|i| self.library.get(i)).map(|e| e.path.clone()) {
-                    self.apply_wallpaper(&path);
-                }
+            // These are for what is picked in the library.
+            if !self.discover.open {
+                self.draw_library_actions(ui);
             }
-
-            if self.screens.len() > 1 {
-                let current = self
-                    .screens
-                    .iter()
-                    .find(|s| Some(s.index) == self.target_screen)
-                    .map_or("All screens", |s| s.label.as_str())
-                    .to_owned();
-                let before = self.target_screen;
-                egui::ComboBox::from_id_salt("screen").selected_text(current).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.target_screen, None, "All screens");
-                    for s in &self.screens {
-                        ui.selectable_value(&mut self.target_screen, Some(s.index), &s.label);
-                    }
-                });
-                if self.target_screen != before {
-                    self.state.target_screen = Some(self.target_screen.map_or("all".to_owned(), |n| n.to_string()));
-                    save_gui_state(&self.state);
-                }
-            }
-
-            // Only scenes on Plasma are played from a rendered video.
-            let can_prepare = self.preparing.is_none()
-                && crate::plasma::is_plasma()
-                && self.selected.and_then(|i| self.library.get(i)).is_some_and(|e| e.kind == "scene");
-            if ui
-                .add_enabled(can_prepare, egui::Button::new("⟳ Prepare video"))
-                .on_hover_text("Render the scene now, so that Apply is instant later")
-                .clicked()
-            {
-                self.prepare_selected();
-            }
-
-            let can_export = self.exporting.is_none() && self.picking.is_none() && (can_act || !self.marked.is_empty());
-            let label = if self.marked.len() > 1 { format!("Export ({})…", self.marked.len()) } else { "Export…".to_string() };
-            if ui
-                .add_enabled(can_export, egui::Button::new(label))
-                .on_hover_text("Save as a ZIP to pass on. A scene is saved as its rendered video. Ctrl+A or Ctrl+click picks several.")
-                .clicked()
-            {
-                self.export_selected();
-            }
-
-            if can_act && ui.button("Remove").clicked() {
-                self.remove_selected();
-            }
-
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some((_, _, _, title)) = &self.exporting {
                     // Wallpapers done, plus the share of the current one.
@@ -1286,10 +1314,8 @@ impl WallkilnApp {
             // and the scroll bar.
             let avail = ui.available_width() - 6.0;
             let (cols, card_w) = grid_columns(avail, MIN_CARD_W, GAP);
-            let preview_h = ((card_w - 12.0) * 9.0 / 16.0).round();
             // Room for the note on those that do not fully work, when there are any.
             let noted = self.library.iter().any(|e| !matches!(e.status, WallpaperStatus::Works));
-            let card_h = preview_h + if noted { 66.0 } else { 44.0 };
 
             let shown = self.shown();
             let entries_len = shown.len();
@@ -1311,80 +1337,19 @@ impl WallkilnApp {
                         let selected = new_selected == Some(idx) || self.marked.contains(&entry.path);
 
                         let hovered = self.hovered == Some(idx);
-                        let bg_color = if selected {
-                            Color32::from_rgb(0x3a, 0x2c, 0x2e)
-                        } else if hovered {
-                            theme::CARD_HOVER
-                        } else {
-                            theme::CARD
+                        let card = Card {
+                            texture: entry.texture.as_ref(),
+                            waiting: entry.preview_path.is_some(),
+                            title: &entry.title,
+                            selected,
+                            hovered,
                         };
-                        let border_color = if selected {
-                            theme::EMBER
-                        } else if hovered {
-                            theme::FAINT
-                        } else {
-                            theme::LINE
-                        };
-
-                        let inner = egui::Frame::none()
-                            .fill(bg_color)
-                            .rounding(8.0)
-                            .stroke(egui::Stroke::new(if selected { 2.0_f32 } else { 1.0 }, border_color))
-                            .inner_margin(egui::Margin::same(6.0))
-                            .show(ui, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_width(card_w - 12.0);
-                                    ui.set_min_height(card_h - 12.0);
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-
-                                    // Preview area
-                                    let preview_size = Vec2::new(card_w - 12.0, preview_h);
-                                    if let Some(tex) = &entry.texture {
-                                        let tex_size = {
-                                            let s = tex.size();
-                                            Vec2::new(s[0] as f32, s[1] as f32)
-                                        };
-                                        let img_src = egui::load::SizedTexture::new(tex.id(), tex_size);
-                                        let image =
-                                            egui::Image::new(img_src).uv(cover_uv(tex_size, preview_size)).maintain_aspect_ratio(false);
-                                        ui.add(image.fit_to_exact_size(preview_size).rounding(5.0));
-                                    } else {
-                                        let (rect, _) = ui.allocate_exact_size(preview_size, egui::Sense::hover());
-                                        ui.painter().rect_filled(rect, 5.0, theme::DEEP);
-                                        if entry.preview_path.is_some() {
-                                            // Still being decoded on its thread.
-                                            egui::Spinner::new()
-                                                .size(18.0)
-                                                .color(theme::FAINT)
-                                                .paint_at(ui, egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)));
-                                        } else {
-                                            ui.painter().text(
-                                                rect.center(),
-                                                egui::Align2::CENTER_CENTER,
-                                                "No preview",
-                                                egui::FontId::proportional(11.0),
-                                                theme::FAINT,
-                                            );
-                                        }
-                                    }
-
-                                    ui.add_space(5.0);
-
-                                    // Cut with "…" at the card's edge (wrap mode above).
-                                    ui.add(
-                                        egui::Label::new(RichText::new(&entry.title).strong().size(12.5).color(theme::TEXT))
-                                            .selectable(false),
-                                    );
-                                    // Only what does not fully work is worth a word.
-                                    if !matches!(entry.status, WallpaperStatus::Works) {
-                                        ui.add_space(2.0);
-                                        theme::pill(ui, entry.status.badge_text(), entry.status.badge_color());
-                                    }
-                                });
-                            });
-
-                        let mut card_response = inner.response.interact(egui::Sense::click());
+                        let mut card_response = card.show(ui, card_w, if noted { 22.0 } else { 0.0 }, |ui| {
+                            // Only what does not fully work is worth a word.
+                            if !matches!(entry.status, WallpaperStatus::Works) {
+                                theme::pill(ui, entry.status.badge_text(), entry.status.badge_color());
+                            }
+                        });
                         if card_response.hovered() {
                             now_hovered = Some(idx);
                         }
@@ -1552,6 +1517,13 @@ impl WallkilnApp {
                         set_autostart(self.state.settings.start_at_login);
                     }
                     ui.end_row();
+
+                    #[cfg(windows)]
+                    {
+                        ui.label("Look for updates:").on_hover_text("Asks the server of Discover for a newer WallKiln when the window opens");
+                        ui.checkbox(&mut self.state.settings.look_for_updates, "");
+                        ui.end_row();
+                    }
                 });
 
                 ui.separator();
@@ -1639,6 +1611,7 @@ impl eframe::App for WallkilnApp {
         #[cfg(windows)]
         self.follow_settings(ctx);
         self.load_pending_previews(ctx);
+        self.follow_download(ctx);
 
         if self.library_moves() {
             egui::CentralPanel::default().show(ctx, |_| {});
@@ -1660,10 +1633,13 @@ impl eframe::App for WallkilnApp {
             ui.add_space(3.0);
         });
 
-        self.draw_properties(ctx);
+        if self.discover.open {
+            self.draw_discover(ctx);
+        } else {
+            self.draw_properties(ctx);
 
-        // Central panel: library grid
-        egui::CentralPanel::default().show(ctx, |ui| {
+            // Central panel: library grid
+            egui::CentralPanel::default().show(ctx, |ui| {
             self.draw_filter_bar(ui);
             ui.separator();
             if self.list_view {
@@ -1671,13 +1647,16 @@ impl eframe::App for WallkilnApp {
             } else {
                 self.draw_library_grid(ui);
             }
-        });
+            });
+        }
 
         // Settings modal
         self.draw_settings(ctx);
         self.draw_confirm_remove(ctx);
         self.draw_rename(ctx);
         self.draw_storage(ctx);
+        #[cfg(windows)]
+        self.draw_confirm_update(ctx);
         self.draw_confirm_program(ctx);
     }
 
@@ -2378,27 +2357,79 @@ pub fn run_gui(restore: bool, minimized: bool) -> anyhow::Result<()> {
 
 /// The top of the right-hand panel: what the selected wallpaper is. True when
 /// the user asks to apply it.
-fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> Asked {
-    ui.add_space(6.0);
+/// The picture at the top of a details panel.
+fn draw_picture(ui: &mut egui::Ui, texture: Option<&TextureHandle>) {
     let width = ui.available_width();
     let size = Vec2::new(width, (width * 9.0 / 16.0).round());
-    match &entry.texture {
+    match texture {
         Some(tex) => {
             let s = tex.size();
             let uv = cover_uv(Vec2::new(s[0] as f32, s[1] as f32), size);
-            ui.add(
-                egui::Image::new(egui::load::SizedTexture::new(tex.id(), size))
-                    .uv(uv)
-                    .maintain_aspect_ratio(false)
-                    .fit_to_exact_size(size)
-                    .rounding(6.0),
-            );
+            let image = egui::Image::new(egui::load::SizedTexture::new(tex.id(), size)).uv(uv).maintain_aspect_ratio(false);
+            ui.add(image.fit_to_exact_size(size).rounding(6.0));
         }
         None => {
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             ui.painter().rect_filled(rect, 6.0, theme::DEEP);
         }
     }
+}
+
+/// A wallpaper in a grid: its picture, its name, and perhaps a note.
+struct Card<'a> {
+    texture: Option<&'a TextureHandle>,
+    /// The picture is still to come.
+    waiting: bool,
+    title: &'a str,
+    selected: bool,
+    hovered: bool,
+}
+
+impl Card<'_> {
+    /// `below` is the height of what `note` draws under the name.
+    fn show(&self, ui: &mut egui::Ui, width: f32, below: f32, note: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+        let preview = Vec2::new(width - 12.0, ((width - 12.0) * 9.0 / 16.0).round());
+        let (fill, stroke) = match (self.selected, self.hovered) {
+            (true, _) => (Color32::from_rgb(0x3a, 0x2c, 0x2e), egui::Stroke::new(2.0_f32, theme::EMBER)),
+            (_, true) => (theme::CARD_HOVER, egui::Stroke::new(1.0_f32, theme::FAINT)),
+            _ => (theme::CARD, egui::Stroke::new(1.0_f32, theme::LINE)),
+        };
+        let frame = egui::Frame::none().fill(fill).rounding(8.0).stroke(stroke).inner_margin(egui::Margin::same(6.0));
+        let inner = frame.show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(preview.x);
+                ui.set_min_height(preview.y + 32.0 + below);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                if let Some(tex) = self.texture {
+                    let s = tex.size();
+                    let size = Vec2::new(s[0] as f32, s[1] as f32);
+                    let image = egui::Image::new(egui::load::SizedTexture::new(tex.id(), size)).uv(cover_uv(size, preview));
+                    ui.add(image.maintain_aspect_ratio(false).fit_to_exact_size(preview).rounding(5.0));
+                } else {
+                    let (rect, _) = ui.allocate_exact_size(preview, egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 5.0, theme::DEEP);
+                    if self.waiting {
+                        let middle = egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0));
+                        egui::Spinner::new().size(18.0).color(theme::FAINT).paint_at(ui, middle);
+                    } else {
+                        let font = egui::FontId::proportional(11.0);
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No preview", font, theme::FAINT);
+                    }
+                }
+                ui.add_space(5.0);
+                // Cut with "…" at the card's edge (wrap mode above).
+                ui.add(egui::Label::new(RichText::new(self.title).strong().size(12.5).color(theme::TEXT)).selectable(false));
+                note(ui);
+            });
+        });
+        inner.response.interact(egui::Sense::click())
+    }
+}
+
+fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> Asked {
+    ui.add_space(6.0);
+    draw_picture(ui, entry.texture.as_ref());
     ui.add_space(6.0);
     ui.add(egui::Label::new(RichText::new(&entry.title).strong().size(15.0).color(theme::text(ui))).wrap());
     match &entry.status {
