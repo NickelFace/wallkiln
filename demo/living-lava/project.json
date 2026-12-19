@@ -1,0 +1,15 @@
+{
+  "title": "Living Lava",
+  "description": "Drops of glowing lava crawl over dark rock, melt together and light up the stone around them. They are drawn to the mouse.",
+  "type": "web",
+  "file": "index.html",
+  "preview": "preview.jpg",
+  "general": {
+    "supportsaudioprocessing": false,
+    "properties": {
+      "lava": { "order": 1, "text": "Lava", "type": "color", "value": "1 0.33 0.07" },
+      "speed": { "order": 2, "text": "Speed", "type": "slider", "min": 0, "max": 200, "value": 50 },
+      "clock": { "order": 3, "text": "Clock", "type": "bool", "value": true }
+    }
+  }
+}

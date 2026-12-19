@@ -111,6 +111,9 @@ const BROWSER_ARGUMENTS: &str = "--disable-features=msSmartScreenProtection,Calc
 const ONLINE_BROWSER_ARGUMENTS: &str = "--disable-features=msSmartScreenProtection,CalculateNativeWinOcclusion \
     --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
 
+/// How long a page that has loaded may take to load its pictures and draw.
+const TO_DRAW: Duration = Duration::from_secs(4);
+
 thread_local! {
     /// Shared by all monitors, so there is only one browser process; the
     /// second one is for pages that may use the internet.
@@ -235,6 +238,10 @@ pub struct Web {
     cursor: (i32, i32),
     down: bool,
     paused: bool,
+    /// What was last asked for; a pause waits until the page has drawn.
+    wanted: bool,
+    /// When a page that has loaded has surely drawn. `None` while it loads.
+    drawn: Option<Instant>,
     /// Some pages register their listener only after loading has finished.
     configure_again: Option<Instant>,
     freeze: Option<Instant>,
@@ -393,6 +400,8 @@ impl Web {
                 cursor: (-1, -1),
                 down: false,
                 paused: false,
+                wanted: false,
+                drawn: None,
                 configure_again: None,
                 freeze: None,
                 ask_audio: None,
@@ -436,7 +445,14 @@ impl Web {
         }
     }
 
+    /// A page that is put to sleep before its first picture shows a white
+    /// window when it is seen again: it happened to wallpapers applied from a
+    /// window that covers the desktop. So a new page first gets the time to draw.
     pub fn pause(&mut self, paused: bool) {
+        self.wanted = paused;
+        if paused && self.drawn.is_none_or(|t| Instant::now() < t) {
+            return;
+        }
         if self.paused == paused {
             return;
         }
@@ -474,10 +490,11 @@ impl Web {
             self.events.wants_media.set(false);
             self.media_version = None;
             self.ask_audio = Some(now + Duration::from_millis(300));
-            if self.paused {
-                self.paused = false;
-                self.pause(true);
-            }
+            self.drawn = Some(now + TO_DRAW);
+            self.paused = false;
+        }
+        if self.wanted && !self.paused {
+            self.pause(true);
         }
         if self.configure_again.is_some_and(|t| now >= t) {
             self.configure_again = None;
