@@ -902,7 +902,9 @@ fn downloaded(id: &str) -> Option<PathBuf> {
     }
     let root = root()?;
     let steam = steam_libraries().into_iter().map(|apps| apps.join("workshop/content/431960").join(id));
-    std::iter::once(root.join(WE_FOLDER).join(id)).chain(steam).find(|p| read_project(p).is_ok_and(|project| !project_kind(&project).is_empty()))
+    std::iter::once(root.join(WE_FOLDER).join(id))
+        .chain(steam)
+        .find(|p| read_project(p).is_ok_and(|project| !project_kind(&project).is_empty()))
 }
 
 /// One in the library's own folder, for a preset that lies elsewhere.

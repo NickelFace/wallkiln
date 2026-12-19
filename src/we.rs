@@ -42,7 +42,7 @@ impl Settings {
             .as_object()
             .into_iter()
             .flatten()
-            .filter_map(|(name, p)| Some((name.clone(), p.get("value")?.clone())))
+            .filter_map(|(name, p)| Some((name.clone(), switch(p, p.get("value")?.clone()))))
             .collect();
         Settings { values }
     }
@@ -97,6 +97,19 @@ impl Settings {
             _ => {}
         }
     }
+}
+
+/// A value as its setting's type has it. Some wallpapers write a switch as
+/// the text `"true"`, and their pages then compare it with `=== true`.
+pub fn switch(property: &Value, value: Value) -> Value {
+    if property["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("bool")) {
+        match value.as_str().map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("true") => return Value::Bool(true),
+            Some("false") => return Value::Bool(false),
+            _ => {}
+        }
+    }
+    value
 }
 
 /// The files a scene reads: those of its package (or folder), then
@@ -276,6 +289,21 @@ mod tests {
 
     fn settings(values: Value) -> Settings {
         Settings { values: values.as_object().unwrap().clone() }
+    }
+
+    #[test]
+    fn a_switch_written_as_text_is_a_switch() {
+        let project = json!({"general": {"properties": {
+            "rings": {"type": "bool", "value": "true"},
+            "color": {"type": "bool", "value": "false"},
+            "bars": {"type": "bool", "value": false},
+            "word": {"type": "textinput", "value": "true"},
+        }}});
+        let s = Settings::from_project(&project);
+        assert_eq!(s.get("rings"), Some(&json!(true)));
+        assert_eq!(s.get("color"), Some(&json!(false)));
+        assert_eq!(s.get("bars"), Some(&json!(false)));
+        assert_eq!(s.get("word"), Some(&json!("true")));
     }
 
     #[test]

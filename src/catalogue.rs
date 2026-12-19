@@ -34,9 +34,8 @@ const MAX_PREVIEW: u64 = 4 << 20;
 const MAX_WALLPAPER: u64 = 2 << 30;
 const KINDS: [&str; 4] = ["web", "video", "image", "scene"];
 /// Files that Windows would run. No wallpaper of the catalogue needs one.
-const PROGRAMS: [&str; 18] = [
-    "exe", "dll", "com", "scr", "bat", "cmd", "ps1", "vbs", "vbe", "wsf", "hta", "msi", "msix", "lnk", "url", "reg", "cpl", "jar",
-];
+const PROGRAMS: [&str; 18] =
+    ["exe", "dll", "com", "scr", "bat", "cmd", "ps1", "vbs", "vbe", "wsf", "hta", "msi", "msix", "lnk", "url", "reg", "cpl", "jar"];
 
 /// One wallpaper of the catalogue.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,7 +65,10 @@ impl Item {
     fn check(&self) -> Result<()> {
         anyhow::ensure!(is_id(&self.id), "bad id");
         anyhow::ensure!(self.version > 0, "no version");
-        anyhow::ensure!(!self.title.trim().is_empty() && !self.author.trim().is_empty() && !self.license.trim().is_empty(), "no title, author or license");
+        anyhow::ensure!(
+            !self.title.trim().is_empty() && !self.author.trim().is_empty() && !self.license.trim().is_empty(),
+            "no title, author or license"
+        );
         anyhow::ensure!(KINDS.contains(&self.kind.as_str()), "unknown type {}", self.kind);
         anyhow::ensure!((1..=MAX_WALLPAPER).contains(&self.bytes), "bad size");
         anyhow::ensure!(self.sha256.len() == 64 && self.sha256.bytes().all(|b| b.is_ascii_hexdigit()), "bad checksum");
@@ -312,7 +314,10 @@ pub fn prepare(folder: &Path, catalogue: &Path, about: &About) -> Result<Item> {
         anyhow::bail!("{note} It cannot go into the catalogue.");
     }
     let own = folder.join("design.js").is_file() && project["source"].as_str().is_some_and(|s| s.starts_with(crate::editor::SOURCE));
-    anyhow::ensure!(own || about.permitted, "it was not made in the editor here: add --permitted when its author allows it to be passed on");
+    anyhow::ensure!(
+        own || about.permitted,
+        "it was not made in the editor here: add --permitted when its author allows it to be passed on"
+    );
     let kind = check_wallpaper(folder)?;
     let title = project["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).context("it has no title")?.to_owned();
     let id = about.id.clone().unwrap_or_else(|| make_id(&title));
@@ -360,7 +365,8 @@ fn in_steam(title: &str) -> bool {
     // Tests must not depend on what this computer has in Steam.
     !cfg!(test)
         && crate::library::wallpaper_engine_folders().iter().any(|f| {
-            crate::library::read_project(f).is_ok_and(|p| p["title"].as_str().is_some_and(|t| t.trim().to_lowercase() == title.to_lowercase()))
+            crate::library::read_project(f)
+                .is_ok_and(|p| p["title"].as_str().is_some_and(|t| t.trim().to_lowercase() == title.to_lowercase()))
         })
 }
 

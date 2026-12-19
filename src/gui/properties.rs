@@ -93,7 +93,7 @@ impl Panel {
         for d in defs.iter().filter(|d| d.kind == "bool") {
             for set in [&mut defaults, &mut values] {
                 if let Some(value) = set.get_mut(&d.name) {
-                    crate::web::real_switch(value);
+                    *value = crate::we::switch(&serde_json::json!({"type": "bool"}), value.take());
                 }
             }
         }

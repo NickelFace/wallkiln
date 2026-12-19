@@ -239,7 +239,11 @@ impl WallkilnApp {
             Some(d) if d.item.id == item.id => {
                 let got = d.got.load(Ordering::Relaxed).min(item.bytes);
                 let part = got as f32 / item.bytes as f32;
-                let text = if got == item.bytes { "Checking…".to_owned() } else { format!("{:.0}% of {}", part * 100.0, storage::size(item.bytes)) };
+                let text = if got == item.bytes {
+                    "Checking…".to_owned()
+                } else {
+                    format!("{:.0}% of {}", part * 100.0, storage::size(item.bytes))
+                };
                 ui.add(egui::ProgressBar::new(part).text(text).animate(true));
                 if ui.button("Cancel").clicked() {
                     d.stop.store(true, Ordering::Relaxed);

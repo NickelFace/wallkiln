@@ -736,7 +736,17 @@ impl Slot {
         // A program starts with its sound on, and is muted once it plays.
         let muted = muted && !matches!(view, Ok(View::Program { .. }));
         let window = OwnedWindow(window);
-        Ok(Self { view: view?, show: show.clone(), rect, paused: false, muted, started: Instant::now(), before: None, drawing: None, window })
+        Ok(Self {
+            view: view?,
+            show: show.clone(),
+            rect,
+            paused: false,
+            muted,
+            started: Instant::now(),
+            before: None,
+            drawing: None,
+            window,
+        })
     }
 
     fn live(window: HWND, folder: &Path, start: &Start) -> Result<View> {
@@ -1571,8 +1581,16 @@ mod tests {
 
     #[test]
     fn new_settings_keep_the_page() {
-        let a = Show::Page { page: "p".into(), folders: vec!["f".into()], properties: "{}".into(), mouse: true, internet: false, scene: None };
-        let b = Show::Page { page: "p".into(), folders: vec!["f".into()], properties: "{\"x\":1}".into(), mouse: true, internet: false, scene: None };
+        let a =
+            Show::Page { page: "p".into(), folders: vec!["f".into()], properties: "{}".into(), mouse: true, internet: false, scene: None };
+        let b = Show::Page {
+            page: "p".into(),
+            folders: vec!["f".into()],
+            properties: "{\"x\":1}".into(),
+            mouse: true,
+            internet: false,
+            scene: None,
+        };
         assert!(a.same_view(&b));
         assert!(!a.same_view(&Show::File("p".into())));
     }

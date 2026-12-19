@@ -48,19 +48,19 @@ mod script;
 #[cfg_attr(windows, path = "win_shortcut.rs")]
 mod shortcut;
 mod sound;
+mod standin;
 mod storage;
 mod support;
 mod tex;
 mod text;
-mod we;
 mod update;
 mod video_cache;
+mod we;
 mod web;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
 mod win_web;
-mod standin;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -397,7 +397,6 @@ fn main() -> Result<()> {
         }
 
         Command::Editor { path, print_url } => editor::run(path.as_deref(), print_url)?,
-
 
         Command::ImportWallpaperEngine => {
             let root = library::root().context("no data directory")?;

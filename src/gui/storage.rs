@@ -62,7 +62,9 @@ impl WallkilnApp {
             if ui.add_enabled(self.storage.choosing.is_none(), egui::Button::new("Change…")).clicked() {
                 let (send, receive) = std::sync::mpsc::channel();
                 self.storage.choosing = Some(receive);
-                std::thread::spawn(move || send.send(ask_path("Folder for the library", Pick::Folder, &dirs::home_dir().unwrap_or_default())));
+                std::thread::spawn(move || {
+                    send.send(ask_path("Folder for the library", Pick::Folder, &dirs::home_dir().unwrap_or_default()))
+                });
             }
         });
         ui.end_row();

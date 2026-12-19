@@ -355,7 +355,10 @@ mod tests {
         }
         d.extend([0u8; 9]);
         let meshes = parse(&d).unwrap();
-        assert_eq!(meshes.iter().map(|m| m.material.as_str()).collect::<Vec<_>>(), ["materials/a.json", "materials/b.json", "materials/c.json"]);
+        assert_eq!(
+            meshes.iter().map(|m| m.material.as_str()).collect::<Vec<_>>(),
+            ["materials/a.json", "materials/b.json", "materials/c.json"]
+        );
         assert!(meshes.iter().all(|m| m.indices.len() == 6 && m.vertices.len() == 20));
     }
 

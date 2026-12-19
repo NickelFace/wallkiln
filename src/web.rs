@@ -67,8 +67,14 @@ fn copy(from: &Path, to: &Path, depth: usize, policy: &str) -> Result<()> {
 pub fn properties(original: &Path) -> anyhow::Result<String> {
     let (base, preset) = crate::library::resolve_preset(original);
     let mut properties = crate::library::read_project(&base)?["general"]["properties"].take();
-    for (name, value) in preset {
+    for (name, mut value) in preset {
         if let Some(property) = properties.get_mut(&name).and_then(|p| p.as_object_mut()) {
+            // A preset brings its files along; its values name them from its own folder.
+            if cfg!(not(windows)) && property.get("type").and_then(|t| t.as_str()) == Some("file") {
+                if let Some(own) = value.as_str().and_then(|v| crate::library::inside(original, v)).and_then(|p| p.canonicalize().ok()) {
+                    value = own.to_string_lossy().into_owned().into();
+                }
+            }
             property.insert("value".into(), value);
         }
     }
@@ -78,29 +84,24 @@ pub fn properties(original: &Path) -> anyhow::Result<String> {
     if let Some(file) = crate::we::user_file(original) {
         with_overrides(&mut properties, &file);
     }
-    real_switches(&mut properties);
+    for property in properties.as_object_mut().into_iter().flat_map(|all| all.values_mut()) {
+        let path = property["value"].as_str().filter(|_| property["type"] == "file").and_then(file_value);
+        if let Some(path) = path {
+            property["value"] = path.into();
+        } else if let Some(value) = property.get("value").cloned() {
+            property["value"] = crate::we::switch(property, value);
+        }
+    }
     Ok(properties.to_string())
 }
 
-/// Some project.json files write a switch as text (`"value": "true"`).
-/// Wallpaper Engine gives the page a real `true`, and pages compare with `===`.
-fn real_switches(properties: &mut serde_json::Value) {
-    for property in properties.as_object_mut().into_iter().flat_map(|p| p.values_mut()) {
-        if property["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("bool")) {
-            if let Some(value) = property.get_mut("value") {
-                real_switch(value);
-            }
-        }
-    }
-}
-
-/// Make `"true"` and `"false"` the values they name; anything else stays.
-pub fn real_switch(value: &mut serde_json::Value) {
-    match value.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("true") => *value = true.into(),
-        Some("false") => *value = false.into(),
-        _ => {}
-    }
+/// A file the user chose as pages expect it: they put `file:///` before it.
+fn file_value(path: &str) -> Option<String> {
+    let encoded = path.strip_prefix('/')?.bytes().map(|b| match b {
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b'~' => (b as char).to_string(),
+        b => format!("%{b:02X}"),
+    });
+    Some(encoded.collect())
 }
 
 /// Copy the wallpaper into `root/<folder name>` and return the page to open.
@@ -211,6 +212,47 @@ pub fn with_overrides(properties: &mut serde_json::Value, overrides: &Path) {
 mod tests {
     use super::*;
 
+    // Windows pages do not get these paths.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_preset_gives_the_page_its_own_files() {
+        let root = std::env::temp_dir().join(format!("wallkiln-presetfile-{}", std::process::id()));
+        let (base, preset) = (root.join("100"), root.join("200"));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(preset.join("files")).unwrap();
+        std::fs::write(preset.join("files/clip.webm"), b"").unwrap();
+        std::fs::write(
+            base.join("project.json"),
+            r#"{"type":"web","file":"index.html","general":{"properties":{"clip":{"type":"file","value":""}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(preset.join("project.json"), r#"{"dependency":"100","preset":{"clip":"files/clip.webm"}}"#).unwrap();
+        let properties: serde_json::Value = serde_json::from_str(&super::properties(&preset).unwrap()).unwrap();
+        let value = properties["clip"]["value"].as_str().unwrap().to_owned();
+        assert!(value.ends_with("200/files/clip.webm") && !value.starts_with('/'), "{value}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_chosen_file_is_part_of_an_address() {
+        assert_eq!(file_value("/home/me/My #1 é.png").as_deref(), Some("home/me/My%20%231%20%C3%A9.png"));
+        assert_eq!(file_value("file.png"), None);
+    }
+
+    #[test]
+    fn a_page_gets_a_switch_written_as_text_as_a_switch() {
+        let root = std::env::temp_dir().join(format!("wallkiln-switch-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("project.json"),
+            r#"{"type":"web","file":"index.html","general":{"properties":{"rings":{"type":"bool","value":"true"}}}}"#,
+        )
+        .unwrap();
+        let properties: serde_json::Value = serde_json::from_str(&super::properties(&root).unwrap()).unwrap();
+        assert_eq!(properties["rings"]["value"], serde_json::json!(true));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn policy_comes_before_anything_that_can_load() {
         for page in ["<!DOCTYPE html>\n<html><script src=x></script>", "\u{feff}<script></script>", "Grüße"] {
@@ -219,25 +261,6 @@ mod tests {
             assert!(out.find("<script").is_none_or(|s| at < s), "{out}");
         }
         assert!(with_policy("<!doctype html><p>", POLICY).starts_with("<!doctype html><meta"));
-    }
-
-    #[test]
-    fn switches_written_as_text_become_real_ones() {
-        let mut p = serde_json::json!({
-            "rings": {"type": "bool", "value": "true"},
-            "cycle": {"type": "bool", "value": "false"},
-            "plain": {"type": "bool", "value": true},
-            "empty": {"type": "bool"},
-            "title": {"type": "textinput", "value": "true"},
-            "height": {"type": "slider", "value": "150"},
-        });
-        real_switches(&mut p);
-        assert_eq!(p["rings"]["value"], true);
-        assert_eq!(p["cycle"]["value"], false);
-        assert_eq!(p["plain"]["value"], true);
-        assert!(p["empty"].get("value").is_none());
-        assert_eq!(p["title"]["value"], "true");
-        assert_eq!(p["height"]["value"], "150");
     }
 
     #[test]

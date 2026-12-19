@@ -103,7 +103,8 @@ fn files(folder: &Path) -> Result<Vec<(PathBuf, u64)>> {
 /// versions put there, which are part of WallKiln now.
 fn items(root: &Path, to: &Path) -> Result<(Vec<Item>, Vec<PathBuf>)> {
     let (mut found, mut stand_ins) = (Vec::new(), Vec::new());
-    for (dir, into) in [(root.to_path_buf(), to.to_path_buf()), (root.join(crate::library::WE_FOLDER), to.join(crate::library::WE_FOLDER))] {
+    for (dir, into) in [(root.to_path_buf(), to.to_path_buf()), (root.join(crate::library::WE_FOLDER), to.join(crate::library::WE_FOLDER))]
+    {
         let mut here: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
         here.retain(|p| p.join("project.json").is_file() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')));
         here.sort();

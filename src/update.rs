@@ -113,7 +113,10 @@ pub fn newer() -> Result<Option<Release>> {
 pub fn install(release: &Release, got: &std::sync::atomic::AtomicU64, stop: &std::sync::atomic::AtomicBool) -> Result<()> {
     let name = setup_name(&release.version);
     let setup = crate::catalogue::cache()?.join(&name);
-    anyhow::ensure!(crate::catalogue::get(&format!("releases/{name}"), &setup, release.bytes, got, stop)?, "The new version is not there yet.");
+    anyhow::ensure!(
+        crate::catalogue::get(&format!("releases/{name}"), &setup, release.bytes, got, stop)?,
+        "The new version is not there yet."
+    );
     let (bytes, sum) = crate::catalogue::checksum(&setup)?;
     if bytes != release.bytes || !sum.eq_ignore_ascii_case(&release.sha256) {
         let _ = std::fs::remove_file(&setup);
@@ -169,13 +172,19 @@ fn prepare_for(setup: &Path, catalogue: &Path, key: &Path, trusted: &str) -> Res
     let to = top.join("releases").join(setup_name(&version));
     if to.is_file() {
         // People may have the checksum of the first one already.
-        anyhow::ensure!(crate::catalogue::checksum(&to)?.1 == sha256, "another Setup of version {version} is there: give the new one a new version");
+        anyhow::ensure!(
+            crate::catalogue::checksum(&to)?.1 == sha256,
+            "another Setup of version {version} is there: give the new one a new version"
+        );
     }
     std::fs::create_dir_all(top.join("releases"))?;
     std::fs::copy(setup, &to)?;
     let mut release = Release { version, bytes, sha256, signature: String::new() };
     release.signature = hex(&key.sign(&release.message()).to_bytes());
-    anyhow::ensure!(is_signed(&release, trusted), "the installed WallKiln does not trust this key: its public part is not in update-key.pub");
+    anyhow::ensure!(
+        is_signed(&release, trusted),
+        "the installed WallKiln does not trust this key: its public part is not in update-key.pub"
+    );
     std::fs::write(top.join("release.json"), serde_json::to_string_pretty(&release)?)?;
     Ok(release)
 }
@@ -188,7 +197,15 @@ mod tests {
     fn versions_are_compared_as_numbers() {
         assert!(is_newer("0.4.10", "0.4.9"));
         assert!(is_newer("1.0.0", "0.9.9"));
-        for (a, b) in [("0.4.1", "0.4.1"), ("0.4.0", "0.4.1"), ("0.5", "0.4.1"), ("0.5.0.1", "0.4.1"), ("0.5.x", "0.4.1"), ("", "0.4.1"), ("+1.0.0", "0.4.1")] {
+        for (a, b) in [
+            ("0.4.1", "0.4.1"),
+            ("0.4.0", "0.4.1"),
+            ("0.5", "0.4.1"),
+            ("0.5.0.1", "0.4.1"),
+            ("0.5.x", "0.4.1"),
+            ("", "0.4.1"),
+            ("+1.0.0", "0.4.1"),
+        ] {
             assert!(!is_newer(a, b), "{a} {b}");
         }
     }
@@ -211,7 +228,9 @@ mod tests {
         assert_eq!(read(&text, &trusted).unwrap(), release);
 
         // Nothing in it can be changed, nor signed by somebody else.
-        for (from, to) in [("0.9.0", "0.9.1"), ("\"bytes\": 3", "\"bytes\": 4"), ("ba7816bf", "ca7816bf"), ("\"signature\": \"", "\"signature\": \"0")] {
+        for (from, to) in
+            [("0.9.0", "0.9.1"), ("\"bytes\": 3", "\"bytes\": 4"), ("ba7816bf", "ca7816bf"), ("\"signature\": \"", "\"signature\": \"0")]
+        {
             assert!(text.contains(from), "{from}");
             assert!(read(&text.replace(from, to), &trusted).is_err(), "{from}");
         }

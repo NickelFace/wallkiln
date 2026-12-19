@@ -19,9 +19,9 @@
 //! └──────────────────────────────────────────────────┘
 //! ```
 
-mod properties;
 mod discover;
 mod progress;
+mod properties;
 mod storage;
 mod theme;
 #[cfg(windows)]
@@ -179,11 +179,11 @@ pub struct WallkilnApp {
     sound_outputs: Vec<(String, String)>, // read when Settings opens
     add_folder_buf: String,               // text field for Add Folder
     daemon_process: Option<Child>,        // child `wallkiln run` process
-    applying: progress::Progress, // of the scene that process renders, if it does
+    applying: progress::Progress,         // of the scene that process renders, if it does
     #[cfg(windows)]
     retune: Option<Retune>, // a scene whose settings have just changed
     preparing: Option<(Child, String)>,   // child `wallkiln convert` and its title
-    prepared: progress::Progress, // of the scene being prepared
+    prepared: progress::Progress,         // of the scene being prepared
     status_msg: String,                   // status bar message
     screens: Vec<crate::plasma::Screen>,
     target_screen: Option<u32>, // None = every monitor
@@ -202,19 +202,19 @@ pub struct WallkilnApp {
     export_total: usize,
     export_failed: usize,
     export_rights: usize,
-    exported: progress::Progress, // of the wallpaper being exported
-    confirm_remove: Option<PathBuf>,                              // a library copy waiting for "move to trash?"
+    exported: progress::Progress,        // of the wallpaper being exported
+    confirm_remove: Option<PathBuf>,     // a library copy waiting for "move to trash?"
     renaming: Option<(PathBuf, String)>, // a wallpaper and the name being typed for it
     storage: storage::Storage,
     discover: discover::Discover,
     #[cfg(windows)]
     update: update::Update,
-    confirm_program: Option<(PathBuf, PathBuf)>,                  // a wallpaper that is a program, and the program, waiting for "allow?"
-    previews: Previews,                                           // pictures decoded off the drawing thread
-    plugin_updated: bool,                                         // Plasma still runs an older copy of the plugin
-    props: Option<properties::Panel>,                             // settings of the selected wallpaper
-    logo: Option<TextureHandle>,                                  // for the top bar and the empty library
-    hovered: Option<usize>,                                       // card under the mouse in the last frame
+    confirm_program: Option<(PathBuf, PathBuf)>, // a wallpaper that is a program, and the program, waiting for "allow?"
+    previews: Previews,                          // pictures decoded off the drawing thread
+    plugin_updated: bool,                        // Plasma still runs an older copy of the plugin
+    props: Option<properties::Panel>,            // settings of the selected wallpaper
+    logo: Option<TextureHandle>,                 // for the top bar and the empty library
+    hovered: Option<usize>,                      // card under the mouse in the last frame
 }
 
 /// What an editor window tells this one.
@@ -1219,12 +1219,8 @@ impl WallkilnApp {
         }
 
         if self.screens.len() > 1 {
-            let current = self
-                .screens
-                .iter()
-                .find(|s| Some(s.index) == self.target_screen)
-                .map_or("All screens", |s| s.label.as_str())
-                .to_owned();
+            let current =
+                self.screens.iter().find(|s| Some(s.index) == self.target_screen).map_or("All screens", |s| s.label.as_str()).to_owned();
             let before = self.target_screen;
             egui::ComboBox::from_id_salt("screen").selected_text(current).show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.target_screen, None, "All screens");
@@ -1263,7 +1259,6 @@ impl WallkilnApp {
         if can_act && ui.button("Remove").clicked() {
             self.remove_selected();
         }
-
     }
 
     fn draw_action_bar(&mut self, ui: &mut egui::Ui) {
@@ -1520,7 +1515,8 @@ impl WallkilnApp {
 
                     #[cfg(windows)]
                     {
-                        ui.label("Look for updates:").on_hover_text("Asks the server of Discover for a newer WallKiln when the window opens");
+                        ui.label("Look for updates:")
+                            .on_hover_text("Asks the server of Discover for a newer WallKiln when the window opens");
                         ui.checkbox(&mut self.state.settings.look_for_updates, "");
                         ui.end_row();
                     }
@@ -1640,13 +1636,13 @@ impl eframe::App for WallkilnApp {
 
             // Central panel: library grid
             egui::CentralPanel::default().show(ctx, |ui| {
-            self.draw_filter_bar(ui);
-            ui.separator();
-            if self.list_view {
-                self.draw_library_list(ui);
-            } else {
-                self.draw_library_grid(ui);
-            }
+                self.draw_filter_bar(ui);
+                ui.separator();
+                if self.list_view {
+                    self.draw_library_list(ui);
+                } else {
+                    self.draw_library_grid(ui);
+                }
             });
         }
 
@@ -2524,12 +2520,12 @@ mod tests {
         let copy = |title: &str, kind: &'static str, usable, steam| Copy { title: title.into(), kind, usable, steam };
         let copies = [
             copy("rain", "web", true, false),
-            copy("rain", "web", true, true), // the same page: the library's stays
+            copy("rain", "web", true, true),     // the same page: the library's stays
             copy("beach", "video", true, false), // only the video of the scene below
             copy("beach", "scene", true, true),
             copy("clock", "unknown", false, false), // cannot be shown
             copy("clock", "web", true, true),
-            copy("ori", "video", true, true), // in Steam only
+            copy("ori", "video", true, true),    // in Steam only
             copy("twice", "video", true, false), // two of the user's own: both stay
             copy("twice", "video", true, false),
         ];

@@ -6,8 +6,8 @@ Live wallpapers for KDE Plasma 6 on Wayland and for Windows, written in Rust. It
 wallpapers you already have on disk, including ones made for Wallpaper Engine. On Linux it needs KDE Plasma 6:
 other desktops are not supported.
 
-This is a learning project and still early. It works on one machine (KDE Plasma 6, Wayland, two monitors)
-and has not been tested elsewhere.
+This is a learning project and still early. It is used on two machines: KDE Plasma 6 on Wayland with two monitors, and
+Windows 10. The newest parts (the editor's timeline, Discover, the Update button) have only been tried on Windows.
 
 ## What it does
 
@@ -36,6 +36,8 @@ and has not been tested elsewhere.
   library under `~/.local/share/wallkiln/library`.
 - **Export** of one wallpaper, or of everything you pick with Ctrl+A or Ctrl+click, to ZIPs that WallKiln imports again, without your own paths. A scene can
   go as its rendered video.
+- **An editor** for wallpapers of your own: pictures, text, clocks, shapes, particles and sound, with a timeline.
+- **Discover**: wallpapers to download, made for WallKiln and free to use (CC0). Their sources are in `demo/`.
 - **A library window** (egui) with a tray icon, single instance and autostart.
 - **A small widget for the desktop** (`plasma/org.wallkiln.widgets`): humidity, water counter, timer,
   music from a folder, open windows and installed games.
