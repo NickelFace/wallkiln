@@ -526,13 +526,21 @@ fn register_class() {
 
 /// What plays in one wallpaper window.
 enum View {
-    Mpv { child: Child, pipe: String },
+    Mpv {
+        child: Child,
+        pipe: String,
+    },
     Web(Box<crate::win_web::Web>),
     /// A wallpaper program. A program that is not built with Unity makes a
     /// window of its own, which is moved into ours (`adopted`).
-    Program { child: Child, adopted: bool },
+    Program {
+        child: Child,
+        adopted: bool,
+    },
     /// A scene drawn live by `wallkiln live` into a window of its own in ours.
-    Live { child: Child },
+    Live {
+        child: Child,
+    },
 }
 
 impl Drop for View {
@@ -569,11 +577,7 @@ struct Slot {
 
 /// The pipe that commands an mpv.
 fn mpv_command(pipe: &str, command: &str) -> bool {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(pipe)
-        .and_then(|mut p| p.write_all(format!("{command}\n").as_bytes()))
-        .is_ok()
+    std::fs::OpenOptions::new().write(true).open(pipe).and_then(|mut p| p.write_all(format!("{command}\n").as_bytes())).is_ok()
 }
 
 /// What the host needs to know to start a view.
@@ -814,7 +818,13 @@ fn suspend(child: &Child, pause: bool) -> bool {
     use std::os::windows::io::AsRawHandle;
     let handle = child.as_raw_handle() as HANDLE;
     // SAFETY: the handle belongs to the child, which we started with full rights.
-    let status = unsafe { if pause { NtSuspendProcess(handle) } else { NtResumeProcess(handle) } };
+    let status = unsafe {
+        if pause {
+            NtSuspendProcess(handle)
+        } else {
+            NtResumeProcess(handle)
+        }
+    };
     status >= 0
 }
 
@@ -856,7 +866,15 @@ fn adopt(parent: HWND, child: HWND, rect: &RECT) {
         let style = (style & !(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_CHILD;
         SetWindowLongW(child, GWL_STYLE, style as i32);
         SetParent(child, parent);
-        SetWindowPos(child, std::ptr::null_mut(), 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        SetWindowPos(
+            child,
+            std::ptr::null_mut(),
+            0,
+            0,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+        );
     }
 }
 
@@ -1369,7 +1387,13 @@ mod tests {
     #[test]
     fn pages_and_programs_survive_a_round_trip() {
         let shown = Shown {
-            all: Some(Show::Page { page: "C:\\w\\index.html".into(), folders: vec!["C:\\w".into()], properties: "{}".into(), mouse: true, internet: false }),
+            all: Some(Show::Page {
+                page: "C:\\w\\index.html".into(),
+                folders: vec!["C:\\w".into()],
+                properties: "{}".into(),
+                mouse: true,
+                internet: false,
+            }),
             screens: [(2, Show::Program { program: "C:\\p\\sheep.exe".into() })].into(),
         };
         let back: Shown = serde_json::from_str(&serde_json::to_string(&shown).unwrap()).unwrap();

@@ -94,9 +94,7 @@ pub fn prepare(folder: &Path, page: &str, root: &Path, internet: bool) -> Result
     // A page that is being shown keeps its folder busy on Windows, and a file
     // can stay busy a while after it: the new copy then goes beside it.
     let name = name.to_string_lossy();
-    let candidates: Vec<PathBuf> = std::iter::once(target)
-        .chain((2..=COPIES).map(|n| root.join(format!("{name}{SECOND}{n}"))))
-        .collect();
+    let candidates: Vec<PathBuf> = std::iter::once(target).chain((2..=COPIES).map(|n| root.join(format!("{name}{SECOND}{n}")))).collect();
     let mut first_error = None;
     let mut found = None;
     'search: for tries in [1, TRIES] {

@@ -185,18 +185,7 @@ impl Gpu {
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
             gl.viewport(0, 0, w, h);
             // The canvas keeps its top row first; the window's bottom row is first.
-            gl.blit_framebuffer(
-                sx as i32,
-                sy as i32,
-                (sx + sw) as i32,
-                (sy + sh) as i32,
-                0,
-                h,
-                w,
-                0,
-                glow::COLOR_BUFFER_BIT,
-                glow::LINEAR,
-            );
+            gl.blit_framebuffer(sx as i32, sy as i32, (sx + sw) as i32, (sy + sh) as i32, 0, h, w, 0, glow::COLOR_BUFFER_BIT, glow::LINEAR);
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             windows_sys::Win32::Graphics::OpenGL::SwapBuffers(screen.dc);
         }

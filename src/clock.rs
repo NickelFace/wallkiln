@@ -197,7 +197,8 @@ mod tests {
         let clock: Value = serde_json::from_str(&of_video(&folder, &project).unwrap()).unwrap();
         assert!(clock["items"][0]["font"].as_str().unwrap().ends_with("/digits.ttf"));
         assert!(clock["items"][1]["font"].is_null());
-        let digit = json!({ "clock": { "width": 1920, "height": 1080, "items": [{ "digit": 3, "x": 1, "y": 2, "width": 3, "height": 4 }] } });
+        let digit =
+            json!({ "clock": { "width": 1920, "height": 1080, "items": [{ "digit": 3, "x": 1, "y": 2, "width": 3, "height": 4 }] } });
         let clock: Value = serde_json::from_str(&of_video(&folder, &digit).unwrap()).unwrap();
         assert_eq!(clock["items"][0]["digit"], 3);
         assert!(of_video(&folder, &json!({ "type": "video" })).is_none());

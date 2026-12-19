@@ -197,25 +197,18 @@ fn follow(shared: &Mutex<Now>, stop: &AtomicBool) {
     let mut art_of = String::new();
     while !stop.load(Ordering::Relaxed) {
         let mut next = read(&manager, &mut art_of, &last).unwrap_or_default();
-        let changed = (
-            next.enabled,
-            &next.title,
-            &next.artist,
-            &next.subtitle,
-            &next.album_title,
-            &next.album_artist,
-            next.state,
-            &next.thumbnail,
-        ) != (
-            last.enabled,
-            &last.title,
-            &last.artist,
-            &last.subtitle,
-            &last.album_title,
-            &last.album_artist,
-            last.state,
-            &last.thumbnail,
-        );
+        let changed =
+            (next.enabled, &next.title, &next.artist, &next.subtitle, &next.album_title, &next.album_artist, next.state, &next.thumbnail)
+                != (
+                    last.enabled,
+                    &last.title,
+                    &last.artist,
+                    &last.subtitle,
+                    &last.album_title,
+                    &last.album_artist,
+                    last.state,
+                    &last.thumbnail,
+                );
         next.version = last.version + changed as u64;
         if let Ok(mut n) = shared.lock() {
             *n = next.clone();

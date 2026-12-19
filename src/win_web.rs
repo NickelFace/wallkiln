@@ -143,8 +143,7 @@ fn environment(internet: bool) -> Result<ICoreWebView2Environment> {
     CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
         // SAFETY: every argument lives until the call returns.
         Box::new(move |handler| unsafe {
-            CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &store, &options, &handler)
-                .map_err(webview2_com::Error::WindowsError)
+            CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &store, &options, &handler).map_err(webview2_com::Error::WindowsError)
         }),
         Box::new(move |error, made| {
             error?;
@@ -176,10 +175,7 @@ pub fn host_name(folder: &Path) -> String {
     };
     // FNV-1a: the name has to stay the same from build to build, so that a
     // page finds what it saved.
-    let hash = text
-        .to_lowercase()
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+    let hash = text.to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
     format!("w{hash:016x}.wallkiln.example")
 }
 

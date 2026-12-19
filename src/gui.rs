@@ -137,8 +137,8 @@ pub struct WallkilnApp {
     search: String,             // words the title or folder name must contain
     focus_search: bool,
     list_view: bool,
-    sort: (usize, bool),  // list view: the column (of COLUMNS) it is sorted by, and whether backwards
-    columns: [f32; 2],    // list view: each column's share of the width
+    sort: (usize, bool), // list view: the column (of COLUMNS) it is sorted by, and whether backwards
+    columns: [f32; 2],   // list view: each column's share of the width
     picking: Option<std::sync::mpsc::Receiver<Result<String, ()>>>, // open file dialog
     importing: Option<std::sync::mpsc::Receiver<Result<Vec<PathBuf>, String>>>,
     marked: std::collections::HashSet<PathBuf>, // Ctrl+A / Ctrl+click: wallpapers to export together
