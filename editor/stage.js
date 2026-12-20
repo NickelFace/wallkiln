@@ -6,10 +6,17 @@
 const view = $('view'), over = $('over'), stage = $('stage');
 const look = { zoom: 1, x: 0, y: 0 }; // pixels of the canvas
 let guides = [];
+let trying = false; // the mouse does what it does on the desktop
+function tryOut(on) {
+    select([]); trying = on; $('try').classList.toggle('main', on); $('try').ariaPressed = on;
+    if (!on) player.touch.clear(); // as it was before
+    player.wake(); drawOver();
+}
 
 // ── Places ──
 const inCanvas = e => { const r = over.getBoundingClientRect(), d = devicePixelRatio; return { x: (e.clientX - r.left) * d, y: (e.clientY - r.top) * d }; };
 const toDesign = e => { const p = inCanvas(e); return { x: (p.x - player.left) / player.scale, y: (p.y - player.top) / player.scale }; };
+const pointAt = p => player.point(clamp(p.x / design.width * 2 - 1, -1, 1), clamp(p.y / design.height * 2 - 1, -1, 1));
 const near = pixels => pixels * devicePixelRatio / player.scale;
 const spin = (x, y, degrees) => { const a = degrees * Math.PI / 180; return { x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) }; };
 const inward = (o, p) => spin(p.x - o.x, p.y - o.y, -(o.rot || 0)); // a point as the turned frame sees it
@@ -80,6 +87,7 @@ function drawPath(g, at, all) {
 over.onpointerdown = e => {
     if (e.button === 1) { e.preventDefault(); drag = { kind: 'pan', from: inCanvas(e), was: { ...look } }; over.setPointerCapture(e.pointerId); over.style.cursor = 'grabbing'; return; }
     if (e.button) return;
+    if (trying) { pointAt(toDesign(e)); player.press(); return; }
     if (brush) { drag = { kind: 'paint' }; brush.last = null; over.setPointerCapture(e.pointerId); over.focus(); dab(toDesign(e)); return; }
     const p = toDesign(e), h = !e.shiftKey && handleAt(p), hit = under(p);
     play(false);
@@ -99,12 +107,12 @@ over.onpointerdown = e => {
     over.setPointerCapture(e.pointerId); over.focus();
 };
 // One layer of a group alone.
-over.ondblclick = e => { if (brush) return; const hit = under(toDesign(e)); if (hit && hit.group) select([hit.id]); };
+over.ondblclick = e => { if (brush || trying) return; const hit = under(toDesign(e)); if (hit && hit.group) select([hit.id]); };
 
 over.onpointermove = e => {
     const p = toDesign(e);
-    player.mouse = { x: clamp(p.x / design.width * 2 - 1, -1, 1), y: clamp(p.y / design.height * 2 - 1, -1, 1) };
-    player.wake();
+    pointAt(p);
+    if (trying) { over.style.cursor = 'default'; return; }
     if (brush && (!drag || drag.kind === 'paint')) { brush.at = p; over.style.cursor = 'none'; if (drag) dab(p); else drawOver(); return; }
     if (!drag) { const h = handleAt(p); over.style.cursor = h ? (h.kind === 'turn' ? 'grab' : h.sx === h.sy ? 'nwse-resize' : 'nesw-resize') : under(p) ? 'move' : 'default'; return; }
     if (drag.kind === 'pan') { const c = inCanvas(e); look.x = drag.was.x + c.x - drag.from.x; look.y = drag.was.y + c.y - drag.from.y; looked(); return; }

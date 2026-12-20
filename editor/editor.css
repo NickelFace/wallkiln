@@ -49,6 +49,7 @@ dialog h1 { font-size: 19px; margin: 0 0 4px; } dialog p { color: var(--muted); 
 .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .cards button { padding: 0; overflow: hidden; text-align: left; background: var(--navy); } .cards canvas { display: block; width: 100%; aspect-ratio: 16 / 9; background: #12131c; } .cards span { display: block; padding: 7px 10px; }
 @media.tools button { padding: 3px 7px; }
+.slide .hour { width: 62px; flex: none; padding: 3px 5px; }
 #zoom { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 4px; opacity: .85; } #zoom-value { min-width: 58px; }
 #timeline { flex: none; height: 206px; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--deep); user-select: none; }
 #time-tools { display: flex; align-items: center; gap: 8px; padding: 6px 12px; min-height: 42px; white-space: nowrap; } #key-tools { display: flex; align-items: center; gap: 8px; color: var(--muted); } #key-tools select { max-width: 190px; }

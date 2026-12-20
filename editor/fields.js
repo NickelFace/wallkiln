@@ -5,7 +5,7 @@
 'use strict';
 
 // ── Kinds of fields ── `all` are the objects a field changes: layers, or the design.
-const seen = (o, key) => { if (o === design) return o[key]; const v = player.now(o)[key]; return v == null ? COMMON[key] : v; }; // earlier layers lack what is new
+const seen = (o, key) => { if (o === design) return o[key]; const v = player.now(o)[key]; return v == null ? COMMON[key] ?? OWN[key] : v; }; // earlier layers lack what is new
 const put = (all, key, v) => { for (const o of all) if (o === design) o[key] = v; else write(o, key, v); };
 
 function slide(all, key, label, low, high, step) {
@@ -96,11 +96,20 @@ function drawFields() {
 function wallpaperFields() {
     const d = [design];
     return [head(T('Wallpaper', 'Обои')), color(d, 'background', T('Background', 'Фон')),
-        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]),
+        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) ? [hourField()] : []),
         note(T('Pick a layer to change it. Drag to move, pull a corner to resize, the round handle to turn. Shift and a click picks several, Shift and a drag draws a frame around them.',
             'Выберите слой, чтобы изменить его. Тяните, чтобы двигать; за угол — менять размер; за круглую ручку — поворачивать. Shift и щелчок выбирают несколько слоёв, Shift и протягивание — рамкой.')),
         note(T('Ctrl+C, Ctrl+V copy and paste, Ctrl+D doubles, Ctrl+G groups, Delete removes, arrows move by a pixel. Space plays the timeline. Ctrl and the wheel zoom, the wheel moves the view, Ctrl+0 shows all.',
             'Ctrl+C и Ctrl+V — копировать и вставить, Ctrl+D — удвоить, Ctrl+G — в группу, Delete — удалить, стрелки двигают на пиксель. Пробел запускает шкалу времени. Ctrl и колесо меняют масштаб, колесо двигает вид, Ctrl+0 — всё целиком.'))];
+}
+
+// The editor may show the wallpaper as it is at another hour.
+function hourField() {
+    const now = new Date(), range = el('input', { type: 'range', min: 0, max: 24, step: 0.25, value: player.options.hour ?? now.getHours() + now.getMinutes() / 60 });
+    const said = () => { const h = player.options.hour; return h == null ? T('now', 'сейчас') : String(Math.floor(h)).padStart(2, '0') + ':' + String(Math.round(h % 1 * 60)).padStart(2, '0'); };
+    const text = el('button', { className: 'hour', textContent: said(), title: T('Back to the present hour', 'Вернуть настоящее время'), onclick: () => { player.options.hour = null; text.textContent = said(); player.wake(); } });
+    range.oninput = () => { player.options.hour = +range.value; text.textContent = said(); player.wake(); };
+    return field(T('Look at', 'Посмотреть в'), el('span', { className: 'slide' }, range, text));
 }
 
 function severalFields(all) {
@@ -144,13 +153,21 @@ const OWN_FIELDS = {
         ...(l.shape === 'rect' ? [slide(a, 'radius', T('Round corners', 'Скругление'), 0, 540)] : []),
         slide(a, 'stroke', T('Outline', 'Обводка'), 0, 60), ...(l.stroke ? [color(a, 'strokeColor', T('Outline colour', 'Цвет обводки'))] : []), color(a, 'color', T('Colour', 'Цвет')), ...gradientFields(l, a)],
     particles: (l, a) => [
-        choose(a, 'kind', T('Kind', 'Вид'), [['snow', T('Snow', 'Снег')], ['rain', T('Rain', 'Дождь')], ['stars', T('Stars', 'Звёзды')], ['fireflies', T('Fireflies', 'Светлячки')], ['dust', T('Dust', 'Пыль')], ['bubbles', T('Bubbles', 'Пузыри')]]),
-        slide(a, 'count', T('How many', 'Количество'), 5, 800), slide(a, 'grain', T('Size', 'Размер'), 5, 200), slide(a, 'flow', T('Speed', 'Скорость'), 0, 200), color(a, 'color', T('Colour', 'Цвет'))],
+        choose(a, 'kind', T('Kind', 'Вид'), [['snow', T('Snow', 'Снег')], ['rain', T('Rain', 'Дождь')], ['stars', T('Stars', 'Звёзды')], ['fireflies', T('Fireflies', 'Светлячки')], ['dust', T('Dust', 'Пыль')], ['bubbles', T('Bubbles', 'Пузыри')], ['own', T('My own', 'Свои')]]),
+        ...(l.kind === 'own' ? ownParticleFields(l, a) : []),
+        slide(a, 'count', T('How many', 'Количество'), 5, 800), slide(a, 'grain', T('Size', 'Размер'), 5, 200), slide(a, 'flow', T('Speed', 'Скорость'), 0, 200),
+        ...(l.kind === 'own' && l.asset ? [] : [color(a, 'color', T('Colour', 'Цвет'))]), slide(a, 'pull', T('To the mouse', 'К курсору'), -100, 100)],
     sound: (l, a) => [
         choose(a, 'kind', T('Kind', 'Вид'), [['bars', T('Bars', 'Столбики')], ['mirror', T('Both ways', 'В обе стороны')], ['ring', T('Ring', 'Кольцо')], ['wave', T('Wave', 'Волна')]]),
         slide(a, 'count', T('Bars', 'Столбиков'), 8, 200), slide(a, 'thickness', T('Thickness, %', 'Толщина, %'), 5, 100), slide(a, 'gain', T('Height, %', 'Высота, %'), 10, 300), color(a, 'color', T('Colour', 'Цвет')), ...gradientFields(l, a)],
     analog: (l, a) => [check(a, 'seconds', T('Second hand', 'Секундная стрелка')), check(a, 'ticks', T('Minute marks', 'Деления минут')), color(a, 'color', T('Colour', 'Цвет')), color(a, 'color2', T('Second hand', 'Секундная'))],
 };
+function ownParticleFields(l, a) {
+    return [row(el('button', { textContent: l.asset ? T('Replace picture…', 'Заменить картинку…') : T('Picture…', 'Картинка…'), onclick: () => browse(TYPES.image.pick, names => { l.asset = names[0]; change(true); drawFields(); }) }),
+        ...(l.asset ? [el('button', { textContent: T('Dots', 'Точки'), onclick: () => { delete l.asset; change(true); drawFields(); } })] : [])),
+        choose(a, 'from', T('Come from', 'Откуда'), FROMS), slide(a, 'dir', T('Direction', 'Направление'), -180, 180), slide(a, 'spread', T('Spread', 'Разброс'), 0, 360),
+        slide(a, 'life', T('Live, s', 'Живут, с'), 1, 30), slide(a, 'fall', T('Fall', 'Тяжесть'), -100, 100), slide(a, 'turn', T('Turn', 'Вращение'), 0, 200), check(a, 'fade', T('Come and go softly', 'Плавно'))];
+}
 function gradientFields(l, a) {
     const f = [choose(a, 'gradient', T('Gradient', 'Градиент'), [['none', T('None', 'Нет')], ['linear', T('Straight', 'Прямой')], ['radial', T('Round', 'Круговой')]])];
     if (l.gradient !== 'none') f.push(color(a, 'color2', T('Second colour', 'Второй цвет')), check(a, 'clear', T('Fade to clear', 'В прозрачность')));
@@ -193,6 +210,11 @@ function layerFields(l) {
     f.push(slide(a, 'blur', T('Blur', 'Размытие'), 0, 80), slide(a, 'glow', T('Glow, shadow', 'Свечение, тень'), 0, 120),
         ...(l.glow ? [color(a, 'glowColor', T('Its colour', 'Цвет свечения'))] : []), choose(a, 'blend', T('Blending', 'Наложение'), BLENDS));
     if (l.mask || l.blur || seen(l, 'warp') !== 'none' || WallKilnPlayer.tones(l)) f.push(...brushFields(l));
+    f.push(head(T('Under the mouse', 'Под мышью')), choose(a, 'hover', T('When pointed at', 'При наведении'), HOVERS), choose(a, 'click', T('When clicked', 'При щелчке'), CLICKS));
+    if (seen(l, 'click') === 'toggle') f.push(choose(a, 'clickTarget', T('Which layer', 'Какой слой'), [['', T('Itself', 'Сам себя')], ...design.layers.filter(o => o !== l).reverse().map(o => [o.id, layerName(o)])]));
+    if (seen(l, 'hover') !== 'none' || seen(l, 'click') !== 'none') f.push(note(T('Press ☝ above the timeline to try it.', 'Чтобы попробовать, нажмите ☝ над шкалой времени.')));
+    f.push(head(T('Time of day', 'Время суток')), check(a, 'dayOn', T('Only at some hours', 'Только в часы')));
+    if (seen(l, 'dayOn')) f.push(slide(a, 'dayFrom', T('From, h', 'С, ч'), 0, 24, 0.25), slide(a, 'dayTo', T('To, h', 'До, ч'), 0, 24, 0.25), slide(a, 'daySoft', T('Comes and goes, min', 'Переход, мин'), 0, 240), hourField());
     f.push(head(T('For others', 'Для других')), check(a, 'expose', T('In settings', 'В настройках'), T('People can show or hide this layer and change its colour and text in WallKiln', 'В WallKiln можно будет скрыть слой, сменить его цвет и текст')));
     f.push(row(el('button', { textContent: T('Duplicate', 'Копировать'), onclick: duplicate }), el('button', { textContent: T('Delete', 'Удалить'), onclick: remove }),
         ...(l.group ? [el('button', { textContent: T('Take out of the group', 'Убрать из группы'), onclick: ungroup })] : [])));

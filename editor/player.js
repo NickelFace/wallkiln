@@ -14,6 +14,10 @@
 //   clip, clipAsset, clipLight, clipSoft, clipOut: the form it is cut to;
 //   warp, warpAmount, warpSize, warpSpeed: how it is bent;
 //   mask: a picture that says by its alpha where colours, blur and warp act.
+// Format 4 adds
+//   particles of kind 'own' (asset, from, dir, spread, life, fall, turn, fade) and pull, to the mouse;
+//   hover and click (clickTarget): what a layer does under the mouse;
+//   dayOn, dayFrom, dayTo, daySoft: the hours it is seen in, and the minutes it takes to come and go.
 'use strict';
 class WallKilnPlayer {
     constructor(canvas, design, options) {
@@ -26,6 +30,8 @@ class WallKilnPlayer {
         this.heard = new Array(128).fill(0);
         this.bass = 0;
         this.mouse = { x: 0, y: 0 };
+        this.pointed = false; // whether the mouse has been seen at all
+        this.touch = new Map(); // layer → { heat, seen, flipped, pressed }
         this.look = { x: 0, y: 0 };
         this.paused = false;
         this.frame = 0;
@@ -111,8 +117,9 @@ class WallKilnPlayer {
     shown(l) { return this.value(l, 'visible') !== false; }
     moves() {
         if (this.options.editing && this.playing) return true;
-        return this.design.layers.some(l => this.shown(l) && (['video', 'particles', 'sound'].includes(l.type) ||
-            (l.anim && l.anim !== 'none') || l.bass > 0 || this.bends(l) || (l.keys && this.playing))) ||
+        const on = l => { const t = this.touch.get(l.id); return this.shown(l) !== !!(t && t.flipped) || this.reacting(l); };
+        return this.design.layers.some(l => on(l) && (['video', 'particles', 'sound'].includes(l.type) ||
+            (l.anim && l.anim !== 'none') || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.keys && this.playing))) ||
             (Math.abs(this.look.x - this.mouse.x) + Math.abs(this.look.y - this.mouse.y) > 0.002 && this.design.layers.some(l => l.parallax));
     }
     // Draw soon; goes on by itself while something moves.
@@ -125,7 +132,7 @@ class WallKilnPlayer {
         if (now - this.last >= step - 4 || !moving) this.draw(now);
         clearTimeout(this.timer);
         if (moving) this.wake();
-        else if (this.design.layers.some(l => l.type === 'clock' || l.type === 'analog'))
+        else if (this.design.layers.some(l => l.type === 'clock' || l.type === 'analog' || l.dayOn))
             this.timer = setTimeout(() => this.wake(), 1003 - Date.now() % 1000);
     }
     setPaused(p) {
@@ -165,9 +172,10 @@ class WallKilnPlayer {
         const k = (this.options.contain ? Math.min(W / d.width, H / d.height) : Math.max(W / d.width, H / d.height)) * look.zoom;
         this.scale = k; this.left = (W - d.width * k) / 2 + look.x; this.top = (H - d.height * k) / 2 + look.y;
         for (const l of d.layers) {
-            if (!this.shown(l)) continue;
+            const there = this.presence(l, since);
+            if (there <= 0.004) continue;
             g.save();
-            try { this.layer(g, l, k); } catch (e) { console.error(l.type, e); }
+            try { this.layer(g, l, k, there); } catch (e) { console.error(l.type, e); }
             g.restore();
         }
         if (this.options.drawn) this.options.drawn();
@@ -223,9 +231,92 @@ class WallKilnPlayer {
         return p;
     }
 
-    layer(g, l, k) {
+    // ── The mouse and the time of day ──
+    // x and y from -1 to 1 over the screen, in the editor over the wallpaper.
+    point(x, y) { this.mouse = { x, y }; this.pointed = true; if (this.listens()) this.wake(); }
+    listens() { return this.design.layers.some(l => l.parallax || l.pull || (l.hover && l.hover !== 'none')); }
+    inDesign(m) {
+        const d = this.design;
+        return this.options.editing ? { x: (m.x + 1) / 2 * d.width, y: (m.y + 1) / 2 * d.height }
+            : { x: ((m.x + 1) / 2 * this.canvas.width - this.left) / this.scale, y: ((m.y + 1) / 2 * this.canvas.height - this.top) / this.scale };
+    }
+    // A point of the design as the layer at `p` sees it, from its middle.
+    static within(p, at) {
+        const x = at.x - p.x, y = at.y - p.y, c = Math.cos(p.rot), s = Math.sin(p.rot);
+        return { x: (x * c + y * s) / p.size, y: (y * c - x * s) / p.size };
+    }
+    under(l) {
+        if (!this.pointed || this.scale === undefined) return false;
+        const o = this.now(l), b = this.box(o), q = WallKilnPlayer.within(this.place(o), this.inDesign(this.mouse));
+        return Math.abs(q.x) <= b.w / 2 && Math.abs(q.y) <= b.h / 2;
+    }
+    feel(l) {
+        let t = this.touch.get(l.id);
+        if (!t) { t = { heat: 0, seen: this.shown(l) ? 1 : 0, flipped: false, pressed: -1 }; this.touch.set(l.id, t); }
+        return t;
+    }
+    still(l) { return !!this.options.still && this.options.still.includes(l.id); }
+    press() {
+        // Only the front one of those that do something.
+        const l = [...this.design.layers].reverse().find(l => l.click && l.click !== 'none' && (this.shown(l) || this.feel(l).flipped) && this.daylight(l) > 0.05 && this.under(l));
+        if (!l) return false;
+        this.feel(l).pressed = this.time || 0;
+        if (l.click === 'toggle') {
+            const to = l.clickTarget ? this.design.layers.find(o => o.id === l.clickTarget) : l;
+            if (to) { const t = this.feel(to); t.flipped = !t.flipped; }
+        }
+        this.wake();
+        return true;
+    }
+    reacting(l) {
+        const t = this.touch.get(l.id); if (!t) return false;
+        return (t.heat > 0.004 && t.heat < 0.996) || (t.seen > 0.004 && t.seen < 0.996) || (t.pressed >= 0 && this.time - t.pressed < 1) ||
+            (l.hover === 'shake' && t.heat > 0.004);
+    }
+    // 1 in its hours, 0 outside of them, between while it comes or goes.
+    daylight(l) {
+        if (!l.dayOn) return 1;
+        const now = new Date(), hour = this.options.hour != null ? this.options.hour : now.getHours() + now.getMinutes() / 60 + now.getSeconds() / 3600;
+        const from = l.dayFrom == null ? 6 : +l.dayFrom, to = l.dayTo == null ? 18 : +l.dayTo, turn = v => ((v % 24) + 24) % 24, long = turn(to - from);
+        if (!long) return 1; // the whole day
+        const since = turn(hour - from), soft = Math.min((l.daySoft == null ? 30 : +l.daySoft) / 60, 24 - long);
+        // It is there from the first minute to the last one: it comes before and goes after.
+        if (since <= long) return 1;
+        return soft > 0 ? Math.max(0, 1 - (since - long) / soft, 1 - (24 - since) / soft) : 0;
+    }
+    // How much of a layer is seen now, and how it takes the mouse.
+    presence(l, passed) {
+        let alpha = this.shown(l) ? 1 : 0;
+        const t = this.touch.get(l.id);
+        if (t) {
+            const want = t.flipped ? 1 - alpha : alpha;
+            t.seen += (want - t.seen) * (1 - Math.exp(-Math.min(200, passed) / 90)); if (Math.abs(want - t.seen) < 0.004) t.seen = want;
+            alpha = t.seen;
+        }
+        alpha *= this.daylight(l);
+        if (l.hover && l.hover !== 'none') {
+            const h = this.feel(l), want = this.still(l) ? (l.hover === 'show' ? 1 : 0) : this.under(l) ? 1 : 0;
+            h.heat += (want - h.heat) * (1 - Math.exp(-Math.min(200, passed) / 110)); if (Math.abs(want - h.heat) < 0.004) h.heat = want;
+            if (l.hover === 'show') alpha *= h.heat; else if (l.hover === 'hide') alpha *= 1 - h.heat;
+        }
+        // A picked layer can always be found in the editor.
+        return this.still(l) && this.shown(l) ? Math.max(0.3, alpha) : alpha;
+    }
+
+    layer(g, l, k, there) {
         l = this.now(l);
-        const p = this.place(l);
+        const p = this.place(l), t = this.touch.get(l.id);
+        p.alpha *= there;
+        let light = '';
+        if (t && !this.still(l)) {
+            if (l.hover === 'grow') p.size *= 1 + t.heat * 0.12;
+            else if (l.hover === 'light') light = t.heat > 0.004 ? `brightness(${(1 + t.heat * 0.45).toFixed(3)}) ` : '';
+            else if (l.hover === 'shake') p.rot += Math.sin(this.time * 22) * 0.035 * t.heat;
+            const x = t.pressed >= 0 ? this.time - t.pressed : 1;
+            if (x < 1 && l.click === 'bounce') p.size *= 1 + Math.sin(x * Math.PI * 3) * 0.16 * (1 - x) ** 2;
+            else if (x < 1 && l.click === 'spin') p.rot += WallKilnPlayer.ease('in-out', x) * Math.PI * 2;
+        }
+        if (l.type === 'particles') this.pulled = l.pull && this.pointed ? { ...WallKilnPlayer.within(p, this.inDesign(this.look)), by: Math.max(-1, Math.min(1, l.pull / 100)) } : null;
         g.translate(this.left, this.top);
         g.scale(k, k);
         g.translate(p.x, p.y);
@@ -234,7 +325,7 @@ class WallKilnPlayer {
         g.globalAlpha = Math.max(0, Math.min(1, p.alpha));
         g.globalCompositeOperation = l.blend || 'source-over';
         // With a mask these act inside the layer, where the mask says.
-        const filter = l.mask ? '' : WallKilnPlayer.tones(l) + (l.blur ? 'blur(' + (l.blur * k).toFixed(1) + 'px)' : '');
+        const filter = light + (l.mask ? '' : WallKilnPlayer.tones(l) + (l.blur ? 'blur(' + (l.blur * k).toFixed(1) + 'px)' : ''));
         if (filter) g.filter = filter;
         if (l.glow) { g.shadowColor = l.glowColor || '#000000'; g.shadowBlur = l.glow * k; }
         if (this.special(l)) this.drawSpecial(g, l, k * p.size); else this['draw_' + l.type]?.(g, l);
@@ -570,8 +661,17 @@ class WallKilnPlayer {
         const w = l.w, h = l.h, kind = l.kind || 'snow', base = g.globalAlpha;
         const rnd = (i, s) => { const v = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return v - Math.floor(v); };
         const wrap = (v, m) => ((v % m) + m) % m;
+        // From the corner of the layer to its middle, and towards the mouse or away from it.
+        const mouse = this.pulled, reach = 320;
+        const put = (x, y) => {
+            x -= w / 2; y -= h / 2;
+            if (!mouse) return [x, y];
+            const dx = mouse.x - x, dy = mouse.y - y, f = mouse.by * Math.exp(-(dx * dx + dy * dy) / (reach * reach)) * 0.9;
+            return [x + dx * f, y + dy * f];
+        };
         g.beginPath(); g.rect(-w / 2, -h / 2, w, h); g.clip();
         g.fillStyle = g.strokeStyle = this.value(l, 'color') || '#fff';
+        if (kind === 'own') { this.ownParticles(g, l, n, rnd, put, base); return; }
         for (let i = 0; i < n; i++) {
             const a = rnd(i, 1), b = rnd(i, 2), c = rnd(i, 3), near = 0.35 + 0.65 * c;
             let x = a * w, y = b * h, r = 1 + 3 * c, alpha = near;
@@ -580,23 +680,41 @@ class WallKilnPlayer {
             } else if (kind === 'rain') {
                 y = wrap(b * h + t * 1500 * near, h + 60) - 30; x = wrap(a * w - t * 120 * near, w);
                 g.globalAlpha = base * near * 0.55; g.lineWidth = 1.4 * size * near;
-                g.beginPath(); g.moveTo(x, y); g.lineTo(x + 2.6 * size, y - 34 * size * near); g.stroke();
+                const [px, py] = put(x, y); g.beginPath(); g.moveTo(px, py); g.lineTo(px + 2.6 * size, py - 34 * size * near); g.stroke();
                 continue;
             } else if (kind === 'stars') {
                 r = 0.5 + 1.6 * c * c; alpha = 0.25 + 0.75 * Math.abs(Math.sin(t * (0.3 + c) + i));
             } else if (kind === 'fireflies') {
                 x = wrap(x + Math.sin(t * 0.5 * near + i) * 90 + Math.sin(t * 0.23 + i * 2) * 60, w);
                 y = wrap(y + Math.cos(t * 0.4 * near + i * 1.7) * 70, h); r = 1.5 + 2.5 * c; alpha = Math.max(0, Math.sin(t * (0.6 + c) + i * 3));
-                g.globalAlpha = base * alpha * 0.22; g.beginPath(); g.arc(x - w / 2, y - h / 2, r * size * 4, 0, 7); g.fill();
+                g.globalAlpha = base * alpha * 0.22; g.beginPath(); g.arc(...put(x, y), r * size * 4, 0, 7); g.fill();
             } else if (kind === 'dust') {
                 x = wrap(x + t * 14 * near, w); y = wrap(y - t * 9 * near + Math.sin(t * 0.4 + i) * 12, h); r = 0.8 + 2 * c; alpha = 0.15 + 0.4 * c;
             } else if (kind === 'bubbles') {
                 y = wrap(b * h - t * 60 * near, h + 60) - 30; x = wrap(x + Math.sin(t + i) * 14, w); r = 4 + 14 * c;
-                g.globalAlpha = base * 0.5 * near; g.lineWidth = 1.5; g.beginPath(); g.arc(x - w / 2, y - h / 2, r * size, 0, 7); g.stroke();
+                g.globalAlpha = base * 0.5 * near; g.lineWidth = 1.5; g.beginPath(); g.arc(...put(x, y), r * size, 0, 7); g.stroke();
                 continue;
             }
             g.globalAlpha = base * alpha;
-            g.beginPath(); g.arc(x - w / 2, y - h / 2, r * size, 0, 7); g.fill();
+            g.beginPath(); g.arc(...put(x, y), r * size, 0, 7); g.fill();
+        }
+    }
+    // Particles as the user wants them: with a picture, from somewhere, in a direction.
+    ownParticles(g, l, n, rnd, put, base) {
+        const w = l.w, h = l.h, or = (v, other) => v == null ? other : +v, m = this.ready(l.asset), life = Math.max(0.2, or(l.life, 6)), v = or(l.flow, 50) * 3, grain = or(l.grain, 50) / 50;
+        const way = or(l.dir, 0) * Math.PI / 180, wide = or(l.spread, 40) * Math.PI / 180, fall = or(l.fall, 0) * 3, turn = or(l.turn, 0) / 50;
+        for (let i = 0; i < n; i++) {
+            const whole = this.time / life + rnd(i, 1), round = Math.floor(whole), part = whole - round, age = part * life, j = i + (round % 991) * 1013;
+            const a = rnd(j, 2), b = rnd(j, 3), c = rnd(j, 4), d = rnd(j, 5);
+            let x = a * w, y = b * h;
+            if (l.from === 'middle') { x = w / 2; y = h / 2; } else if (l.from === 'top') y = 0; else if (l.from === 'bottom') y = h; else if (l.from === 'left') x = 0; else if (l.from === 'right') x = w;
+            const go = way + (c - 0.5) * wide, fast = v * (0.5 + 0.5 * d);
+            x += Math.sin(go) * fast * age; y += -Math.cos(go) * fast * age + fall * age * age / 2;
+            g.globalAlpha = base * (l.fade === false ? 1 : Math.min(1, part * 8, (1 - part) * 3));
+            const [px, py] = put(x, y), near = 0.5 + 0.5 * rnd(i, 6);
+            if (!m) { g.beginPath(); g.arc(px, py, 5 * grain * near, 0, 7); g.fill(); continue; }
+            const mw = m.naturalWidth || m.width, mh = m.naturalHeight || m.height, s = 70 * grain * near / Math.max(mw, mh);
+            g.save(); g.translate(px, py); g.rotate((turn ? a * 7 : 0) + turn * age * (d > 0.5 ? 1 : -1)); g.drawImage(m, -mw * s / 2, -mh * s / 2, mw * s, mh * s); g.restore();
         }
     }
 
@@ -641,8 +759,11 @@ if (typeof WALLKILN_DESIGN !== 'undefined') {
     const fit = () => player.resize(Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio));
     addEventListener('resize', () => fit());
     addEventListener('mousemove', e => {
-        player.mouse = { x: e.clientX / innerWidth * 2 - 1, y: e.clientY / innerHeight * 2 - 1 };
-        if (WALLKILN_DESIGN.layers.some(l => l.parallax)) player.wake();
+        player.point(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1);
+    });
+    addEventListener('mousedown', e => {
+        if (e.button) return;
+        player.point(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1); player.press();
     });
     window.wallpaperPropertyListener = {
         applyUserProperties: p => player.applyProperties(p),

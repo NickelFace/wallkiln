@@ -78,10 +78,11 @@ function layerRow(l) {
 }
 
 // An earlier WallKiln says that it cannot open what it does not know: keyframes
-// and groups came with 0.4.0, effects with 0.6.0.
+// and groups came with 0.4.0, effects with 0.6.0, reactions with 0.7.0.
 function useFormat() {
     const all = design.layers, effects = l => player.special(l) || WallKilnPlayer.tones(l) !== '';
-    design.format = all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;
+    const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');
+    design.format = all.some(acts) ? 4 : all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;
 }
 
 function removeKey() {
@@ -131,6 +132,7 @@ function drawTimeline() {
 function startTimeline() {
     $('play').title = $('play').ariaLabel = T('Play or stop (Space)', 'Запустить или остановить (пробел)'); $('play').onclick = () => play(!player.playing);
     $('rewind').title = $('rewind').ariaLabel = T('To the start', 'В начало'); $('rewind').onclick = () => goTo(0);
+    $('try').title = $('try').ariaLabel = T('Try what layers do under the mouse', 'Попробовать, что слои делают под мышью'); $('try').onclick = () => tryOut(!trying);
     $('length-label').firstChild.textContent = T('Repeats after, s ', 'Повтор через, с ');
     $('length').oninput = () => {
         const v = +$('length').value; if (!(v >= 1 && v <= 600)) return;

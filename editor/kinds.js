@@ -4,7 +4,9 @@
 // kinds.js — what a layer can be, and the samples a wallpaper can start from.
 'use strict';
 const COMMON = { visible: true, opacity: 100, rot: 0, anim: 'none', speed: 50, amount: 50, parallax: 0, bass: 0, blur: 0, glow: 0, glowColor: '#000000', blend: 'source-over',
-    bright: 100, contrast: 100, saturate: 100, hue: 0, clip: 'none', clipSoft: 0, clipOut: false, warp: 'none', warpAmount: 12, warpSize: 160, warpSpeed: 50 };
+    bright: 100, contrast: 100, saturate: 100, hue: 0, clip: 'none', clipSoft: 0, clipOut: false, warp: 'none', warpAmount: 12, warpSize: 160, warpSpeed: 50,
+    hover: 'none', click: 'none', clickTarget: '', dayOn: false, dayFrom: 6, dayTo: 18, daySoft: 30 };
+const OWN = { from: 'all', dir: 0, spread: 40, life: 6, fall: 0, turn: 0, fade: true, pull: 0 }; // of particles
 const LETTERS = { size: 90, font: 'Segoe UI', weight: 400, italic: false, color: '#ffffff', align: 'center', spacing: 0, stroke: 0, strokeColor: '#000000' };
 const TYPES = {
     image: { name: T('Picture', 'Картинка'), sign: '▣', pick: 'image/png,image/jpeg,image/webp,image/gif,image/bmp', make: { fit: 'cover', radius: 0 } },
@@ -16,7 +18,7 @@ const TYPES = {
         name: T('Shape', 'Фигура'), sign: '■',
         make: { w: 500, h: 300, shape: 'rect', fill: true, color: '#d9713c', color2: '#2b2f45', gradient: 'none', angle: 180, clear: false, radius: 24, stroke: 0, strokeColor: '#ffffff' },
     },
-    particles: { name: T('Particles', 'Частицы'), sign: '✦', make: { kind: 'snow', count: 180, grain: 50, flow: 50, color: '#ffffff' } },
+    particles: { name: T('Particles', 'Частицы'), sign: '✦', make: { kind: 'snow', count: 180, grain: 50, flow: 50, color: '#ffffff', pull: 0 } },
     sound: { name: T('Sound', 'Эквалайзер'), sign: '▥', make: { w: 1100, h: 260, kind: 'bars', count: 64, thickness: 60, gain: 100, color: '#ffc24b', color2: '#d9713c', gradient: 'none', angle: 180 } },
 };
 const FULL = ['image', 'video', 'particles']; // as large as the wallpaper at first
@@ -28,6 +30,9 @@ const BLENDS = [['source-over', T('Normal', 'Обычное')], ['screen', T('Sc
 const WARPS = [['none', T('None', 'Нет')], ['water', T('Water', 'Вода')], ['shake', T('Hot air', 'Горячий воздух')], ['wind', T('Wind', 'Ветер')]];
 const CLIPS = [['none', T('None', 'Нет')], ['ellipse', T('Ellipse', 'Эллипс')], ['round', T('Round corners', 'Скруглённая')], ['triangle', T('Triangle', 'Треугольник')], ['diamond', T('Diamond', 'Ромб')],
     ['hexagon', T('Hexagon', 'Шестиугольник')], ['star', T('Star', 'Звезда')], ['heart', T('Heart', 'Сердце')], ['picture', T('Picture…', 'Картинка…')]];
+const HOVERS = [['none', T('Nothing', 'Ничего')], ['grow', T('Grows', 'Растёт')], ['light', T('Lights up', 'Светлеет')], ['shake', T('Shakes', 'Дрожит')], ['show', T('Appears', 'Появляется')], ['hide', T('Disappears', 'Исчезает')]];
+const CLICKS = [['none', T('Nothing', 'Ничего')], ['bounce', T('Bounces', 'Подпрыгивает')], ['spin', T('Turns around', 'Делает оборот')], ['toggle', T('Shows or hides', 'Показывает или скрывает')]];
+const FROMS = [['all', T('Everywhere', 'Везде')], ['middle', T('The middle', 'Середина')], ['top', T('Top edge', 'Верхний край')], ['bottom', T('Bottom edge', 'Нижний край')], ['left', T('Left edge', 'Левый край')], ['right', T('Right edge', 'Правый край')]];
 const FONTS = ['Segoe UI', 'Bahnschrift', 'Arial', 'Georgia', 'Times New Roman', 'Trebuchet MS', 'Verdana', 'Impact', 'Consolas', 'Segoe Script', 'Comic Sans MS'].map(f => [f, f]);
 const FORMATS = [['HH:mm', '23:59'], ['HH:mm:ss', '23:59:59'], ['h:mm A', '11:59 PM'], ['dddd', T('Weekday', 'День недели')], ['D MMMM', T('Day and month', 'Число и месяц')],
     ['dddd, D MMMM', T('Weekday, day, month', 'День недели, число')], ['DD.MM.YYYY', '31.12.2026']];

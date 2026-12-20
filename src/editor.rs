@@ -190,8 +190,9 @@ fn read_design(folder: &Path) -> Result<Value> {
 }
 
 fn check_design(design: &Value) -> Result<()> {
-    // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, since 0.6.0.
-    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=3).contains(&f)), "made by a newer WallKiln");
+    // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, since 0.6.0;
+    // 4 has reactions, hours and particles of one's own, since 0.7.0.
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=4).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     let layers = design["layers"].as_array().context("the design has no layers")?;
@@ -707,8 +708,8 @@ mod tests {
     #[test]
     fn designs_of_this_and_earlier_versions_are_opened() {
         let of = |format: Value| check_design(&json!({"format": format, "width": 1920, "height": 1080, "layers": []})).is_ok();
-        assert!(of(json!(1)) && of(json!(2)) && of(json!(3)));
-        assert!(!of(json!(0)) && !of(json!(4)) && !of(Value::Null));
+        assert!(of(json!(1)) && of(json!(2)) && of(json!(3)) && of(json!(4)));
+        assert!(!of(json!(0)) && !of(json!(5)) && !of(Value::Null));
     }
 
     #[test]

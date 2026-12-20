@@ -16,7 +16,7 @@ addEventListener('keydown', e => {
             KeyA: () => select(design.layers.filter(l => !l.locked && l.visible !== false).map(l => l.id)) }[e.code];
         if (act) does(act);
     } else if (e.code === 'Delete' || e.code === 'Backspace') does(() => removeKey() || remove());
-    else if (e.code === 'Escape') { if (brush) stopBrush(); else if (pickedKey) { pickedKey = null; drawTimeline(); } else select([]); }
+    else if (e.code === 'Escape') { if (brush) stopBrush(); else if (trying) tryOut(false); else if (pickedKey) { pickedKey = null; drawTimeline(); } else select([]); }
     // On a button the space bar presses it.
     else if (e.code === 'Space' && document.activeElement.tagName !== 'BUTTON') does(() => play(!player.playing));
     else if (arrow && document.activeElement === over && free().length) does(() => {
