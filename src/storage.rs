@@ -355,7 +355,8 @@ pub fn clear_leftovers(shown: &str) {
         clear_pages(&old.join("wallkiln").join("web"), shown);
     }
     for entry in std::fs::read_dir(&data).into_iter().flatten().flatten() {
-        let number = entry.file_name().to_string_lossy().strip_prefix("export-").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+        let number =
+            entry.file_name().to_string_lossy().strip_prefix("export-").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit() || b == b'-'));
         let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 86_400));
         if number && old {
             let _ = std::fs::remove_dir_all(entry.path());

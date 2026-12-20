@@ -697,7 +697,7 @@ impl WallkilnApp {
             // A half-written ZIP and the process's staging folder are no use to anyone.
             let _ = std::fs::remove_file(&zip);
             if let Some(data) = dirs::data_dir() {
-                let _ = std::fs::remove_dir_all(data.join(format!("wallkiln/export-{pid}")));
+                let _ = std::fs::remove_dir_all(data.join(format!("wallkiln/export-{pid}-0")));
             }
         }
         let left = self.export_queue.len() + 1;

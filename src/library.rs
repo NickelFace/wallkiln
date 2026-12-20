@@ -484,7 +484,10 @@ pub fn export(folder: &Path, out: &Path, scene_as_video: bool) -> Result<bool> {
     let kind = project_kind(&project);
     let out = if extension(out) == "zip" { out.to_path_buf() } else { out.with_extension("zip") };
 
-    let stage = dirs::data_dir().context("no data directory")?.join(format!("wallkiln/export-{}", std::process::id()));
+    // Several exports may run in one process: each has a folder of its own.
+    static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let turn = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stage = dirs::data_dir().context("no data directory")?.join(format!("wallkiln/export-{}-{turn}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage)?;
     let result = (|| {
