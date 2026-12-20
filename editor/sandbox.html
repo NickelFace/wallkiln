@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<!-- SPDX-FileCopyrightText: WallKiln Contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Starts the code of a wallpaper for the editor (code.js). This page has no origin and no network, so the code cannot reach the editor. -->
+<html><head><meta charset="utf-8"><title>code</title></head><body><script>
+'use strict';
+let worker = null;
+const tell = m => parent.postMessage(m, '*');
+addEventListener('message', e => {
+    if (e.source !== parent || !e.data) return;
+    if (e.data.source) {
+        if (worker) worker.terminate();
+        try {
+            worker = new Worker(URL.createObjectURL(new Blob([e.data.source], { type: 'text/javascript' })));
+            worker.onmessage = m => tell(m.data);
+            worker.onerror = m => tell({ broke: m.message || 'the code could not be started' });
+        } catch (err) { tell({ broke: String(err) }); }
+    } else if (worker) worker.postMessage(e.data.say);
+});
+tell({ opened: true });
+</script></body></html>

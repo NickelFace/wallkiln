@@ -1,0 +1,219 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// code.js — JavaScript that the author of a wallpaper writes for its layers.
+// It goes into the wallpaper in front of player.js.
+//
+// The code runs in a worker: it has no page, no files and no network, and when
+// it hangs the wallpaper is still drawn. Before each picture the player says
+// what time it is, where the mouse is and what was clicked (`frame`); the
+// worker answers with the values the code has set, and the player checks them.
+// In the editor the worker is started by a page without an origin
+// (sandbox.html), because the code may come from somebody else.
+// The names are those of Wallpaper Engine where both have the same thing.
+// docs/scripting.md describes them.
+'use strict';
+class WallKilnScripts {
+    // What code may change, and within which limits: a huge blur or count would stop the computer.
+    static FIELDS = {
+        x: [-1e5, 1e5], y: [-1e5, 1e5], w: [1, 16384], h: [1, 16384], rot: [-1e6, 1e6], opacity: [0, 100], size: [1, 2000], blur: [0, 80], glow: [0, 120],
+        bright: [0, 200], contrast: [0, 200], saturate: [0, 200], hue: [-1e6, 1e6], radius: [0, 8192], spacing: [-100, 300], stroke: [0, 60], angle: [-1e6, 1e6],
+        count: [1, 800], grain: [1, 200], flow: [0, 200], pull: [-100, 100], gain: [0, 300], thickness: [1, 100], warpAmount: [0, 120], warpSize: [10, 1000],
+        color: 'color', color2: 'color', glowColor: 'color', strokeColor: 'color', text: 'text', format: 'text', visible: 'switch',
+    };
+    static LONGEST = 20000; // letters of one script
+    static PATIENCE = 2000; // ms until code that does not answer is stopped
+
+    static of(design) {
+        const all = design.layers.filter(l => l.code && l.code.trim()).map(l => ({ id: l.id, code: String(l.code) }));
+        if (design.code && design.code.trim()) all.unshift({ id: '', code: String(design.code) });
+        return all;
+    }
+    static listens(design) { return WallKilnScripts.of(design).some(s => /\bengine\s*\.\s*(bass|audio)\b/.test(s.code)); }
+    // A value as the player can use it, or undefined.
+    static good(name, v) {
+        const kind = Object.prototype.hasOwnProperty.call(WallKilnScripts.FIELDS, name) ? WallKilnScripts.FIELDS[name] : null;
+        if (!kind) return undefined;
+        if (Array.isArray(kind)) return typeof v === 'number' && isFinite(v) ? Math.max(kind[0], Math.min(kind[1], v)) : undefined;
+        if (kind === 'color') return typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : undefined;
+        if (kind === 'switch') return typeof v === 'boolean' ? v : undefined;
+        return typeof v === 'string' ? v.slice(0, 2000) : undefined;
+    }
+
+    // `say` gets what comes from the worker: { kind: 'error' | 'log', id, text }.
+    // `check`: only read the code, run none of its events.
+    constructor(player, scripts, say, check) {
+        this.player = player; this.say = say || (() => {});
+        this.values = new Map(); // layer → what its code has set
+        this.has = new Map(); // layer → names of the events it has
+        this.clicks = []; this.over = []; this.passed = 0; this.asked = 0; this.draws = 0; this.waiting = false; this.ready = false; this.stale = true; this.ended = false;
+        this.hears = scripts.some(s => /\bengine\s*\.\s*(bass|audio)\b/.test(s.code));
+        const d = player.design;
+        this.first = { start: { check: !!check, scripts, fields: WallKilnScripts.FIELDS, width: d.width, height: d.height, layers: d.layers.map(l => ({ id: l.id, name: l.name || '', type: l.type })), values: this.base(true) } };
+        this.open();
+    }
+    static source() { return '({' + WallKilnScripts.worker.toString() + '}).worker();'; }
+    open() {
+        const box = this.player.options.sandbox;
+        const heard = m => { if (!this.ended) this.heard(m); }, broke = e => this.fail('', String(e && e.message || 'the code could not be started'));
+        if (!box) {
+            try {
+                const url = URL.createObjectURL(new Blob([WallKilnScripts.source()], { type: 'text/javascript' })), w = new Worker(url);
+                w.onmessage = e => heard(e.data); w.onerror = broke;
+                this.send = m => w.postMessage(m); this.close = () => { w.terminate(); URL.revokeObjectURL(url); };
+                this.send(this.first);
+            } catch (e) { broke(e); }
+            return;
+        }
+        const f = document.createElement('iframe'); f.setAttribute('sandbox', 'allow-scripts'); f.hidden = true; f.src = box;
+        const listen = e => {
+            if (e.source !== f.contentWindow || !e.data) return;
+            if (e.data.opened) { f.contentWindow.postMessage({ source: WallKilnScripts.source() }, '*'); this.send(this.first); }
+            else if (e.data.broke) broke({ message: String(e.data.broke) }); else heard(e.data);
+        };
+        addEventListener('message', listen);
+        this.send = m => f.contentWindow && f.contentWindow.postMessage({ say: m }, '*');
+        this.close = () => { removeEventListener('message', listen); f.remove(); };
+        document.body.append(f);
+    }
+    end() { this.ended = true; if (this.close) this.close(); if (this.done) this.done(); }
+    late() { this.fail('', 'stopped: the code did not answer (a loop without an end?)'); }
+    fail(id, text) { this.say({ kind: 'error', id, text }); if (!this.ended) this.end(); }
+
+    // The values of the design, as the settings and keyframes have them now.
+    base(all) {
+        const p = this.player, out = {};
+        for (const l of p.design.layers) {
+            if (!all && !l.keys) continue;
+            const o = p.keyed(l), v = {};
+            if (all) for (const name in WallKilnScripts.FIELDS) { const x = name === 'visible' ? p.value(l, name) !== false : ['color', 'text'].includes(name) ? p.value(o, name, true) : o[name]; if (x !== undefined) v[name] = x; }
+            else for (const track in l.keys) for (const name in l.keys[track][0] || {}) if (name !== 't' && name !== 'e') v[name] = o[name];
+            out[l.id] = v;
+        }
+        return out;
+    }
+    moves() { return !this.ended && (!this.ready || this.waiting || this.clicks.length > 0 || [...this.has.values()].some(h => h.includes('update'))); }
+    clickable(l) { const h = this.has.get(l.id); return !!h && h.includes('cursorClick') && !this.ended; }
+    click(id) { if (!this.ended) { this.clicks.push(id); if (this.clicks.length > 20) this.clicks.shift(); } }
+
+    // Once for each picture. A picture is never kept waiting: what the code says is used in the next one.
+    frame(passed) {
+        if (this.ended) return;
+        this.passed += passed; this.draws++;
+        const now = performance.now();
+        if (this.waiting || !this.ready) {
+            // Counted in pictures too: a computer that slept is no code that hangs.
+            if (!this.asked) { this.asked = now; this.draws = 0; }
+            if (now - this.asked > (this.ready ? 1 : 5) * WallKilnScripts.PATIENCE && this.draws > 20) this.late();
+            return;
+        }
+        const p = this.player, at = p.pointed && p.scale !== undefined ? p.inDesign(p.mouse) : null;
+        const over = at ? p.design.layers.filter(l => this.has.has(l.id) && p.seen(l) && p.under(l)).map(l => l.id) : [];
+        const when = new Date(), hour = p.options.hour != null ? p.options.hour : when.getHours() + when.getMinutes() / 60 + when.getSeconds() / 3600;
+        const m = { time: p.time, passed: this.passed / 1000, day: hour / 24, mouse: at, over, clicks: this.clicks, values: this.base(this.stale) };
+        if (this.hears) { m.bass = Math.max(0, Math.min(1, p.bass)); m.audio = Array.from({ length: 64 }, (_, i) => Math.min(1, (p.levels[i] + p.levels[i + 64]) / 2)); }
+        this.clicks = []; this.passed = 0; this.stale = false; this.waiting = true; this.asked = now; this.draws = 0; this.sent = p.mouse;
+        this.send({ frame: m });
+    }
+    heard(m) {
+        if (!m || typeof m !== 'object') return;
+        for (const note of Array.isArray(m.notes) ? m.notes.slice(0, 50) : []) if (note && (note.kind === 'error' || note.kind === 'log')) this.say({ kind: note.kind, id: String(note.id || ''), text: String(note.text).slice(0, 500) });
+        if (m.ready && typeof m.ready === 'object') {
+            this.has = new Map(Object.entries(m.ready).filter(([, h]) => Array.isArray(h)).map(([id, h]) => [id, h.map(String)]));
+            this.ready = true; this.asked = 0;
+        } else if (m.frame) this.waiting = false;
+        let changed = false;
+        for (const [id, set] of Object.entries(m.set || {})) {
+            if (!set || !this.player.design.layers.some(l => l.id === id)) continue;
+            const mine = this.values.get(id) || {};
+            for (const [name, v] of Object.entries(set)) {
+                // null gives the value of the design back.
+                if (v === null) { delete mine[name]; changed = true; continue; }
+                const good = WallKilnScripts.good(name, v);
+                if (good !== undefined && mine[name] !== good) { mine[name] = good; changed = true; }
+            }
+            this.values.set(id, mine);
+        }
+        if (this.done) this.done();
+        if (changed || this.clicks.length || (this.sent && this.sent !== this.player.mouse)) this.player.wake();
+    }
+    // For a picture of one moment: the answer to what was asked last.
+    answer(ms) { return new Promise(r => { if (this.ended || (this.ready && !this.waiting)) { r(); return; } const t = setTimeout(() => { this.done = null; r(); }, ms); this.done = () => { if (this.ended || (this.ready && !this.waiting)) { clearTimeout(t); this.done = null; r(); } }; }); }
+
+    // ── In the worker ── This runs alone: nothing from outside of it is there.
+    static worker() {
+        'use strict';
+        const post = self.postMessage.bind(self), layers = new Map(), scripts = [];
+        const EVENTS = ['init', 'update', 'cursorClick', 'cursorEnter', 'cursorLeave', 'cursorMove'];
+        let fields = {}, set = {}, notes = [], state = { time: 0, passed: 0, day: 0, mouse: null, bass: 0, audio: new Array(64).fill(0) }, lost = 0;
+        for (const name of ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'importScripts', 'Worker', 'SharedWorker', 'BroadcastChannel', 'indexedDB', 'caches', 'WebTransport'])
+            try { Object.defineProperty(self, name, { value: undefined }); } catch { /* it is not there */ }
+        const note = (kind, id, text) => { if (notes.length < 50) notes.push({ kind, id, text: String(text).slice(0, 500) }); else lost++; };
+        const show = v => { try { return typeof v === 'string' ? v : v instanceof Error ? v.message : JSON.stringify(v) ?? String(v); } catch { return String(v); } };
+        // The message of an error, with the line of the author's code.
+        const why = e => {
+            const line = e && e.stack && /(?:wallkiln-code\.js|<anonymous>|Function):(\d+):\d+/.exec(String(e.stack).replace(String(e.message), ''));
+            return (e && e.name ? e.name + ': ' : '') + show(e instanceof Error ? e.message : e) + (line && line[1] > 2 ? ' (line ' + (line[1] - 2) + ')' : '');
+        };
+        const take = (l, name, v) => {
+            const kind = fields[name];
+            if (v == null) { delete l.set[name]; (set[l.id] = set[l.id] || {})[name] = null; return; }
+            if (Array.isArray(kind)) {
+                if (typeof v !== 'number' || !isFinite(v)) throw new TypeError(name + ' must be a number, not ' + show(v));
+                v = Math.max(kind[0], Math.min(kind[1], v));
+            } else if (kind === 'color') { if (typeof v !== 'string' || !/^#[0-9a-f]{6}$/i.test(v)) throw new TypeError(name + ' must be a colour like #ff8800, not ' + show(v)); }
+            else if (kind === 'switch') v = !!v; else v = String(v).slice(0, 2000);
+            if (l.set[name] === v) return;
+            l.set[name] = v; (set[l.id] = set[l.id] || {})[name] = v;
+        };
+        const make = from => {
+            const l = { id: from.id, set: Object.create(null), base: Object.create(null) }, face = {};
+            for (const k of ['id', 'name', 'type']) Object.defineProperty(face, k, { value: from[k], enumerable: true });
+            for (const name of Object.keys(fields)) Object.defineProperty(face, name, { enumerable: true, get: () => name in l.set ? l.set[name] : l.base[name], set: v => take(l, name, v) });
+            // A misspelt name is an error, not silence.
+            l.face = Object.freeze(face); layers.set(from.id, l);
+        };
+        const based = values => { for (const id of Object.keys(values || {})) if (layers.has(id)) Object.assign(layers.get(id).base, values[id]); };
+        const run = (s, event, ...args) => {
+            if (!s.on[event] || s.off) return;
+            try { s.on[event](...args); } catch (e) { s.off = true; note('error', s.id, why(e)); }
+        };
+        const answer = more => { post({ ...more, set, notes }); set = {}; notes = []; };
+        const start = o => {
+            fields = o.fields; o.layers.forEach(make); based(o.values);
+            const getLayer = which => { const l = layers.get(which) || [...layers.values()].find(l => l.face.name === which); return l ? l.face : null; };
+            const scene = Object.freeze({ width: o.width, height: o.height, getLayer, layers: Object.freeze([...layers.values()].map(l => l.face)) });
+            const engine = Object.freeze({ get runtime() { return state.time; }, get frametime() { return state.passed; }, get timeOfDay() { return state.day; }, get bass() { return state.bass; }, get audio() { return state.audio; } });
+            const input = Object.freeze({ get cursorWorldPosition() { return state.mouse ? { x: state.mouse.x, y: state.mouse.y } : { x: o.width / 2, y: o.height / 2 }; }, get cursorSeen() { return !!state.mouse; } });
+            const shared = {}, ready = {};
+            for (const from of o.scripts) {
+                const s = { id: from.id, on: {}, over: false, off: false }; scripts.push(s);
+                const console = Object.freeze(Object.fromEntries(['log', 'info', 'warn', 'error'].map(k => [k, (...a) => note('log', s.id, a.map(show).join(' '))])));
+                try {
+                    if (/^\s*import\b/m.test(from.code)) throw new SyntaxError('import is not possible: the code has only what WallKiln gives it');
+                    const code = from.code.replace(/^(\s*)export\s+(default\s+)?(?=(async\s+)?function|const|let|var|class)/gm, '$1');
+                    const found = EVENTS.map(n => n + ': typeof ' + n + ' === "function" ? ' + n + ' : null').join(', ');
+                    s.on = new Function('thisLayer', 'thisScene', 'engine', 'input', 'shared', 'console', '"use strict"; ' + code + '\n;return { ' + found + ' };\n//# sourceURL=wallkiln-code.js')(
+                        s.id ? layers.get(s.id).face : null, scene, engine, input, shared, console);
+                } catch (e) { s.off = true; note('error', s.id, why(e)); }
+                ready[s.id] = EVENTS.filter(n => s.on[n]);
+            }
+            if (!o.check) for (const s of scripts) run(s, 'init');
+            answer({ ready });
+        };
+        const frame = m => {
+            const before = state.mouse; state = { ...state, ...m }; based(m.values);
+            const at = input => input ? { x: input.x, y: input.y } : null, moved = m.mouse && (!before || before.x !== m.mouse.x || before.y !== m.mouse.y);
+            for (const s of scripts) {
+                const over = m.over.includes(s.id);
+                if (over !== s.over) { s.over = over; run(s, over ? 'cursorEnter' : 'cursorLeave', at(m.mouse)); }
+                if (moved) run(s, 'cursorMove', at(m.mouse));
+                for (const id of m.clicks) if (id === s.id) run(s, 'cursorClick', at(m.mouse));
+                run(s, 'update', m.passed);
+            }
+            if (lost) { notes.push({ kind: 'log', id: '', text: '… ' + lost + ' more' }); lost = 0; }
+            answer({ frame: true });
+        };
+        self.onmessage = e => { if (e.data.start) start(e.data.start); else if (e.data.frame) frame(e.data.frame); };
+    }
+}

@@ -22,11 +22,13 @@ struct Job {
     /// What the page is to draw, as JSON.
     job: String,
     done: Mutex<Sender<Result<Vec<u8>, String>>>,
+    /// What the code of the design said: errors, and what it logged.
+    said: Mutex<String>,
 }
 
 /// A JPEG of `design` at `second`, `width` pixels wide, at `hour` of the day
-/// (or the present one).
-pub fn picture(work: &Work, design: &Value, second: f64, hour: Option<f64>, width: u32) -> Result<Vec<u8>> {
+/// (or the present one), and what its code said.
+pub fn picture(work: &Work, design: &Value, second: f64, hour: Option<f64>, width: u32) -> Result<(Vec<u8>, String)> {
     let (w, h) = (design["width"].as_f64().context("no width")?, design["height"].as_f64().context("no height")?);
     let height = (width as f64 * h / w).round().clamp(16.0, 4096.0);
     let listener = TcpListener::bind(("127.0.0.1", 0)).context("opening the page")?;
@@ -38,6 +40,7 @@ pub fn picture(work: &Work, design: &Value, second: f64, hour: Option<f64>, widt
         assets: work.dir.join("assets"),
         job: json!({"design": design, "second": second, "hour": hour, "width": width, "height": height}).to_string(),
         done: Mutex::new(send),
+        said: Default::default(),
     });
     let profile = work.dir.join("browser");
     let mut browser = start(&format!("http://{}/{}/", job.host, job.key), &profile)?;
@@ -73,7 +76,8 @@ pub fn picture(work: &Work, design: &Value, second: f64, hour: Option<f64>, widt
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    drawn
+    let said = lock(&job.said).clone();
+    drawn.map(|picture| (picture, said))
 }
 
 fn start(url: &str, profile: &Path) -> Result<Child> {
@@ -115,6 +119,7 @@ fn answer(job: &Job, mut stream: TcpStream) -> Result<()> {
         ("GET", "") => send(&mut stream, "text/html; charset=utf-8", PAGE.as_bytes()),
         ("GET", "player.js") => send(&mut stream, script, PLAYER.as_bytes()),
         ("GET", "frame.js") => send(&mut stream, script, include_bytes!("../../editor/frame.js")),
+        ("GET", "sandbox.html") => send_sandbox(&mut stream),
         ("GET", "job") => send(&mut stream, "application/json", job.job.as_bytes()),
         ("GET", _) => {
             let name = route.strip_prefix("assets/").map(decode).filter(|n| is_plain(n));
@@ -122,11 +127,16 @@ fn answer(job: &Job, mut stream: TcpStream) -> Result<()> {
             let (Some(name), Some(path)) = (name, path) else { return refuse(&mut stream, "404 Not Found", "no such file") };
             send_file(&mut stream, &path, asset_type(&name).unwrap_or("application/octet-stream"), request.headers.get("range"))
         }
-        ("POST", "done" | "failed") => {
+        ("POST", "done" | "failed" | "said") => {
             if request.headers.get("origin") != Some(&format!("http://{}", job.host)) {
                 return refuse(&mut stream, "403 Forbidden", "not from the page");
             }
             let body = body(&mut reader, request.length, MAX_JSON)?;
+            if route == "said" {
+                *lock(&job.said) = String::from_utf8_lossy(&body).chars().take(4000).collect();
+                send(&mut stream, "application/json", b"{}")?;
+                return Ok(());
+            }
             send(&mut stream, "application/json", b"{}")?;
             let _ = lock(&job.done).send(if route == "done" { Ok(body) } else { Err(String::from_utf8_lossy(&body).into_owned()) });
             Ok(())

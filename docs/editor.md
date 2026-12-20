@@ -1,0 +1,109 @@
+# The editor
+
+Press **Create** to make a wallpaper, or **Edit** in the details of one to change it. The editor opens in a window of Edge on
+Windows and in the default browser on Linux. It talks only to WallKiln on your computer, and WallKiln closes it when you
+close the window.
+
+![The editor while the mouse is tried](images/editor.jpg)
+
+**RU** and **EN** at the top change the language.
+
+## What can be edited
+
+| Wallpaper | What happens |
+| --- | --- |
+| Made in the editor | It is changed in place |
+| Made in the editor and imported from elsewhere | A copy is opened, the original stays |
+| Picture or video (MP4, WebM) | A copy is opened with the file as its first layer |
+| Scene, program or somebody else's web page | Cannot be edited |
+
+## Layers
+
+The buttons at the top left add a layer. You can also drop files onto the picture or paste them.
+
+| Layer | What it is |
+| --- | --- |
+| Picture | PNG, JPEG, WebP, GIF or BMP |
+| Video | MP4 or WebM, with volume and speed |
+| Text | With any font of the computer or a font file of your own |
+| Clock, date | With a pattern such as `HH:mm` or `dddd, D MMMM` |
+| Dial clock | With hands |
+| Shape | Rectangle or ellipse, filled, outlined or with a gradient |
+| Particles | Snow, rain, stars, fireflies, dust, bubbles, or your own picture |
+| Sound | Bars, a ring or a wave that follow the music |
+
+The list at the left shows the front layer first. Drag a layer to another place, or use ▲ and ▼. The lock keeps it from
+being moved by accident, the dot hides it.
+
+## Moving things
+
+Drag a layer to move it, pull a corner to resize it, pull the round handle to turn it. Shift and a click picks several.
+
+| Keys | What they do |
+| --- | --- |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
+| Ctrl+D | Duplicate |
+| Ctrl+G, Ctrl+Shift+G | Group, ungroup |
+| Ctrl+A | Pick everything that is not locked |
+| Arrows, with Shift | Move by 1 pixel, by 10 |
+| Delete | Remove the keyframe or the layer |
+| Space | Play or stop the timeline |
+| Ctrl and the wheel, Ctrl+0 | Zoom, show all |
+| Ctrl+S | Save |
+| Esc | Let go of what is picked |
+
+## What a layer can do
+
+The panel on the right has these parts:
+
+- **Motion**: ready-made ones such as floating or swinging, moving with the mouse, beating with the bass.
+- **Colours**: brightness, contrast, saturation, hue.
+- **Form**: cut the layer to a shape or to a picture.
+- **Look**: bending like water, hot air or wind, blur, glow, blending. With a brush you paint where blur, bending and
+  colours act.
+- **Under the mouse**: what happens when the layer is pointed at or clicked.
+- **Time of day**: show it only at certain hours.
+- **Code**: JavaScript of your own, see [Code in a wallpaper](scripting.md).
+- **For others**: with **In settings**, people can hide the layer and change its colour and text in WallKiln.
+
+A picked layer keeps still so that you can move it. Click beside it to see its motion.
+
+## The timeline
+
+Place, size, turn, opacity and colour can change over time.
+
+1. Pick a layer and go to the second where it starts.
+2. Press ◇ beside what should change.
+3. Go to another second and change the layer there. This makes the next keyframe.
+4. Press ▶ to look at it.
+
+With a keyframe picked, the list above the timeline says how the value gets to the next one: evenly, or with a slow start or
+end. **Join the ends** repeats the first keyframe at the end, so that nothing jumps when the timeline starts over.
+**Repeats after** is its length, from 1 to 600 seconds.
+
+## Trying it
+
+☝ above the timeline makes the mouse do what it does on the desktop: point, click, run code. Press it again to go on
+editing.
+
+## Saving
+
+**Save** puts the wallpaper into the library. **Put on desktop** saves and applies it. **Description…** is what other people
+read about it.
+
+A saved wallpaper is a folder with a web page. `design.js` holds the design, `player.js` draws it, and the files you used lie in
+`assets`. To give it to somebody, use **Export** in WallKiln.
+
+## Versions
+
+A wallpaper can be opened in the editor of the version that knows everything it uses, or a newer one.
+
+| Uses | Needs |
+| --- | --- |
+| Layers without the things below | 0.3.0 |
+| Keyframes, groups | 0.4.0 |
+| Colours, forms, bending, brush, mouse, hours, own particles | 0.8.0 |
+| Code | 0.9.0 |
+
+On the desktop it runs with older versions too, because it brings its own player.

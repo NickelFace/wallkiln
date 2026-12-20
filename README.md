@@ -9,6 +9,8 @@ other desktops are not supported.
 This is a learning project and still early. It is used on two machines: KDE Plasma 6 on Wayland with two monitors, and
 Windows 10. The newest parts (the editor's timeline, Discover, the Update button) have only been tried on Windows.
 
+The [documentation](docs/README.md) has a guide, the editor, code in wallpapers, AI assistants and the command line.
+
 ## What it does
 
 - **Video wallpapers** through its own Plasma wallpaper plugin, so desktop icons stay visible. Playback
@@ -36,7 +38,8 @@ Windows 10. The newest parts (the editor's timeline, Discover, the Update button
   library under `~/.local/share/wallkiln/library`.
 - **Export** of one wallpaper, or of everything you pick with Ctrl+A or Ctrl+click, to ZIPs that WallKiln imports again, without your own paths. A scene can
   go as its rendered video.
-- **An editor** for wallpapers of your own: pictures, text, clocks, shapes, particles and sound, with a timeline.
+- **An editor** for wallpapers of your own: pictures, text, clocks, shapes, particles and sound, with a timeline
+  and [code](docs/scripting.md).
 - **AI assistants** can choose and make wallpapers through MCP, if you turn that on.
 - **Discover**: wallpapers to download, made for WallKiln and free to use (CC0). Their sources are in `demo/`.
 - **A library window** (egui) with a tray icon, single instance and autostart.
@@ -178,6 +181,18 @@ A layer can be cut to a shape or a picture, recoloured, and bent by water, shaki
 paint with a brush. Particles can be your own picture and fly to the mouse or away from it. A layer can grow under the
 mouse, show or hide another one with a click, and appear only at certain hours.
 
+For everything else a layer can have code of its own, in JavaScript:
+
+```js
+function update() {
+    thisLayer.rot += 30 * engine.frametime;
+}
+function cursorClick() { thisLayer.color = '#ffc24b'; }
+```
+
+It runs without files and network. [Code in a wallpaper](docs/scripting.md) has the whole list of what it can do, and
+[The editor](docs/editor.md) the rest.
+
 Edit in the details panel opens a wallpaper made there again; pictures and videos (MP4, WebM) open as a copy.
 Scenes and other people's web pages cannot be edited. A layer marked "In settings" can be hidden, recoloured and
 reworded in WallKiln without the editor.
@@ -200,7 +215,7 @@ assistant is there too:
 An assistant can list, apply and stop wallpapers, change their settings, import and export, and make wallpapers of
 layers, with a picture of the design to look at. Files are read and written only in the folders you name. It cannot
 start a wallpaper that is a program, give a page the internet, choose what a shortcut opens, or delete or overwrite
-your wallpapers.
+your wallpapers. [AI assistants](docs/ai-assistants.md) lists its tools.
 
 ## Discover
 

@@ -12,7 +12,7 @@ use crate::editor::{self, Work};
 
 const SCRIPTS: [&str; 4] = [
     "const RU = false, T = (en, ru) => en;",
-    include_str!("../../editor/player.js"),
+    editor::PLAYER,
     include_str!("../../editor/kinds.js"),
     include_str!("../../editor/assistant.js"),
 ];
@@ -106,9 +106,10 @@ pub fn call(server: &mut Server, name: &str, args: &Map<String, Value>, allowed:
             anyhow::ensure!((0.0..=86400.0).contains(&second), "second is 0 to 86400");
             anyhow::ensure!(hour.is_none_or(|h| (0.0..=24.0).contains(&h)), "hour is 0 to 24");
             let width = args.get("width").map_or(Some(960), Value::as_u64).filter(|w| (160..=1920).contains(w));
-            let jpeg = editor::picture(work, &work.design, second, hour, width.context("width is 160 to 1920")? as u32)?;
+            let (jpeg, said) = editor::picture(work, &work.design, second, hour, width.context("width is 160 to 1920")? as u32)?;
             let title = if work.title.is_empty() { "The design" } else { &work.title };
-            Ok(Said::Picture(jpeg, format!("{title} at second {second}")))
+            let said = if said.is_empty() { said } else { format!("\nThe code said:\n{said}") };
+            Ok(Said::Picture(jpeg, format!("{title} at second {second}{said}")))
         }
         "save_design" => {
             if let Some(title) = text("title") {
@@ -117,9 +118,13 @@ pub fn call(server: &mut Server, name: &str, args: &Map<String, Value>, allowed:
             anyhow::ensure!(work.design["layers"].as_array().is_some_and(|l| !l.is_empty()), "the design has no layers yet");
             // Without a picture the wallpaper is as good, only bare in the library.
             let note = match editor::picture(work, &work.design, 2.0, None, 640) {
-                Ok(picture) => {
+                Ok((picture, said)) => {
                     work.preview = Some(picture);
-                    String::new()
+                    if said.is_empty() {
+                        said
+                    } else {
+                        format!(" Its code said: {said}.")
+                    }
                 }
                 Err(e) => format!(" It has no preview: {e:#}."),
             };
@@ -184,6 +189,7 @@ pub fn tools(wallpaper: &Value) -> Vec<Value> {
             "fps": {"type": "integer", "enum": [30, 60]},
             "length": {"type": "number", "description": "seconds until the keyframes start over, 1 to 600, 10 at first"},
             "title": {"type": "string"},
+            "code": {"type": "string", "description": "JavaScript of the whole wallpaper, like the field \"code\" of a layer but without thisLayer; empty removes it"},
         });
         if let (Some(all), Value::Object(more)) = (all.as_object_mut(), more) {
             all.extend(more);

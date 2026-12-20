@@ -63,3 +63,6 @@ dialog h1 { font-size: 19px; margin: 0 0 4px; } dialog p { color: var(--muted); 
 .dot { position: absolute; top: 7px; width: 7px; height: 7px; margin-left: -3.5px; border-radius: 4px; background: #c9cbe0; pointer-events: none; }
 #start { max-height: 92vh; }
  (max-width: 1000px) { aside { width: 190px; } #right { width: 244px; } .field { grid-template-columns: 84px 1fr; } #demo-label span { display: none; } }
+.said { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.4em; } .said.bad { color: #ff9184; }
+#code { width: min(900px, 94vw); max-height: 94vh; } #code-text { font: 13px/1.45 Consolas, "Cascadia Mono", "Noto Sans Mono", monospace; tab-size: 4; resize: vertical; }
+#code-help { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin: 12px 0 0; font-size: 12px; } #code-help dt, #code-help dd { margin: 0; } #code-help dt { max-width: 440px; overflow-wrap: anywhere; } #code-help dd { color: var(--muted); } #code-help code { font-family: Consolas, monospace; }

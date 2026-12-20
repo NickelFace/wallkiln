@@ -1,0 +1,83 @@
+# Command line, settings file and folders
+
+`wallkiln --help` lists the commands, `wallkiln <command> --help` explains one.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `wallkiln gui` | Opens the window. `--minimized` starts it small, `--restore` applies the last wallpaper again |
+| `wallkiln tray` | Only the tray icon |
+| `wallkiln run <folder or video>` | Applies a wallpaper. `--screen <n>` for one screen, counted from 0 |
+| `wallkiln run <folder> --allow-program` | Windows: lets this program run from now on |
+| `wallkiln run <folder> --allow-internet` | Windows: lets this page use the internet from now on |
+| `wallkiln add <file or folder>` | Imports into the library |
+| `wallkiln import-wallpaper-engine` | Copies what the library does not have yet |
+| `wallkiln export <folder> [out.zip]` | Packs a wallpaper. `--as-video` for a scene as its video |
+| `wallkiln editor [folder]` | Opens the editor |
+| `wallkiln play` | Opens the wallpaper of a screen as a game. `--at x,y` picks the screen |
+| `wallkiln check <folder>` | Says which parts of a wallpaper are supported |
+| `wallkiln doctor` | Says what is missing on this computer |
+| `wallkiln library` | Says where the library is. `--move-to <folder>` moves it |
+| `wallkiln cache` | Size of the rendered videos. `--clean` deletes those no screen shows |
+| `wallkiln convert <scene> --out x.mp4` | Renders a scene to a video |
+| `wallkiln screenshot out.png --wallpaper <scene>` | A picture of a scene. `--time <second>` with its effects |
+| `wallkiln mcp` | Server for [AI assistants](ai-assistants.md), started by them |
+| `wallkiln publish`, `release`, `release-key` | For those who run a [catalogue](../README.md#discover) |
+
+## Settings file
+
+`~/.config/wallkiln/config.toml` on Linux, `%APPDATA%\wallkiln\config.toml` on Windows. The window writes it, and you can change it
+while WallKiln is closed. Every line is optional.
+
+```toml
+library = "/mnt/big/wallpapers"     # another folder for the library
+catalogue = "https://example.com"   # another place for Discover
+sound = false                       # play sounds of scenes and videos
+sound_output = ""                   # empty: the default output
+render_fps = 30                     # 30 or 60
+render_size = 1920                  # longer side of rendered scenes, in pixels
+video_cache_gb = 2                  # rendered scenes may take this much
+ai = false                          # AI assistants may use WallKiln
+ai_folders = []                     # folders they may use
+pause_on_battery = true
+pause_on_lock = true
+```
+
+## Folders
+
+| What | Linux | Windows |
+| --- | --- | --- |
+| Settings | `~/.config/wallkiln` | `%APPDATA%\wallkiln` |
+| Library, unless moved | `~/.local/share/wallkiln/library` | `%APPDATA%\wallkiln\library` |
+| Catalogue of Discover | `~/.cache/wallkiln` | `%LOCALAPPDATA%\wallkiln` |
+
+## A wallpaper's folder
+
+Every wallpaper is a folder with a `project.json`:
+
+```json
+{
+  "title": "My wallpaper",
+  "type": "web",
+  "file": "index.html",
+  "preview": "preview.jpg",
+  "general": {
+    "properties": {
+      "speed": { "type": "slider", "text": "Speed", "min": 0, "max": 200, "value": 50, "order": 1 },
+      "tint": { "type": "color", "text": "Colour", "value": "1 0.33 0.07", "order": 2 }
+    }
+  }
+}
+```
+
+`type` is `scene`, `video`, `web`, `image` or `application`. A page gets its settings the way Wallpaper Engine gives them:
+
+```js
+window.wallpaperPropertyListener = {
+    applyUserProperties(p) { if (p.speed) speed = p.speed.value; },
+};
+```
+
+`window.wallpaperRegisterAudioListener(f)` calls `f` with 128 numbers of the sound that is playing: 64 for the left side, then
+64 for the right. The sources of the wallpapers in Discover are in [`demo/`](../demo) and show both.

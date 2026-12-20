@@ -9,7 +9,8 @@ let guides = [];
 let trying = false; // the mouse does what it does on the desktop
 function tryOut(on) {
     select([]); trying = on; $('try').classList.toggle('main', on); $('try').ariaPressed = on;
-    if (!on) player.touch.clear(); // as it was before
+    if (!on) player.touch.clear(); else said.clear(); // as it was before
+    player.run(on); if (on) drawFields();
     player.wake(); drawOver();
 }
 
