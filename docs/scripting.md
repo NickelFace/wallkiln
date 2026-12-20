@@ -1,0 +1,230 @@
+# Code in a wallpaper
+
+Since 0.9.0 a wallpaper made in the [editor](editor.md) can have JavaScript of its own. Each layer can have code, and so
+can the wallpaper as a whole. Use it for what the editor has no switch for: an eye that follows the mouse, a counter of
+clicks, a colour that changes with the music.
+
+If you have written scripts for Wallpaper Engine, many names will be familiar. The [differences](#coming-from-wallpaper-engine)
+are listed below.
+
+## A first script
+
+1. Press **Create** in WallKiln and start from any sample.
+2. Pick a layer. On the right, under **Code**, press **Write code…**.
+3. Type this:
+
+   ```js
+   function update() {
+       thisLayer.rot += 30 * engine.frametime;
+   }
+   ```
+
+4. Press **Try it**. The layer turns by 30 degrees a second.
+
+Click ☝ above the timeline to stop trying. The layer goes back to where it was in the design, because code never changes
+the design itself. On the desktop the code runs all the time.
+
+![The window for code](images/code.jpg)
+
+The sample **Living eyes (code)** has three short scripts to take apart. **Put in an example…** in the code window has six
+more.
+
+## Events
+
+Write a function with one of these names and WallKiln calls it. All of them are optional.
+
+| Function | When it is called |
+| --- | --- |
+| `init()` | Once, before the first picture |
+| `update(seconds)` | Before every picture, 30 or 60 times a second. `seconds` is the time since the last one |
+| `cursorClick(p)` | The left button was pressed on this layer |
+| `cursorEnter(p)` | The mouse came onto this layer |
+| `cursorLeave(p)` | The mouse left this layer |
+| `cursorMove(p)` | The mouse moved, anywhere on the screen |
+
+`p.x` and `p.y` are the place of the mouse in pixels of the design.
+
+Code outside of these functions runs once at the start, before `init`. That is the place for variables that must be
+kept between calls.
+
+A click goes to the front layer under the mouse that does something when clicked. The code of the whole wallpaper has no
+layer: it gets `cursorClick` for every click, and no `cursorEnter` or `cursorLeave`.
+
+## The layer
+
+`thisLayer` is the layer the code belongs to. Read a value, or set it:
+
+```js
+thisLayer.x = 400;
+thisLayer.color = '#ffc24b';
+thisLayer.visible = false;
+```
+
+| Values | What they are |
+| --- | --- |
+| `x`, `y` | The middle of the layer, in pixels of the design |
+| `w`, `h` | Width and height. Text and clocks have `size` instead |
+| `rot` | Degrees |
+| `opacity` | 0 to 100 |
+| `visible` | `true` or `false` |
+| `color`, `color2`, `glowColor`, `strokeColor` | A text like `'#ff8800'` |
+| `text` | Of a text layer |
+| `format` | Pattern of a clock, like `'HH:mm'` |
+| `size`, `spacing`, `stroke` | Letters and outline |
+| `radius`, `angle` | Round corners, direction of a gradient |
+| `blur`, `glow` | 0 to 80, 0 to 120 |
+| `bright`, `contrast`, `saturate` | Percent, 0 to 200 |
+| `hue` | Degrees |
+| `warpAmount`, `warpSize` | Strength and wave length of the bending |
+| `count`, `grain`, `flow`, `pull` | Particles: how many, size, speed, towards the mouse |
+| `gain`, `thickness` | Sound bars: height and width in percent |
+
+`id`, `name` and `type` can be read only.
+
+Numbers outside of the limits are moved to the nearest one that is allowed. A wrong type (a text for `x`) or a name that
+does not exist is an error, so a typo does not go unnoticed.
+
+Set a value to `null` and it is again what the design says:
+
+```js
+function cursorEnter() { thisLayer.color = '#ffc24b'; }
+function cursorLeave() { thisLayer.color = null; }
+```
+
+A value set by code wins over keyframes. A ready-made motion, parallax and the beat with the bass are added on top of it. A
+layer that the user hid in the settings of the wallpaper stays hidden.
+
+## Other layers
+
+```js
+const moon = thisScene.getLayer('Moon');   // by name or id, null when there is none
+thisScene.layers                           // all of them, the back one first
+thisScene.width; thisScene.height;         // size of the design
+```
+
+What `getLayer` returns has the same values as `thisLayer`, and code may set them. When two scripts set the same value,
+the last one counts.
+
+`shared` is an empty object that the code of all layers sees:
+
+```js
+// on one layer
+function cursorClick() { shared.clicks = (shared.clicks || 0) + 1; }
+// on another
+function update() { thisLayer.text = 'Clicks: ' + (shared.clicks || 0); }
+```
+
+## Time, mouse and sound
+
+| Name | What it is |
+| --- | --- |
+| `engine.runtime` | Seconds since the wallpaper started |
+| `engine.frametime` | Seconds since the last picture |
+| `engine.timeOfDay` | The time of day from 0 to 1, where 0.5 is noon |
+| `engine.bass` | Loudness of the low tones that are playing, 0 to 1 |
+| `engine.audio` | 64 numbers from 0 to 1, low tones first |
+| `input.cursorWorldPosition` | `{ x, y }` of the mouse in pixels of the design. The middle until the mouse has been seen |
+| `input.cursorSeen` | Whether the mouse has been seen |
+
+Multiply movement by `engine.frametime`. The speed is then the same at 30 and at 60 pictures a second.
+
+WallKiln listens to the sound only for wallpapers that need it, and looks for `engine.bass` or `engine.audio` in the code
+to find out. Write these names out.
+
+In the editor, **Sample sound** plays the part of the music, and **Look at** (shown when a layer has hours) changes
+`engine.timeOfDay`.
+
+`Math`, `Date`, `JSON`, `Intl` and the rest of plain JavaScript are there too.
+
+## Examples
+
+A layer that runs away from the mouse and comes back:
+
+```js
+const home = { x: thisLayer.x, y: thisLayer.y };
+
+function update() {
+    const mouse = input.cursorWorldPosition;
+    const dx = thisLayer.x - mouse.x, dy = thisLayer.y - mouse.y;
+    const far = Math.hypot(dx, dy) || 1, part = Math.min(1, engine.frametime * 4);
+    const push = input.cursorSeen ? Math.max(0, 400 - far) : 0;
+    thisLayer.x += (home.x - thisLayer.x) * part + dx / far * push * part;
+    thisLayer.y += (home.y - thisLayer.y) * part + dy / far * push * part;
+}
+```
+
+A text that greets by the hour:
+
+```js
+function update() {
+    const hour = engine.timeOfDay * 24;
+    thisLayer.text = hour < 5 ? 'Good night' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+}
+```
+
+Colour and glow that follow the bass without jumping:
+
+```js
+let heat = 0;
+
+function update() {
+    heat += (engine.bass - heat) * Math.min(1, engine.frametime * 8);
+    thisLayer.hue = heat * 180;
+    thisLayer.glow = heat * 100;
+}
+```
+
+The code of the whole wallpaper, which shows one of three layers and goes on with each click:
+
+```js
+const pages = ['One', 'Two', 'Three'].map(name => thisScene.getLayer(name));
+let now = 0;
+
+function show() { pages.forEach((layer, i) => { layer.visible = i === now; }); }
+function init() { show(); }
+function cursorClick() { now = (now + 1) % pages.length; show(); }
+```
+
+## When something goes wrong
+
+Errors appear in red in the code window and under **Code**, with the line when it is known. A script with an error stops.
+The other scripts and the wallpaper go on.
+
+`console.log(…)` writes to the same place while you try the wallpaper.
+
+Code that does not answer for two seconds, for example because of a loop without an end, is stopped together with all other
+code of the wallpaper. The layers stay where they were.
+
+## What code cannot do
+
+The code runs in a worker with no page around it. It cannot read files, open sites, see what is on your screen or start
+programs. `fetch`, `WebSocket`, `import` and the like do not work. This also holds for wallpapers you got from other people.
+
+Some things are not possible yet:
+
+- making new layers while the wallpaper runs,
+- drawing freely or using shaders,
+- keeping values after a restart,
+- keyboard input,
+- settings of your own for the user.
+
+One script has at most 20,000 letters.
+
+A wallpaper with code needs WallKiln 0.9.0 or newer to be opened in the editor.
+
+## Coming from Wallpaper Engine
+
+This is not a copy of SceneScript, and scripts from there need changes. Scenes made for Wallpaper Engine still run their own
+scripts in WallKiln as before. Only the editor is meant here.
+
+| Wallpaper Engine | WallKiln's editor |
+| --- | --- |
+| `export function update(value)` returns the new value of one property | `update(seconds)` sets values on `thisLayer` |
+| `thisLayer.origin`, a `Vec3` counted from the bottom | `thisLayer.x`, `thisLayer.y`, counted from the top |
+| `thisLayer.angles.z` | `thisLayer.rot` |
+| `thisLayer.scale` | `thisLayer.w`, `thisLayer.h`, or `size` for text |
+| `thisLayer.alpha`, 0 to 1 | `thisLayer.opacity`, 0 to 100 |
+| `engine.registerAudioBuffers(64)` | `engine.audio` |
+| `thisScene.getLayer`, `engine.frametime`, `engine.runtime`, `engine.timeOfDay`, `shared`, `input.cursorWorldPosition` | the same names |
+
+`export` in front of a function is allowed and does nothing.

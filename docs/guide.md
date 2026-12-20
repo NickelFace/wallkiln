@@ -1,0 +1,97 @@
+# Using WallKiln
+
+## First steps
+
+1. Install WallKiln, see [Install](../README.md#install) for Linux and [Windows](../README.md#windows).
+2. Open it from the menu. On Linux run `wallkiln doctor` once: it lists what is missing.
+3. Get a wallpaper: **Discover** has some to download, **Import** takes your own files, **Create** opens the
+   [editor](editor.md).
+4. Pick it in the library and apply it.
+
+WallKiln stays in the tray and keeps the wallpaper on screen when you close the window. **Stop** takes the wallpaper off, and the
+one you had before comes back.
+
+## Importing
+
+**Import, File…** and **Folder…** copy into the library, so the original can be moved or deleted afterwards.
+
+| What | Types |
+| --- | --- |
+| Video | MP4, WebM, MKV, MOV, AVI |
+| Picture | PNG, JPEG, BMP, WebP, GIF |
+| Web page | HTML file or a folder with one |
+| Archive | ZIP, also one exported from WallKiln |
+| Wallpaper Engine | `scene.pkg`, or a wallpaper folder with `project.json` |
+
+**From Wallpaper Engine** copies every wallpaper you have there and the library does not. They then stay when Steam is gone.
+You can also use them from Steam's folder without copying.
+
+An archive or folder may have up to 4 GB and 20,000 files.
+
+## Kinds of wallpapers
+
+- **Video and picture** are played or shown as they are.
+- **Scene** comes from Wallpaper Engine. It is rendered to a short video the first time, which can take minutes. Scenes that
+  react to sound or the mouse are drawn live. `wallkiln check <folder>` says which parts of a scene are not supported.
+- **Web page** runs in an embedded browser. It sees only its own files. A page reaches the internet only when you allow it in its
+  settings on Windows. On Linux see [Plasma plugins](plugins.md).
+- **Program** runs with your rights, so WallKiln asks before it starts one. Say yes only to programs you trust.
+
+## Settings of a wallpaper
+
+The panel on the right shows what a wallpaper lets you change: switches, sliders, colours, texts, files. A change is seen
+on the desktop at once, except in rendered scenes, which are rendered again. **Reset** brings the original values back. Only what you changed is kept.
+
+## Several monitors
+
+Choose the screen before you apply a wallpaper, or leave it at every screen. Each one can have its own.
+
+## Exporting
+
+**Export** packs a wallpaper into a ZIP that WallKiln imports again. Ctrl+click or Ctrl+A picks several. Your own paths are left
+out. A scene can go as its rendered video instead of its files.
+
+You need the right to pass a wallpaper on. Wallpapers from the Steam Workshop belong to their authors.
+
+## Discover
+
+Discover lists wallpapers you can download from `https://wallkiln.maks.top`. All of them are CC0, free for any use. Each file is
+compared with its checksum before it is opened. Nothing about you is sent.
+
+On Windows the window also looks there for a newer WallKiln and shows **Update** when there is one. An update is installed
+only when its signature fits the key built into WallKiln.
+
+## Settings of WallKiln
+
+| Setting | What it does |
+| --- | --- |
+| Play sound | Sound of videos and scenes. Off at first |
+| Sound output | Where it plays |
+| Pause on battery, Pause when locked | Save power |
+| Scene smoothness, Scene size | How scenes are rendered: 30 or 60 fps, and the longer side in pixels |
+| Keep rendered scenes | How much disk space their videos may take |
+| Start at login | The wallpaper is back after a restart |
+| Look for updates | Windows only |
+| Library folder | Move the library to another disk. Copies are checked before the old ones go to the trash |
+| Duplicates | Find wallpapers that are in the library and in Steam |
+| AI assistants | See [AI assistants](ai-assistants.md) |
+
+A wallpaper also pauses while a maximized or full-screen window covers its monitor.
+
+## When something does not work
+
+**Nothing is shown on Windows.** Run `wallkiln doctor` in a terminal. `mpv.exe`, `ffmpeg.exe` and `WebView2Loader.dll` must lie
+next to `wallkiln.exe`, and the WebView2 runtime must be installed (Windows 11 has it).
+
+**Windows warns about the installer.** The files are not signed with a certificate that Windows knows. Compare the file
+with `SHA256SUMS` of the release.
+
+**A scene looks wrong or parts are missing.** `wallkiln check <folder>` lists what is not supported. Some shaders and particle
+steps are not done yet.
+
+**The screen stays as it was on Plasma.** After an update Plasma may still use the old plugin. Run
+`systemctl --user restart plasma-plasmashell`.
+
+**The equaliser does not move.** It follows the sound that goes to the speakers. On Linux it needs `pactl` and `parec`.
+
+Anything else: open an [issue](https://github.com/NickelFace/wallkiln/issues) and add what `wallkiln doctor` says.
