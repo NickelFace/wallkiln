@@ -3,7 +3,8 @@
 //
 // kinds.js — what a layer can be, and the samples a wallpaper can start from.
 'use strict';
-const COMMON = { visible: true, opacity: 100, rot: 0, anim: 'none', speed: 50, amount: 50, parallax: 0, bass: 0, blur: 0, glow: 0, glowColor: '#000000', blend: 'source-over' };
+const COMMON = { visible: true, opacity: 100, rot: 0, anim: 'none', speed: 50, amount: 50, parallax: 0, bass: 0, blur: 0, glow: 0, glowColor: '#000000', blend: 'source-over',
+    bright: 100, contrast: 100, saturate: 100, hue: 0, clip: 'none', clipSoft: 0, clipOut: false, warp: 'none', warpAmount: 12, warpSize: 160, warpSpeed: 50 };
 const LETTERS = { size: 90, font: 'Segoe UI', weight: 400, italic: false, color: '#ffffff', align: 'center', spacing: 0, stroke: 0, strokeColor: '#000000' };
 const TYPES = {
     image: { name: T('Picture', 'Картинка'), sign: '▣', pick: 'image/png,image/jpeg,image/webp,image/gif,image/bmp', make: { fit: 'cover', radius: 0 } },
@@ -24,6 +25,9 @@ const ANIMS = [['none', T('None', 'Нет')], ['float', T('Float', 'Парит')
     ['zoom', T('Slow zoom', 'Медленный наезд')], ['spin', T('Spin', 'Вращается')], ['blink', T('Blink', 'Мерцает')]];
 const BLENDS = [['source-over', T('Normal', 'Обычное')], ['screen', T('Screen', 'Экран')], ['lighter', T('Add light', 'Свечение')], ['multiply', T('Multiply', 'Умножение')],
     ['overlay', T('Overlay', 'Перекрытие')], ['soft-light', T('Soft light', 'Мягкий свет')]];
+const WARPS = [['none', T('None', 'Нет')], ['water', T('Water', 'Вода')], ['shake', T('Hot air', 'Горячий воздух')], ['wind', T('Wind', 'Ветер')]];
+const CLIPS = [['none', T('None', 'Нет')], ['ellipse', T('Ellipse', 'Эллипс')], ['round', T('Round corners', 'Скруглённая')], ['triangle', T('Triangle', 'Треугольник')], ['diamond', T('Diamond', 'Ромб')],
+    ['hexagon', T('Hexagon', 'Шестиугольник')], ['star', T('Star', 'Звезда')], ['heart', T('Heart', 'Сердце')], ['picture', T('Picture…', 'Картинка…')]];
 const FONTS = ['Segoe UI', 'Bahnschrift', 'Arial', 'Georgia', 'Times New Roman', 'Trebuchet MS', 'Verdana', 'Impact', 'Consolas', 'Segoe Script', 'Comic Sans MS'].map(f => [f, f]);
 const FORMATS = [['HH:mm', '23:59'], ['HH:mm:ss', '23:59:59'], ['h:mm A', '11:59 PM'], ['dddd', T('Weekday', 'День недели')], ['D MMMM', T('Day and month', 'Число и месяц')],
     ['dddd, D MMMM', T('Weekday, day, month', 'День недели, число')], ['DD.MM.YYYY', '31.12.2026']];
@@ -66,6 +70,16 @@ const TEMPLATES = [
         layer('l5', 'shape', { name: T('Hill', 'Холм'), shape: 'ellipse', x: 960, y: 1230, w: 2700, h: 640, color: '#2f4a3a', color2: '#16251f', gradient: 'linear', locked: true }),
         layer('l6', 'clock', { y: 560, size: 210, weight: 300, expose: true }),
     ], { format: 2, length: 50 })],
+    [T('Moon over a lake', 'Луна над озером'), () => blank([
+        sky('#0c1636', '#51609a'),
+        layer('l2', 'particles', { name: T('Stars', 'Звёзды'), kind: 'stars', count: 200, y: 280, h: 560 }),
+        layer('l3', 'shape', { name: T('Moon', 'Луна'), shape: 'ellipse', x: 1180, y: 260, w: 170, h: 170, color: '#fbf3d6', glow: 90, glowColor: '#bcd0ff' }),
+        layer('l4', 'shape', { name: T('Hill', 'Холм'), shape: 'ellipse', x: 300, y: 720, w: 1500, h: 420, color: '#1c2748', color2: '#10182f', gradient: 'linear' }),
+        layer('l5', 'shape', { name: T('Hill', 'Холм'), shape: 'ellipse', x: 1650, y: 740, w: 1400, h: 360, color: '#172142', color2: '#0d142a', gradient: 'linear' }),
+        layer('l6', 'shape', { name: T('Lake', 'Озеро'), y: 875, w: 1920, h: 410, radius: 0, color: '#3d4c84', color2: '#0b1430', gradient: 'linear' }),
+        layer('l7', 'shape', { name: T('Moon in the water', 'Луна в воде'), shape: 'ellipse', x: 1180, y: 850, w: 150, h: 300, color: '#ffe6a0', opacity: 80, blur: 5, warp: 'water', warpAmount: 34, warpSize: 110, warpSpeed: 45 }),
+        layer('l8', 'clock', { x: 560, y: 330, size: 200, weight: 300, expose: true }),
+    ], { format: 3 })],
     [T('Music', 'Музыка'), () => blank([
         sky('#120c24', '#3a1c4e', 135),
         layer('l2', 'particles', { kind: 'dust', count: 120, color: '#d7b6ff' }),

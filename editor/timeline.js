@@ -77,8 +77,12 @@ function layerRow(l) {
     return el('div', { className: 'track' }, el('span', { className: 'label' }, el('button', { className: 'name', textContent: layerName(l), title: layerName(l), onclick: () => select([l.id]) })), lane);
 }
 
-// Keyframes and groups are unknown to WallKiln before 0.4.0, which then says so.
-function useFormat() { design.format = design.groups || design.layers.some(l => l.keys) ? 2 : 1; }
+// An earlier WallKiln says that it cannot open what it does not know: keyframes
+// and groups came with 0.4.0, effects with 0.6.0.
+function useFormat() {
+    const all = design.layers, effects = l => player.special(l) || WallKilnPlayer.tones(l) !== '';
+    design.format = all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;
+}
 
 function removeKey() {
     if (!pickedKey) return false;

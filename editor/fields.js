@@ -5,7 +5,7 @@
 'use strict';
 
 // ── Kinds of fields ── `all` are the objects a field changes: layers, or the design.
-const seen = (o, key) => o === design ? o[key] : player.now(o)[key];
+const seen = (o, key) => { if (o === design) return o[key]; const v = player.now(o)[key]; return v == null ? COMMON[key] : v; }; // earlier layers lack what is new
 const put = (all, key, v) => { for (const o of all) if (o === design) o[key] = v; else write(o, key, v); };
 
 function slide(all, key, label, low, high, step) {
@@ -36,7 +36,7 @@ function color(all, key, label) {
     return field(label, i);
 }
 function check(all, key, label, hint) {
-    const i = el('input', { type: 'checkbox', checked: !!all[0][key] });
+    const i = el('input', { type: 'checkbox', checked: !!seen(all[0], key) });
     i.onchange = () => { put(all, key, i.checked); change(true); drawFields(); };
     const f = field(label, i); if (hint) f.title = hint;
     return f;
@@ -158,6 +158,22 @@ function gradientFields(l, a) {
     return f;
 }
 
+function clipFields(l, a) {
+    const form = choose(a, 'clip', T('Cut to', 'По форме'), CLIPS), s = form.querySelector('select'), set = s.onchange;
+    const own = () => browse(TYPES.image.pick, async names => { l.clipAsset = names[0]; l.clip = 'picture'; l.clipLight = !await seesThrough(names[0]); change(true); drawFields(); });
+    s.onchange = () => { if (s.value === 'picture' && !l.clipAsset) { s.value = seen(l, 'clip'); own(); } else set(); };
+    if (seen(l, 'clip') === 'none') return [form];
+    return [form, ...(l.clip === 'picture' ? [row(el('button', { textContent: T('Replace file…', 'Заменить файл…'), onclick: own })),
+        check(a, 'clipLight', T('By brightness', 'По яркости'), T('Bright parts of the picture stay. Otherwise its transparent parts are cut away.', 'Остаются светлые места картинки. Иначе отрезаются её прозрачные места.'))] : []),
+        slide(a, 'clipSoft', T('Soft edge', 'Мягкий край'), 0, 200), check(a, 'clipOut', T('The other way', 'Наоборот'), T('Cut the form out of the layer', 'Вырезать форму из слоя'))];
+}
+// Whether a picture has transparent parts.
+async function seesThrough(name) {
+    const m = new Image(); m.src = player.url(name); await m.decode();
+    const c = el('canvas', { width: 64, height: 64 }), g = c.getContext('2d'); g.drawImage(m, 0, 0, 64, 64);
+    return g.getImageData(0, 0, 64, 64).data.some((v, i) => i % 4 === 3 && v < 250);
+}
+
 function layerFields(l) {
     const a = [l], f = [head(TYPES[l.type].name)];
     if (l.type !== 'text') f.push(line(l, 'name', T('Name', 'Название')));
@@ -169,8 +185,14 @@ function layerFields(l) {
     if (l.anim !== 'none') f.push(slide(a, 'speed', T('Speed', 'Скорость'), 1, 200), slide(a, 'amount', T('How much', 'Сила'), 1, 200),
         note(T('A picked layer keeps still. Click beside it to see the motion.', 'Выбранный слой стоит на месте. Щёлкните мимо него, чтобы увидеть движение.')));
     f.push(slide(a, 'parallax', T('Follow mouse', 'За мышью'), -100, 100), slide(a, 'bass', T('Beat with bass', 'В такт басам'), 0, 200));
-    f.push(head(T('Look', 'Эффекты')), slide(a, 'blur', T('Blur', 'Размытие'), 0, 80), slide(a, 'glow', T('Glow, shadow', 'Свечение, тень'), 0, 120),
+    f.push(head(T('Colours', 'Цвета')), slide(a, 'bright', T('Brightness, %', 'Яркость, %'), 0, 200), slide(a, 'contrast', T('Contrast, %', 'Контраст, %'), 0, 200),
+        slide(a, 'saturate', T('Saturation, %', 'Насыщенность, %'), 0, 200), slide(a, 'hue', T('Hue', 'Оттенок'), -180, 180));
+    f.push(head(T('Form', 'Обрезка')), ...clipFields(l, a));
+    f.push(head(T('Look', 'Эффекты')), choose(a, 'warp', T('Bending', 'Искажение'), WARPS));
+    if (seen(l, 'warp') !== 'none') f.push(slide(a, 'warpAmount', T('How much', 'Сила'), 0, 120), slide(a, 'warpSize', T('Wave length', 'Длина волны'), 10, 1000), slide(a, 'warpSpeed', T('Speed', 'Скорость'), 0, 200));
+    f.push(slide(a, 'blur', T('Blur', 'Размытие'), 0, 80), slide(a, 'glow', T('Glow, shadow', 'Свечение, тень'), 0, 120),
         ...(l.glow ? [color(a, 'glowColor', T('Its colour', 'Цвет свечения'))] : []), choose(a, 'blend', T('Blending', 'Наложение'), BLENDS));
+    if (l.mask || l.blur || seen(l, 'warp') !== 'none' || WallKilnPlayer.tones(l)) f.push(...brushFields(l));
     f.push(head(T('For others', 'Для других')), check(a, 'expose', T('In settings', 'В настройках'), T('People can show or hide this layer and change its colour and text in WallKiln', 'В WallKiln можно будет скрыть слой, сменить его цвет и текст')));
     f.push(row(el('button', { textContent: T('Duplicate', 'Копировать'), onclick: duplicate }), el('button', { textContent: T('Delete', 'Удалить'), onclick: remove }),
         ...(l.group ? [el('button', { textContent: T('Take out of the group', 'Убрать из группы'), onclick: ungroup })] : [])));

@@ -24,12 +24,13 @@ use std::time::{Duration, Instant};
 
 const PLAYER: &str = include_str!("../editor/player.js");
 /// The scripts of the editor's page, in the order it loads them.
-const SCRIPTS: [(&str, &str); 9] = [
+const SCRIPTS: [(&str, &str); 10] = [
     ("ui.js", include_str!("../editor/ui.js")),
     ("kinds.js", include_str!("../editor/kinds.js")),
     ("state.js", include_str!("../editor/state.js")),
     ("layers.js", include_str!("../editor/layers.js")),
     ("fields.js", include_str!("../editor/fields.js")),
+    ("brush.js", include_str!("../editor/brush.js")),
     ("stage.js", include_str!("../editor/stage.js")),
     ("timeline.js", include_str!("../editor/timeline.js")),
     ("files.js", include_str!("../editor/files.js")),
@@ -189,8 +190,8 @@ fn read_design(folder: &Path) -> Result<Value> {
 }
 
 fn check_design(design: &Value) -> Result<()> {
-    // 2 has keyframes and groups, which WallKiln knows since 0.4.0.
-    anyhow::ensure!(design["format"] == 1 || design["format"] == 2, "made by a newer WallKiln");
+    // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, since 0.6.0.
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=3).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     let layers = design["layers"].as_array().context("the design has no layers")?;
@@ -203,7 +204,7 @@ fn check_design(design: &Value) -> Result<()> {
 fn names(design: &Value) -> Result<Vec<String>> {
     let mut found: Vec<String> = Vec::new();
     for layer in design["layers"].as_array().into_iter().flatten() {
-        for key in ["asset", "fontAsset"] {
+        for key in ["asset", "fontAsset", "mask", "clipAsset"] {
             let Some(name) = layer[key].as_str() else { continue };
             anyhow::ensure!(is_plain(name), "bad file name: {name}");
             if !found.iter().any(|f| f == name) {
@@ -706,8 +707,8 @@ mod tests {
     #[test]
     fn designs_of_this_and_earlier_versions_are_opened() {
         let of = |format: Value| check_design(&json!({"format": format, "width": 1920, "height": 1080, "layers": []})).is_ok();
-        assert!(of(json!(1)) && of(json!(2)));
-        assert!(!of(json!(3)) && !of(Value::Null));
+        assert!(of(json!(1)) && of(json!(2)) && of(json!(3)));
+        assert!(!of(json!(0)) && !of(json!(4)) && !of(Value::Null));
     }
 
     #[test]

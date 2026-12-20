@@ -57,7 +57,7 @@ addEventListener('paste', e => {
         try {
             const clip = JSON.parse(text.slice(CLIP.length));
             const layers = clip.layers.filter(l => TYPES[l.type] && (clip.from === HERE || !l.asset)).map(l => ({ ...clone(COMMON), ...clone(TYPES[l.type].make), ...l }));
-            if (clip.from !== HERE) for (const l of layers) delete l.fontAsset;
+            if (clip.from !== HERE) for (const l of layers) { for (const k of ['fontAsset', 'mask', 'clipAsset']) delete l[k]; if (l.clip === 'picture') l.clip = 'none'; }
             if (layers.length) insert(layers, 40 * ++pasted);
         } catch { status(T('This cannot be pasted.', 'Это нельзя вставить.'), true); }
     } else if (files.length) { e.preventDefault(); place(files); }
@@ -80,7 +80,7 @@ function properties() {
 }
 // The picture for the library: the whole wallpaper at the present moment.
 async function previewPicture() {
-    const was = { ...look }, still = player.options.still;
+    const was = { ...look }, still = player.options.still; stopBrush();
     Object.assign(look, { zoom: 1, x: 0, y: 0 }); player.options.still = null; player.draw(performance.now());
     const c = el('canvas', { width: 640, height: 360 });
     c.getContext('2d').drawImage(view, player.left, player.top, design.width * player.scale, design.height * player.scale, 0, 0, 640, 360);
@@ -91,7 +91,7 @@ async function save(quiet) {
     if (saving) return false;
     saving = true; for (const b of ['save', 'apply']) $(b).disabled = true;
     try {
-        useFormat(); if (held) keep();
+        await strokes; useFormat(); if (held) keep();
         status(T('Saving…', 'Сохраняю…'));
         await send('preview', await previewPicture());
         const state = () => JSON.stringify([design, title, describe]), before = state();
