@@ -3,7 +3,7 @@
 
 [package]
 name = "wallkiln"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2021"
 description = "WallKiln: live wallpapers for KDE Plasma 6 on Wayland and for Windows"
 license = "GPL-3.0-or-later"
@@ -17,34 +17,34 @@ name = "wallkiln"
 path = "src/main.rs"
 
 [dependencies]
-# â”€â”€ CLI â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── CLI ──────────────────────────────────────────────────────────────────────
 # Parses the subcommands and their flags.
 clap = { version = "4", features = ["derive"] }
 
-# â”€â”€ Config / serialization â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Config / serialization ───────────────────────────────────────────────────
 # serde drives derive macros; toml encodes the user config file; serde_json
 # reads Wallpaper Engine's JSON files.
 serde       = { version = "1", features = ["derive"] }
 serde_json  = "1"
 toml        = "1"
 
-# â”€â”€ Error handling â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Error handling ───────────────────────────────────────────────────────────
 # anyhow lets us use the `?` operator freely and add context with `.context()`.
 anyhow = "1"
 
-# â”€â”€ Logging â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Logging ──────────────────────────────────────────────────────────────────
 log         = "0.4"
 env_logger  = "0.11"
 
-# â”€â”€ Screenshot / PNG â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-# Pure-Rust PNG encoder â€” no C headers needed.
+# ── Screenshot / PNG ─────────────────────────────────────────────────────────
+# Pure-Rust PNG encoder — no C headers needed.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 
 # Lets us safely cast plain-data vertex arrays to raw bytes for GPU upload.
 bytemuck = { version = "1", features = ["derive"] }
 
-# â”€â”€ Utilities â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-# XDG standard directories (~/.config, ~/.local/share, â€¦)
+# ── Utilities ─────────────────────────────────────────────────────────────────
+# XDG standard directories (~/.config, ~/.local/share, …)
 dirs = "5"
 
 # Checksums of what Discover downloads.
@@ -62,7 +62,7 @@ rquickjs = { version = "0.15", default-features = false }
 # Draws the letters of a scene's text layers.
 ab_glyph = "0.2"
 
-# â”€â”€ Linux: the tray over D-Bus and headless EGL â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Linux: the tray over D-Bus and headless EGL ──────────────────────────────
 [target.'cfg(target_os = "linux")'.dependencies]
 # What the media player is playing (MPRIS).
 zbus = { version = "5", default-features = false, features = ["blocking-api", "tokio"] }
@@ -73,7 +73,7 @@ eframe = { version = "0.29", default-features = false, features = ["default_font
 x11rb = { version = "0.13", features = ["xtest"] }
 libc = "0.2"
 
-# â”€â”€ Windows: wallpaper windows behind the desktop icons, tray, dialogs â”€â”€â”€â”€â”€â”€â”€
+# ── Windows: wallpaper windows behind the desktop icons, tray, dialogs ───────
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
 tray-icon = "0.19"

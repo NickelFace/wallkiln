@@ -101,7 +101,7 @@ fn is_safe(address: &str) -> bool {
     address.starts_with("https://") || rest.is_some_and(|host| host == "127.0.0.1" || host == "localhost")
 }
 
-/// curl, which Windows 10 and every Linux have.
+/// curl, which Windows 10 has and the .deb recommends.
 fn curl() -> Command {
     #[cfg(windows)]
     {
