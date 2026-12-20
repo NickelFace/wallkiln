@@ -85,8 +85,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           # Downloads the one asset that matches and checks it against the digest GitHub gives.
-          function Get-Asset($repo, $pattern) {
-            $release = gh api "repos/$repo/releases/latest" | ConvertFrom-Json
+          function Get-Asset($repo, $pattern, $which = "latest") {
+            $release = gh api "repos/$repo/releases/$which" | ConvertFrom-Json
             $asset = $release.assets | Where-Object name -match $pattern | Select-Object -First 1
             if (-not $asset) { throw "no $pattern in $repo" }
             $file = "$env:RUNNER_TEMP\$($asset.name)"
@@ -96,7 +96,8 @@ jobs:
             [pscustomobject]@{ File = $file; Note = "$($asset.browser_download_url)`n  sha256 $hash" }
           }
           $mpv = Get-Asset shinchiro/mpv-winbuild-cmake '^mpv-x86_64-[0-9].*\.7z$'
-          $ffmpeg = Get-Asset BtbN/FFmpeg-Builds '^ffmpeg-master-latest-win64-gpl\.zip$'
+          # Its newest release lacks this file while a new build is put up each day; the one tagged "latest" has it.
+          $ffmpeg = Get-Asset FFmpeg-Builds/FFmpeg-Builds '^ffmpeg-master-latest-win64-gpl\.zip$' "tags/latest"
           7z e -y "-o$env:RUNNER_TEMP\tools" $mpv.File mpv.exe
           if ($LASTEXITCODE) { throw "cannot unpack mpv" }
           7z e -y "-o$env:RUNNER_TEMP\tools" $ffmpeg.File ffmpeg.exe -r
