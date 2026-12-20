@@ -49,6 +49,14 @@ pub struct Config {
     #[serde(default = "default_cache")]
     pub video_cache_gb: u32,
 
+    /// AI assistants may use WallKiln (`wallkiln mcp`). Off until the user says so.
+    #[serde(default)]
+    pub ai: bool,
+
+    /// Folders they may take files from, and export to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_folders: Vec<PathBuf>,
+
     /// Pause wallpapers while the computer runs on battery.
     #[serde(default = "yes")]
     pub pause_on_battery: bool,
@@ -81,6 +89,8 @@ impl Default for Config {
             render_fps: default_fps(),
             render_size: default_size(),
             video_cache_gb: default_cache(),
+            ai: false,
+            ai_folders: Vec::new(),
             pause_on_battery: true,
             pause_on_lock: true,
         }
@@ -115,6 +125,11 @@ impl Config {
 
     /// Returns  ~/.config/wallkiln/config.toml
     pub fn system_path() -> PathBuf {
+        // Trying things out must not change the user's settings.
+        #[cfg(debug_assertions)]
+        if let Some(path) = std::env::var_os("WALLKILN_TEST_CONFIG") {
+            return path.into();
+        }
         let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
         base.join("wallkiln").join("config.toml")
     }

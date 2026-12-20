@@ -22,6 +22,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+mod frame;
+
+pub use frame::picture;
+
 const PLAYER: &str = include_str!("../editor/player.js");
 /// The scripts of the editor's page, in the order it loads them.
 const SCRIPTS: [(&str, &str); 10] = [
@@ -58,22 +62,22 @@ const MAX_ASSET: u64 = 2 << 30;
 const MAX_JSON: u64 = 8 << 20;
 
 /// What is being edited.
-struct Work {
+pub struct Work {
     /// Files of the design, while the editor is open: `<dir>/assets`.
-    dir: PathBuf,
+    pub dir: PathBuf,
     /// The library folder it is saved into, once there is one.
     folder: Option<PathBuf>,
     source: String,
-    title: String,
-    description: String,
-    design: Value,
+    pub title: String,
+    pub description: String,
+    pub design: Value,
     /// Opened without anything to edit: offer the samples.
     fresh: bool,
     /// Opened from a wallpaper that is left as it is.
     copy: bool,
     /// Holds content from Wallpaper Engine's Workshop.
     from_workshop: bool,
-    preview: Option<Vec<u8>>,
+    pub preview: Option<Vec<u8>>,
 }
 
 struct Server {
@@ -118,8 +122,52 @@ pub fn run(folder: Option<&Path>, print_url: bool) -> Result<()> {
     result
 }
 
+/// Begin a design for an assistant, in the new folder `dir`. What is opened is
+/// always left as it is: saving makes another wallpaper.
+pub fn begin(folder: Option<&Path>, dir: &Path) -> Result<Work> {
+    if let Some(data) = dir.parent() {
+        forget_old(data);
+    }
+    std::fs::create_dir_all(dir.join("assets"))?;
+    let mut work = open(folder, dir)?;
+    if work.folder.take().is_some() {
+        work.source = format!("{SOURCE}{}", random_key());
+        work.copy = true;
+    }
+    Ok(work)
+}
+
+/// Copy a picture, video or font into a design; the name it has there.
+pub fn add_asset(work: &Work, file: &Path) -> Result<String> {
+    anyhow::ensure!(file.metadata()?.len() <= MAX_ASSET, "{} is larger than 2 GB", file.display());
+    let dir = work.dir.join("assets");
+    let name = free_name(&dir, &file.file_name().unwrap_or_default().to_string_lossy())?;
+    std::fs::copy(file, dir.join(&name)).with_context(|| format!("copying {}", file.display()))?;
+    Ok(name)
+}
+
+/// Every file a design names must be there, and be what it is used as.
+pub fn check_files(work: &Work, design: &Value) -> Result<()> {
+    check_design(design)?;
+    for layer in design["layers"].as_array().into_iter().flatten() {
+        let of = |key: &str| match key {
+            "fontAsset" => "font/",
+            "asset" if layer["type"] == "video" => "video/",
+            _ => "image/",
+        };
+        for key in ["asset", "fontAsset", "mask", "clipAsset"] {
+            let Some(name) = layer[key].as_str() else { continue };
+            let there = is_plain(name) && work.dir.join("assets").join(name).is_file();
+            anyhow::ensure!(there, "{key}: there is no file \"{name}\" in this design; add it with add_file");
+            let kind = asset_type(name).unwrap_or("");
+            anyhow::ensure!(kind.starts_with(of(key)), "{key}: {name} is of the type {kind}, {}… is needed", of(key));
+        }
+    }
+    Ok(())
+}
+
 /// Files left by an editor that was killed more than two days ago.
-fn forget_old(data: &Path) {
+pub fn forget_old(data: &Path) {
     for entry in std::fs::read_dir(data).into_iter().flatten().flatten() {
         let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         if old.is_some_and(|age| age > Duration::from_secs(2 * 24 * 3600)) {
@@ -272,7 +320,7 @@ fn random_key() -> String {
 }
 
 /// Write the wallpaper into the library; its folder.
-fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
+pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
     let design = &request["design"];
     check_design(design)?;
     let used = names(design)?;
@@ -383,12 +431,7 @@ fn serve(work: Work, root: PathBuf, print_url: bool) -> Result<()> {
 fn open_window(url: &str) -> Result<()> {
     #[cfg(windows)]
     {
-        let edge = ["ProgramFiles(x86)", "ProgramFiles"]
-            .iter()
-            .filter_map(std::env::var_os)
-            .map(|p| PathBuf::from(p).join(r"Microsoft\Edge\Application\msedge.exe"))
-            .find(|p| p.is_file());
-        if let Some(edge) = edge {
+        if let Some(edge) = edge() {
             if std::process::Command::new(edge).arg(format!("--app={url}")).arg("--window-size=1440,880").spawn().is_ok() {
                 return Ok(());
             }
@@ -398,6 +441,15 @@ fn open_window(url: &str) -> Result<()> {
     #[cfg(not(windows))]
     std::process::Command::new("xdg-open").arg(url).spawn().context("opening the browser")?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn edge() -> Option<PathBuf> {
+    ["ProgramFiles(x86)", "ProgramFiles"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|p| PathBuf::from(p).join(r"Microsoft\Edge\Application\msedge.exe"))
+        .find(|p| p.is_file())
 }
 
 struct Request {
@@ -434,7 +486,7 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Request> {
 }
 
 /// `%D0%B0` and so on.
-fn decode(text: &str) -> String {
+pub fn decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

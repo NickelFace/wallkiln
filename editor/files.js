@@ -64,20 +64,6 @@ addEventListener('paste', e => {
 });
 
 // ── Saving ──
-// The settings other people get for layers marked "In settings".
-function properties() {
-    const p = {}; let order = 1;
-    const rgb = c => [1, 3, 5].map(i => +(parseInt(c.slice(i, i + 2), 16) / 255).toFixed(4)).join(' ');
-    for (const l of design.layers) {
-        if (!l.expose) continue;
-        const name = l.type === 'text' ? l.text.split('\n')[0].slice(0, 40) || l.name : l.name, condition = l.id + '_visible.value';
-        p[l.id + '_visible'] = { order: order++, text: name, type: 'bool', value: l.visible !== false };
-        if (l.type === 'text') p[l.id + '_text'] = { order: order++, text: T('Text', 'Текст'), type: 'textinput', value: l.text, condition };
-        // A colour from the settings would take the place of the keyframes.
-        if (/^#[0-9a-f]{6}$/i.test(l.color || '') && !keysOf(l, 'color').length) p[l.id + '_color'] = { order: order++, text: T('Colour', 'Цвет'), type: 'color', value: rgb(l.color), condition };
-    }
-    return p;
-}
 // The picture for the library: the whole wallpaper at the present moment.
 async function previewPicture() {
     const was = { ...look }, still = player.options.still; stopBrush();
@@ -95,7 +81,7 @@ async function save(quiet) {
         status(T('Saving…', 'Сохраняю…'));
         await send('preview', await previewPicture());
         const state = () => JSON.stringify([design, title, describe]), before = state();
-        const done = await send('save', JSON.stringify({ design, title: title.trim() || T('My wallpaper', 'Мои обои'), description: describe, properties: properties() }));
+        const done = await send('save', JSON.stringify({ design, title: title.trim() || T('My wallpaper', 'Мои обои'), description: describe, properties: settingsOf(design) }));
         if (state() === before) dirty = false;
         if (!quiet) status(T('Saved to the library: ', 'Сохранено в библиотеку: ') + done.folder);
         return true;

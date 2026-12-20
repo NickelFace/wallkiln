@@ -19,9 +19,10 @@
 //! └──────────────────────────────────────────────────┘
 //! ```
 
+mod assistants;
 mod discover;
 mod progress;
-mod properties;
+pub mod properties;
 mod storage;
 mod theme;
 #[cfg(windows)]
@@ -206,6 +207,7 @@ pub struct WallkilnApp {
     confirm_remove: Option<PathBuf>,     // a library copy waiting for "move to trash?"
     renaming: Option<(PathBuf, String)>, // a wallpaper and the name being typed for it
     storage: storage::Storage,
+    assistants: assistants::Assistants,
     discover: discover::Discover,
     #[cfg(windows)]
     update: update::Update,
@@ -294,6 +296,7 @@ impl WallkilnApp {
             confirm_remove: None,
             renaming: None,
             storage: Default::default(),
+            assistants: Default::default(),
             discover: Default::default(),
             #[cfg(windows)]
             update: Default::default(),
@@ -376,10 +379,7 @@ impl WallkilnApp {
     }
 
     fn listed_as(&self, path: &Path, own_title: &str) -> String {
-        match self.state.names.get(path) {
-            Some(name) => name.clone(),
-            None => words::title(own_title, path.file_name().and_then(|n| n.to_str()).unwrap_or("")),
-        }
+        listed_as(&self.state, path, own_title)
     }
 
     /// Give a wallpaper another name in this window; an empty one brings back
@@ -822,7 +822,7 @@ impl WallkilnApp {
             properties::Action::None => {}
             // A page on the desktop takes new values at once.
             properties::Action::Changed if shown && !is_scene => {
-                if let Err(e) = crate::web::properties(&folder).and_then(|p| crate::plasma::set_web_properties(&p)) {
+                if let Err(e) = crate::web::properties(&folder).and_then(|p| crate::plasma::set_web_properties(&folder, &p)) {
                     self.status_msg = format!("The page could not be given the new values: {e:#}");
                 }
             }
@@ -1505,6 +1505,8 @@ impl WallkilnApp {
                         });
                     ui.end_row();
 
+                    self.draw_assistants_row(ui);
+
                     ui.label("Start at login:");
                     let prev_login = self.state.settings.start_at_login;
                     ui.checkbox(&mut self.state.settings.start_at_login, "");
@@ -1649,6 +1651,7 @@ impl eframe::App for WallkilnApp {
         // Settings modal
         self.draw_settings(ctx);
         self.draw_confirm_remove(ctx);
+        self.draw_assistants(ctx);
         self.draw_rename(ctx);
         self.draw_storage(ctx);
         #[cfg(windows)]
@@ -2151,6 +2154,29 @@ pub fn start_daemon_socket() {
 
 // ── Persistence ───────────────────────────────────────────────────────────────
 
+/// The name of a wallpaper in the window: the user's, or its own.
+fn listed_as(state: &GuiState, path: &Path, own_title: &str) -> String {
+    match state.names.get(path) {
+        Some(name) => name.clone(),
+        None => words::title(own_title, path.file_name().and_then(|n| n.to_str()).unwrap_or("")),
+    }
+}
+
+/// The wallpapers of the library and of Steam, as the window names them.
+pub fn listed() -> Vec<crate::mcp::Listed> {
+    let state = load_gui_state();
+    crate::library::folders()
+        .into_iter()
+        .chain(workshop_folders())
+        .filter(|p| !state.hidden.contains(p) && !crate::standin::is_one(p))
+        .map(|folder| {
+            let title = listed_as(&state, &folder, &folder_info(&folder).0);
+            let id = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            crate::mcp::Listed { folder, id, title }
+        })
+        .collect()
+}
+
 fn gui_state_path() -> PathBuf {
     dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("wallkiln").join("gui.json")
 }
@@ -2316,12 +2342,16 @@ fn take_socket(socket: &Path) {
 
 /// Launch the egui GUI window.
 pub fn run_gui(restore: bool, minimized: bool) -> anyhow::Result<()> {
-    take_over("wallkiln-gui.sock");
-    if let Err(e) = crate::desktop::install_launcher() {
-        log::warn!("no menu entry: {e:#}");
+    // Beside the user's own window, when a debug build is tried out.
+    let trial = cfg!(debug_assertions) && std::env::var_os("WALLKILN_TEST_CONFIG").is_some();
+    if !trial {
+        take_over("wallkiln-gui.sock");
+        if let Err(e) = crate::desktop::install_launcher() {
+            log::warn!("no menu entry: {e:#}");
+        }
+        // Replaces a tray icon of an older build.
+        crate::desktop::spawn_tray();
     }
-    // Replaces a tray icon of an older build.
-    crate::desktop::spawn_tray();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("WallKiln")

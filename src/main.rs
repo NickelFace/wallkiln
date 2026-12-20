@@ -38,6 +38,7 @@ mod rules;
 // On Windows the same calls show wallpapers through windows behind the desktop
 // icons, so the rest of the program does not need to know which system it runs on.
 mod library;
+mod mcp;
 #[cfg_attr(windows, path = "win_media.rs")]
 mod media;
 mod model;
@@ -185,6 +186,10 @@ enum Command {
         #[arg(long, hide = true)]
         print_url: bool,
     },
+
+    /// Serve an AI assistant over MCP, through standard input and output (the
+    /// assistant's program starts this). Off until it is turned on in Settings.
+    Mcp,
 
     /// Copy every Wallpaper Engine wallpaper (Workshop, bundled, your own) that
     /// the library does not have yet.
@@ -397,6 +402,8 @@ fn main() -> Result<()> {
         }
 
         Command::Editor { path, print_url } => editor::run(path.as_deref(), print_url)?,
+
+        Command::Mcp => mcp::run()?,
 
         Command::ImportWallpaperEngine => {
             let root = library::root().context("no data directory")?;

@@ -86,8 +86,8 @@ pub fn set_pauses(_battery: bool, _lock: bool) -> Result<()> {
 }
 
 /// Give the web wallpaper shown now new settings.
-pub fn set_web_properties(properties: &str) -> Result<()> {
-    crate::win::set_page_properties(properties)
+pub fn set_web_properties(folder: &Path, properties: &str) -> Result<()> {
+    crate::win::set_page_properties(folder, properties)
 }
 
 /// Windows has no plugin that waits for a restart.
@@ -450,6 +450,11 @@ pub fn screens() -> Vec<Screen> {
             label: format!("Screen {} ({}x{} at {},{})", i + 1, m.right - m.left, m.bottom - m.top, m.left, m.top),
         })
         .collect()
+}
+
+/// The screens, and for each the paths of what WallKiln shows there.
+pub fn shown() -> Vec<(Screen, Option<String>)> {
+    screens().into_iter().map(|s| (s.clone(), crate::win::shown_on(s.index))).collect()
 }
 
 #[cfg(test)]

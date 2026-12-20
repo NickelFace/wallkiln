@@ -492,16 +492,21 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Give the page shown on our desktops new settings; it takes them at once.
-pub fn set_web_properties(properties: &str) -> Result<()> {
+/// Give the page of the wallpaper in `folder` new settings wherever it is
+/// shown; it takes them at once.
+pub fn set_web_properties(folder: &Path, properties: &str) -> Result<()> {
     if !is_plasma() {
         return Ok(());
     }
     let value = serde_json::to_string(properties)?;
+    // The copy of its page, or another one beside it (`web::prepare`).
+    let copy = file_url(&Path::new("/wallkiln/web").join(folder.file_name().context("bad wallpaper folder")?));
+    let copy = serde_json::to_string(copy.trim_start_matches("file://"))?;
     evaluate(&format!(
         "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
            d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
-           if (d.readConfig('WebUrl') != '') d.writeConfig('WebProperties', {value}); }}"
+           const at = String(d.readConfig('WebUrl')).split({copy}); \
+           if (at.length > 1 && /^(~\\d+)?\\//.test(at[1])) d.writeConfig('WebProperties', {value}); }}"
     ))?;
     Ok(())
 }
@@ -594,6 +599,23 @@ pub fn screens() -> Vec<Screen> {
         const g = screenGeometry(d.screen); \
         print(d.screen + ' ' + g.x + ' ' + g.y + ' ' + g.width + ' ' + g.height + '\\n'); }";
     evaluate(script).map(|o| parse_screens(&o)).unwrap_or_default()
+}
+
+/// The screens, and for each the paths of what WallKiln shows there.
+pub fn shown() -> Vec<(Screen, Option<String>)> {
+    let script = "print(JSON.stringify(desktops().filter(d => d.screen >= 0).map(d => { \
+        d.currentConfigGroup = ['Wallpaper', d.wallpaperPlugin, 'General']; \
+        return {screen: d.screen, plugin: d.wallpaperPlugin, what: ['WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k)))}; })))";
+    let now: Vec<serde_json::Value> =
+        if is_plasma() { evaluate(script).ok().and_then(|o| serde_json::from_str(o.trim()).ok()).unwrap_or_default() } else { Vec::new() };
+    let data = dirs::data_dir().map(|d| d.join("wallkiln").to_string_lossy().into_owned()).unwrap_or_default();
+    let on = |n: u32| {
+        let d = now.iter().find(|d| d["screen"] == n)?;
+        let all: Vec<String> = d["what"].as_array()?.iter().filter_map(|w| Some(crate::editor::decode(w.as_str()?))).collect();
+        let all = all.join("\n");
+        (d["plugin"] == PLUGIN || all.contains(&data)).then_some(all)
+    };
+    screens().into_iter().map(|s| (s.clone(), on(s.index))).collect()
 }
 
 #[cfg(test)]

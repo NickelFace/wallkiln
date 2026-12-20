@@ -38,6 +38,28 @@ const FORMATS = [['HH:mm', '23:59'], ['HH:mm:ss', '23:59:59'], ['h:mm A', '11:59
     ['dddd, D MMMM', T('Weekday, day, month', 'День недели, число')], ['DD.MM.YYYY', '31.12.2026']];
 const EASES = [['linear', T('Even', 'Ровно')], ['in', T('Slow start', 'Плавное начало')], ['out', T('Slow end', 'Плавный конец')], ['in-out', T('Slow start and end', 'Плавно с обеих сторон')]];
 
+// An earlier WallKiln says that it cannot open what it does not know: keyframes
+// and groups came with 0.4.0, effects with 0.6.0, reactions with 0.7.0.
+function formatOf(design) {
+    const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
+    const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');
+    return all.some(acts) ? 4 : all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;
+}
+// The settings other people get for layers marked "In settings".
+function settingsOf(design) {
+    const p = {}; let order = 1;
+    const rgb = c => [1, 3, 5].map(i => +(parseInt(c.slice(i, i + 2), 16) / 255).toFixed(4)).join(' ');
+    for (const l of design.layers) {
+        if (!l.expose) continue;
+        const name = l.type === 'text' ? l.text.split('\n')[0].slice(0, 40) || l.name : l.name, condition = l.id + '_visible.value';
+        p[l.id + '_visible'] = { order: order++, text: name, type: 'bool', value: l.visible !== false };
+        if (l.type === 'text') p[l.id + '_text'] = { order: order++, text: T('Text', 'Текст'), type: 'textinput', value: l.text, condition };
+        // A colour from the settings would take the place of the keyframes.
+        if (/^#[0-9a-f]{6}$/i.test(l.color || '') && !((l.keys || {}).color || []).length) p[l.id + '_color'] = { order: order++, text: T('Colour', 'Цвет'), type: 'color', value: rgb(l.color), condition };
+    }
+    return p;
+}
+
 const blank = (layers, more) => ({ format: 1, width: 1920, height: 1080, background: '#101426', fps: 30, layers, ...more });
 const layer = (id, type, more) => ({ id, type, name: TYPES[type].name, x: 960, y: 540, ...(FULL.includes(type) ? { w: 1920, h: 1080 } : {}), ...COMMON, ...TYPES[type].make, ...more });
 const sky = (a, b, angle) => layer('l1', 'shape', { name: T('Sky', 'Небо'), w: 1920, h: 1080, radius: 0, color: a, color2: b, gradient: 'linear', angle: angle || 180, locked: true });

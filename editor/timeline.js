@@ -77,13 +77,7 @@ function layerRow(l) {
     return el('div', { className: 'track' }, el('span', { className: 'label' }, el('button', { className: 'name', textContent: layerName(l), title: layerName(l), onclick: () => select([l.id]) })), lane);
 }
 
-// An earlier WallKiln says that it cannot open what it does not know: keyframes
-// and groups came with 0.4.0, effects with 0.6.0, reactions with 0.7.0.
-function useFormat() {
-    const all = design.layers, effects = l => player.special(l) || WallKilnPlayer.tones(l) !== '';
-    const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');
-    design.format = all.some(acts) ? 4 : all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;
-}
+function useFormat() { design.format = formatOf(design); }
 
 function removeKey() {
     if (!pickedKey) return false;
