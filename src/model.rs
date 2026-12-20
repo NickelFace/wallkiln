@@ -76,10 +76,18 @@ impl Reader<'_> {
 }
 
 /// Read the meshes of a `.mdl` file.
+///
+/// Newer files (`MDLV0026` is one) put a bounding box and a flags word of its
+/// own before the vertices of every mesh. Which form a file has is told by
+/// whether its vertices come out whole, so the older form is tried first.
 pub fn parse(data: &[u8]) -> Result<Vec<Mesh>> {
     if data.len() < 9 || &data[..4] != b"MDLV" {
         bail!("not a model file");
     }
+    read(data, false).or_else(|first| read(data, true).map_err(|_| first))
+}
+
+fn read(data: &[u8], per_mesh_flags: bool) -> Result<Vec<Mesh>> {
     let mut r = Reader { data, at: 9 };
     let flags = r.u32()?;
     let skins = r.u32()?.max(1);
@@ -90,12 +98,19 @@ pub fn parse(data: &[u8]) -> Result<Vec<Mesh>> {
     if count > 4096 {
         bail!("implausible number of meshes ({count})");
     }
-    let layout = Layout::from_flags(flags);
+    let mut layout = Layout::from_flags(flags);
     let mut meshes = Vec::new();
     for _ in 0..count {
         let skins = (0..skins).map(|_| r.text()).collect::<Result<Vec<_>>>()?;
         let material = skins[0].clone();
         let _ = r.u32()?;
+        let mut flags = flags;
+        if per_mesh_flags {
+            // The corners of the box the mesh fits in: not needed to draw it.
+            r.bytes(24)?;
+            flags = r.u32()?;
+            layout = Layout::from_flags(flags);
+        }
         let size = r.u32()? as usize;
         if size % (layout.stride * 4) != 0 {
             bail!("vertices of {material} do not match the model's flags {flags:#x}");
@@ -108,6 +123,10 @@ pub fn parse(data: &[u8]) -> Result<Vec<Mesh>> {
             bail!("triangles of {material} point past its vertices");
         }
         meshes.push(Mesh { material, skins, layout, vertices, indices });
+        // Six zero bytes close each mesh of the newer form; the last one's end may be cut.
+        if per_mesh_flags && meshes.len() < count as usize {
+            r.bytes(6)?;
+        }
     }
     Ok(meshes)
 }
@@ -286,6 +305,61 @@ mod tests {
         assert_eq!(meshes[0].material, "materials/grid.json");
         assert_eq!(meshes[0].skins, ["materials/grid.json", "materials/grid2.json"]);
         assert_eq!(meshes[0].vertices.len(), 20);
+    }
+
+    #[test]
+    fn reads_meshes_that_carry_their_own_box_and_flags() {
+        // Ricepod, MDLV0026: after the skins a box (six floats) and the flags of this mesh.
+        let v: Vec<f32> = (0..4).flat_map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 1.0]).collect();
+        let mut d = b"MDLV0026\0".to_vec();
+        for w in [0xbu32, 1, 1] {
+            d.extend(w.to_le_bytes());
+        }
+        d.extend(b"materials/a.json\0");
+        d.extend(0u32.to_le_bytes());
+        [-1.0f32, -1.0, -1.0, 1.0, 1.0, 1.0].iter().for_each(|x| d.extend(x.to_le_bytes()));
+        d.extend(0xbu32.to_le_bytes());
+        d.extend(((v.len() * 4) as u32).to_le_bytes());
+        v.iter().for_each(|x| d.extend(x.to_le_bytes()));
+        d.extend(12u32.to_le_bytes());
+        [0u16, 1, 2, 0, 2, 3].iter().for_each(|i| d.extend(i.to_le_bytes()));
+        d.extend([0u8; 6]);
+        let meshes = parse(&d).unwrap();
+        assert_eq!(meshes[0].material, "materials/a.json");
+        assert_eq!(meshes[0].layout.stride, 8);
+        assert_eq!(meshes[0].vertices.len(), 32);
+        assert_eq!(meshes[0].indices, [0, 1, 2, 0, 2, 3]);
+    }
+
+    #[test]
+    fn reads_every_mesh_of_a_newer_model() {
+        // The ship of Ricepod: three meshes, six zero bytes after each.
+        let quad = |d: &mut Vec<u8>, name: &[u8]| {
+            let v: Vec<f32> = (0..4).flat_map(|i| [i as f32, 0.0, 0.0, 0.5, 1.0]).collect();
+            d.extend(name);
+            d.extend(0u32.to_le_bytes());
+            [-1.0f32, -1.0, -1.0, 1.0, 1.0, 1.0].iter().for_each(|x| d.extend(x.to_le_bytes()));
+            d.extend(9u32.to_le_bytes());
+            d.extend(((v.len() * 4) as u32).to_le_bytes());
+            v.iter().for_each(|x| d.extend(x.to_le_bytes()));
+            d.extend(12u32.to_le_bytes());
+            [0u16, 1, 2, 0, 2, 3].iter().for_each(|i| d.extend(i.to_le_bytes()));
+            d.extend([0u8; 6]);
+        };
+        let mut d = b"MDLV0026\0".to_vec();
+        for w in [9u32, 1, 3] {
+            d.extend(w.to_le_bytes());
+        }
+        for name in [&b"materials/a.json\0"[..], b"materials/b.json\0", b"materials/c.json\0"] {
+            quad(&mut d, name);
+        }
+        d.extend([0u8; 9]);
+        let meshes = parse(&d).unwrap();
+        assert_eq!(
+            meshes.iter().map(|m| m.material.as_str()).collect::<Vec<_>>(),
+            ["materials/a.json", "materials/b.json", "materials/c.json"]
+        );
+        assert!(meshes.iter().all(|m| m.indices.len() == 6 && m.vertices.len() == 20));
     }
 
     #[test]

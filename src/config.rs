@@ -20,6 +20,14 @@ use std::path::{Path, PathBuf};
 /// Full wallpaper-engine configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
+    /// The folder of the library, when the user chose another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<PathBuf>,
+
+    /// Where Discover finds its wallpapers, when it is another place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<String>,
+
     /// Play scene sounds and the sound track of videos. Off unless the user
     /// turns it on: a wallpaper that starts playing music surprises.
     #[serde(default)]
@@ -37,6 +45,10 @@ pub struct Config {
     #[serde(default = "default_size")]
     pub render_size: u32,
 
+    /// Rendered scenes may take this many gigabytes; then the oldest go.
+    #[serde(default = "default_cache")]
+    pub video_cache_gb: u32,
+
     /// Pause wallpapers while the computer runs on battery.
     #[serde(default = "yes")]
     pub pause_on_battery: bool,
@@ -52,6 +64,9 @@ fn default_fps() -> u32 {
 fn default_size() -> u32 {
     1920
 }
+fn default_cache() -> u32 {
+    2
+}
 fn yes() -> bool {
     true
 }
@@ -59,10 +74,13 @@ fn yes() -> bool {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            library: None,
+            catalogue: None,
             sound: false,
             sound_output: String::new(),
             render_fps: default_fps(),
             render_size: default_size(),
+            video_cache_gb: default_cache(),
             pause_on_battery: true,
             pause_on_lock: true,
         }

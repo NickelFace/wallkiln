@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<!-- SPDX-FileCopyrightText: WallKiln Contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html><head><meta charset="utf-8"><title>Rolling Clock</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #241a33; }
+canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+</style></head><body>
+<canvas id="view"></canvas><canvas id="clock"></canvas>
+<script>
+'use strict';
+const opts = { scheme: [0.12, 0.12, 0.36], shore: false, shorecolor: [0.12, 0.12, 0.36],
+    h24: true, seconds: true, neighbours: 45, size: 100, x: 40, y: 47 };
+const view = document.getElementById('view'), face = document.getElementById('clock');
+let W = 0, H = 0, paused = false, timer = 0, frame = 0;
+
+// ── The picture: drawn once, and again when the size or colour changes ──
+function random(seed) { // the same shore every time
+    return function () {
+        seed = (seed + 0x6d2b79f5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+const rgb = c => 'rgb(' + c.map(v => Math.round(Math.max(0, Math.min(1, v)) * 255)).join(',') + ')';
+const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+
+// A ridge from left to right: fractal steps between the given heights.
+function ridge(g, points, rough, seed, color) {
+    const next = random(seed);
+    let line = points.map(p => [p[0] * W, p[1] * H]);
+    for (let n = 0, r = rough * H; n < 7; n++, r *= 0.52) {
+        const more = [line[0]];
+        for (let i = 1; i < line.length; i++) {
+            const a = line[i - 1], b = line[i];
+            more.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + (next() - 0.5) * r], b);
+        }
+        line = more;
+    }
+    g.fillStyle = color;
+    g.beginPath(); g.moveTo(-5, H + 5);
+    for (const p of line) g.lineTo(p[0], p[1]);
+    g.lineTo(W + 5, H + 5); g.closePath(); g.fill();
+    return line;
+}
+function heightAt(line, x) {
+    for (let i = 1; i < line.length; i++) if (line[i][0] >= x) {
+        const a = line[i - 1], b = line[i], t = (x - a[0]) / Math.max(1e-6, b[0] - a[0]);
+        return a[1] + (b[1] - a[1]) * t;
+    }
+    return line[line.length - 1][1];
+}
+function tree(g, x, base, h, color, seed) {
+    const next = random(seed), w = h * 0.23, rows = Math.max(5, Math.min(17, Math.round(h / 13)));
+    g.fillStyle = color;
+    g.fillRect(x - h * 0.011, base - h * 0.97, h * 0.022, h);
+    for (const side of [-1, 1]) {
+        g.beginPath(); g.moveTo(x, base - h);
+        for (let i = 1; i <= rows; i++) {
+            const t = i / rows, y = base - h + t * h * 0.93;
+            const reach = w * Math.pow(t, 0.85) * (0.72 + next() * 0.45);
+            g.lineTo(x + side * reach * 0.55, y - h * 0.022);
+            g.lineTo(x + side * reach, y + h * 0.012);
+            g.lineTo(x + side * reach * 0.62, y + h * 0.014);
+            g.lineTo(x + side * reach * 0.2, y - h * 0.004);
+        }
+        g.lineTo(x, base); g.closePath(); g.fill();
+    }
+}
+function wood(g, line, from, to, count, low, high, color, seed) {
+    const next = random(seed);
+    for (let i = 0; i < count; i++) {
+        const x = (from + (to - from) * (i + next()) / count) * W;
+        tree(g, x, heightAt(line, x) + H * 0.006, (low + next() * (high - low)) * H, color, seed * 31 + i);
+    }
+}
+function hexagon(g, x, y, r, alpha) {
+    g.beginPath();
+    for (let i = 0; i < 6; i++) g.lineTo(x + r * Math.cos(Math.PI / 3 * i + 0.5), y + r * Math.sin(Math.PI / 3 * i + 0.5));
+    g.closePath(); g.fillStyle = 'rgba(255,170,160,' + alpha + ')'; g.fill();
+}
+function paint() {
+    const g = view.getContext('2d');
+    view.width = W; view.height = H;
+    const near = mix(opts.shore ? opts.shorecolor : opts.scheme, [0.15, 0.10, 0.18], 0.62);
+    const sky = g.createLinearGradient(0, 0, 0, H * 0.62);
+    for (const [at, color] of [[0, '#2f3b6c'], [0.2, '#46406f'], [0.42, '#7d4a70'], [0.62, '#b4575f'], [0.8, '#e07a4c'], [1, '#f59a3c']])
+        sky.addColorStop(at, color);
+    g.fillStyle = sky; g.fillRect(0, 0, W, H);
+
+    const sx = W * 0.27, sy = H * 0.50, u = H / 1080;
+    for (let i = 7; i > 0; i--) {
+        g.fillStyle = 'rgba(255,' + (185 - i * 9) + ',' + (80 - i * 4) + ',0.13)';
+        g.beginPath(); g.arc(sx, sy, (28 + i * 31) * u, 0, 7); g.fill();
+    }
+    g.fillStyle = '#fff'; g.beginPath(); g.arc(sx, sy, 19 * u, 0, 7); g.fill();
+
+    ridge(g, [[0, 0.50], [0.14, 0.53], [0.27, 0.56], [0.40, 0.51], [0.56, 0.45], [0.66, 0.38], [0.76, 0.46], [0.9, 0.34], [1, 0.38]], 0.07, 11, '#a5475a');
+    ridge(g, [[0, 0.55], [0.18, 0.54], [0.31, 0.60], [0.48, 0.53], [0.62, 0.47], [0.8, 0.52], [1, 0.45]], 0.06, 23, '#843a56');
+    ridge(g, [[0, 0.62], [0.22, 0.61], [0.36, 0.60], [0.55, 0.56], [0.75, 0.55], [1, 0.53]], 0.035, 37, '#652f51');
+
+    const water = g.createLinearGradient(0, H * 0.63, 0, H * 0.80);
+    water.addColorStop(0, '#f2943f'); water.addColorStop(0.45, '#c9606a'); water.addColorStop(1, '#6b4679');
+    g.fillStyle = water;
+    // A shore with bays: the outline swings a little in and out.
+    g.beginPath();
+    for (let i = 0; i < 180; i++) {
+        const a = i / 180 * Math.PI * 2;
+        const r = 1 + 0.09 * Math.sin(a * 3 + 0.6) + 0.06 * Math.sin(a * 7 + 2.1) + 0.03 * Math.sin(a * 13 + 4);
+        g.lineTo(W * (0.235 + 0.15 * r * Math.cos(a)), H * (0.725 + 0.072 * r * Math.sin(a) + 0.012 * Math.sin(a * 2)));
+    }
+    g.closePath(); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.75)';
+    for (const [x, y] of [[0.262, 0.686], [0.274, 0.702], [0.268, 0.733], [0.253, 0.716]]) {
+        g.beginPath(); g.arc(x * W, y * H, 1.7 * u, 0, 7); g.fill();
+    }
+
+    const middle = mix([0.31, 0.18, 0.31], near, 0.35);
+    const bank = ridge(g, [[0, 0.80], [0.18, 0.815], [0.31, 0.805], [0.40, 0.75], [0.6, 0.67], [0.8, 0.63], [1, 0.6]], 0.016, 51, rgb(middle));
+    wood(g, bank, 0, 0.36, 60, 0.018, 0.04, rgb(middle), 61);
+    wood(g, bank, 0.36, 1, 90, 0.03, 0.075, rgb(middle), 67);
+
+    hexagon(g, W * 0.475, H * 0.36, 62 * u, 0.12);
+    hexagon(g, W * 0.58, H * 0.26, 44 * u, 0.12);
+    hexagon(g, W * 0.70, H * 0.15, 125 * u, 0.035);
+
+    const front = ridge(g, [[0, 0.90], [0.14, 0.905], [0.36, 0.86], [0.55, 0.80], [0.72, 0.74], [1, 0.66]], 0.014, 71, rgb(near));
+    for (const [x, h, s] of [[0.50, 0.46, 3], [0.465, 0.22, 5], [0.555, 0.24, 8], [0.63, 0.56, 13], [0.70, 0.3, 17], [0.755, 0.42, 19],
+        [0.83, 0.6, 29], [0.895, 0.38, 31], [0.96, 0.66, 37]]) tree(g, x * W, heightAt(front, x * W) + 0.02 * H, h * H, rgb(near), s);
+    const shade = g.createLinearGradient(0, H * 0.8, 0, H);
+    shade.addColorStop(0, 'rgba(0,0,0,0)'); shade.addColorStop(1, 'rgba(10,5,25,0.35)');
+    g.fillStyle = shade; g.fillRect(0, H * 0.8, W, H * 0.2);
+}
+
+// ── The clock: a strip of digits per place, the current one in the middle ──
+const ROLL = 420;
+let before = null, now = null, since = -1e9;
+function digits(date) {
+    let h = date.getHours();
+    if (!opts.h24) h = h % 12 || 12;
+    const two = n => [Math.floor(n / 10), n % 10];
+    return [...two(h), ...two(date.getMinutes()), ...two(date.getSeconds())];
+}
+const LAST = [2, 9, 5, 9, 5, 9];
+function draw() {
+    const g = face.getContext('2d');
+    g.clearRect(0, 0, W, H);
+    const t = Math.min(1, Math.max(0, (performance.now() - since) / ROLL)), ease = 1 - Math.pow(1 - t, 3);
+    const px = H / 1080 * 92 * opts.size / 100, row = px * 1.06, wide = px * 0.50, gap = px * 0.30;
+    const places = opts.seconds ? 6 : 4;
+    const width = places * wide + (places / 2 - 1) * gap;
+    const x0 = W * opts.x / 100 - width / 2, y0 = H * opts.y / 100;
+    g.font = '300 ' + px + 'px "Bahnschrift Light SemiCondensed", Bahnschrift, "Roboto Condensed", "Segoe UI Light", sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    const last = opts.h24 ? LAST : [1, ...LAST.slice(1)];
+    for (let p = 0; p < places; p++) {
+        const x = x0 + (p + 0.5) * wide + Math.floor(p / 2) * gap;
+        const at = before[p] + (now[p] - before[p]) * ease;
+        for (let d = 0; d <= last[p]; d++) {
+            const away = Math.abs(d - at);
+            const dim = opts.neighbours / 100 * Math.max(0, 1 - away / 7.5);
+            const light = Math.max(0, 1 - away);
+            const alpha = dim + (1 - dim) * light;
+            if (alpha < 0.01) continue;
+            const c = mix([0.78, 0.66, 0.78], [0.82, 0.91, 0.97], light);
+            g.globalAlpha = alpha * (0.55 + 0.45 * light);
+            g.fillStyle = rgb(c);
+            g.shadowColor = 'rgba(40,20,60,' + 0.5 * light + ')'; g.shadowBlur = light > 0.5 ? px * 0.06 : 0;
+            g.fillText(d, x, y0 + (d - at) * row);
+        }
+        if (p % 2 === 1 && p < places - 1) {
+            g.globalAlpha = 1; g.shadowBlur = 0; g.fillStyle = rgb([0.82, 0.91, 0.97]);
+            g.fillText(':', x + wide / 2 + gap / 2, y0 - px * 0.04);
+        }
+    }
+    g.globalAlpha = 1; g.shadowBlur = 0;
+    frame = t < 1 && !paused ? requestAnimationFrame(draw) : 0;
+}
+function redraw() { if (!frame && now) frame = requestAnimationFrame(draw); }
+function tick() {
+    clearTimeout(timer);
+    if (paused) return;
+    const date = new Date(), next = digits(date);
+    if (!now || next.join() !== now.join()) {
+        before = now || next; now = next;
+        since = performance.now();
+        redraw();
+    }
+    timer = setTimeout(tick, 1005 - date.getMilliseconds());
+}
+function resize() {
+    W = Math.max(1, Math.round(innerWidth * devicePixelRatio)); H = Math.max(1, Math.round(innerHeight * devicePixelRatio));
+    face.width = W; face.height = H;
+    paint(); redraw();
+}
+addEventListener('resize', resize);
+window.wallpaperPropertyListener = {
+    applyUserProperties: function (p) {
+        const color = v => { const c = String(v).trim().split(/\s+/).map(Number); return c.length === 3 && c.every(isFinite) ? c : null; };
+        const look = JSON.stringify([opts.scheme, opts.shore, opts.shorecolor]);
+        if (p.schemecolor) opts.scheme = color(p.schemecolor.value) || opts.scheme;
+        if (p.shorecolor) opts.shorecolor = color(p.shorecolor.value) || opts.shorecolor;
+        for (const name of ['shore', 'h24', 'seconds']) if (p[name]) opts[name] = !!p[name].value;
+        for (const name of ['neighbours', 'size', 'x', 'y']) if (p[name] && isFinite(p[name].value)) opts[name] = +p[name].value;
+        if (look !== JSON.stringify([opts.scheme, opts.shore, opts.shorecolor])) paint();
+        if (now) { now = before = digits(new Date()); redraw(); }
+    },
+    setPaused: function (p) { paused = !!p; if (!paused) { now = null; tick(); } }
+};
+resize(); tick();
+</script></body></html>

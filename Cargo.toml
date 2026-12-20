@@ -3,7 +3,7 @@
 
 [package]
 name = "wallkiln"
-version = "0.2.1"
+version = "0.5.3"
 edition = "2021"
 description = "WallKiln: live wallpapers for KDE Plasma 6 on Wayland and for Windows"
 license = "GPL-3.0-or-later"
@@ -46,6 +46,12 @@ bytemuck = { version = "1", features = ["derive"] }
 # ── Utilities ─────────────────────────────────────────────────────────────────
 # XDG standard directories (~/.config, ~/.local/share, …)
 dirs = "5"
+
+# Checksums of what Discover downloads.
+sha2 = "0.10"
+# Signatures of releases, and the random numbers for their key.
+ed25519-dalek = "2"
+getrandom = "0.2"
 
 # LZ4 decompression of Wallpaper Engine textures.
 lz4_flex = "0.11"

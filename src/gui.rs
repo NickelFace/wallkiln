@@ -19,8 +19,14 @@
 //! └──────────────────────────────────────────────────┘
 //! ```
 
+mod discover;
+mod progress;
 mod properties;
+mod storage;
 mod theme;
+#[cfg(windows)]
+mod update;
+mod words;
 
 use eframe::egui;
 use egui::{Color32, RichText, TextureHandle, Vec2};
@@ -40,6 +46,9 @@ struct GuiState {
     /// Folders outside the library the user removed from the window.
     #[serde(default)]
     hidden: Vec<PathBuf>,
+    /// Names the user gave to wallpapers.
+    #[serde(default)]
+    names: std::collections::BTreeMap<PathBuf, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -49,11 +58,15 @@ struct GuiSettings {
     sound: bool,
     sound_output: String,
     start_at_login: bool,
+    /// Ask the catalogue's server for a newer version when the window opens.
+    look_for_updates: bool,
     pause_on_battery: bool,
     pause_on_lock: bool,
     /// Rendered scenes: frames per second (30 or 60) and the longer side.
     render_fps: u32,
     render_size: u32,
+    /// How many gigabytes rendered scenes may take.
+    video_cache_gb: u32,
 }
 
 impl Default for GuiSettings {
@@ -62,10 +75,12 @@ impl Default for GuiSettings {
             sound: false,
             sound_output: String::new(),
             start_at_login: false,
+            look_for_updates: true,
             pause_on_battery: true,
             pause_on_lock: true,
             render_fps: 30,
             render_size: 1920,
+            video_cache_gb: 2,
         }
     }
 }
@@ -99,11 +114,16 @@ impl WallpaperStatus {
 
 struct LibEntry {
     path: PathBuf,
+    /// What it is listed as: the user's name for it, or its own without Chinese.
     title: String,
+    /// The title in its project.json, by which copies are recognised.
+    own_title: String,
     kind: String,
     status: WallpaperStatus,
     preview_path: Option<PathBuf>,
     texture: Option<TextureHandle>,
+    /// The editor can open it.
+    editable: bool,
 }
 
 /// The columns of the list view.
@@ -119,17 +139,51 @@ impl LibEntry {
     }
 }
 
+/// A scene whose settings changed is drawn live with the new ones at once, and
+/// its video is rendered when the user has stopped changing them.
+#[cfg(windows)]
+struct Retune {
+    folder: PathBuf,
+    changed: std::time::Instant,
+    /// It is drawn live with its latest settings.
+    tried: bool,
+}
+
+#[cfg(windows)]
+impl Retune {
+    /// A slider gives many values a second: the scene starts over once it rests.
+    const TRY_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
+    const RENDER_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+}
+
+/// What the details panel was asked to do with its wallpaper.
+enum Asked {
+    Nothing,
+    Apply,
+    Edit,
+    Rename,
+    /// Copy what only Steam has of it into the library.
+    Keep,
+}
+
 // ── App ───────────────────────────────────────────────────────────────────────
 
 pub struct WallkilnApp {
+    edited: (std::sync::mpsc::Sender<Edited>, std::sync::mpsc::Receiver<Edited>), // what open editors tell
     state: GuiState,
     library: Vec<LibEntry>,
+    /// Second copies of wallpapers in `library`, not listed but remembered.
+    twins: Vec<PathBuf>,
     selected: Option<usize>,
     settings_open: bool,
     sound_outputs: Vec<(String, String)>, // read when Settings opens
     add_folder_buf: String,               // text field for Add Folder
     daemon_process: Option<Child>,        // child `wallkiln run` process
+    applying: progress::Progress,         // of the scene that process renders, if it does
+    #[cfg(windows)]
+    retune: Option<Retune>, // a scene whose settings have just changed
     preparing: Option<(Child, String)>,   // child `wallkiln convert` and its title
+    prepared: progress::Progress,         // of the scene being prepared
     status_msg: String,                   // status bar message
     screens: Vec<crate::plasma::Screen>,
     target_screen: Option<u32>, // None = every monitor
@@ -148,14 +202,26 @@ pub struct WallkilnApp {
     export_total: usize,
     export_failed: usize,
     export_rights: usize,
-    export_percent: std::sync::Arc<std::sync::atomic::AtomicU32>, // of the wallpaper being exported, read from its process
-    confirm_remove: Option<PathBuf>,                              // a library copy waiting for "move to trash?"
-    confirm_program: Option<(PathBuf, PathBuf)>,                  // a wallpaper that is a program, and the program, waiting for "allow?"
-    previews: Previews,                                           // pictures decoded off the drawing thread
-    plugin_updated: bool,                                         // Plasma still runs an older copy of the plugin
-    props: Option<properties::Panel>,                             // settings of the selected wallpaper
-    logo: Option<TextureHandle>,                                  // for the top bar and the empty library
-    hovered: Option<usize>,                                       // card under the mouse in the last frame
+    exported: progress::Progress,        // of the wallpaper being exported
+    confirm_remove: Option<PathBuf>,     // a library copy waiting for "move to trash?"
+    renaming: Option<(PathBuf, String)>, // a wallpaper and the name being typed for it
+    storage: storage::Storage,
+    discover: discover::Discover,
+    #[cfg(windows)]
+    update: update::Update,
+    confirm_program: Option<(PathBuf, PathBuf)>, // a wallpaper that is a program, and the program, waiting for "allow?"
+    previews: Previews,                          // pictures decoded off the drawing thread
+    plugin_updated: bool,                        // Plasma still runs an older copy of the plugin
+    props: Option<properties::Panel>,            // settings of the selected wallpaper
+    logo: Option<TextureHandle>,                 // for the top bar and the empty library
+    hovered: Option<usize>,                      // card under the mouse in the last frame
+}
+
+/// What an editor window tells this one.
+enum Edited {
+    Saved(PathBuf),
+    Applied(PathBuf),
+    Failed(String),
 }
 
 /// Preview pictures are decoded on a thread of their own: reading dozens of
@@ -193,13 +259,19 @@ impl WallkilnApp {
 
         let state = load_gui_state();
         let mut app = Self {
+            edited: std::sync::mpsc::channel(),
             library: Vec::new(),
+            twins: Vec::new(),
             selected: None,
             settings_open: false,
             sound_outputs: Vec::new(),
             add_folder_buf: String::new(),
             daemon_process: None,
+            applying: Default::default(),
+            #[cfg(windows)]
+            retune: None,
             preparing: None,
+            prepared: Default::default(),
             status_msg: String::new(),
             screens: crate::plasma::screens(),
             target_screen: None,
@@ -218,8 +290,13 @@ impl WallkilnApp {
             export_total: 0,
             export_failed: 0,
             export_rights: 0,
-            export_percent: Default::default(),
+            exported: Default::default(),
             confirm_remove: None,
+            renaming: None,
+            storage: Default::default(),
+            discover: Default::default(),
+            #[cfg(windows)]
+            update: Default::default(),
             confirm_program: None,
             previews: Previews::start(cc.egui_ctx.clone()),
             plugin_updated: crate::plasma::plugin_waits_for_restart(),
@@ -245,20 +322,11 @@ impl WallkilnApp {
             set_autostart(true);
         }
 
-        // Load library from persisted paths
-        for p in &state.library_paths {
-            app.add_path(p.clone());
+        app.load_library();
+        #[cfg(windows)]
+        if state.settings.look_for_updates {
+            app.update.ask(&cc.egui_ctx);
         }
-        // Videos the user has added.
-        for p in crate::library::folders() {
-            app.add_path(p);
-        }
-        // Whatever is already downloaded from the Workshop, when there is any.
-        for p in workshop_folders() {
-            app.add_path(p);
-        }
-        app.drop_superseded();
-        app.status_msg.clear();
 
         if restore {
             if let Some(path) = state.last_applied.clone() {
@@ -271,6 +339,15 @@ impl WallkilnApp {
 
     // ── Library management ────────────────────────────────────────────────────
 
+    /// Everything the window lists: what it listed before, the library, and Steam.
+    fn load_library(&mut self) {
+        for p in self.state.library_paths.clone().into_iter().chain(crate::library::folders()).chain(workshop_folders()) {
+            self.add_path(p);
+        }
+        self.drop_superseded();
+        self.status_msg.clear();
+    }
+
     fn add_path(&mut self, path: PathBuf) {
         if !path.exists() {
             self.status_msg = format!("Path not found: {}", path.display());
@@ -280,15 +357,133 @@ impl WallkilnApp {
         if self.library.iter().any(|e| e.path == path) || self.state.hidden.contains(&path) {
             return;
         }
+        // What stands in for a missing wallpaper belongs to its preset; earlier
+        // versions installed it into the library.
+        if crate::standin::is_one(&path) {
+            return;
+        }
 
-        let (title, kind) = folder_info(&path);
+        let (own_title, kind) = folder_info(&path);
+        let title = self.listed_as(&path, &own_title);
         let status = check_status(&path);
         let preview_path = find_preview(&path);
         if let Some(p) = &preview_path {
             let _ = self.previews.ask.send(p.clone());
         }
 
-        self.library.push(LibEntry { path, title, kind, status, preview_path, texture: None });
+        let editable = crate::editor::can_edit(&path);
+        self.library.push(LibEntry { path, title, own_title, kind, status, preview_path, texture: None, editable });
+    }
+
+    fn listed_as(&self, path: &Path, own_title: &str) -> String {
+        match self.state.names.get(path) {
+            Some(name) => name.clone(),
+            None => words::title(own_title, path.file_name().and_then(|n| n.to_str()).unwrap_or("")),
+        }
+    }
+
+    /// Give a wallpaper another name in this window; an empty one brings back
+    /// its own. The wallpaper's files stay as they are.
+    fn rename(&mut self, path: &Path, name: &str) {
+        let name = name.trim();
+        self.state.names.remove(path);
+        let Some(at) = self.library.iter().position(|e| e.path == path) else { return };
+        let own = self.listed_as(path, &self.library[at].own_title);
+        if !name.is_empty() && name != own {
+            self.state.names.insert(path.to_path_buf(), name.to_owned());
+        }
+        self.library[at].title = self.listed_as(path, &self.library[at].own_title);
+        save_gui_state(&self.state);
+    }
+
+    fn draw_rename(&mut self, ctx: &egui::Context) {
+        let Some((path, mut name)) = self.renaming.take() else { return };
+        let (mut done, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+        egui::Window::new("Rename").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0));
+            done = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if !field.has_focus() && !done {
+                field.request_focus();
+            }
+            ui.horizontal(|ui| {
+                done |= ui.button("Rename").clicked();
+                cancel |= ui.button("Cancel").clicked();
+            });
+        });
+        if done {
+            self.rename(&path, &name);
+        } else if !cancel {
+            self.renaming = Some((path, name));
+        }
+    }
+
+    /// Open the editor, a window of its own, for a new wallpaper or for `folder`.
+    fn open_editor(&mut self, ctx: &egui::Context, folder: Option<&Path>) {
+        let mut command = std::process::Command::new(crate::desktop::executable());
+        command.arg("editor").args(folder).stdin(std::process::Stdio::null());
+        match command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+            Ok(mut child) => {
+                self.status_msg = "The editor opens in a window of its own.".into();
+                let (send, ctx) = (self.edited.0.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    use std::io::{BufRead, Read};
+                    let errors = child.stderr.take().map(|mut e| {
+                        std::thread::spawn(move || {
+                            let mut text = String::new();
+                            let _ = e.read_to_string(&mut text);
+                            text
+                        })
+                    });
+                    if let Some(out) = child.stdout.take() {
+                        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                            let told = line.strip_prefix("saved ").map(|p| Edited::Saved(p.into()));
+                            let told = told.or_else(|| line.strip_prefix("applied ").map(|p| Edited::Applied(p.into())));
+                            if let Some(told) = told {
+                                let _ = send.send(told);
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                    if !child.wait().is_ok_and(|s| s.success()) {
+                        let text = errors.and_then(|e| e.join().ok()).unwrap_or_default();
+                        let why = text.lines().find(|l| l.starts_with("Error: ")).unwrap_or("Error: it ended early").to_owned();
+                        let _ = send.send(Edited::Failed(format!("The editor could not go on. {why}")));
+                        ctx.request_repaint();
+                    }
+                });
+            }
+            Err(e) => self.status_msg = format!("Failed to start: {e}"),
+        }
+    }
+
+    /// Take in what the editors have saved.
+    fn read_edited(&mut self) {
+        while let Ok(told) = self.edited.1.try_recv() {
+            match told {
+                Edited::Saved(folder) => {
+                    let title = folder_info(&folder).0;
+                    self.show_imported(Ok(vec![folder]));
+                    self.status_msg = format!("{title} is saved in the library.");
+                }
+                Edited::Applied(folder) => {
+                    self.state.last_applied = Some(folder);
+                    save_gui_state(&self.state);
+                    self.status_msg = "Wallpaper applied.".into();
+                }
+                Edited::Failed(why) => self.status_msg = why,
+            }
+        }
+    }
+
+    /// Presets may work now that another wallpaper has come, or no longer.
+    fn recheck_presets(&mut self) {
+        for entry in &mut self.library {
+            if crate::library::read_project(&entry.path).is_ok_and(|p| p["dependency"].is_string()) {
+                entry.kind = folder_info(&entry.path).1;
+                entry.status = check_status(&entry.path);
+            }
+        }
+        self.props = None;
     }
 
     /// Import a file, archive or folder, off the drawing thread: converting
@@ -308,6 +503,23 @@ impl WallkilnApp {
                 .ok_or_else(|| anyhow::anyhow!("no data directory"))
                 .and_then(|root| crate::library::import(&path, &root));
             let _ = send.send(added.map_err(|e| format!("{e:#}")));
+        });
+    }
+
+    fn keep_from_steam(&mut self, path: &Path) {
+        if self.importing.is_some() {
+            self.status_msg = "Still importing the previous one.".into();
+            return;
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        self.importing = Some(receive);
+        self.status_msg = "Copying from Steam…".into();
+        let folders = crate::library::only_in_steam(path);
+        std::thread::spawn(move || {
+            let kept = crate::library::root()
+                .ok_or_else(|| anyhow::anyhow!("no data directory"))
+                .and_then(|root| crate::library::keep(&folders, &root));
+            let _ = send.send(kept.map_err(|e| format!("{e:#}")));
         });
     }
 
@@ -343,6 +555,34 @@ impl WallkilnApp {
     /// once: as the copy.
     fn drop_superseded(&mut self) {
         self.library.retain(|e| crate::library::imported_copy(&e.path).is_none_or(|copy| copy == e.path));
+        self.drop_twins();
+    }
+
+    /// The same wallpaper from a ZIP and from Steam is listed once. No file is
+    /// touched, and the other copy comes back when the listed one goes.
+    fn drop_twins(&mut self) {
+        let steam = crate::library::wallpaper_engine_folders();
+        let copies: Vec<Copy> = self
+            .library
+            .iter()
+            .map(|e| Copy {
+                title: e.own_title.trim().to_lowercase(),
+                kind: &e.kind,
+                usable: !matches!(e.status, WallpaperStatus::NotSupported(_)),
+                steam: steam.contains(&e.path),
+            })
+            .collect();
+        let drop = second_copies(&copies);
+        let mut at = 0;
+        let twins = &mut self.twins;
+        self.library.retain(|e| {
+            at += 1;
+            if drop.contains(&(at - 1)) {
+                twins.push(e.path.clone());
+                return false;
+            }
+            true
+        });
     }
 
     fn show_imported(&mut self, added: Result<Vec<PathBuf>, String>) {
@@ -359,7 +599,12 @@ impl WallkilnApp {
             self.add_path(folder.clone());
         }
         self.drop_superseded();
-        self.selected = folders.first().and_then(|f| self.library.iter().position(|e| &e.path == f));
+        self.recheck_presets();
+        // The new one may be listed as its other copy.
+        self.selected = folders.first().and_then(|f| {
+            let title = folder_info(f).0;
+            self.library.iter().position(|e| &e.path == f).or_else(|| self.library.iter().position(|e| e.own_title == title))
+        });
         self.sync_state();
         // Show it even if another kind only was listed.
         self.filter = "all";
@@ -422,26 +667,14 @@ impl WallkilnApp {
             let (folder, scene, zip) = self.export_queue.remove(0);
             let title = folder_info(&folder).0;
             let mut command = std::process::Command::new(crate::desktop::executable());
-            command.arg("export").arg(&folder).arg(&zip).env("WALLKILN_PROGRESS", "1");
+            command.arg("export").arg(&folder).arg(&zip);
             if scene {
                 command.arg("--as-video");
             }
             let number = self.export_total - self.export_queue.len();
-            self.export_percent.store(0, std::sync::atomic::Ordering::Relaxed);
-            match command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn() {
-                Ok(mut child) => {
-                    // The renderer writes "progress 42" lines; the rest is ignored.
-                    if let Some(stderr) = child.stderr.take() {
-                        let percent = self.export_percent.clone();
-                        std::thread::spawn(move || {
-                            use std::io::BufRead;
-                            for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
-                                if let Some(n) = line.strip_prefix("progress ").and_then(|n| n.trim().parse::<u32>().ok()) {
-                                    percent.store(n.min(100), std::sync::atomic::Ordering::Relaxed);
-                                }
-                            }
-                        });
-                    }
+            match progress::Progress::spawn(command.stdout(std::process::Stdio::null())) {
+                Ok((child, progress)) => {
+                    self.exported = progress;
                     let of = if self.export_total > 1 { format!(" ({number} of {})", self.export_total) } else { String::new() };
                     self.status_msg = format!("Exporting {title}{of}{}…", if scene { ", rendering the scene first" } else { "" });
                     self.exporting = Some((child, folder, zip, title));
@@ -464,7 +697,7 @@ impl WallkilnApp {
             // A half-written ZIP and the process's staging folder are no use to anyone.
             let _ = std::fs::remove_file(&zip);
             if let Some(data) = dirs::data_dir() {
-                let _ = std::fs::remove_dir_all(data.join(format!("wallkiln/export-{pid}")));
+                let _ = std::fs::remove_dir_all(data.join(format!("wallkiln/export-{pid}-0")));
             }
         }
         let left = self.export_queue.len() + 1;
@@ -541,8 +774,16 @@ impl WallkilnApp {
 
     fn drop_entry(&mut self, path: &Path) {
         self.library.retain(|e| e.path != path);
+        // What it stood for may have been the only other copy.
+        for twin in std::mem::take(&mut self.twins) {
+            if twin.exists() {
+                self.add_path(twin);
+            }
+        }
+        self.drop_twins();
         self.selected = None;
         self.marked.remove(path);
+        self.recheck_presets();
         self.sync_state();
     }
 
@@ -554,18 +795,24 @@ impl WallkilnApp {
         }
         let Some(entry) = self.selected.and_then(|i| self.library.get(i)) else { return };
         let mut action = properties::Action::None;
-        let mut apply = false;
+        let mut asked = Asked::Nothing;
         egui::SidePanel::right("properties").default_width(320.0).min_width(240.0).resizable(true).show(ctx, |ui| {
-            apply = draw_details(ui, entry);
+            asked = draw_details(ui, entry);
             if let Some(panel) = self.props.as_mut() {
                 ui.add_space(10.0);
                 action = panel.draw(ui);
             }
         });
-        if apply {
-            let path = entry.path.clone();
-            self.apply_wallpaper(&path);
-            return;
+        let path = entry.path.clone();
+        match asked {
+            Asked::Nothing => {}
+            Asked::Apply => return self.apply_wallpaper(&path),
+            Asked::Edit => return self.open_editor(ctx, Some(&path)),
+            Asked::Keep => return self.keep_from_steam(&path),
+            Asked::Rename => {
+                self.renaming = Some((path, entry.title.clone()));
+                return;
+            }
         }
         let Some(panel) = self.props.as_mut() else { return };
         let folder = panel.folder.clone();
@@ -578,6 +825,14 @@ impl WallkilnApp {
                 if let Err(e) = crate::web::properties(&folder).and_then(|p| crate::plasma::set_web_properties(&p)) {
                     self.status_msg = format!("The page could not be given the new values: {e:#}");
                 }
+            }
+            #[cfg(windows)]
+            properties::Action::Changed if is_scene => {
+                // A render with the settings from before is of no use any more.
+                if self.retune.as_ref().is_some_and(|r| r.folder == folder) || shown {
+                    self.stop_rendering();
+                }
+                self.retune = Some(Retune { folder, changed: std::time::Instant::now(), tried: false });
             }
             properties::Action::Changed => {}
             properties::Action::Apply => self.apply_wallpaper(&folder),
@@ -613,7 +868,8 @@ impl WallkilnApp {
     }
 
     fn sync_state(&mut self) {
-        self.state.library_paths = self.library.iter().map(|e| e.path.clone()).collect();
+        // The twins too: some are known from this list only.
+        self.state.library_paths = self.library.iter().map(|e| &e.path).chain(&self.twins).cloned().collect();
         save_gui_state(&self.state);
     }
 
@@ -663,17 +919,20 @@ impl WallkilnApp {
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
 
-        // Kill previous subprocess
-        if let Some(mut child) = self.daemon_process.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        self.stop_rendering();
+        #[cfg(windows)]
+        {
+            self.retune = None;
         }
 
         let exe = crate::desktop::executable();
-        match std::process::Command::new(&exe).arg("run").arg(path).args(self.target_screen.map(|n| format!("--screen={n}"))).spawn() {
-            Ok(child) => {
+        let mut command = std::process::Command::new(&exe);
+        command.arg("run").arg(path).args(self.target_screen.map(|n| format!("--screen={n}")));
+        match progress::Progress::spawn(&mut command) {
+            Ok((child, progress)) => {
                 self.daemon_process = Some(child);
-                self.status_msg = "Applying… the first time, an animated scene takes a little while to render.".into();
+                self.applying = progress;
+                self.status_msg = "Applying…".into();
                 self.state.last_applied = Some(path.to_path_buf());
                 save_gui_state(&self.state);
             }
@@ -683,12 +942,56 @@ impl WallkilnApp {
         }
     }
 
-    /// Stop applying, and put back what the desktop showed before WallKiln.
-    fn stop_wallpaper(&mut self) {
-        send_socket_cmd("stop");
+    fn stop_rendering(&mut self) {
         if let Some(mut child) = self.daemon_process.take() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+    }
+
+    #[cfg(windows)]
+    fn follow_settings(&mut self, ctx: &egui::Context) {
+        let Some(retune) = &mut self.retune else { return };
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let rested = retune.changed.elapsed();
+        if !retune.tried && rested >= Retune::TRY_AFTER {
+            retune.tried = true;
+            match crate::plasma::try_live(&retune.folder) {
+                Ok(crate::win::Tried::UntilRendered) => {}
+                Ok(_) => self.retune = None,
+                Err(e) => {
+                    self.status_msg = format!("The scene could not be given the new values: {e:#}");
+                    self.retune = None;
+                }
+            }
+        } else if retune.tried && rested >= Retune::RENDER_AFTER {
+            self.render_retuned();
+        }
+    }
+
+    /// Render the video of a scene with its new settings; it takes the place
+    /// of the live scene when it is ready.
+    #[cfg(windows)]
+    fn render_retuned(&mut self) {
+        let Some(retune) = self.retune.take() else { return };
+        self.stop_rendering();
+        match progress::Progress::spawn(std::process::Command::new(crate::desktop::executable()).arg("refresh").arg(&retune.folder)) {
+            Ok((child, progress)) => {
+                self.daemon_process = Some(child);
+                self.applying = progress;
+                self.status_msg = "Rendering with the new settings…".into();
+            }
+            Err(e) => self.status_msg = format!("Failed to start: {e}"),
+        }
+    }
+
+    /// Stop applying, and put back what the desktop showed before WallKiln.
+    fn stop_wallpaper(&mut self) {
+        send_socket_cmd("stop");
+        self.stop_rendering();
+        #[cfg(windows)]
+        {
+            self.retune = None;
         }
         self.status_msg = match crate::plasma::restore_previous(self.target_screen) {
             Ok(true) => "Stopped: the wallpaper from before WallKiln is back.".into(),
@@ -700,8 +1003,9 @@ impl WallkilnApp {
     /// Render the video of the selected scene in the background, without applying it.
     fn prepare_selected(&mut self) {
         let Some(entry) = self.selected.and_then(|i| self.library.get(i)) else { return };
-        match std::process::Command::new(crate::desktop::executable()).arg("convert").arg(&entry.path).spawn() {
-            Ok(child) => {
+        match progress::Progress::spawn(std::process::Command::new(crate::desktop::executable()).arg("convert").arg(&entry.path)) {
+            Ok((child, progress)) => {
+                self.prepared = progress;
                 self.status_msg = format!("Preparing video of {}…", entry.title);
                 self.preparing = Some((child, entry.title.clone()));
             }
@@ -753,9 +1057,11 @@ impl WallkilnApp {
             }
             ui.label(RichText::new("WallKiln").strong().size(16.0).color(theme::text(ui)));
             ui.add_space(12.0);
+            self.draw_pages(ui);
+            ui.separator();
 
             // Add folder text field
-            let re = ui.add(egui::TextEdit::singleline(&mut self.add_folder_buf).hint_text("File or folder path…").desired_width(320.0));
+            let re = ui.add(egui::TextEdit::singleline(&mut self.add_folder_buf).hint_text("File or folder path…").desired_width(220.0));
             if ui.button("+ Add").clicked() || (re.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                 let path = PathBuf::from(self.add_folder_buf.trim());
                 if !path.as_os_str().is_empty() {
@@ -783,6 +1089,10 @@ impl WallkilnApp {
                 }
             });
 
+            if ui.button("Create").on_hover_text("Make your own wallpaper from pictures, text, clocks, particles and sound").clicked() {
+                self.open_editor(ui.ctx(), None);
+            }
+
             ui.separator();
 
             if ui.button("⏹ Stop").clicked() {
@@ -795,6 +1105,9 @@ impl WallkilnApp {
                     self.sound_outputs = crate::plasma::sound_outputs();
                 }
             }
+
+            #[cfg(windows)]
+            self.draw_update(ui);
         });
     }
 
@@ -896,67 +1209,69 @@ impl WallkilnApp {
         });
     }
 
+    fn draw_library_actions(&mut self, ui: &mut egui::Ui) {
+        let can_act = self.selected.is_some();
+
+        if ui.add_enabled(can_act, theme::primary("▶  Apply")).clicked() {
+            if let Some(path) = self.selected.and_then(|i| self.library.get(i)).map(|e| e.path.clone()) {
+                self.apply_wallpaper(&path);
+            }
+        }
+
+        if self.screens.len() > 1 {
+            let current =
+                self.screens.iter().find(|s| Some(s.index) == self.target_screen).map_or("All screens", |s| s.label.as_str()).to_owned();
+            let before = self.target_screen;
+            egui::ComboBox::from_id_salt("screen").selected_text(current).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.target_screen, None, "All screens");
+                for s in &self.screens {
+                    ui.selectable_value(&mut self.target_screen, Some(s.index), &s.label);
+                }
+            });
+            if self.target_screen != before {
+                self.state.target_screen = Some(self.target_screen.map_or("all".to_owned(), |n| n.to_string()));
+                save_gui_state(&self.state);
+            }
+        }
+
+        // Only scenes on Plasma are played from a rendered video.
+        let can_prepare = self.preparing.is_none()
+            && crate::plasma::is_plasma()
+            && self.selected.and_then(|i| self.library.get(i)).is_some_and(|e| e.kind == "scene");
+        if ui
+            .add_enabled(can_prepare, egui::Button::new("⟳ Prepare video"))
+            .on_hover_text("Render the scene now, so that Apply is instant later")
+            .clicked()
+        {
+            self.prepare_selected();
+        }
+
+        let can_export = self.exporting.is_none() && self.picking.is_none() && (can_act || !self.marked.is_empty());
+        let label = if self.marked.len() > 1 { format!("Export ({})…", self.marked.len()) } else { "Export…".to_string() };
+        if ui
+            .add_enabled(can_export, egui::Button::new(label))
+            .on_hover_text("Save as a ZIP to pass on. A scene is saved as its rendered video. Ctrl+A or Ctrl+click picks several.")
+            .clicked()
+        {
+            self.export_selected();
+        }
+
+        if can_act && ui.button("Remove").clicked() {
+            self.remove_selected();
+        }
+    }
+
     fn draw_action_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let can_act = self.selected.is_some();
-
-            if ui.add_enabled(can_act, theme::primary("▶  Apply")).clicked() {
-                if let Some(path) = self.selected.and_then(|i| self.library.get(i)).map(|e| e.path.clone()) {
-                    self.apply_wallpaper(&path);
-                }
+            // These are for what is picked in the library.
+            if !self.discover.open {
+                self.draw_library_actions(ui);
             }
-
-            if self.screens.len() > 1 {
-                let current = self
-                    .screens
-                    .iter()
-                    .find(|s| Some(s.index) == self.target_screen)
-                    .map_or("All screens", |s| s.label.as_str())
-                    .to_owned();
-                let before = self.target_screen;
-                egui::ComboBox::from_id_salt("screen").selected_text(current).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.target_screen, None, "All screens");
-                    for s in &self.screens {
-                        ui.selectable_value(&mut self.target_screen, Some(s.index), &s.label);
-                    }
-                });
-                if self.target_screen != before {
-                    self.state.target_screen = Some(self.target_screen.map_or("all".to_owned(), |n| n.to_string()));
-                    save_gui_state(&self.state);
-                }
-            }
-
-            // Only scenes on Plasma are played from a rendered video.
-            let can_prepare = self.preparing.is_none()
-                && crate::plasma::is_plasma()
-                && self.selected.and_then(|i| self.library.get(i)).is_some_and(|e| e.kind == "scene");
-            if ui
-                .add_enabled(can_prepare, egui::Button::new("⟳ Prepare video"))
-                .on_hover_text("Render the scene now, so that Apply is instant later")
-                .clicked()
-            {
-                self.prepare_selected();
-            }
-
-            let can_export = self.exporting.is_none() && self.picking.is_none() && (can_act || !self.marked.is_empty());
-            let label = if self.marked.len() > 1 { format!("Export ({})…", self.marked.len()) } else { "Export…".to_string() };
-            if ui
-                .add_enabled(can_export, egui::Button::new(label))
-                .on_hover_text("Save as a ZIP to pass on. A scene is saved as its rendered video. Ctrl+A or Ctrl+click picks several.")
-                .clicked()
-            {
-                self.export_selected();
-            }
-
-            if can_act && ui.button("Remove").clicked() {
-                self.remove_selected();
-            }
-
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some((_, _, _, title)) = &self.exporting {
                     // Wallpapers done, plus the share of the current one.
                     let done = self.export_total - self.export_queue.len() - 1;
-                    let part = self.export_percent.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0;
+                    let part = self.exported.fraction().unwrap_or(0.0);
                     let fraction = (done as f32 + part) / self.export_total.max(1) as f32;
                     let text = if self.export_total > 1 {
                         format!("{} of {} · {:.0}%", done + 1, self.export_total, fraction * 100.0)
@@ -967,6 +1282,14 @@ impl WallkilnApp {
                         .on_hover_text(format!("Exporting {title}"));
                     if ui.small_button("Stop").on_hover_text("Stop exporting; what is saved stays").clicked() {
                         self.stop_export();
+                    }
+                }
+                let applying = self.daemon_process.is_some().then_some(&self.applying);
+                let preparing = self.preparing.is_some().then_some(&self.prepared);
+                for progress in applying.into_iter().chain(preparing) {
+                    if let Some(fraction) = progress.fraction() {
+                        ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(progress.text()).animate(true))
+                            .on_hover_text("The scene is rendered once; after that it is applied at once");
                     }
                 }
                 if !self.status_msg.is_empty() {
@@ -986,8 +1309,8 @@ impl WallkilnApp {
             // and the scroll bar.
             let avail = ui.available_width() - 6.0;
             let (cols, card_w) = grid_columns(avail, MIN_CARD_W, GAP);
-            let preview_h = ((card_w - 12.0) * 9.0 / 16.0).round();
-            let card_h = preview_h + 68.0;
+            // Room for the note on those that do not fully work, when there are any.
+            let noted = self.library.iter().any(|e| !matches!(e.status, WallpaperStatus::Works));
 
             let shown = self.shown();
             let entries_len = shown.len();
@@ -1009,81 +1332,19 @@ impl WallkilnApp {
                         let selected = new_selected == Some(idx) || self.marked.contains(&entry.path);
 
                         let hovered = self.hovered == Some(idx);
-                        let bg_color = if selected {
-                            Color32::from_rgb(0x3a, 0x2c, 0x2e)
-                        } else if hovered {
-                            theme::CARD_HOVER
-                        } else {
-                            theme::CARD
+                        let card = Card {
+                            texture: entry.texture.as_ref(),
+                            waiting: entry.preview_path.is_some(),
+                            title: &entry.title,
+                            selected,
+                            hovered,
                         };
-                        let border_color = if selected {
-                            theme::EMBER
-                        } else if hovered {
-                            theme::FAINT
-                        } else {
-                            theme::LINE
-                        };
-
-                        let inner = egui::Frame::none()
-                            .fill(bg_color)
-                            .rounding(8.0)
-                            .stroke(egui::Stroke::new(if selected { 2.0_f32 } else { 1.0 }, border_color))
-                            .inner_margin(egui::Margin::same(6.0))
-                            .show(ui, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_width(card_w - 12.0);
-                                    ui.set_min_height(card_h - 12.0);
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-
-                                    // Preview area
-                                    let preview_size = Vec2::new(card_w - 12.0, preview_h);
-                                    if let Some(tex) = &entry.texture {
-                                        let tex_size = {
-                                            let s = tex.size();
-                                            Vec2::new(s[0] as f32, s[1] as f32)
-                                        };
-                                        let img_src = egui::load::SizedTexture::new(tex.id(), tex_size);
-                                        let image =
-                                            egui::Image::new(img_src).uv(cover_uv(tex_size, preview_size)).maintain_aspect_ratio(false);
-                                        ui.add(image.fit_to_exact_size(preview_size).rounding(5.0));
-                                    } else {
-                                        let (rect, _) = ui.allocate_exact_size(preview_size, egui::Sense::hover());
-                                        ui.painter().rect_filled(rect, 5.0, theme::DEEP);
-                                        if entry.preview_path.is_some() {
-                                            // Still being decoded on its thread.
-                                            egui::Spinner::new()
-                                                .size(18.0)
-                                                .color(theme::FAINT)
-                                                .paint_at(ui, egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)));
-                                        } else {
-                                            ui.painter().text(
-                                                rect.center(),
-                                                egui::Align2::CENTER_CENTER,
-                                                "No preview",
-                                                egui::FontId::proportional(11.0),
-                                                theme::FAINT,
-                                            );
-                                        }
-                                    }
-
-                                    ui.add_space(5.0);
-
-                                    // Cut with "…" at the card's edge (wrap mode above).
-                                    ui.add(
-                                        egui::Label::new(RichText::new(&entry.title).strong().size(12.5).color(theme::TEXT))
-                                            .selectable(false),
-                                    );
-                                    ui.add_space(2.0);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        theme::pill(ui, &entry.kind, kind_color(&entry.kind));
-                                        theme::pill(ui, entry.status.badge_text(), entry.status.badge_color());
-                                    });
-                                });
-                            });
-
-                        let mut card_response = inner.response.interact(egui::Sense::click());
+                        let mut card_response = card.show(ui, card_w, if noted { 22.0 } else { 0.0 }, |ui| {
+                            // Only what does not fully work is worth a word.
+                            if !matches!(entry.status, WallpaperStatus::Works) {
+                                theme::pill(ui, entry.status.badge_text(), entry.status.badge_color());
+                            }
+                        });
                         if card_response.hovered() {
                             now_hovered = Some(idx);
                         }
@@ -1232,6 +1493,18 @@ impl WallkilnApp {
                         });
                     ui.end_row();
 
+                    self.draw_storage_rows(ui);
+
+                    ui.label("Keep rendered scenes:").on_hover_text("A scene shown again is not rendered again. The oldest go first");
+                    egui::ComboBox::from_id_salt("video_cache_cb")
+                        .selected_text(format!("up to {} GB", self.state.settings.video_cache_gb))
+                        .show_ui(ui, |ui| {
+                            for size in [1, 2, 5, 10, 20] {
+                                ui.selectable_value(&mut self.state.settings.video_cache_gb, size, format!("up to {size} GB"));
+                            }
+                        });
+                    ui.end_row();
+
                     ui.label("Start at login:");
                     let prev_login = self.state.settings.start_at_login;
                     ui.checkbox(&mut self.state.settings.start_at_login, "");
@@ -1239,6 +1512,14 @@ impl WallkilnApp {
                         set_autostart(self.state.settings.start_at_login);
                     }
                     ui.end_row();
+
+                    #[cfg(windows)]
+                    {
+                        ui.label("Look for updates:")
+                            .on_hover_text("Asks the server of Discover for a newer WallKiln when the window opens");
+                        ui.checkbox(&mut self.state.settings.look_for_updates, "");
+                        ui.end_row();
+                    }
                 });
 
                 ui.separator();
@@ -1258,7 +1539,8 @@ impl WallkilnApp {
                     }
                 });
             });
-        self.settings_open = open;
+        // The rows may have closed it as well.
+        self.settings_open &= open;
     }
 }
 
@@ -1288,7 +1570,7 @@ impl eframe::App for WallkilnApp {
             }
         }
         if self.daemon_process.is_some() || self.preparing.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         if let Some(picked) = self.picking.as_ref().and_then(|r| r.try_recv().ok()) {
             self.picking = None;
@@ -1306,6 +1588,7 @@ impl eframe::App for WallkilnApp {
             self.importing = None;
             self.show_imported(added);
         }
+        self.read_edited();
         if self.importing.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
@@ -1321,7 +1604,16 @@ impl eframe::App for WallkilnApp {
                 self.marked.clear();
             }
         }
+        #[cfg(windows)]
+        self.follow_settings(ctx);
         self.load_pending_previews(ctx);
+        self.follow_download(ctx);
+
+        if self.library_moves() {
+            egui::CentralPanel::default().show(ctx, |_| {});
+            self.draw_storage(ctx);
+            return;
+        }
 
         // Top toolbar
         egui::TopBottomPanel::top("top_bar").min_height(36.0).show(ctx, |ui| {
@@ -1337,27 +1629,40 @@ impl eframe::App for WallkilnApp {
             ui.add_space(3.0);
         });
 
-        self.draw_properties(ctx);
+        if self.discover.open {
+            self.draw_discover(ctx);
+        } else {
+            self.draw_properties(ctx);
 
-        // Central panel: library grid
-        egui::CentralPanel::default().show(ctx, |ui| {
-            self.draw_filter_bar(ui);
-            ui.separator();
-            if self.list_view {
-                self.draw_library_list(ui);
-            } else {
-                self.draw_library_grid(ui);
-            }
-        });
+            // Central panel: library grid
+            egui::CentralPanel::default().show(ctx, |ui| {
+                self.draw_filter_bar(ui);
+                ui.separator();
+                if self.list_view {
+                    self.draw_library_list(ui);
+                } else {
+                    self.draw_library_grid(ui);
+                }
+            });
+        }
 
         // Settings modal
         self.draw_settings(ctx);
         self.draw_confirm_remove(ctx);
+        self.draw_rename(ctx);
+        self.draw_storage(ctx);
+        #[cfg(windows)]
+        self.draw_confirm_update(ctx);
         self.draw_confirm_program(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.sync_state();
+        // The desktop would go on drawing the scene live, which costs more than its video.
+        #[cfg(windows)]
+        if self.retune.as_ref().is_some_and(|r| crate::plasma::try_live(&r.folder).is_ok_and(|t| t == crate::win::Tried::UntilRendered)) {
+            self.render_retuned();
+        }
         // Don't kill the daemon on GUI exit — it keeps running as background wallpaper
     }
 }
@@ -1576,6 +1881,30 @@ fn application_status(path: &Path) -> WallpaperStatus {
     }
 }
 
+/// What tells copies of one wallpaper apart.
+struct Copy<'a> {
+    title: String,
+    kind: &'a str,
+    usable: bool,
+    /// Lies where Wallpaper Engine keeps its wallpapers.
+    steam: bool,
+}
+
+/// Which entries are second copies of another: one in Steam and one elsewhere,
+/// of the same title. The library's stays, unless it is only the rendered
+/// video of a scene that Steam has itself, or cannot be shown.
+fn second_copies(copies: &[Copy]) -> std::collections::HashSet<usize> {
+    let mut drop = std::collections::HashSet::new();
+    for (s, ours) in copies.iter().enumerate().filter(|(_, c)| c.steam) {
+        for (l, other) in copies.iter().enumerate().filter(|(_, c)| !c.steam && c.title == ours.title) {
+            let original = matches!(ours.kind, "scene" | "application") && other.kind != ours.kind;
+            let steam_stays = ours.usable && (original || !other.usable);
+            drop.insert(if steam_stays { l } else { s });
+        }
+    }
+    drop
+}
+
 /// Folders downloaded by Wallpaper Engine; empty without Steam.
 /// Wallpaper Engine wallpapers that were not copied into the library: shown from
 /// where Steam keeps them.
@@ -1718,14 +2047,14 @@ fn in_library(path: &Path) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn move_to_trash(path: &Path) -> anyhow::Result<()> {
+pub(crate) fn move_to_trash(path: &Path) -> anyhow::Result<()> {
     let status = std::process::Command::new("gio").arg("trash").arg(path).status()?;
     anyhow::ensure!(status.success(), "gio trash failed ({status})");
     Ok(())
 }
 
 #[cfg(windows)]
-fn move_to_trash(path: &Path) -> anyhow::Result<()> {
+pub(crate) fn move_to_trash(path: &Path) -> anyhow::Result<()> {
     crate::win::move_to_recycle_bin(path)
 }
 
@@ -1836,6 +2165,9 @@ fn load_gui_state() -> GuiState {
 }
 
 fn save_gui_state(state: &GuiState) {
+    if !storage::may_save() {
+        return;
+    }
     let path = gui_state_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -1869,6 +2201,7 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.pause_on_lock = settings.pause_on_lock;
         cfg.render_fps = settings.render_fps;
         cfg.render_size = settings.render_size;
+        cfg.video_cache_gb = settings.video_cache_gb;
         if pauses {
             if let Err(e) = crate::plasma::set_pauses(settings.pause_on_battery, settings.pause_on_lock) {
                 log::warn!("the pauses cannot be changed: {e:#}");
@@ -2020,34 +2353,81 @@ pub fn run_gui(restore: bool, minimized: bool) -> anyhow::Result<()> {
 
 /// The top of the right-hand panel: what the selected wallpaper is. True when
 /// the user asks to apply it.
-fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> bool {
-    ui.add_space(6.0);
+/// The picture at the top of a details panel.
+fn draw_picture(ui: &mut egui::Ui, texture: Option<&TextureHandle>) {
     let width = ui.available_width();
     let size = Vec2::new(width, (width * 9.0 / 16.0).round());
-    match &entry.texture {
+    match texture {
         Some(tex) => {
             let s = tex.size();
             let uv = cover_uv(Vec2::new(s[0] as f32, s[1] as f32), size);
-            ui.add(
-                egui::Image::new(egui::load::SizedTexture::new(tex.id(), size))
-                    .uv(uv)
-                    .maintain_aspect_ratio(false)
-                    .fit_to_exact_size(size)
-                    .rounding(6.0),
-            );
+            let image = egui::Image::new(egui::load::SizedTexture::new(tex.id(), size)).uv(uv).maintain_aspect_ratio(false);
+            ui.add(image.fit_to_exact_size(size).rounding(6.0));
         }
         None => {
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             ui.painter().rect_filled(rect, 6.0, theme::DEEP);
         }
     }
+}
+
+/// A wallpaper in a grid: its picture, its name, and perhaps a note.
+struct Card<'a> {
+    texture: Option<&'a TextureHandle>,
+    /// The picture is still to come.
+    waiting: bool,
+    title: &'a str,
+    selected: bool,
+    hovered: bool,
+}
+
+impl Card<'_> {
+    /// `below` is the height of what `note` draws under the name.
+    fn show(&self, ui: &mut egui::Ui, width: f32, below: f32, note: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+        let preview = Vec2::new(width - 12.0, ((width - 12.0) * 9.0 / 16.0).round());
+        let (fill, stroke) = match (self.selected, self.hovered) {
+            (true, _) => (Color32::from_rgb(0x3a, 0x2c, 0x2e), egui::Stroke::new(2.0_f32, theme::EMBER)),
+            (_, true) => (theme::CARD_HOVER, egui::Stroke::new(1.0_f32, theme::FAINT)),
+            _ => (theme::CARD, egui::Stroke::new(1.0_f32, theme::LINE)),
+        };
+        let frame = egui::Frame::none().fill(fill).rounding(8.0).stroke(stroke).inner_margin(egui::Margin::same(6.0));
+        let inner = frame.show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(preview.x);
+                ui.set_min_height(preview.y + 32.0 + below);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                if let Some(tex) = self.texture {
+                    let s = tex.size();
+                    let size = Vec2::new(s[0] as f32, s[1] as f32);
+                    let image = egui::Image::new(egui::load::SizedTexture::new(tex.id(), size)).uv(cover_uv(size, preview));
+                    ui.add(image.maintain_aspect_ratio(false).fit_to_exact_size(preview).rounding(5.0));
+                } else {
+                    let (rect, _) = ui.allocate_exact_size(preview, egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 5.0, theme::DEEP);
+                    if self.waiting {
+                        let middle = egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0));
+                        egui::Spinner::new().size(18.0).color(theme::FAINT).paint_at(ui, middle);
+                    } else {
+                        let font = egui::FontId::proportional(11.0);
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No preview", font, theme::FAINT);
+                    }
+                }
+                ui.add_space(5.0);
+                // Cut with "…" at the card's edge (wrap mode above).
+                ui.add(egui::Label::new(RichText::new(self.title).strong().size(12.5).color(theme::TEXT)).selectable(false));
+                note(ui);
+            });
+        });
+        inner.response.interact(egui::Sense::click())
+    }
+}
+
+fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> Asked {
+    ui.add_space(6.0);
+    draw_picture(ui, entry.texture.as_ref());
     ui.add_space(6.0);
     ui.add(egui::Label::new(RichText::new(&entry.title).strong().size(15.0).color(theme::text(ui))).wrap());
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        theme::pill(ui, &entry.kind, kind_color(&entry.kind));
-        theme::pill(ui, entry.status.badge_text(), entry.status.badge_color());
-    });
     match &entry.status {
         WallpaperStatus::Works => {}
         WallpaperStatus::Partial(msgs) => {
@@ -2060,26 +2440,32 @@ fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> bool {
         }
     }
     ui.add_space(4.0);
-    egui::Grid::new("details").num_columns(2).spacing([10.0, 3.0]).show(ui, |ui| {
-        let folder = entry.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        ui.label(RichText::new("Folder").size(11.5).color(theme::muted(ui)));
-        ui.add(egui::Label::new(RichText::new(folder).size(11.5).color(theme::muted(ui))).truncate());
-        ui.end_row();
-        ui.label(RichText::new("Path").size(11.5).color(theme::muted(ui)));
-        let path = entry.path.to_string_lossy();
-        ui.add(egui::Label::new(RichText::new(path.as_ref()).size(11.5).color(theme::muted(ui))).truncate()).on_hover_text(path.as_ref());
-        ui.end_row();
-    });
-    ui.add_space(4.0);
-    let apply = ui.horizontal(|ui| {
-        let apply = ui.add(theme::primary("▶  Apply")).clicked();
-        if ui.button("Open folder").clicked() {
-            let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(&entry.path).spawn();
+    let mut asked = Asked::Nothing;
+    ui.horizontal(|ui| {
+        if ui.add(theme::primary("▶  Apply")).clicked() {
+            asked = Asked::Apply;
         }
-        apply
+        if entry.editable && ui.button("Edit").on_hover_text("Change it in the editor. A picture or video is opened as a copy").clicked() {
+            asked = Asked::Edit;
+        }
+        ui.menu_button("…", |ui| {
+            if ui.button("Rename").clicked() {
+                asked = Asked::Rename;
+                ui.close_menu();
+            }
+            let steam = !crate::library::only_in_steam(&entry.path).is_empty();
+            if steam && ui.button("Copy from Steam").on_hover_text("It stays in the library when Steam removes it").clicked() {
+                asked = Asked::Keep;
+                ui.close_menu();
+            }
+            if ui.button("Open folder").clicked() {
+                let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(&entry.path).spawn();
+                ui.close_menu();
+            }
+        });
     });
     ui.separator();
-    apply.inner
+    asked
 }
 
 /// The part of a picture that fills `frame` without stretching it: the middle,
@@ -2127,6 +2513,25 @@ mod tests {
             let (cols, card) = super::grid_columns(avail, 165.0, 8.0);
             assert!(cols as f32 * card + (cols as f32 + 1.0) * 8.0 <= avail + 0.01, "{avail}");
         }
+    }
+
+    #[test]
+    fn a_wallpaper_from_steam_and_from_a_zip_is_listed_once() {
+        let copy = |title: &str, kind: &'static str, usable, steam| Copy { title: title.into(), kind, usable, steam };
+        let copies = [
+            copy("rain", "web", true, false),
+            copy("rain", "web", true, true),     // the same page: the library's stays
+            copy("beach", "video", true, false), // only the video of the scene below
+            copy("beach", "scene", true, true),
+            copy("clock", "unknown", false, false), // cannot be shown
+            copy("clock", "web", true, true),
+            copy("ori", "video", true, true),    // in Steam only
+            copy("twice", "video", true, false), // two of the user's own: both stay
+            copy("twice", "video", true, false),
+        ];
+        let mut dropped: Vec<usize> = second_copies(&copies).into_iter().collect();
+        dropped.sort();
+        assert_eq!(dropped, [1, 2, 4]);
     }
 
     #[test]

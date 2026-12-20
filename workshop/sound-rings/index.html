@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<!-- SPDX-FileCopyrightText: WallKiln Contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html><head><meta charset="utf-8"><title>Sound Rings</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #05081a; }
+#back, canvas, video { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+video { object-fit: cover; display: none; }
+</style></head><body>
+<div id="back"><canvas id="sky"></canvas><video id="video" loop autoplay></video></div>
+<canvas id="rings"></canvas>
+<script>
+'use strict';
+// The settings by name; until the wallpaper's own arrive, those of two plain rings.
+const set = { background_color: '0.02 0.03 0.08', background_type: 0, background_videofile: '', background_videospeed: 100,
+    background_videovolume: 20, background_effect_bounce: false, background_effect_bouncestrength: 50, visualizer_enabled: true,
+    visualizer_effect_bounceonbeat: true, visualizer_effect_bounceonbeatstrength: 70, visualizer_glow: true, visualizer_glowcolor: '1 1 1',
+    visualizer_glowsize: 10, visualizer_smoothtime: 50,
+    visual_bar_enabled: true, visual_bar_color: '0.68 0.96 1', visual_bar_alpha: 100, visual_bar_numberbars: 150, visual_bar_barwidth: 10,
+    visual_bar_circlesize: 302, visual_bar_strength: 75, visual_bar_verticalgrowthoffset: 0, visual_bar_enablerotation: false, visual_bar_rotationspeed: 30,
+    visual_bar2_enabled: true, visual_bar2_color: '0.71 0.98 1', visual_bar2_alpha: 100, visual_bar2_numberbars: 64, visual_bar2_barwidth: 5,
+    visual_bar2_circlesize: 210, visual_bar2_strength: 45, visual_bar2_verticalgrowthoffset: 200, visual_bar2_enablerotation: true, visual_bar2_rotationspeed: 30 };
+const back = document.getElementById('back'), sky = document.getElementById('sky');
+const video = document.getElementById('video'), rings = document.getElementById('rings');
+let W = 1, H = 1, paused = false, frame = 0, last = 0, bass = 0;
+let heard = new Array(128).fill(0);
+const level = new Array(128).fill(0);
+const turn = { visual_bar_: 0, visual_bar2_: 0 };
+
+const number = (name, low, high) => { const v = +set[name]; return Math.max(low, Math.min(high, isFinite(v) ? v : low)); };
+const color = text => {
+    const c = String(text).trim().split(/\s+/).map(Number);
+    return c.length === 3 && c.every(isFinite) ? c.map(v => Math.round(Math.max(0, Math.min(1, v)) * 255)) : [255, 255, 255];
+};
+
+function paintSky() {
+    const g = sky.getContext('2d');
+    sky.width = W; sky.height = H;
+    const c = color(set.background_color), add = n => c.map(v => Math.min(255, v + n));
+    const glow = g.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.6);
+    glow.addColorStop(0, 'rgb(' + add(26) + ')'); glow.addColorStop(1, 'rgb(' + c + ')');
+    g.fillStyle = glow; g.fillRect(0, 0, W, H);
+    let seed = 7;
+    const next = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    for (let i = 0; i < 420; i++) {
+        g.fillStyle = 'rgba(200,225,255,' + (0.08 + next() * 0.5).toFixed(2) + ')';
+        g.beginPath(); g.arc(next() * W, next() * H, (0.3 + next() * 1.2) * H / 1080, 0, 7); g.fill();
+    }
+}
+
+let shownVideo = '';
+function background() {
+    const file = String(set.background_videofile || '');
+    // Only a file of this page's own folder.
+    const own = file && !/^[a-z]+:|^[\\/]|(^|[\\/])\.\.([\\/]|$)/i.test(file);
+    const want = +set.background_type === 4 && own ? file : '';
+    if (want !== shownVideo) {
+        shownVideo = want;
+        video.style.display = 'none';
+        if (want) video.src = want.split(/[\\/]/).map(encodeURIComponent).join('/');
+        else { video.removeAttribute('src'); video.load(); }
+    }
+    video.volume = number('background_videovolume', 0, 100) / 100;
+    video.playbackRate = video.defaultPlaybackRate = number('background_videospeed', 10, 300) / 100;
+    if (want && !paused) video.play().catch(function () {});
+    paintSky();
+}
+video.addEventListener('loadeddata', function () { video.style.display = 'block'; });
+
+// Place `at` (0 to 1) of one channel: the low tones first.
+function tone(channel, at) {
+    const x = at * 63, i = Math.floor(x), t = x - i;
+    return level[channel * 64 + i] * (1 - t) + level[channel * 64 + Math.min(63, i + 1)] * t;
+}
+function ring(g, name, k, beat) {
+    if (!set[name + 'enabled']) return;
+    const count = Math.round(number(name + 'numberbars', 8, 256));
+    const radius = number(name + 'circlesize', 10, 800) * k * beat, width = number(name + 'barwidth', 1, 60) * k * 0.85;
+    const longest = number(name + 'strength', 0, 400) / 100 * 300 * k;
+    const inwards = number(name + 'verticalgrowthoffset', 0, 200) / 200;
+    g.beginPath();
+    for (let i = 0; i < count; i++) {
+        // The left half shows the left channel, the right half the right one.
+        const side = i < count / 2 ? 1 : 0, half = count / 2, place = i % half / half;
+        const v = Math.min(1.3, tone(side, side ? place : 1 - place));
+        const a = -Math.PI / 2 - Math.PI * 2 * (i + 0.5) / count + turn[name] + Math.PI;
+        const long = v * longest, from = Math.max(0, radius - long * inwards), to = radius + long * (1 - inwards) + 0.01;
+        g.moveTo(Math.cos(a) * from, Math.sin(a) * from);
+        g.lineTo(Math.cos(a) * to, Math.sin(a) * to);
+    }
+    g.lineCap = 'round'; g.lineWidth = width;
+    g.globalAlpha = number(name + 'alpha', 0, 100) / 100;
+    g.strokeStyle = 'rgb(' + color(set[name + 'color']) + ')';
+    g.shadowColor = 'rgb(' + color(set.visualizer_glowcolor) + ')';
+    g.shadowBlur = set.visualizer_glow ? number('visualizer_glowsize', 0, 60) * k : 0;
+    g.stroke();
+}
+function draw(time) {
+    frame = paused ? 0 : requestAnimationFrame(draw);
+    const passed = Math.min(100, time - last);
+    if (passed < 15) return;
+    last = time;
+    const keep = Math.exp(-passed / Math.max(1, number('visualizer_smoothtime', 0, 1000)));
+    let low = 0;
+    for (let i = 0; i < 128; i++) {
+        const v = +heard[i] || 0;
+        level[i] = v + (level[i] - v) * keep;
+        if (i % 64 < 8) low += level[i] / 16;
+    }
+    bass += (Math.min(1, low) - bass) * 0.35;
+    for (const name in turn)
+        if (set[name + 'enablerotation']) turn[name] = (turn[name] + passed / 1000 * number(name + 'rotationspeed', 0, 400) / 100 * 0.35) % (Math.PI * 2);
+    const bounce = set.background_effect_bounce ? 1 + bass * 0.1 * number('background_effect_bouncestrength', 0, 200) / 100 : 1;
+    back.style.transform = 'scale(' + bounce.toFixed(4) + ')';
+    const g = rings.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, W, H);
+    if (!set.visualizer_enabled) return;
+    g.translate(W / 2, H / 2);
+    const beat = set.visualizer_effect_bounceonbeat ? 1 + bass * 0.1 * number('visualizer_effect_bounceonbeatstrength', 0, 200) / 100 : 1;
+    ring(g, 'visual_bar_', H / 1080, beat);
+    ring(g, 'visual_bar2_', H / 1080, beat);
+}
+function resize() {
+    W = Math.max(1, Math.round(innerWidth * devicePixelRatio)); H = Math.max(1, Math.round(innerHeight * devicePixelRatio));
+    rings.width = W; rings.height = H;
+    paintSky();
+    // Nothing else draws while paused, and the new size has emptied the canvas.
+    if (paused) { last = 0; draw(performance.now()); }
+}
+addEventListener('resize', resize);
+window.wallpaperPropertyListener = {
+    applyUserProperties: function (p) {
+        for (const name in set) if (p[name] && p[name].value != null) set[name] = p[name].value;
+        background();
+    },
+    setPaused: function (p) {
+        paused = !!p;
+        if (paused) { video.pause(); return; }
+        if (shownVideo) video.play().catch(function () {});
+        if (!frame) frame = requestAnimationFrame(draw);
+    }
+};
+if (window.wallpaperRegisterAudioListener) window.wallpaperRegisterAudioListener(function (values) { heard = values; });
+resize(); frame = requestAnimationFrame(draw);
+</script></body></html>

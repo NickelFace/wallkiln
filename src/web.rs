@@ -142,6 +142,21 @@ pub fn prepare(folder: &Path, page: &str, root: &Path, internet: bool) -> Result
     Ok(target.join(relative))
 }
 
+/// A preset keeps files of its own (a background video, pictures) in `files`,
+/// and its values name them from there. Put them beside `page`'s copy, which
+/// `prepare` made in `root`.
+pub fn add_preset_files(preset: &Path, page: &Path, root: &Path, internet: bool) -> Result<()> {
+    let files = preset.join("files");
+    // Not through a link: it could lead to any folder of the user.
+    if !std::fs::symlink_metadata(&files).is_ok_and(|m| m.file_type().is_dir()) {
+        return Ok(());
+    }
+    let copy_name = page.strip_prefix(root)?.components().next().context("the page lies outside its copy")?;
+    let target = root.join(copy_name).join("files");
+    anyhow::ensure!(!target.exists(), "the wallpaper has a folder of that name itself");
+    copy(&files, &target, 0, if internet { ONLINE_POLICY } else { POLICY })
+}
+
 /// Copies of a page beside the first, named `<name>~2` … `<name>~<COPIES>`,
 /// used while the first is busy.
 pub const SECOND: &str = "~";
@@ -246,6 +261,22 @@ mod tests {
             assert!(out.find("<script").is_none_or(|s| at < s), "{out}");
         }
         assert!(with_policy("<!doctype html><p>", POLICY).starts_with("<!doctype html><meta"));
+    }
+
+    #[test]
+    fn the_files_of_a_preset_lie_beside_the_page() {
+        let tmp = std::env::temp_dir().join(format!("wallkiln-preset-files-{}", std::process::id()));
+        let (base, preset, root) = (tmp.join("Base"), tmp.join("Preset"), tmp.join("web"));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(preset.join("files")).unwrap();
+        std::fs::write(base.join("index.html"), "<p>").unwrap();
+        std::fs::write(preset.join("files/a.webm"), "v").unwrap();
+        let page = prepare(&base, "index.html", &root, false).unwrap();
+        add_preset_files(&preset, &page, &root, false).unwrap();
+        assert_eq!(std::fs::read(page.with_file_name("files").join("a.webm")).unwrap(), b"v");
+        // A preset without files adds nothing.
+        add_preset_files(&base, &page, &root, false).unwrap();
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]

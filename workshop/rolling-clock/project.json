@@ -1,0 +1,22 @@
+{
+  "title": "Rolling Clock",
+  "description": "The time in rolling columns of digits over a lake at sunset. Drawn by WallKiln; takes the place of Workshop wallpaper 1373816444 for presets made from it.",
+  "type": "web",
+  "file": "index.html",
+  "preview": "preview.png",
+  "license": "GPL-3.0-or-later",
+  "stands_for": ["1373816444"],
+  "general": {
+    "properties": {
+      "schemecolor": { "order": 0, "text": "Colour of the shore", "type": "color", "value": "0.12 0.12 0.36" },
+      "shore": { "order": 1, "text": "Other colour for the shore", "type": "bool", "value": false },
+      "shorecolor": { "order": 2, "text": "Shore", "type": "color", "value": "0.12 0.12 0.36", "condition": "shore.value" },
+      "h24": { "order": 3, "text": "24-hour clock", "type": "bool", "value": true },
+      "seconds": { "order": 4, "text": "Seconds", "type": "bool", "value": true },
+      "neighbours": { "order": 5, "text": "Other digits (%)", "type": "slider", "min": 0, "max": 100, "value": 45 },
+      "size": { "order": 6, "text": "Size (%)", "type": "slider", "min": 40, "max": 200, "value": 100 },
+      "x": { "order": 7, "text": "Across (%)", "type": "slider", "min": 0, "max": 100, "value": 40 },
+      "y": { "order": 8, "text": "Down (%)", "type": "slider", "min": 0, "max": 100, "value": 47 }
+    }
+  }
+}

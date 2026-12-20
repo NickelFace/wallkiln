@@ -6,8 +6,8 @@ Live wallpapers for KDE Plasma 6 on Wayland and for Windows, written in Rust. It
 wallpapers you already have on disk, including ones made for Wallpaper Engine. On Linux it needs KDE Plasma 6:
 other desktops are not supported.
 
-This is a learning project and still early. It works on one machine (KDE Plasma 6, Wayland, two monitors)
-and has not been tested elsewhere.
+This is a learning project and still early. It is used on two machines: KDE Plasma 6 on Wayland with two monitors, and
+Windows 10. The newest parts (the editor's timeline, Discover, the Update button) have only been tried on Windows.
 
 ## What it does
 
@@ -36,13 +36,15 @@ and has not been tested elsewhere.
   library under `~/.local/share/wallkiln/library`.
 - **Export** of one wallpaper, or of everything you pick with Ctrl+A or Ctrl+click, to ZIPs that WallKiln imports again, without your own paths. A scene can
   go as its rendered video.
+- **An editor** for wallpapers of your own: pictures, text, clocks, shapes, particles and sound, with a timeline.
+- **Discover**: wallpapers to download, made for WallKiln and free to use (CC0). Their sources are in `demo/`.
 - **A library window** (egui) with a tray icon, single instance and autostart.
 - **A small widget for the desktop** (`plasma/org.wallkiln.widgets`): humidity, water counter, timer,
   music from a folder, open windows and installed games.
 
 ## Not done yet
 
-Some scene shaders and particle steps, sounds played by scene scripts on Windows, and an editor. Run `wallkiln check <folder>` to see what a given wallpaper needs.
+Some scene shaders and particle steps, and sounds played by scene scripts on Windows. Run `wallkiln check <folder>` to see what a given wallpaper needs.
 
 ## Install
 
@@ -103,6 +105,7 @@ wallkiln add <file or folder>       # import into the library
 wallkiln export <folder> out.zip    # pack a wallpaper (--as-video for scenes)
 wallkiln check <folder>             # what works for this wallpaper
 wallkiln doctor                     # what WallKiln needs on this computer
+wallkiln library                    # where the library is (--move-to <folder>: move it)
 wallkiln cache --clean              # delete rendered videos no screen shows
 wallkiln convert <scene> --out x.mp4
 wallkiln tray                       # tray icon only
@@ -124,7 +127,7 @@ monitor (the `WorkerW` window Explorer makes for wallpapers) and shows the wallp
 | Wallpaper | On Windows |
 | --- | --- |
 | Video, picture, GIF | mpv, with the video's sound when Sound is on |
-| Scene | rendered to a video loop as on Linux; a clock and the scene's own sounds play over it in a page |
+| Scene | rendered to a video loop as on Linux; a clock and the scene's own sounds play over it in a page; drawn live while its settings change |
 | Scene that reacts to sound or the mouse | drawn live with OpenGL by `wallkiln live`, from the sound going to the speakers (WASAPI loopback) and the cursor; its video plays if that cannot start. A scene that also has a clock or sounds of its own plays as its video with them |
 | Web page | the WebView2 runtime, with the wallpaper's settings, the mouse, the sound spectrum and what the media controls show (title, artist, album art, playing or paused, position). No internet unless you allow it for that page |
 | Program (Wallpaper Engine "application") | runs inside the wallpaper window after you allow it; Unity programs draw into it directly. It is stopped while covered and muted when Sound is off |
@@ -162,10 +165,54 @@ license and source information from `windows/THIRD-PARTY.txt`.
 On Windows itself it builds with Rust and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw):
 `cargo build --release --target x86_64-pc-windows-gnullvm`; `.cargo/config.toml` picks its linker.
 
+## Editor
+
+The Create button opens an editor for wallpapers of your own (Edge on Windows, the default browser elsewhere; it
+talks only to WallKiln on this computer). A wallpaper is made of layers: pictures, videos, text, clocks and dates,
+shapes, particles (snow, rain, stars, fireflies, dust, bubbles) and bars that follow the sound. Layers can move,
+follow the mouse and beat with the bass. On the timeline their place, size, turn, opacity and colour change with
+keyframes. Start from a sample or your own file.
+
+Edit in the details panel opens a wallpaper made there again; pictures and videos (MP4, WebM) open as a copy.
+Scenes and other people's web pages cannot be edited. A layer marked "In settings" can be hidden, recoloured and
+reworded in WallKiln without the editor.
+
+```
+wallkiln editor                      # a new wallpaper
+wallkiln editor <wallpaper folder>   # change one
+```
+
+## Discover
+
+The Discover page lists wallpapers to download from the catalogue at `https://wallkiln.maks.top`. A download is compared
+with its checksum before it is opened, programs are refused, and what is downloaded works without the internet. The list
+is read when the page is opened. On Windows the window also asks there for a newer WallKiln when it opens, and shows
+**Update** when there is one; Settings turns that off. Nothing about you is sent. `catalogue` in `config.toml` names
+another catalogue.
+
+A catalogue is a folder of plain files that any web server can serve:
+
+```bash
+wallkiln publish <wallpaper> --into <folder> --author <name> --license <license>   # put a wallpaper into it
+wallkiln release WallKiln-Setup-<version>.exe --into <folder> --key <secret key>    # and the newest WallKiln
+```
+
+A release is signed. WallKiln offers only updates signed with a key in `update-key.pub`, which is built into it, so
+somebody who can write to the server still cannot make anybody install something. `wallkiln release-key` makes a key.
+
+Both only prepare the folder; uploading its `v1` is up to you. Wallpapers from the Workshop and programs are refused.
+
+## Presets
+
+A Wallpaper Engine preset changes the settings of another wallpaper. When that one is neither in the library nor where
+Steam keeps it, WallKiln uses one of its own in its place, if it has one: for a clock and for rings that move with
+the sound. They are part of the preset, not wallpapers of the library. They were drawn anew, so the result is like the
+original, not the same.
+
 ## Wallpapers and rights
 
-WallKiln contains no wallpapers and never downloads any. It only reads files already on your machine,
-and you are responsible for having the right to use them. Third-party wallpapers must not be
+WallKiln contains only the two stand-ins in `workshop/`, which were drawn for it and have its license. It
+downloads only what you choose in Discover. Otherwise it only reads files already on your machine, and you are responsible for having the right to use them. Third-party wallpapers must not be
 redistributed through this repository. The shader helper headers are written from scratch.
 
 WallKiln is not affiliated with or endorsed by Wallpaper Engine, Valve or Steam.

@@ -25,7 +25,12 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::Rc;
 
-/// Bump when the rendering changes, so cached videos are made again.
+use crate::video_cache;
+
+/// Bump when the picture of a scene changes, so that cached videos are made
+/// again. Every scene of every user is then rendered anew, so never for changes
+/// in speed or order, and when only some scenes change, give those a version of
+/// their own, like the two below.
 const VERSION: u32 = 12;
 /// Scenes with 3D models were drawn without them (or without reflections) before this version.
 const MODELS_VERSION: u32 = 6;
@@ -2242,7 +2247,23 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
     };
     // The video begins after these; its end fades into them, so that it goes
     // on where it began.
-    let head: Vec<Vec<u8>> = (0..fade).map(&mut at).collect();
+    // The window that started this reads these lines to draw its progress bar.
+    let report = std::env::var_os("WALLKILN_PROGRESS").is_some();
+    let mut shown = None;
+    let mut progress = |drawn: u32| {
+        let percent = drawn * 100 / (fade + frames);
+        if report && shown != Some(percent) {
+            shown = Some(percent);
+            // The window may be closed meanwhile; the render goes on without it.
+            let _ = writeln!(std::io::stderr(), "progress {percent}");
+        }
+    };
+    progress(0);
+    let mut head: Vec<Vec<u8>> = Vec::with_capacity(fade as usize);
+    for i in 0..fade {
+        head.push(at(i));
+        progress(i + 1);
+    }
 
     // Own name per process: a cancelled render may still be flushing its file.
     let part = out.with_extension(format!("{}.part.mp4", std::process::id()));
@@ -2261,16 +2282,9 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
         .spawn()
         .context("starting ffmpeg (is it installed?)")?;
     let mut pipe = ffmpeg.stdin.take().context("no pipe to ffmpeg")?;
-    // The window that started an export reads this to draw its progress bar.
-    let report = std::env::var_os("WALLKILN_PROGRESS").is_some();
-    let mut shown = 0;
     for i in 0..frames {
-        let percent = (i + 1) * 100 / frames;
-        if report && percent != shown {
-            shown = percent;
-            eprintln!("progress {percent}");
-        }
         let mut px = at(fade + i);
+        progress(fade + i + 1);
         if let Some(begin) = (fade + i).checked_sub(frames).and_then(|j| head.get(j as usize).map(|h| (j, h))) {
             let new = begin.0 * 256 / fade;
             for (p, n) in px.iter_mut().zip(begin.1) {
@@ -2676,34 +2690,6 @@ pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
     Ok(Report { effects: built.animated, skipped: built.skipped })
 }
 
-/// Unfinished videos of renders that were cancelled a while ago.
-fn remove_leftovers(dir: &Path) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 600));
-        if old && entry.file_name().to_string_lossy().ends_with(".part.mp4") {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
-/// Whether `name` is a video of the wallpaper `id`, from any version of it
-/// and with any settings: `<id>-<changed>[-<settings>]-v<version>.mp4`.
-fn is_video_of(name: &str, id: &str) -> bool {
-    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let key = |s: &str| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    name.strip_prefix(id)
-        .and_then(|rest| rest.strip_prefix('-'))
-        .and_then(|rest| rest.strip_suffix(".mp4"))
-        .and_then(|rest| rest.rsplit_once("-v"))
-        .is_some_and(|(rest, version)| {
-            number(version)
-                && match rest.split_once('-') {
-                    Some((changed, settings)) => number(changed) && key(settings),
-                    None => number(rest),
-                }
-        })
-}
-
 /// A short name for what else changes the picture of a scene: its settings,
 /// and whether Wallpaper Engine's own assets were found.
 fn settings_key(settings: &crate::we::Settings, quality: Quality) -> String {
@@ -2712,22 +2698,6 @@ fn settings_key(settings: &crate::we::Settings, quality: Quality) -> String {
     // FNV-1a: the same on every build, unlike the standard library's hasher.
     let hash = text.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
     format!("{hash:08x}")
-}
-
-/// Delete outdated videos of this wallpaper. A screen may still be playing one,
-/// so whatever Plasma's configuration mentions stays.
-fn remove_outdated(dir: &Path, id: &str, current: &Path) {
-    // Without the configuration there is no telling what is in use.
-    let Some(used) = shown_now() else {
-        return;
-    };
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if entry.path() != current && is_video_of(name, id) && !used.contains(name) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
 }
 
 /// What Plasma (or the Windows player) is showing now, to keep its videos.
@@ -2742,30 +2712,8 @@ fn shown_now() -> Option<String> {
 /// Size of the rendered videos, and with `clean` delete those no screen is
 /// showing. Returns (files, bytes) of what is there, or of what was deleted.
 pub fn cache(clean: bool) -> Result<(usize, u64)> {
-    let dir = videos_dir()?;
     let used = if clean { Some(shown_now().context("cannot tell which videos are in use")?) } else { None };
-    let (mut files, mut bytes) = (0, 0);
-    for entry in std::fs::read_dir(&dir)?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        if !name.ends_with(".mp4") {
-            continue;
-        }
-        if let Some(used) = &used {
-            if used.contains(&name) || std::fs::remove_file(entry.path()).is_err() {
-                continue;
-            }
-        }
-        files += 1;
-        bytes += size;
-    }
-    Ok((files, bytes))
-}
-
-fn videos_dir() -> Result<PathBuf> {
-    let dir = dirs::data_dir().context("no data directory")?.join("wallkiln/videos");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+    Ok(video_cache::clean(&video_cache::dir()?, used.as_deref()))
 }
 
 /// The name of the scene's folder, which identifies the wallpaper.
@@ -2787,31 +2735,48 @@ fn uses_models(folder: &Path) -> bool {
     root.is_some_and(|r| r["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl"))))
 }
 
-/// Render the video of a scene into the cache, or reuse the one that is there.
-/// `Ok(None)` when nothing in the scene moves.
-/// `folder` is the one the user picked: for a preset, not the scene's own.
-pub fn prepare(folder: &Path) -> Result<Option<PathBuf>> {
-    let dir = videos_dir()?;
-    let id = scene_id(folder);
-    let id = id.as_str();
+/// Where the video of a scene with its present settings belongs, and where
+/// versions before 0.3.3 kept it: they named it by the folder of the scene and
+/// the time the scene changed.
+fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
+    let dir = video_cache::dir()?;
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
-    // An unpacked scene changes with its scene.json.
-    let source = if source.exists() { source } else { source.with_extension("json") };
-    let changed = std::fs::metadata(source)?.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let id = video_cache::content_id(folder, &base, &source)?;
     let mut version = if uses_models(&base) { VERSION.max(MODELS_VERSION) } else { VERSION };
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);
     }
     let key = settings_key(&settings, Quality::from_config());
-    let out = dir.join(format!("{id}-{changed}-{key}-v{version}.mp4"));
-    remove_leftovers(&dir);
-    if !out.exists() {
+    let source = if source.exists() { source } else { source.with_extension("json") };
+    let changed = std::fs::metadata(source)?.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    Ok((dir.join(format!("{id}-{key}-v{version}.mp4")), dir.join(format!("{}-{changed}-{key}-v{version}.mp4", scene_id(folder)))))
+}
+
+/// Where the video of a scene with its present settings is, or would be.
+#[cfg(windows)]
+pub fn video_path(folder: &Path) -> Result<PathBuf> {
+    Ok(video_paths(folder)?.0)
+}
+
+/// Render the video of a scene into the cache, or reuse the one that is there.
+/// `Ok(None)` when nothing in the scene moves.
+/// `folder` is the one the user picked: for a preset, not the scene's own.
+pub fn prepare(folder: &Path) -> Result<Option<PathBuf>> {
+    let dir = video_cache::dir()?;
+    let (out, old) = video_paths(folder)?;
+    video_cache::remove_leftovers(&dir);
+    if !out.exists() && !video_cache::take_over(&old, &out) {
         println!("rendering {SECONDS} s of video, this takes a while…");
         let Some(report) = render(folder, &out, SECONDS)? else { return Ok(None) };
         println!("effects: {}, skipped: {}", report.effects, report.skipped.len());
     }
-    remove_outdated(&dir, id, &out);
+    video_cache::touch(&out);
+    // Without knowing what is shown there is no telling what may go.
+    if let Some(shown) = shown_now() {
+        let limit = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().video_cache_gb;
+        video_cache::trim(&dir, limit as u64 * 1_000_000_000, &out, &shown);
+    }
     Ok(Some(out))
 }
 
@@ -2821,8 +2786,16 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
     if !crate::plasma::is_plasma() {
         return Ok(false);
     }
+    // What is always drawn live needs no video first: one is made only when it cannot be drawn live.
+    #[cfg(windows)]
+    if crate::support::drawn_live(&crate::we::Settings::of(folder).0) {
+        let sound = crate::sound::tracks(folder, &sounds_dir()?.join(scene_id(folder))).ok().flatten();
+        if crate::plasma::apply_live(folder, &video_path(folder)?, sound.is_some())? {
+            return Ok(true);
+        }
+    }
     let Some(out) = prepare(folder)? else { return Ok(false) };
-    let clock = crate::clock::overlay(folder, &videos_dir()?).unwrap_or_else(|e| {
+    let clock = crate::clock::overlay(folder, &video_cache::dir()?).unwrap_or_else(|e| {
         log::warn!("the clock cannot be shown: {e:#}");
         None
     });
@@ -2850,7 +2823,7 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_video_of, scene_id, sounds_dir, uses_models};
+    use super::{scene_id, sounds_dir, uses_models};
     use crate::we::relaxed;
 
     #[test]
@@ -2904,18 +2877,6 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
         assert!(uses_models(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn recognises_only_videos_of_the_same_wallpaper() {
-        assert!(is_video_of("12-1700000000-v3.mp4", "12"));
-        assert!(!is_video_of("123-1700000000-v3.mp4", "12"));
-        assert!(!is_video_of("12-old-1700000000-v3.mp4", "12"));
-        assert!(!is_video_of("12-1700000000-v3.4567.part.mp4", "12"));
-        assert!(is_video_of("12-1700000000-0a1b2c3d-v12.mp4", "12"));
-        assert!(!is_video_of("12-1700000000-xyz-v12.mp4", "12"));
-        assert!(is_video_of("my-a-1700000000-0a1b2c3d-v12.mp4", "my-a"));
-        assert!(!is_video_of("my-a-1700000000-0a1b2c3d-v12.mp4", "my"));
     }
 
     #[test]

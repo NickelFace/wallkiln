@@ -1,0 +1,798 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! editor.rs — make and change wallpapers of layers.
+//!
+//! The editor is a page (`editor/`) in a browser window, served by this
+//! process to this computer only. Its picture is drawn by `player.js`, and the
+//! same file goes into the wallpaper, so that the desktop shows what the
+//! editor showed. What it makes is an ordinary web wallpaper in the library:
+//! `design.js` (the layers), `assets` and `player.js`; a folder with
+//! `design.js` can be opened again.
+//!
+//! Other pages in the browser must not reach it: the address has a random key,
+//! and requests must name this host and come from the editor's own page.
+
+use anyhow::{Context, Result};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Seek, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+const PLAYER: &str = include_str!("../editor/player.js");
+/// The scripts of the editor's page, in the order it loads them.
+const SCRIPTS: [(&str, &str); 9] = [
+    ("ui.js", include_str!("../editor/ui.js")),
+    ("kinds.js", include_str!("../editor/kinds.js")),
+    ("state.js", include_str!("../editor/state.js")),
+    ("layers.js", include_str!("../editor/layers.js")),
+    ("fields.js", include_str!("../editor/fields.js")),
+    ("stage.js", include_str!("../editor/stage.js")),
+    ("timeline.js", include_str!("../editor/timeline.js")),
+    ("files.js", include_str!("../editor/files.js")),
+    ("main.js", include_str!("../editor/main.js")),
+];
+const DESIGN_START: &str = "const WALLKILN_DESIGN = ";
+/// How `source` in project.json begins for a wallpaper made here.
+pub const SOURCE: &str = "wallkiln-editor:";
+/// What browsers show, with their types. Anything else is refused.
+const ASSETS: [(&str, &str); 12] = [
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("webp", "image/webp"),
+    ("gif", "image/gif"),
+    ("bmp", "image/bmp"),
+    ("mp4", "video/mp4"),
+    ("webm", "video/webm"),
+    ("ttf", "font/ttf"),
+    ("otf", "font/otf"),
+    ("woff", "font/woff"),
+    ("woff2", "font/woff2"),
+];
+const MAX_ASSET: u64 = 2 << 30;
+const MAX_JSON: u64 = 8 << 20;
+
+/// What is being edited.
+struct Work {
+    /// Files of the design, while the editor is open: `<dir>/assets`.
+    dir: PathBuf,
+    /// The library folder it is saved into, once there is one.
+    folder: Option<PathBuf>,
+    source: String,
+    title: String,
+    description: String,
+    design: Value,
+    /// Opened without anything to edit: offer the samples.
+    fresh: bool,
+    /// Opened from a wallpaper that is left as it is.
+    copy: bool,
+    /// Holds content from Wallpaper Engine's Workshop.
+    from_workshop: bool,
+    preview: Option<Vec<u8>>,
+}
+
+struct Server {
+    work: Mutex<Work>,
+    root: PathBuf,
+    key: String,
+    host: String,
+    /// When to end, unless the page is heard again (it may only be reloading).
+    end: Mutex<Option<Instant>>,
+}
+
+/// How long to wait for a page that said it was closing,
+const CLOSED: Duration = Duration::from_secs(15);
+/// for one that is gone without a word,
+const LOST: Duration = Duration::from_secs(180);
+/// and for the browser to open the page at all.
+const OPENING: Duration = Duration::from_secs(600);
+
+/// Whether `folder` can be opened: made here, or one picture or video.
+pub fn can_edit(folder: &Path) -> bool {
+    let Ok(project) = crate::library::read_project(folder) else { return false };
+    match crate::library::project_kind(&project).as_str() {
+        "web" => folder.join("design.js").is_file(),
+        "image" | "video" => {
+            project["file"].as_str().is_some_and(|f| asset_type(f).is_some() && crate::library::inside(folder, f).is_some())
+        }
+        _ => false,
+    }
+}
+
+/// Open the editor and stay until its window is closed. `print_url`: open no
+/// window, say the address instead.
+pub fn run(folder: Option<&Path>, print_url: bool) -> Result<()> {
+    let root = crate::library::root().context("no data directory")?;
+    let data = dirs::data_dir().context("no data directory")?.join("wallkiln").join("editor");
+    forget_old(&data);
+    let dir = data.join(std::process::id().to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("assets"))?;
+    let result = open(folder, &dir).and_then(|work| serve(work, root, print_url));
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+/// Files left by an editor that was killed more than two days ago.
+fn forget_old(data: &Path) {
+    for entry in std::fs::read_dir(data).into_iter().flatten().flatten() {
+        let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if old.is_some_and(|age| age > Duration::from_secs(2 * 24 * 3600)) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn open(folder: Option<&Path>, dir: &Path) -> Result<Work> {
+    let mut work = Work {
+        dir: dir.to_path_buf(),
+        folder: None,
+        source: format!("{SOURCE}{}", random_key()),
+        title: String::new(),
+        description: String::new(),
+        design: Value::Null,
+        fresh: folder.is_none(),
+        copy: false,
+        from_workshop: false,
+        preview: None,
+    };
+    let Some(folder) = folder else { return Ok(work) };
+    let project = crate::library::read_project(folder)?;
+    work.title = project["title"].as_str().unwrap_or("").to_owned();
+    work.description = project["description"].as_str().unwrap_or("").to_owned();
+    work.from_workshop = crate::library::rights_note(folder).is_some();
+    anyhow::ensure!(
+        can_edit(folder),
+        "only wallpapers made in this editor, pictures and videos (MP4, WebM) can be edited; this one is neither"
+    );
+    if folder.join("design.js").is_file() {
+        work.design = read_design(folder)?;
+        for name in names(&work.design)? {
+            if let Some(from) = crate::library::inside(folder, &format!("assets/{name}")) {
+                link(&from, &dir.join("assets").join(&name))?;
+            }
+        }
+        // One that came from an archive or another computer is kept as it came.
+        match project["source"].as_str().filter(|s| s.starts_with(SOURCE)) {
+            Some(source) => {
+                work.source = source.to_owned();
+                work.folder = Some(folder.to_path_buf());
+            }
+            None => work.copy = true,
+        }
+    } else {
+        let file = project["file"].as_str().and_then(|f| crate::library::inside(folder, f)).context("its file is missing")?;
+        let name = free_name(&dir.join("assets"), &file.file_name().unwrap_or_default().to_string_lossy())?;
+        std::fs::copy(&file, dir.join("assets").join(&name))?;
+        let video = asset_type(&name).is_some_and(|t| t.starts_with("video/"));
+        work.design = json!({"format": 1, "width": 1920, "height": 1080, "background": "#000000", "fps": 30, "layers": [{
+            "id": "l1", "type": if video { "video" } else { "image" }, "name": work.title, "asset": name,
+            "x": 960, "y": 540, "w": 1920, "h": 1080, "fit": "cover", "visible": true, "opacity": 100, "rot": 0,
+            "anim": "none", "speed": 50, "amount": 50, "parallax": 0, "bass": 0, "blur": 0, "glow": 0, "glowColor": "#000000",
+            "blend": "source-over", "radius": 0, "volume": 0, "rate": 100,
+        }]});
+        work.copy = true;
+    }
+    Ok(work)
+}
+
+fn read_design(folder: &Path) -> Result<Value> {
+    let text = std::fs::read_to_string(folder.join("design.js"))?;
+    let text = text.trim().strip_prefix(DESIGN_START).context("design.js was not made by this editor")?;
+    let design: Value = serde_json::from_str(text.trim_end().trim_end_matches(';')).context("design.js is damaged")?;
+    check_design(&design)?;
+    Ok(design)
+}
+
+fn check_design(design: &Value) -> Result<()> {
+    // 2 has keyframes and groups, which WallKiln knows since 0.4.0.
+    anyhow::ensure!(design["format"] == 1 || design["format"] == 2, "made by a newer WallKiln");
+    let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
+    anyhow::ensure!(size("width") && size("height"), "the design has no size");
+    let layers = design["layers"].as_array().context("the design has no layers")?;
+    anyhow::ensure!(layers.len() <= 500, "too many layers");
+    anyhow::ensure!(layers.iter().all(|l| l["id"].is_string() && l["type"].is_string()), "a layer is damaged");
+    Ok(())
+}
+
+/// The files a design uses. A name that is no plain file name is refused.
+fn names(design: &Value) -> Result<Vec<String>> {
+    let mut found: Vec<String> = Vec::new();
+    for layer in design["layers"].as_array().into_iter().flatten() {
+        for key in ["asset", "fontAsset"] {
+            let Some(name) = layer[key].as_str() else { continue };
+            anyhow::ensure!(is_plain(name), "bad file name: {name}");
+            if !found.iter().any(|f| f == name) {
+                found.push(name.to_owned());
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn is_plain(name: &str) -> bool {
+    !name.starts_with('.')
+        && name.len() <= 200
+        && name.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
+        && asset_type(name).is_some()
+}
+
+fn asset_type(name: &str) -> Option<&'static str> {
+    let extension = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    ASSETS.iter().find(|(e, _)| *e == extension).map(|(_, t)| *t)
+}
+
+/// A plain name made from the one a file had, which `dir` does not have yet.
+fn free_name(dir: &Path, name: &str) -> Result<String> {
+    anyhow::ensure!(
+        asset_type(name).is_some(),
+        "{name}: use PNG, JPEG, WebP, GIF or BMP pictures, MP4 or WebM videos, or TTF, OTF or WOFF fonts"
+    );
+    let path = Path::new(name);
+    let extension = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    let stem: String = path.file_stem().unwrap_or_default().to_string_lossy().chars().take(40).collect();
+    let stem: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let stem = if stem.is_empty() { "file".to_owned() } else { stem };
+    let mut n = 1;
+    loop {
+        let name = if n == 1 { format!("{stem}.{extension}") } else { format!("{stem}-{n}.{extension}") };
+        if !dir.join(&name).exists() {
+            return Ok(name);
+        }
+        n += 1;
+    }
+}
+
+/// The same file under another name; a copy where the disk cannot do that.
+/// Files of a design are never changed, only replaced.
+fn link(from: &Path, to: &Path) -> Result<()> {
+    if std::fs::hard_link(from, to).is_err() {
+        std::fs::copy(from, to).with_context(|| format!("copying {}", from.display()))?;
+    }
+    Ok(())
+}
+
+/// 128 bits nobody can guess: the hasher's keys come from the system.
+fn random_key() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    (0..2)
+        .map(|n| {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u64(n);
+            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+            format!("{:016x}", h.finish())
+        })
+        .collect()
+}
+
+/// Write the wallpaper into the library; its folder.
+fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
+    let design = &request["design"];
+    check_design(design)?;
+    let used = names(design)?;
+    let title = request["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("My wallpaper").to_owned();
+    let layers = design["layers"].as_array().context("no layers")?;
+    let sound = layers.iter().any(|l| l["type"] == "sound" || l["bass"].as_f64().is_some_and(|b| b > 0.0));
+    let mut project = json!({
+        "title": title,
+        "description": request["description"].as_str().unwrap_or(""),
+        "type": "web",
+        "file": "",
+        "source": work.source,
+        "general": { "supportsaudioprocessing": sound, "properties": request["properties"].as_object().cloned().unwrap_or_default() },
+    });
+    if work.from_workshop {
+        project["made_from_workshop"] = true.into();
+    }
+    if work.preview.is_some() {
+        project["preview"] = "preview.jpg".into();
+    }
+    let assets = work.dir.join("assets");
+    // The check for what a page needs (support.rs) reads the files for this name.
+    let listens = if sound { "<!-- uses wallpaperRegisterAudioListener -->\n" } else { "" };
+    let page = format!(
+        "<!DOCTYPE html>\n<!-- Made with WallKiln's editor: open this folder in WallKiln to change it. -->\n{listens}<html><head><meta charset=\"utf-8\"><title>WallKiln</title>\n\
+         <style>html, body {{ margin: 0; height: 100%; overflow: hidden; background: #000; }} canvas {{ display: block; width: 100%; height: 100%; }}</style></head>\n\
+         <body><canvas id=\"wallpaper\"></canvas><script src=\"design.js\"></script><script src=\"player.js\"></script></body></html>\n"
+    );
+    // Each version has a name of its own: the host keeps a page it shows
+    // already, and a browser may keep files it has read.
+    let version = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (design.to_string(), project.to_string(), random_key()).hash(&mut h);
+        format!("{:08x}", h.finish() as u32)
+    };
+    let page_name = format!("wallpaper-{version}.html");
+    project["file"] = page_name.as_str().into();
+    let page = page.replace(".js\"", &format!(".js?{version}\""));
+    let folder_name: String = title.chars().take(60).map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect();
+    let folder = crate::library::write_wallpaper(root, work.folder.as_deref(), folder_name.trim(), &work.source, |to| {
+        std::fs::create_dir_all(to.join("assets"))?;
+        for name in &used {
+            link(&assets.join(name), &to.join("assets").join(name))?;
+        }
+        std::fs::write(to.join("design.js"), format!("{DESIGN_START}{};\n", serde_json::to_string(design)?))?;
+        std::fs::write(to.join("player.js"), PLAYER)?;
+        std::fs::write(to.join(&page_name), &page)?;
+        if let Some(picture) = &work.preview {
+            std::fs::write(to.join("preview.jpg"), picture)?;
+        }
+        std::fs::write(to.join("project.json"), serde_json::to_string_pretty(&project)?)?;
+        Ok(())
+    })?;
+    work.folder = Some(folder.clone());
+    work.design = design.clone();
+    work.title = title;
+    work.description = project["description"].as_str().unwrap_or("").to_owned();
+    work.fresh = false;
+    work.copy = false;
+    Ok(folder)
+}
+
+// ── The server ────────────────────────────────────────────────────────────────
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A line for whoever started this process; the window reads "saved <folder>".
+fn tell(line: &str) {
+    let mut out = std::io::stdout();
+    // Nobody may be listening any more.
+    let _ = writeln!(out, "{line}").and_then(|_| out.flush());
+}
+
+fn serve(work: Work, root: PathBuf, print_url: bool) -> Result<()> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).context("opening the editor")?;
+    let host = listener.local_addr()?.to_string();
+    let server =
+        Arc::new(Server { work: Mutex::new(work), root, key: random_key(), host, end: Mutex::new(Some(Instant::now() + OPENING)) });
+    let url = format!("http://{}/{}/", server.host, server.key);
+    let shared = server.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let server = shared.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = answer(&server, stream) {
+                    log::debug!("editor: {e:#}");
+                }
+            });
+        }
+    });
+    if print_url {
+        tell(&url);
+    } else {
+        open_window(&url)?;
+    }
+    while lock(&server.end).is_none_or(|end| Instant::now() < end) {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    // Let a save that is being written finish.
+    let _last = lock(&server.work);
+    Ok(())
+}
+
+/// A window without an address bar where Edge is installed, or else a tab.
+fn open_window(url: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let edge = ["ProgramFiles(x86)", "ProgramFiles"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(|p| PathBuf::from(p).join(r"Microsoft\Edge\Application\msedge.exe"))
+            .find(|p| p.is_file());
+        if let Some(edge) = edge {
+            if std::process::Command::new(edge).arg(format!("--app={url}")).arg("--window-size=1440,880").spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        std::process::Command::new("rundll32").arg("url.dll,FileProtocolHandler").arg(url).spawn().context("opening the browser")?;
+    }
+    #[cfg(not(windows))]
+    std::process::Command::new("xdg-open").arg(url).spawn().context("opening the browser")?;
+    Ok(())
+}
+
+struct Request {
+    method: String,
+    path: String,
+    query: String,
+    headers: HashMap<String, String>,
+    length: u64,
+}
+
+fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Request> {
+    const MOST: u64 = 32 << 10;
+    let mut head = reader.by_ref().take(MOST);
+    let mut line = String::new();
+    head.read_line(&mut line)?;
+    let mut parts = line.split_whitespace();
+    let method = parts.next().context("no method")?.to_owned();
+    let target = parts.next().context("no path")?.to_owned();
+    let mut headers = HashMap::new();
+    loop {
+        let mut line = String::new();
+        anyhow::ensure!(head.read_line(&mut line)? > 0, "the request is cut short");
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+        }
+    }
+    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+    let length = headers.get("content-length").map_or(Ok(0), |l| l.parse())?;
+    Ok(Request { method, path: path.to_owned(), query: query.to_owned(), length, headers })
+}
+
+/// `%D0%B0` and so on.
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = (bytes[i] == b'%').then(|| bytes.get(i + 1..i + 3)).flatten().and_then(|h| std::str::from_utf8(h).ok());
+        match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            Some(b) => {
+                out.push(b);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn reply(stream: &mut TcpStream, status: &str, kind: &str, extra: &str, length: u64) -> Result<()> {
+    // The page gets nothing from anywhere else, and tells its address to nobody.
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {length}\r\nConnection: close\r\nCache-Control: no-store\r\n\
+         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nCross-Origin-Resource-Policy: same-origin\r\n\
+         Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n{extra}\r\n"
+    )?;
+    Ok(())
+}
+
+fn send(stream: &mut TcpStream, kind: &str, body: &[u8]) -> Result<()> {
+    reply(stream, "200 OK", kind, "", body.len() as u64)?;
+    stream.write_all(body)?;
+    Ok(())
+}
+
+fn refuse(stream: &mut TcpStream, status: &str, why: &str) -> Result<()> {
+    reply(stream, status, "text/plain; charset=utf-8", "", why.len() as u64)?;
+    stream.write_all(why.as_bytes())?;
+    Ok(())
+}
+
+fn answer(server: &Server, mut stream: TcpStream) -> Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let request = read_request(&mut reader)?;
+    let route = request.path.strip_prefix('/').and_then(|p| p.strip_prefix(server.key.as_str())).and_then(|p| p.strip_prefix('/'));
+    let ours = request.headers.get("host") == Some(&server.host);
+    let Some(route) = route.filter(|_| ours) else {
+        return refuse(&mut stream, "404 Not Found", "nothing here");
+    };
+    match request.method.as_str() {
+        "GET" => get(server, &mut stream, route, &request),
+        "POST" => {
+            if request.headers.get("origin") != Some(&format!("http://{}", server.host)) {
+                return refuse(&mut stream, "403 Forbidden", "not from the editor");
+            }
+            match post(server, &mut reader, route, &request) {
+                Ok(value) => send(&mut stream, "application/json", value.to_string().as_bytes()),
+                Err(e) => {
+                    // Read on a little, or the browser shows its own error instead of this one.
+                    let _ = std::io::copy(&mut reader.by_ref().take(request.length.min(64 << 20)), &mut std::io::sink());
+                    refuse(&mut stream, "400 Bad Request", &format!("{e:#}"))
+                }
+            }
+        }
+        _ => refuse(&mut stream, "405 Method Not Allowed", "no"),
+    }
+}
+
+fn get(server: &Server, stream: &mut TcpStream, route: &str, request: &Request) -> Result<()> {
+    if let Some((_, script)) = SCRIPTS.iter().find(|(name, _)| *name == route) {
+        return send(stream, "text/javascript; charset=utf-8", script.as_bytes());
+    }
+    match route {
+        "" => send(stream, "text/html; charset=utf-8", include_bytes!("../editor/editor.html")),
+        "editor.css" => send(stream, "text/css; charset=utf-8", include_bytes!("../editor/editor.css")),
+        "player.js" => send(stream, "text/javascript; charset=utf-8", PLAYER.as_bytes()),
+        // Open as long as the page is, also while the browser lets it sleep.
+        "alive" => {
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n")?;
+            *lock(&server.end) = None;
+            while stream.write_all(b":\n\n").is_ok() {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            lock(&server.end).get_or_insert_with(|| Instant::now() + LOST);
+            Ok(())
+        }
+        "icon.png" => send(stream, "image/png", crate::desktop::ICON_64),
+        "design" => {
+            let body = {
+                let w = lock(&server.work);
+                json!({"design": w.design, "title": w.title, "description": w.description, "fresh": w.fresh, "copy": w.copy}).to_string()
+            };
+            send(stream, "application/json", body.as_bytes())
+        }
+        _ => {
+            let name = route.strip_prefix("assets/").map(decode).filter(|n| is_plain(n));
+            let path = name.as_ref().map(|n| lock(&server.work).dir.join("assets").join(n)).filter(|p| p.is_file());
+            let (Some(name), Some(path)) = (name, path) else { return refuse(stream, "404 Not Found", "no such file") };
+            send_file(stream, &path, asset_type(&name).unwrap_or("application/octet-stream"), request.headers.get("range"))
+        }
+    }
+}
+
+/// A file, or the part of it a video player asks for.
+fn send_file(stream: &mut TcpStream, path: &Path, kind: &str, range: Option<&String>) -> Result<()> {
+    let mut file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let part = range.and_then(|r| part_of(r, size));
+    let (from, to) = part.unwrap_or((0, size));
+    let status = if part.is_some() { "206 Partial Content" } else { "200 OK" };
+    let mut extra = "Accept-Ranges: bytes\r\n".to_owned();
+    if part.is_some() {
+        extra.push_str(&format!("Content-Range: bytes {from}-{}/{size}\r\n", to - 1));
+    }
+    reply(stream, status, kind, &extra, to - from)?;
+    file.seek(std::io::SeekFrom::Start(from))?;
+    std::io::copy(&mut file.take(to - from), stream)?;
+    Ok(())
+}
+
+/// `bytes=5-9`, `bytes=5-` or `bytes=-5` as the first byte and the one after the last.
+fn part_of(range: &str, size: u64) -> Option<(u64, u64)> {
+    let (from, to) = range.trim().strip_prefix("bytes=")?.split_once('-')?;
+    let (from, to) = match (from.parse::<u64>().ok(), to.parse::<u64>().ok()) {
+        (Some(from), Some(to)) => (from, to.saturating_add(1).min(size)),
+        (Some(from), None) if to.is_empty() => (from, size),
+        (None, Some(last)) if from.is_empty() => (size.saturating_sub(last), size),
+        _ => return None,
+    };
+    (from < to).then_some((from, to))
+}
+
+fn body(reader: &mut BufReader<TcpStream>, length: u64, most: u64) -> Result<Vec<u8>> {
+    anyhow::ensure!(length <= most, "too large");
+    let mut bytes = Vec::new();
+    reader.by_ref().take(length).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 == length, "the request is cut short");
+    Ok(bytes)
+}
+
+fn post(server: &Server, reader: &mut BufReader<TcpStream>, route: &str, request: &Request) -> Result<Value> {
+    match route {
+        "ping" => {
+            *lock(&server.end) = None;
+            Ok(json!({}))
+        }
+        "bye" => {
+            *lock(&server.end) = Some(Instant::now() + CLOSED);
+            Ok(json!({}))
+        }
+        "upload" => {
+            let name = decode(request.query.strip_prefix("name=").context("no name")?);
+            anyhow::ensure!(request.length <= MAX_ASSET, "{name} is larger than 2 GB");
+            anyhow::ensure!(request.length > 0, "{name} is empty");
+            // The name is taken by making the file, so that two uploads never share one.
+            let (name, path, mut file) = {
+                let work = lock(&server.work);
+                let dir = work.dir.join("assets");
+                let name = free_name(&dir, &name)?;
+                let path = dir.join(&name);
+                let file = std::fs::File::create(&path)?;
+                (name, path, file)
+            };
+            let copied = std::io::copy(&mut reader.by_ref().take(request.length), &mut file);
+            if !copied.as_ref().is_ok_and(|n| *n == request.length) {
+                drop(file);
+                let _ = std::fs::remove_file(path);
+                anyhow::bail!("{name} did not arrive whole");
+            }
+            Ok(json!({ "name": name }))
+        }
+        "preview" => {
+            let picture = body(reader, request.length, MAX_JSON)?;
+            image::load_from_memory_with_format(&picture, image::ImageFormat::Jpeg).context("the preview is no picture")?;
+            lock(&server.work).preview = Some(picture);
+            Ok(json!({}))
+        }
+        "save" => {
+            let wanted: Value = serde_json::from_slice(&body(reader, request.length, MAX_JSON)?)?;
+            let folder = save(&mut lock(&server.work), &server.root, &wanted)?;
+            tell(&format!("saved {}", folder.display()));
+            Ok(json!({"folder": folder.file_name().unwrap_or_default().to_string_lossy()}))
+        }
+        "apply" => {
+            let folder = lock(&server.work).folder.clone().context("save it first")?;
+            // Into a file, not a pipe: the tray that `run` may start would
+            // keep a pipe open for as long as it lives.
+            let log = lock(&server.work).dir.join("run.log");
+            let status = std::process::Command::new(crate::desktop::executable())
+                .arg("run")
+                .arg(&folder)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::fs::File::create(&log)?)
+                .status()?;
+            let said = std::fs::read(&log).unwrap_or_default();
+            anyhow::ensure!(
+                status.success(),
+                "{}",
+                String::from_utf8_lossy(&said).trim().lines().last().unwrap_or("it could not be shown")
+            );
+            tell(&format!("applied {}", folder.display()));
+            Ok(json!({}))
+        }
+        _ => anyhow::bail!("unknown request"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wallkiln-editor-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work/assets")).unwrap();
+        dir
+    }
+
+    fn design(layers: Value) -> Value {
+        json!({"format": 1, "width": 1920, "height": 1080, "layers": layers})
+    }
+
+    #[test]
+    fn a_design_is_saved_and_opened_again_in_place() {
+        let tmp = temp("save");
+        let (root, dir) = (tmp.join("lib"), tmp.join("work"));
+        let mut work = open(None, &dir).unwrap();
+        assert!(work.fresh);
+        std::fs::write(dir.join("assets/a.png"), b"a").unwrap();
+        std::fs::write(dir.join("assets/unused.png"), b"b").unwrap();
+        let first = json!({"title": "Моё: утро", "design": design(json!([{"id": "l1", "type": "image", "asset": "a.png"}]))});
+        let folder = save(&mut work, &root, &first).unwrap();
+        assert_eq!(folder, root.join("Моё_ утро"));
+        assert!(folder.join("assets/a.png").is_file() && !folder.join("assets/unused.png").exists());
+        assert!(can_edit(&folder));
+        let page = || {
+            let file = crate::library::read_project(&folder).unwrap()["file"].as_str().unwrap().to_owned();
+            (std::fs::read_to_string(folder.join(&file)).unwrap(), file)
+        };
+        let before = page();
+        assert!(!before.0.contains("AudioListener"));
+
+        // Another name, and sound: the same folder.
+        let again = json!({"title": "Other", "design": design(json!([{"id": "l1", "type": "sound"}]))});
+        assert_eq!(save(&mut work, &root, &again).unwrap(), folder);
+        assert!(!folder.join("assets/a.png").exists());
+        assert!(page().0.contains("wallpaperRegisterAudioListener"));
+        // Another page, so that the one on the desktop is replaced.
+        assert_ne!(page().1, before.1);
+        assert!(!folder.join(before.1).exists());
+
+        let dir2 = tmp.join("work2");
+        std::fs::create_dir_all(dir2.join("assets")).unwrap();
+        let opened = open(Some(&folder), &dir2).unwrap();
+        assert_eq!((opened.title.as_str(), opened.folder.as_deref(), opened.copy), ("Other", Some(folder.as_path()), false));
+        assert_eq!(opened.design["layers"][0]["type"], "sound");
+
+        // One that was imported from elsewhere is edited as a copy.
+        let mut project = crate::library::read_project(&folder).unwrap();
+        project["source"] = "C:\\x.zip".into();
+        std::fs::write(folder.join("project.json"), project.to_string()).unwrap();
+        let mut copy = open(Some(&folder), &dir2).unwrap();
+        assert!(copy.copy && copy.folder.is_none());
+        assert_ne!(save(&mut copy, &root, &json!({"title": "Моё: утро", "design": design(json!([]))})).unwrap(), folder);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn designs_of_this_and_earlier_versions_are_opened() {
+        let of = |format: Value| check_design(&json!({"format": format, "width": 1920, "height": 1080, "layers": []})).is_ok();
+        assert!(of(json!(1)) && of(json!(2)));
+        assert!(!of(json!(3)) && !of(Value::Null));
+    }
+
+    #[test]
+    fn the_page_loads_every_script_there_is() {
+        let page = include_str!("../editor/editor.html");
+        let loaded: Vec<&str> = page.split("<script src=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+        let served: Vec<&str> = std::iter::once("player.js").chain(SCRIPTS.iter().map(|(name, _)| *name)).collect();
+        assert_eq!(loaded, served);
+    }
+
+    #[test]
+    fn a_workshop_picture_stays_marked() {
+        let tmp = temp("rights");
+        let from = tmp.join("from");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("p.png"), b"p").unwrap();
+        std::fs::write(from.join("project.json"), r#"{"title":"P","type":"image","file":"p.png","workshopid":"5"}"#).unwrap();
+        let mut work = open(Some(&from), &tmp.join("work")).unwrap();
+        assert!(work.copy);
+        let wanted = json!({"title": "P", "design": work.design.clone()});
+        let folder = save(&mut work, &tmp.join("lib"), &wanted).unwrap();
+        assert!(crate::library::rights_note(&folder).is_some());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn only_plain_names_of_known_files_are_used() {
+        for name in ["../a.png", "a/b.png", "C:\\a.png", ".a.png", "a.exe", "a.svg", "a.html", "a", ""] {
+            assert!(!is_plain(name), "{name}");
+            let d = design(json!([{"id": "l", "type": "image", "asset": name}]));
+            assert!(names(&d).is_err(), "{name}");
+        }
+        assert!(is_plain("Фото_1-2.JPG"));
+        let tmp = temp("names");
+        let dir = tmp.join("work/assets");
+        assert_eq!(free_name(&dir, "my photo (1).PNG").unwrap(), "my_photo__1_.png");
+        std::fs::write(dir.join("a.png"), b"").unwrap();
+        assert_eq!(free_name(&dir, "a.png").unwrap(), "a-2.png");
+        assert!(free_name(&dir, "a.svg").is_err());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn parts_of_files_and_names_are_read() {
+        assert_eq!(part_of("bytes=0-", 10), Some((0, 10)));
+        assert_eq!(part_of("bytes=2-4", 10), Some((2, 5)));
+        assert_eq!(part_of("bytes=-3", 10), Some((7, 10)));
+        assert_eq!(part_of("bytes=10-", 10), None);
+        assert_eq!(part_of("bytes=x-y", 10), None);
+        assert_eq!(decode("%D0%B0%20b%"), "а b%");
+    }
+
+    #[test]
+    fn only_the_editors_own_page_gets_an_answer() {
+        let tmp = temp("server");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let server = Arc::new(Server {
+            work: Mutex::new(open(None, &tmp.join("work")).unwrap()),
+            root: tmp.join("lib"),
+            key: "key".into(),
+            host: host.clone(),
+            end: Mutex::new(None),
+        });
+        let shared = server.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ = answer(&shared, stream);
+            }
+        });
+        let ask = |text: String| {
+            let mut s = TcpStream::connect(&host).unwrap();
+            s.write_all(text.as_bytes()).unwrap();
+            let mut out = String::new();
+            let _ = s.read_to_string(&mut out);
+            out.split_whitespace().nth(1).unwrap_or("").to_owned()
+        };
+        assert_eq!(ask(format!("GET /key/design HTTP/1.1\r\nHost: {host}\r\n\r\n")), "200");
+        assert_eq!(ask(format!("GET /other/design HTTP/1.1\r\nHost: {host}\r\n\r\n")), "404");
+        // A foreign name that was made to lead here.
+        assert_eq!(ask("GET /key/design HTTP/1.1\r\nHost: evil.example\r\n\r\n".into()), "404");
+        assert_eq!(ask(format!("GET /key/assets/..%2F..%2Fproject.json HTTP/1.1\r\nHost: {host}\r\n\r\n")), "404");
+        assert_eq!(ask(format!("POST /key/ping HTTP/1.1\r\nHost: {host}\r\nOrigin: https://evil.example\r\n\r\n")), "403");
+        assert_eq!(ask(format!("POST /key/ping HTTP/1.1\r\nHost: {host}\r\n\r\n")), "403");
+        assert_eq!(ask(format!("POST /key/ping HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\n\r\n")), "200");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+}

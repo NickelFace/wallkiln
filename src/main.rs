@@ -17,12 +17,14 @@
 
 mod animate;
 mod audio;
+mod catalogue;
 mod check;
 mod clock;
 mod compose;
 mod config;
 mod desktop;
 mod doctor;
+mod editor;
 mod fx;
 mod gui;
 mod particles;
@@ -46,9 +48,13 @@ mod script;
 #[cfg_attr(windows, path = "win_shortcut.rs")]
 mod shortcut;
 mod sound;
+mod standin;
+mod storage;
 mod support;
 mod tex;
 mod text;
+mod update;
+mod video_cache;
 mod we;
 mod web;
 #[cfg(windows)]
@@ -89,6 +95,15 @@ enum Command {
         /// Let a web wallpaper (Windows) use the internet from now on
         #[arg(long)]
         allow_internet: bool,
+    },
+
+    /// Render a scene with its present settings and show the video wherever the
+    /// scene is shown now (the window starts this after a setting changed).
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Refresh {
+        /// The folder the user picked
+        path: PathBuf,
     },
 
     /// Render a scene into a video loop.
@@ -161,6 +176,16 @@ enum Command {
     /// Import a video, picture, GIF, page, ZIP, scene.pkg or folder.
     Add { path: PathBuf },
 
+    /// Open the editor: make a wallpaper of layers, or change one made there,
+    /// a picture or a video.
+    Editor {
+        /// Wallpaper folder to change (default: a new wallpaper)
+        path: Option<PathBuf>,
+        /// Open no window, print the address of the editor
+        #[arg(long, hide = true)]
+        print_url: bool,
+    },
+
     /// Copy every Wallpaper Engine wallpaper (Workshop, bundled, your own) that
     /// the library does not have yet.
     ImportWallpaperEngine,
@@ -181,6 +206,56 @@ enum Command {
     Cache {
         #[arg(long)]
         clean: bool,
+    },
+
+    /// Put a wallpaper into a folder laid out like the catalogue of Discover,
+    /// to be uploaded. Nothing is sent anywhere.
+    Publish {
+        /// Wallpaper folder
+        folder: PathBuf,
+        /// The catalogue's folder; made when it is not there
+        #[arg(long)]
+        into: PathBuf,
+        #[arg(long)]
+        author: String,
+        /// For example "CC BY 4.0"
+        #[arg(long)]
+        license: String,
+        /// Its name in the catalogue: small letters, digits, dashes
+        #[arg(long)]
+        id: Option<String>,
+        /// The author of a wallpaper not made in the editor allows it to be passed on
+        #[arg(long)]
+        permitted: bool,
+    },
+
+    /// Put a WallKiln-Setup-<version>.exe into the catalogue's folder as the newest
+    /// version, to be uploaded. Nothing is sent anywhere.
+    Release {
+        setup: PathBuf,
+        #[arg(long)]
+        into: PathBuf,
+        /// The file with the secret key (see `release-key`)
+        #[arg(long)]
+        key: PathBuf,
+    },
+
+    /// Make the key that signs releases. Keep the secret file to yourself, with a
+    /// copy in a safe place: without it nobody gets updates any more.
+    ReleaseKey {
+        /// The new file for the secret key
+        #[arg(long)]
+        secret: PathBuf,
+        /// The file for the public key, which is built into WallKiln
+        #[arg(long)]
+        public: PathBuf,
+    },
+
+    /// Say where the library is, or move it to another folder.
+    Library {
+        /// The new folder. Copies are checked before the old ones go to the trash.
+        #[arg(long)]
+        move_to: Option<PathBuf>,
     },
 
     /// Show the tray icon.
@@ -226,6 +301,12 @@ fn main() -> Result<()> {
             }
         }
 
+        #[cfg(windows)]
+        Command::Refresh { path } => {
+            plasma::only_refresh();
+            run_we_wallpaper(&path, false, false)?
+        }
+
         Command::Convert { src, out } => {
             let Some(out) = out else {
                 match animate::prepare(&src)? {
@@ -237,7 +318,12 @@ fn main() -> Result<()> {
             // A scene converted to .mp4 is its animation, baked into a loop.
             anyhow::ensure!(out.extension().is_some_and(|e| e == "mp4"), "the output must be an .mp4 file");
             match animate::render(&src, &out, animate::SECONDS)? {
-                Some(r) => println!("effects and particle systems: {}, skipped: {}", r.effects, r.skipped.len()),
+                Some(r) => {
+                    println!("effects and particle systems: {}, skipped: {}", r.effects, r.skipped.len());
+                    for why in &r.skipped {
+                        println!("  skipped: {why}");
+                    }
+                }
                 None => anyhow::bail!("nothing moves in this scene"),
             }
         }
@@ -310,6 +396,8 @@ fn main() -> Result<()> {
             }
         }
 
+        Command::Editor { path, print_url } => editor::run(path.as_deref(), print_url)?,
+
         Command::ImportWallpaperEngine => {
             let root = library::root().context("no data directory")?;
             let report = library::import_wallpaper_engine(&root)?;
@@ -343,6 +431,28 @@ fn main() -> Result<()> {
             let (files, bytes) = animate::cache(clean)?;
             let what = if clean { "deleted" } else { "rendered videos" };
             println!("{what}: {files}, {:.1} MB", bytes as f64 / 1e6);
+        }
+
+        Command::Publish { folder, into, author, license, id, permitted } => {
+            let item = catalogue::prepare(&folder, &into, &catalogue::About { author, license, id, permitted })?;
+            println!("{} version {}, {:.1} MB, is ready in {}", item.id, item.version, item.bytes as f64 / 1e6, into.join("v1").display());
+        }
+
+        Command::ReleaseKey { secret, public } => {
+            update::make_key(&secret, &public)?;
+            println!("The secret key is in {}. Keep it to yourself, and a copy in a safe place.", secret.display());
+        }
+
+        Command::Release { setup, into, key } => {
+            let release = update::prepare(&setup, &into, &key)?;
+            println!("WallKiln {}, {:.1} MB, is ready in {}", release.version, release.bytes as f64 / 1e6, into.join("v1").display());
+        }
+
+        Command::Library { move_to } => {
+            if let Some(to) = move_to {
+                println!("{} wallpapers are in the new library", storage::move_library(&to)?);
+            }
+            println!("{}", library::root().context("no data directory")?.display());
         }
 
         Command::Tray => desktop::run_tray()?,
@@ -411,6 +521,8 @@ fn run_we_wallpaper(original: &std::path::Path, allow_program: bool, allow_inter
         }
         // The scene reads the preset's values itself, from the folder picked.
         "scene" => {
+            #[cfg(windows)]
+            plasma::set_scene(original)?;
             match animate::apply_to_plasma(original) {
                 Ok(true) => {
                     log::info!("Scene set as an animated wallpaper");
@@ -444,6 +556,11 @@ fn run_we_wallpaper(original: &std::path::Path, allow_program: bool, allow_inter
                 plasma::web_guard_ready()
             };
             let page = web::prepare(path, file.as_deref().unwrap_or("index.html"), &root, internet)?;
+            if path != original {
+                if let Err(e) = web::add_preset_files(original, &page, &root, internet) {
+                    log::warn!("the preset's own files are left out: {e:#}");
+                }
+            }
             #[cfg(windows)]
             let shown = plasma::apply_web_online(&page, &properties, internet)?;
             #[cfg(not(windows))]

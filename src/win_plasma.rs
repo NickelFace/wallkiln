@@ -38,7 +38,38 @@ fn real(path: &Path) -> Result<PathBuf> {
     Ok(plain(&path.canonicalize().with_context(|| format!("no file at {}", path.display()))?))
 }
 
+/// The scene this process renders, by the folder the user picked: what is
+/// shown is marked as made from it, so the window can change its settings.
+static SCENE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// Show only where the scene is shown already.
+static REFRESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_scene(folder: &Path) -> Result<()> {
+    let _ = SCENE.set(real(folder)?);
+    Ok(())
+}
+
+pub fn only_refresh() {
+    REFRESH.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Show a scene live with its new settings wherever it is shown; see `win::try_live`.
+pub fn try_live(folder: &Path) -> Result<crate::win::Tried> {
+    crate::win::try_live(&real(folder)?)
+}
+
 fn show(what: Show) -> Result<()> {
+    let scene = SCENE.get();
+    let what = match (what, scene) {
+        (Show::File(file), Some(scene)) => Show::Scene { scene: scene.clone(), file },
+        (Show::Page { page, folders, properties, mouse, internet, .. }, Some(_)) => {
+            Show::Page { page, folders, properties, mouse, internet, scene: scene.cloned() }
+        }
+        (what, _) => what,
+    };
+    if let (true, Some(scene)) = (REFRESH.load(std::sync::atomic::Ordering::Relaxed), scene) {
+        return crate::win::replace_scene(scene, &what);
+    }
     crate::win::set_shown(SCREEN.get().copied(), what)?;
     crate::win::ensure_host();
     Ok(())
@@ -94,6 +125,19 @@ pub fn use_live_module() -> Result<bool> {
     Ok(false)
 }
 
+/// Draw a scene live. `false` when its video is the better choice: a live
+/// scene plays no sounds of its own.
+pub fn apply_live(folder: &Path, video: &Path, has_sound: bool) -> Result<bool> {
+    if has_sound && !crate::support::scripts_need_live(&crate::we::Settings::of(folder).0) {
+        return Ok(false);
+    }
+    if has_sound {
+        log::info!("this scene is drawn live; its own sounds are not played on Windows then");
+    }
+    show(Show::Live { live: real(folder)?, video: video.to_path_buf(), revision: 0, trying: false })?;
+    Ok(true)
+}
+
 /// Play a video. A scene that reacts to sound or the mouse (`live`) is drawn
 /// live, its video kept for when that cannot run. A scene with a clock or with
 /// sounds of its own plays in a page that draws the clock and plays the sounds
@@ -109,7 +153,7 @@ pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, liv
     }
     if (live.is_some() && (sound.is_none() || scripted)) || (overlay.is_none() && sound.is_none()) {
         let show_it = match live {
-            Some(folder) => Show::Live { live: real(folder)?, video },
+            Some(folder) => Show::Live { live: real(folder)?, video, revision: 0, trying: false },
             None => Show::File(video),
         };
         show(show_it)?;
@@ -150,7 +194,7 @@ fn scene_page(video: &Path, overlay: Option<&str>, sound: Option<&str>) -> Resul
     // `</` cannot end the script early: JSON may write it as `<\/`.
     let data = data.to_string().replace("</", "<\\/");
     std::fs::write(&page, SCENE_PAGE.replace("/*DATA*/null", &data)).with_context(|| format!("writing {}", page.display()))?;
-    Ok(Show::Page { page, folders, properties: String::new(), mouse: false, internet: false })
+    Ok(Show::Page { page, folders, properties: String::new(), mouse: false, internet: false, scene: None })
 }
 
 /// The folder of the first sound file named in the description from `sound.rs`.
@@ -354,7 +398,7 @@ pub fn apply_web_online(page: &Path, properties: &str, internet: bool) -> Result
     let page = real(page)?;
     // The copy's folder is the wallpaper's folder: `prepare` puts it in root/<name>.
     let folder = web_folder(&page).context("the page is not in a copy made by WallKiln")?;
-    show(Show::Page { page, folders: vec![folder], properties: properties.to_owned(), mouse: true, internet })?;
+    show(Show::Page { page, folders: vec![folder], properties: properties.to_owned(), mouse: true, internet, scene: None })?;
     Ok(true)
 }
 

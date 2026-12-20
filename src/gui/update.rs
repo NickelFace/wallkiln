@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! update.rs — the Update button, which is there only when a newer version is.
+
+use super::*;
+use crate::update::{install, newer, Release};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+
+#[derive(Default)]
+pub struct Update {
+    asked: Option<Receiver<Option<Release>>>,
+    found: Option<Release>,
+    /// The user pressed Update and is asked whether now is a good time.
+    sure: bool,
+    getting: Option<Getting>,
+}
+
+struct Getting {
+    got: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    done: Receiver<Result<(), String>>,
+}
+
+impl Update {
+    /// Ask once, off the drawing thread. Without an answer nothing is said:
+    /// the computer may be offline.
+    pub fn ask(&mut self, ctx: &egui::Context) {
+        let (send, receive) = channel();
+        self.asked = Some(receive);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let found = newer().unwrap_or_else(|e| {
+                log::info!("no news of a newer version: {e:#}");
+                None
+            });
+            let _ = send.send(found);
+            ctx.request_repaint();
+        });
+    }
+}
+
+impl WallkilnApp {
+    /// At the right end of the top bar.
+    pub(super) fn draw_update(&mut self, ui: &mut egui::Ui) {
+        if let Some(found) = self.update.asked.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.update.asked = None;
+            self.update.found = found;
+        }
+        let Some(release) = self.update.found.clone() else { return };
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let Some(getting) = &self.update.getting else {
+                if ui.add(theme::primary("Update")).on_hover_text(format!("WallKiln {} is out", release.version)).clicked() {
+                    self.update.sure = true;
+                }
+                return;
+            };
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            if ui.small_button("✕").on_hover_text("Cancel the update").clicked() {
+                getting.stop.store(true, Ordering::Relaxed);
+            }
+            let part = getting.got.load(Ordering::Relaxed) as f32 / release.bytes as f32;
+            ui.add(egui::ProgressBar::new(part.min(1.0)).desired_width(130.0).text(format!("{:.0}%", part.min(1.0) * 100.0)).animate(true));
+            match getting.done.try_recv() {
+                Ok(Ok(())) => {
+                    self.status_msg = "Setup is running. WallKiln starts again by itself.".into();
+                    self.update = Update::default();
+                }
+                Ok(Err(e)) => {
+                    self.status_msg = e;
+                    self.update.getting = None;
+                }
+                Err(_) => {}
+            }
+        });
+    }
+
+    pub(super) fn draw_confirm_update(&mut self, ctx: &egui::Context) {
+        let Some(release) = self.update.found.clone().filter(|_| self.update.sure) else { return };
+        egui::Window::new("Update").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            ui.label(format!("Install WallKiln {} ({})?", release.version, storage::size(release.bytes)));
+            ui.label("WallKiln closes and starts again. If the editor is open, save your work first.");
+            ui.horizontal(|ui| {
+                if ui.add(theme::primary("Install")).clicked() {
+                    self.update.sure = false;
+                    let (send, done) = channel();
+                    let (got, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+                    let (got2, stop2) = (got.clone(), stop.clone());
+                    std::thread::spawn(move || send.send(install(&release, &got2, &stop2).map_err(|e| format!("{e:#}"))));
+                    self.update.getting = Some(Getting { got, stop, done });
+                }
+                if ui.button("Later").clicked() {
+                    self.update.sure = false;
+                }
+            });
+        });
+    }
+}

@@ -1,0 +1,208 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// stage.js — the picture in the middle: pick, move, resize and turn layers, and look closer.
+'use strict';
+const view = $('view'), over = $('over'), stage = $('stage');
+const look = { zoom: 1, x: 0, y: 0 }; // pixels of the canvas
+let guides = [];
+
+// ── Places ──
+const inCanvas = e => { const r = over.getBoundingClientRect(), d = devicePixelRatio; return { x: (e.clientX - r.left) * d, y: (e.clientY - r.top) * d }; };
+const toDesign = e => { const p = inCanvas(e); return { x: (p.x - player.left) / player.scale, y: (p.y - player.top) / player.scale }; };
+const near = pixels => pixels * devicePixelRatio / player.scale;
+const spin = (x, y, degrees) => { const a = degrees * Math.PI / 180; return { x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) }; };
+const inward = (o, p) => spin(p.x - o.x, p.y - o.y, -(o.rot || 0)); // a point as the turned frame sees it
+const outward = (o, x, y) => { const p = spin(x, y, o.rot || 0); return { x: o.x + p.x, y: o.y + p.y }; };
+const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+
+// The box of a layer as it is seen now, with its middle and turn.
+function frameOf(l) { const o = player.now(l), b = player.box(o); return { x: o.x, y: o.y, rot: o.rot || 0, w: b.w, h: b.h }; }
+function bounds(all) {
+    const points = all.flatMap(l => { const f = frameOf(l); return CORNERS.map(([x, y]) => outward(f, x * f.w / 2, y * f.h / 2)); });
+    const xs = points.map(p => p.x), ys = points.map(p => p.y);
+    return { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) };
+}
+// The frame with the handles: turned with a single layer, upright around several.
+function frame(all) {
+    if (all.length === 1) return frameOf(all[0]);
+    const b = bounds(all);
+    return { x: (b.x1 + b.x2) / 2, y: (b.y1 + b.y2) / 2, rot: 0, w: b.x2 - b.x1, h: b.y2 - b.y1 };
+}
+function handles(f) {
+    return CORNERS.map(([sx, sy]) => ({ kind: 'size', sx, sy, ...outward(f, sx * f.w / 2, sy * f.h / 2) })).concat({ kind: 'turn', ...outward(f, 0, -f.h / 2 - near(34)) });
+}
+const handleAt = p => { const all = free(); return all.length ? handles(frame(all)).find(h => Math.hypot(h.x - p.x, h.y - p.y) < near(11)) : null; };
+const covers = (l, p) => { const f = frameOf(l), q = inward(f, p); return Math.abs(q.x) <= f.w / 2 && Math.abs(q.y) <= f.h / 2; };
+const under = p => [...design.layers].reverse().find(l => l.visible !== false && !l.locked && covers(l, p));
+
+// ── What is drawn over the picture ──
+function drawOver() {
+    const g = over.getContext('2d'), d = devicePixelRatio, k = player.scale;
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, over.width, over.height);
+    // What lies outside the wallpaper is dimmed.
+    g.fillStyle = 'rgba(18,19,28,0.72)'; g.beginPath(); g.rect(0, 0, over.width, over.height); g.rect(player.left, player.top, design.width * k, design.height * k); g.fill('evenodd');
+    const at = p => [player.left + p.x * k, player.top + p.y * k];
+    const outline = f => { g.beginPath(); for (const [x, y] of CORNERS) g.lineTo(...at(outward(f, x * f.w / 2, y * f.h / 2))); g.closePath(); g.stroke(); };
+    g.strokeStyle = '#ffc24b'; g.lineWidth = d;
+    for (const u of guides) {
+        g.beginPath();
+        if (u.x != null) { g.moveTo(player.left + u.x * k, 0); g.lineTo(player.left + u.x * k, over.height); } else { g.moveTo(0, player.top + u.y * k); g.lineTo(over.width, player.top + u.y * k); }
+        g.stroke();
+    }
+    if (drag && drag.kind === 'frame') {
+        const [x1, y1] = at(drag.from), [x2, y2] = at(drag.to);
+        g.fillStyle = 'rgba(255,194,75,0.12)'; g.beginPath(); g.rect(x1, y1, x2 - x1, y2 - y1); g.fill(); g.stroke();
+    }
+    const seenNow = picks().filter(l => l.visible !== false), all = free(); if (!seenNow.length) return;
+    drawPath(g, at, seenNow);
+    g.lineWidth = d; g.strokeStyle = '#8a8da3'; for (const l of seenNow) if (l.locked || all.length > 1) outline(frameOf(l));
+    if (!all.length) return;
+    const f = frame(all), hs = handles(f);
+    g.strokeStyle = '#d9713c'; g.lineWidth = 2 * d; outline(f);
+    g.beginPath(); g.moveTo(...at(outward(f, 0, -f.h / 2))); g.lineTo(...at(hs[4])); g.stroke();
+    g.fillStyle = '#fff';
+    for (const h of hs) { const [x, y] = at(h); g.beginPath(); if (h.kind === 'turn') g.arc(x, y, 6 * d, 0, 7); else g.rect(x - 5 * d, y - 5 * d, 10 * d, 10 * d); g.fill(); g.stroke(); }
+}
+// The way a layer goes between its keyframes.
+function drawPath(g, at, all) {
+    const d = devicePixelRatio;
+    g.strokeStyle = g.fillStyle = 'rgba(255,194,75,0.8)'; g.lineWidth = d;
+    for (const l of all) {
+        const keys = keysOf(l, 'place'); if (keys.length < 2) continue;
+        g.setLineDash([5 * d, 5 * d]); g.beginPath(); for (const k of keys) g.lineTo(...at(k)); g.stroke(); g.setLineDash([]);
+        for (const k of keys) { const [x, y] = at(k); g.beginPath(); g.arc(x, y, 3.5 * d, 0, 7); g.fill(); }
+    }
+}
+
+// ── The mouse ──
+over.onpointerdown = e => {
+    if (e.button === 1) { e.preventDefault(); drag = { kind: 'pan', from: inCanvas(e), was: { ...look } }; over.setPointerCapture(e.pointerId); over.style.cursor = 'grabbing'; return; }
+    if (e.button) return;
+    const p = toDesign(e), h = !e.shiftKey && handleAt(p), hit = under(p);
+    play(false);
+    if (h) drag = { kind: h.kind, h, from: p };
+    else if (e.shiftKey) drag = { kind: 'frame', from: p, to: p, hit, before: picked };
+    else if (hit) {
+        // What is picked already is dragged, also from under another layer; a mere click picks the front one.
+        const held = free().some(l => covers(l, p));
+        if (!held) select(withGroup(hit));
+        drag = { kind: 'move', from: p, front: held ? hit : null };
+    }
+    else { select([]); drag = { kind: 'frame', from: p, to: p, hit: null, before: [] }; }
+    if (drag.kind !== 'frame') {
+        const all = free();
+        Object.assign(drag, { frame: frame(all), around: bounds(all), was: new Map(all.map(l => [l, { ...player.now(l) }])), lines: drag.kind === 'move' ? snapLines(all) : null });
+    }
+    over.setPointerCapture(e.pointerId); over.focus();
+};
+// One layer of a group alone.
+over.ondblclick = e => { const hit = under(toDesign(e)); if (hit && hit.group) select([hit.id]); };
+
+over.onpointermove = e => {
+    const p = toDesign(e);
+    player.mouse = { x: clamp(p.x / design.width * 2 - 1, -1, 1), y: clamp(p.y / design.height * 2 - 1, -1, 1) };
+    player.wake();
+    if (!drag) { const h = handleAt(p); over.style.cursor = h ? (h.kind === 'turn' ? 'grab' : h.sx === h.sy ? 'nwse-resize' : 'nesw-resize') : under(p) ? 'move' : 'default'; return; }
+    if (drag.kind === 'pan') { const c = inCanvas(e); look.x = drag.was.x + c.x - drag.from.x; look.y = drag.was.y + c.y - drag.from.y; looked(); return; }
+    if (drag.kind === 'frame') {
+        drag.to = p; if (Math.hypot(p.x - drag.from.x, p.y - drag.from.y) < near(4) && !drag.drawn) return;
+        drag.drawn = true;
+        const x1 = Math.min(p.x, drag.from.x), x2 = Math.max(p.x, drag.from.x), y1 = Math.min(p.y, drag.from.y), y2 = Math.max(p.y, drag.from.y);
+        const inside = design.layers.filter(l => { if (l.locked || l.visible === false) return false; const b = bounds([l]); return b.x1 < x2 && b.x2 > x1 && b.y1 < y2 && b.y2 > y1 && !(b.x1 < x1 && b.x2 > x2 && b.y1 < y1 && b.y2 > y2); });
+        select([...new Set([...drag.before, ...inside.flatMap(withGroup)])]); drawOver();
+        return;
+    }
+    if (!drag.was.size) return;
+    if (!drag.changed && Math.hypot(p.x - drag.from.x, p.y - drag.from.y) < near(3)) return;
+    ({ move: moveTo, size: sizeTo, turn: turnTo })[drag.kind](p, e);
+    drag.changed = true; change(); syncFields(); drawTimeline();
+};
+over.onpointerup = over.onpointercancel = () => {
+    if (!drag) return;
+    const d = drag; drag = null; guides = [];
+    if (d.kind === 'frame' && !d.drawn && d.hit) toggle(withGroup(d.hit));
+    if (d.changed) keep();
+    else if (d.front && !picked.includes(d.front.id)) select(withGroup(d.front));
+    over.style.cursor = 'default'; drawOver();
+};
+
+// Lines that moved layers stick to: the wallpaper's and those of other layers.
+function snapLines(moved) {
+    const x = [0, design.width / 2, design.width], y = [0, design.height / 2, design.height];
+    for (const l of design.layers.filter(l => !moved.includes(l) && l.visible !== false).slice(-40)) { const b = bounds([l]); x.push(b.x1, (b.x1 + b.x2) / 2, b.x2); y.push(b.y1, (b.y1 + b.y2) / 2, b.y2); }
+    return { x, y };
+}
+function moveTo(p, e) {
+    let dx = p.x - drag.from.x, dy = p.y - drag.from.y; const a = drag.around;
+    if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+    guides = [];
+    if (!e.altKey) {
+        const snap = (axis, low, high, d) => {
+            let best = null;
+            for (const at of [(low + high) / 2, low, high]) for (const to of drag.lines[axis]) { const off = to - at - d; if (Math.abs(off) < near(7) && (!best || Math.abs(off) < Math.abs(best.off))) best = { off, to }; }
+            if (best) guides.push({ [axis]: best.to });
+            return best ? d + best.off : d;
+        };
+        dx = snap('x', a.x1, a.x2, dx); dy = snap('y', a.y1, a.y2, dy);
+    }
+    for (const [l, o] of drag.was) { write(l, 'x', round(o.x + dx)); write(l, 'y', round(o.y + dy)); }
+}
+function turnTo(p, e) {
+    const f = drag.frame, angle = q => Math.atan2(q.x - f.x, f.y - q.y) * 180 / Math.PI;
+    let to = drag.was.size > 1 ? angle(p) - angle(drag.from) : angle(p);
+    if (e.shiftKey) to = Math.round(to / 15) * 15; else if (Math.abs(to) < 2) to = 0;
+    if (drag.was.size === 1) { for (const l of drag.was.keys()) write(l, 'rot', round(to, 1)); return; }
+    for (const [l, o] of drag.was) {
+        const q = spin(o.x - f.x, o.y - f.y, to); let rot = (o.rot || 0) + to; rot = rot > 180 ? rot - 360 : rot < -180 ? rot + 360 : rot;
+        write(l, 'x', round(f.x + q.x)); write(l, 'y', round(f.y + q.y)); write(l, 'rot', round(rot, 1));
+    }
+}
+function sizeTo(p, e) {
+    // The corner across stays where it is.
+    const f = drag.frame, h = drag.h, q = inward(f, p), ox = -h.sx * f.w / 2, oy = -h.sy * f.h / 2;
+    let w = Math.max(8, (q.x - ox) * h.sx), t = Math.max(8, (q.y - oy) * h.sy);
+    const even = Math.max(w / f.w, t / f.h);
+    if (drag.was.size > 1) {
+        const c = outward(f, ox, oy);
+        for (const [l, o] of drag.was) {
+            write(l, 'x', round(c.x + (o.x - c.x) * even)); write(l, 'y', round(c.y + (o.y - c.y) * even));
+            if (l.size != null) write(l, 'size', Math.max(6, round(o.size * even))); else { write(l, 'w', Math.max(4, round(o.w * even))); write(l, 'h', Math.max(4, round(o.h * even))); }
+        }
+        return;
+    }
+    const [l, o] = [...drag.was][0];
+    if (l.size != null) { write(l, 'size', Math.max(6, round(o.size * even))); const b = player.box(player.now(l)); w = b.w; t = b.h; }
+    else {
+        const keepShape = e.shiftKey || ['analog', 'image', 'video'].includes(l.type) && !(e.ctrlKey || e.metaKey);
+        if (keepShape) { w = f.w * even; t = f.h * even; }
+        write(l, 'w', round(w)); write(l, 'h', round(t));
+    }
+    const c = outward(f, ox + h.sx * w / 2, oy + h.sy * t / 2);
+    write(l, 'x', round(c.x)); write(l, 'y', round(c.y));
+}
+
+// ── Looking closer ──
+function looked() {
+    // Some of the wallpaper always stays in sight.
+    const k = Math.min(over.width / design.width, over.height / design.height) * look.zoom, rim = 80 * devicePixelRatio, far = (size, all) => Math.max(0, (size * k + all) / 2 - rim);
+    look.x = clamp(look.x, -far(design.width, over.width), far(design.width, over.width)); look.y = clamp(look.y, -far(design.height, over.height), far(design.height, over.height));
+    player.draw(performance.now()); drawOver(); $('zoom-value').textContent = Math.round(player.scale * 100) + '%';
+}
+function zoomBy(by, at) {
+    const p = at || { x: over.width / 2, y: over.height / 2 }, zoom = clamp(look.zoom * by, 0.2, 16), k = zoom / look.zoom;
+    // The point under the mouse stays under it.
+    look.x = p.x - over.width / 2 - (p.x - over.width / 2 - look.x) * k; look.y = p.y - over.height / 2 - (p.y - over.height / 2 - look.y) * k; look.zoom = zoom;
+    looked();
+}
+function zoomAll() { Object.assign(look, { zoom: 1, x: 0, y: 0 }); looked(); }
+stage.addEventListener('wheel', e => {
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) { zoomBy(Math.exp(-clamp(e.deltaY, -100, 100) / 400), inCanvas(e)); return; }
+    const d = devicePixelRatio; look.x -= (e.shiftKey ? e.deltaY : e.deltaX) * d; look.y -= (e.shiftKey ? 0 : e.deltaY) * d; looked();
+}, { passive: false });
+
+function fit() {
+    const r = stage.getBoundingClientRect(), w = Math.max(1, Math.round(r.width * devicePixelRatio)), h = Math.max(1, Math.round(r.height * devicePixelRatio));
+    over.width = w; over.height = h; player.resize(w, h); looked();
+}

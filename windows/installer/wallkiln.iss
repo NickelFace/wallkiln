@@ -57,8 +57,15 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 
 [Run]
 Filename: "{app}\wallkiln.exe"; Parameters: "gui"; Description: "{cm:LaunchProgram,WallKiln}"; Flags: nowait postinstall skipifsilent
+; The Update button of WallKiln runs Setup silently and wants it to start again.
+Filename: "{app}\wallkiln.exe"; Parameters: "gui"; Flags: nowait skipifnotsilent; Check: IsUpdate
 
 [Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:update|0}') = '1';
+end;
+
 // Closes only the WallKiln of this install folder. Its mpv ends with it (job object).
 procedure StopWallKiln;
 var

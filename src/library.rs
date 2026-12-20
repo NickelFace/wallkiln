@@ -20,8 +20,32 @@ const PAGES: [&str; 2] = ["html", "htm"];
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_FILES: usize = 20_000;
 
+pub fn default_root() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("wallkiln").join("library"))
+}
+
+/// The folder from the settings, read once: it is asked for each wallpaper.
+static ROOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Where everything imported is kept.
 pub fn root() -> Option<PathBuf> {
-    Some(dirs::data_dir()?.join("wallkiln/library"))
+    // Tests must not depend on the settings of this computer.
+    if cfg!(test) {
+        return default_root();
+    }
+    let mut known = ROOT.lock().ok()?;
+    if known.is_none() {
+        let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+        *known = config.library.or_else(default_root);
+    }
+    known.clone()
+}
+
+/// The library has moved: read its place again.
+pub fn forget_root() {
+    if let Ok(mut known) = ROOT.lock() {
+        *known = None;
+    }
 }
 
 /// The `project.json` of a wallpaper folder. Some are saved with a byte order
@@ -160,27 +184,56 @@ pub fn import_wallpaper_engine(root: &Path) -> Result<WeImport> {
             report.already += 1;
             continue;
         }
-        // Copy beside it first, so that a cancelled copy never looks finished.
-        let part = target.join(format!(".{}.part", name.to_string_lossy()));
-        let _ = std::fs::remove_dir_all(&part);
-        let copied = copy_tree(&source, &part, &mut (0, 0), 0).and_then(|_| {
-            let mut project = read_project(&part)?;
-            if let Some(o) = project.as_object_mut() {
-                o.insert("source".into(), source.to_string_lossy().into());
-            }
-            std::fs::write(part.join("project.json"), serde_json::to_string_pretty(&project)?)?;
-            std::fs::rename(&part, &copy)?;
-            Ok(())
-        });
-        match copied {
-            Ok(()) => report.copied.push(copy),
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&part);
-                report.failed.push(format!("{}: {e:#}", source.display()));
-            }
+        match copy_from_steam(&source, &target) {
+            Ok(copy) => report.copied.push(copy),
+            Err(e) => report.failed.push(format!("{}: {e:#}", source.display())),
         }
     }
     Ok(report)
+}
+
+/// Copy one wallpaper of Wallpaper Engine into `target`, under its own folder name.
+fn copy_from_steam(source: &Path, target: &Path) -> Result<PathBuf> {
+    let name = source.file_name().context("bad wallpaper folder")?;
+    let copy = target.join(name);
+    // Copy beside it first, so that a cancelled copy never looks finished.
+    let part = target.join(format!(".{}.part", name.to_string_lossy()));
+    let _ = std::fs::remove_dir_all(&part);
+    let copied = copy_tree(source, &part, &mut (0, 0), 0).and_then(|_| {
+        let mut project = read_project(&part)?;
+        if let Some(o) = project.as_object_mut() {
+            o.insert("source".into(), source.to_string_lossy().into());
+        }
+        std::fs::write(part.join("project.json"), serde_json::to_string_pretty(&project)?)?;
+        std::fs::rename(&part, &copy)?;
+        Ok(())
+    });
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(&part);
+    }
+    copied.map(|_| copy)
+}
+
+/// What of a wallpaper only Steam has: itself, and for a preset the wallpaper
+/// it is made from.
+pub fn only_in_steam(folder: &Path) -> Vec<PathBuf> {
+    let base = resolve_preset(folder).0;
+    let steam = steam_libraries();
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let mut found: Vec<PathBuf> = Vec::new();
+    for p in [folder.to_path_buf(), base] {
+        if steam.iter().any(|s| real(&p).starts_with(s)) && imported_copy(&p).is_none() && !found.contains(&p) {
+            found.push(p);
+        }
+    }
+    found
+}
+
+/// Copy those into the library, so that they stay when Steam removes them.
+pub fn keep(folders: &[PathBuf], root: &Path) -> Result<Vec<PathBuf>> {
+    let target = root.join(WE_FOLDER);
+    std::fs::create_dir_all(&target)?;
+    folders.iter().map(|f| copy_from_steam(f, &target)).collect()
 }
 
 /// Import anything supported and return the wallpaper folders it gave.
@@ -310,6 +363,30 @@ fn slot(root: &Path, name: &str, source: &Path) -> Result<Slot> {
     }
 }
 
+/// Write a wallpaper made in the editor: `fill` puts its files into a folder
+/// that takes the place of `folder`, or of a new one named `name`, once it is
+/// complete.
+pub fn write_wallpaper(
+    root: &Path,
+    folder: Option<&Path>,
+    name: &str,
+    source: &str,
+    fill: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    let slot = match folder {
+        Some(folder) => {
+            let own = folder.file_name().context("bad wallpaper folder")?.to_string_lossy().into_owned();
+            let part = folder.with_file_name(format!(".{own}.part"));
+            let _ = std::fs::remove_dir_all(&part);
+            std::fs::create_dir_all(&part)?;
+            Slot { folder: folder.to_path_buf(), part }
+        }
+        None => slot(root, if name.is_empty() { "wallpaper" } else { name }, Path::new(source))?,
+    };
+    fill(&slot.part)?;
+    slot.commit()
+}
+
 fn describe(folder: &Path, title: &str, kind: &str, file: &str, preview: Option<&str>, source: &Path) -> Result<()> {
     let mut project = serde_json::json!({
         "title": title,
@@ -390,6 +467,8 @@ pub fn rights_note(folder: &Path) -> Option<&'static str> {
     let project = read_project(folder).ok()?;
     let from_workshop = !project["workshopid"].is_null()
         || !project["workshopurl"].is_null()
+        // A picture or video from there, changed in the editor.
+        || project["made_from_workshop"] == true
         || folder.to_string_lossy().contains("workshop/content")
         || project["source"].as_str().is_some_and(|s| s.contains("workshop/content") || s.contains("wallpaper_engine"));
     from_workshop.then_some("Made with Wallpaper Engine content: pass it on only with the author's permission.")
@@ -405,7 +484,10 @@ pub fn export(folder: &Path, out: &Path, scene_as_video: bool) -> Result<bool> {
     let kind = project_kind(&project);
     let out = if extension(out) == "zip" { out.to_path_buf() } else { out.with_extension("zip") };
 
-    let stage = dirs::data_dir().context("no data directory")?.join(format!("wallkiln/export-{}", std::process::id()));
+    // Several exports may run in one process: each has a folder of its own.
+    static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let turn = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stage = dirs::data_dir().context("no data directory")?.join(format!("wallkiln/export-{}-{turn}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage)?;
     let result = (|| {
@@ -589,6 +671,18 @@ fn archive(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
         // Dropping the slot removes what was unpacked; the old copy stays.
         Err(e) => Err(e),
     }
+}
+
+/// Unpack a wallpaper whose files are at the top of the archive into `to`.
+pub fn unpack(zip: &Path, to: &Path) -> Result<()> {
+    let (files, bytes) = zip_size(zip)?;
+    anyhow::ensure!(files <= MAX_FILES && bytes <= MAX_BYTES, "the archive is too large");
+    let unpacked = to.join("unpacked");
+    std::fs::create_dir_all(&unpacked)?;
+    // copy_tree leaves links behind.
+    let done = unzip(zip, &unpacked).and_then(|_| copy_tree(&unpacked, to, &mut (0, 0), 0));
+    let _ = std::fs::remove_dir_all(&unpacked);
+    done
 }
 
 /// Copy plain files and folders. Links are left out: they could point at any
@@ -786,7 +880,12 @@ pub fn resolve_preset(folder: &Path) -> (PathBuf, serde_json::Map<String, serde_
                 Some(parent.join(id))
             } else {
                 // In the library folders are named after titles, not numbers.
-                workshop_sibling(parent, id)
+                // The wallpaper itself goes before one that takes its place.
+                workshop_sibling(parent, id, is_workshop_item)
+                    .or_else(|| downloaded(id))
+                    .or_else(|| crate::standin::folder(id))
+                    .or_else(|| workshop_sibling(parent, id, takes_place_of))
+                    .or_else(|| installed_stand_in(id))
             }
         }
         _ => None,
@@ -797,14 +896,61 @@ pub fn resolve_preset(folder: &Path) -> (PathBuf, serde_json::Map<String, serde_
     }
 }
 
-/// The folder beside the others whose project.json is Workshop item `id`.
-fn workshop_sibling(parent: &Path, id: &str) -> Option<PathBuf> {
-    std::fs::read_dir(parent).ok()?.flatten().map(|e| e.path()).find(|p| {
-        read_project(p).is_ok_and(|project| {
-            let workshop = &project["workshopid"];
-            (workshop.as_str() == Some(id) || workshop.as_u64().is_some_and(|n| n.to_string() == id)) && !project_kind(&project).is_empty()
-        })
-    })
+/// Workshop wallpaper `id` for a preset that lies apart from it: copied from
+/// Wallpaper Engine, or where Steam keeps it.
+fn downloaded(id: &str) -> Option<PathBuf> {
+    // Tests must not depend on what this computer has in Steam.
+    if cfg!(test) {
+        return None;
+    }
+    let root = root()?;
+    let steam = steam_libraries().into_iter().map(|apps| apps.join("workshop/content/431960").join(id));
+    std::iter::once(root.join(WE_FOLDER).join(id))
+        .chain(steam)
+        .find(|p| read_project(p).is_ok_and(|project| !project_kind(&project).is_empty()))
+}
+
+/// One in the library's own folder, for a preset that lies elsewhere.
+fn installed_stand_in(id: &str) -> Option<PathBuf> {
+    // Nor on what is in the user's library.
+    if cfg!(test) {
+        return None;
+    }
+    workshop_sibling(&root()?, id, takes_place_of)
+}
+
+fn takes_place_of(project: &serde_json::Value, id: &str) -> bool {
+    stands_for(project).iter().any(|s| s == id)
+}
+
+fn is_workshop_item(project: &serde_json::Value, id: &str) -> bool {
+    let workshop = &project["workshopid"];
+    workshop.as_str() == Some(id) || workshop.as_u64().is_some_and(|n| n.to_string() == id)
+}
+
+/// Numbers of the Workshop wallpapers that a wallpaper made for WallKiln can
+/// take the place of, for presets whose own one is missing.
+pub fn stands_for(project: &serde_json::Value) -> Vec<String> {
+    project["stands_for"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(str::to_owned).collect()
+}
+
+/// The number of the Workshop wallpaper a preset is made from, when neither
+/// that nor anything in its place is here.
+pub fn missing_dependency(folder: &Path) -> Option<String> {
+    let project = read_project(folder).ok()?;
+    let id = project["dependency"].as_str().filter(|d| !d.is_empty())?;
+    (project_kind(&project).is_empty() && resolve_preset(folder).0 == folder).then(|| id.to_owned())
+}
+
+/// The folder among those in `parent` whose project.json `fits` Workshop item `id`.
+fn workshop_sibling(parent: &Path, id: &str, fits: impl Fn(&serde_json::Value, &str) -> bool) -> Option<PathBuf> {
+    std::fs::read_dir(parent)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        // Unfinished imports (".name.part") are not wallpapers yet.
+        .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+        .find(|p| read_project(p).is_ok_and(|project| fits(&project, id) && !project_kind(&project).is_empty()))
 }
 
 /// A video that a preset brought itself (Wallpaper Engine keeps a user's own
