@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "wallkiln"
-version = "0.5.3"
+version = "0.8.0"
 dependencies = [
  "ab_glyph",
  "anyhow",

@@ -37,6 +37,7 @@ Windows 10. The newest parts (the editor's timeline, Discover, the Update button
 - **Export** of one wallpaper, or of everything you pick with Ctrl+A or Ctrl+click, to ZIPs that WallKiln imports again, without your own paths. A scene can
   go as its rendered video.
 - **An editor** for wallpapers of your own: pictures, text, clocks, shapes, particles and sound, with a timeline.
+- **AI assistants** can choose and make wallpapers through MCP, if you turn that on.
 - **Discover**: wallpapers to download, made for WallKiln and free to use (CC0). Their sources are in `demo/`.
 - **A library window** (egui) with a tray icon, single instance and autostart.
 - **A small widget for the desktop** (`plasma/org.wallkiln.widgets`): humidity, water counter, timer,
@@ -173,6 +174,10 @@ shapes, particles (snow, rain, stars, fireflies, dust, bubbles) and bars that fo
 follow the mouse and beat with the bass. On the timeline their place, size, turn, opacity and colour change with
 keyframes. Start from a sample or your own file.
 
+A layer can be cut to a shape or a picture, recoloured, and bent by water, shaking or wind, also in a part that you
+paint with a brush. Particles can be your own picture and fly to the mouse or away from it. A layer can grow under the
+mouse, show or hide another one with a click, and appear only at certain hours.
+
 Edit in the details panel opens a wallpaper made there again; pictures and videos (MP4, WebM) open as a copy.
 Scenes and other people's web pages cannot be edited. A layer marked "In settings" can be hidden, recoloured and
 reworded in WallKiln without the editor.
@@ -181,6 +186,21 @@ reworded in WallKiln without the editor.
 wallkiln editor                      # a new wallpaper
 wallkiln editor <wallpaper folder>   # change one
 ```
+
+## AI assistants
+
+`wallkiln mcp` is a server for the Model Context Protocol. The assistant's program starts it and talks to it through
+standard input and output, so no port is opened for it. Turn it on in Settings, AI assistants. The text that connects an
+assistant is there too:
+
+```json
+{ "mcpServers": { "wallkiln": { "command": "<path of wallkiln>", "args": ["mcp"] } } }
+```
+
+An assistant can list, apply and stop wallpapers, change their settings, import and export, and make wallpapers of
+layers, with a picture of the design to look at. Files are read and written only in the folders you name. It cannot
+start a wallpaper that is a program, give a page the internet, choose what a shortcut opens, or delete or overwrite
+your wallpapers.
 
 ## Discover
 

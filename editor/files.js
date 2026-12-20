@@ -57,30 +57,16 @@ addEventListener('paste', e => {
         try {
             const clip = JSON.parse(text.slice(CLIP.length));
             const layers = clip.layers.filter(l => TYPES[l.type] && (clip.from === HERE || !l.asset)).map(l => ({ ...clone(COMMON), ...clone(TYPES[l.type].make), ...l }));
-            if (clip.from !== HERE) for (const l of layers) delete l.fontAsset;
+            if (clip.from !== HERE) for (const l of layers) { for (const k of ['fontAsset', 'mask', 'clipAsset']) delete l[k]; if (l.clip === 'picture') l.clip = 'none'; }
             if (layers.length) insert(layers, 40 * ++pasted);
         } catch { status(T('This cannot be pasted.', 'Это нельзя вставить.'), true); }
     } else if (files.length) { e.preventDefault(); place(files); }
 });
 
 // ── Saving ──
-// The settings other people get for layers marked "In settings".
-function properties() {
-    const p = {}; let order = 1;
-    const rgb = c => [1, 3, 5].map(i => +(parseInt(c.slice(i, i + 2), 16) / 255).toFixed(4)).join(' ');
-    for (const l of design.layers) {
-        if (!l.expose) continue;
-        const name = l.type === 'text' ? l.text.split('\n')[0].slice(0, 40) || l.name : l.name, condition = l.id + '_visible.value';
-        p[l.id + '_visible'] = { order: order++, text: name, type: 'bool', value: l.visible !== false };
-        if (l.type === 'text') p[l.id + '_text'] = { order: order++, text: T('Text', 'Текст'), type: 'textinput', value: l.text, condition };
-        // A colour from the settings would take the place of the keyframes.
-        if (/^#[0-9a-f]{6}$/i.test(l.color || '') && !keysOf(l, 'color').length) p[l.id + '_color'] = { order: order++, text: T('Colour', 'Цвет'), type: 'color', value: rgb(l.color), condition };
-    }
-    return p;
-}
 // The picture for the library: the whole wallpaper at the present moment.
 async function previewPicture() {
-    const was = { ...look }, still = player.options.still;
+    const was = { ...look }, still = player.options.still; stopBrush();
     Object.assign(look, { zoom: 1, x: 0, y: 0 }); player.options.still = null; player.draw(performance.now());
     const c = el('canvas', { width: 640, height: 360 });
     c.getContext('2d').drawImage(view, player.left, player.top, design.width * player.scale, design.height * player.scale, 0, 0, 640, 360);
@@ -91,11 +77,11 @@ async function save(quiet) {
     if (saving) return false;
     saving = true; for (const b of ['save', 'apply']) $(b).disabled = true;
     try {
-        useFormat(); if (held) keep();
+        await strokes; useFormat(); if (held) keep();
         status(T('Saving…', 'Сохраняю…'));
         await send('preview', await previewPicture());
         const state = () => JSON.stringify([design, title, describe]), before = state();
-        const done = await send('save', JSON.stringify({ design, title: title.trim() || T('My wallpaper', 'Мои обои'), description: describe, properties: properties() }));
+        const done = await send('save', JSON.stringify({ design, title: title.trim() || T('My wallpaper', 'Мои обои'), description: describe, properties: settingsOf(design) }));
         if (state() === before) dirty = false;
         if (!quiet) status(T('Saved to the library: ', 'Сохранено в библиотеку: ') + done.folder);
         return true;

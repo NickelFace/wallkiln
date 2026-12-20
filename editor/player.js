@@ -9,7 +9,15 @@
 //   keys: { place: [ { t, x, y, e }, … ], size: […], rot: […], opacity: […], color: […] }
 // each with its time in seconds, the values it sets, and how the way to the
 // next one goes (e). They repeat after `length` seconds. `group` and
-// `groups` are for the editor only.
+// `groups` are for the editor only. Format 3 adds to a layer
+//   bright, contrast, saturate (100 is as it was), hue (degrees);
+//   clip, clipAsset, clipLight, clipSoft, clipOut: the form it is cut to;
+//   warp, warpAmount, warpSize, warpSpeed: how it is bent;
+//   mask: a picture that says by its alpha where colours, blur and warp act.
+// Format 4 adds
+//   particles of kind 'own' (asset, from, dir, spread, life, fall, turn, fade) and pull, to the mouse;
+//   hover and click (clickTarget): what a layer does under the mouse;
+//   dayOn, dayFrom, dayTo, daySoft: the hours it is seen in, and the minutes it takes to come and go.
 'use strict';
 class WallKilnPlayer {
     constructor(canvas, design, options) {
@@ -22,12 +30,15 @@ class WallKilnPlayer {
         this.heard = new Array(128).fill(0);
         this.bass = 0;
         this.mouse = { x: 0, y: 0 };
+        this.pointed = false; // whether the mouse has been seen at all
+        this.touch = new Map(); // layer → { heat, seen, flipped, pressed }
         this.look = { x: 0, y: 0 };
         this.paused = false;
         this.frame = 0;
         this.timer = 0;
         this.last = 0;
         this.start = performance.now();
+        this.sheets = new Map(); // layer → canvases for its effects
         this.user = {}; // values from the wallpaper's settings
         this.at = 0; // seconds into the keyframes
         this.playing = !this.options.editing;
@@ -39,12 +50,14 @@ class WallKilnPlayer {
         const used = new Set();
         for (const l of design.layers) {
             if (l.asset) { used.add(l.asset); this.load(l); }
+            for (const name of [l.clip === 'picture' && l.clipAsset, l.mask]) if (name) { used.add(name); this.load({ asset: name }); }
             if (l.fontAsset) this.loadFont(l.fontAsset);
         }
         for (const [name, m] of this.media) if (!used.has(name)) {
             if (m.pause) { m.pause(); m.removeAttribute('src'); m.load(); }
             this.media.delete(name);
         }
+        for (const id of this.sheets.keys()) if (!design.layers.some(l => l.id === id && this.special(l))) this.sheets.delete(id);
         this.wake();
     }
 
@@ -104,8 +117,9 @@ class WallKilnPlayer {
     shown(l) { return this.value(l, 'visible') !== false; }
     moves() {
         if (this.options.editing && this.playing) return true;
-        return this.design.layers.some(l => this.shown(l) && (['video', 'particles', 'sound'].includes(l.type) ||
-            (l.anim && l.anim !== 'none') || l.bass > 0 || (l.keys && this.playing))) ||
+        const on = l => { const t = this.touch.get(l.id); return this.shown(l) !== !!(t && t.flipped) || this.reacting(l); };
+        return this.design.layers.some(l => on(l) && (['video', 'particles', 'sound'].includes(l.type) ||
+            (l.anim && l.anim !== 'none') || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.keys && this.playing))) ||
             (Math.abs(this.look.x - this.mouse.x) + Math.abs(this.look.y - this.mouse.y) > 0.002 && this.design.layers.some(l => l.parallax));
     }
     // Draw soon; goes on by itself while something moves.
@@ -118,7 +132,7 @@ class WallKilnPlayer {
         if (now - this.last >= step - 4 || !moving) this.draw(now);
         clearTimeout(this.timer);
         if (moving) this.wake();
-        else if (this.design.layers.some(l => l.type === 'clock' || l.type === 'analog'))
+        else if (this.design.layers.some(l => l.type === 'clock' || l.type === 'analog' || l.dayOn))
             this.timer = setTimeout(() => this.wake(), 1003 - Date.now() % 1000);
     }
     setPaused(p) {
@@ -158,9 +172,10 @@ class WallKilnPlayer {
         const k = (this.options.contain ? Math.min(W / d.width, H / d.height) : Math.max(W / d.width, H / d.height)) * look.zoom;
         this.scale = k; this.left = (W - d.width * k) / 2 + look.x; this.top = (H - d.height * k) / 2 + look.y;
         for (const l of d.layers) {
-            if (!this.shown(l)) continue;
+            const there = this.presence(l, since);
+            if (there <= 0.004) continue;
             g.save();
-            try { this.layer(g, l, k); } catch (e) { console.error(l.type, e); }
+            try { this.layer(g, l, k, there); } catch (e) { console.error(l.type, e); }
             g.restore();
         }
         if (this.options.drawn) this.options.drawn();
@@ -216,9 +231,92 @@ class WallKilnPlayer {
         return p;
     }
 
-    layer(g, l, k) {
+    // ── The mouse and the time of day ──
+    // x and y from -1 to 1 over the screen, in the editor over the wallpaper.
+    point(x, y) { this.mouse = { x, y }; this.pointed = true; if (this.listens()) this.wake(); }
+    listens() { return this.design.layers.some(l => l.parallax || l.pull || (l.hover && l.hover !== 'none')); }
+    inDesign(m) {
+        const d = this.design;
+        return this.options.editing ? { x: (m.x + 1) / 2 * d.width, y: (m.y + 1) / 2 * d.height }
+            : { x: ((m.x + 1) / 2 * this.canvas.width - this.left) / this.scale, y: ((m.y + 1) / 2 * this.canvas.height - this.top) / this.scale };
+    }
+    // A point of the design as the layer at `p` sees it, from its middle.
+    static within(p, at) {
+        const x = at.x - p.x, y = at.y - p.y, c = Math.cos(p.rot), s = Math.sin(p.rot);
+        return { x: (x * c + y * s) / p.size, y: (y * c - x * s) / p.size };
+    }
+    under(l) {
+        if (!this.pointed || this.scale === undefined) return false;
+        const o = this.now(l), b = this.box(o), q = WallKilnPlayer.within(this.place(o), this.inDesign(this.mouse));
+        return Math.abs(q.x) <= b.w / 2 && Math.abs(q.y) <= b.h / 2;
+    }
+    feel(l) {
+        let t = this.touch.get(l.id);
+        if (!t) { t = { heat: 0, seen: this.shown(l) ? 1 : 0, flipped: false, pressed: -1 }; this.touch.set(l.id, t); }
+        return t;
+    }
+    still(l) { return !!this.options.still && this.options.still.includes(l.id); }
+    press() {
+        // Only the front one of those that do something.
+        const l = [...this.design.layers].reverse().find(l => l.click && l.click !== 'none' && (this.shown(l) || this.feel(l).flipped) && this.daylight(l) > 0.05 && this.under(l));
+        if (!l) return false;
+        this.feel(l).pressed = this.time || 0;
+        if (l.click === 'toggle') {
+            const to = l.clickTarget ? this.design.layers.find(o => o.id === l.clickTarget) : l;
+            if (to) { const t = this.feel(to); t.flipped = !t.flipped; }
+        }
+        this.wake();
+        return true;
+    }
+    reacting(l) {
+        const t = this.touch.get(l.id); if (!t) return false;
+        return (t.heat > 0.004 && t.heat < 0.996) || (t.seen > 0.004 && t.seen < 0.996) || (t.pressed >= 0 && this.time - t.pressed < 1) ||
+            (l.hover === 'shake' && t.heat > 0.004);
+    }
+    // 1 in its hours, 0 outside of them, between while it comes or goes.
+    daylight(l) {
+        if (!l.dayOn) return 1;
+        const now = new Date(), hour = this.options.hour != null ? this.options.hour : now.getHours() + now.getMinutes() / 60 + now.getSeconds() / 3600;
+        const from = l.dayFrom == null ? 6 : +l.dayFrom, to = l.dayTo == null ? 18 : +l.dayTo, turn = v => ((v % 24) + 24) % 24, long = turn(to - from);
+        if (!long) return 1; // the whole day
+        const since = turn(hour - from), soft = Math.min((l.daySoft == null ? 30 : +l.daySoft) / 60, 24 - long);
+        // It is there from the first minute to the last one: it comes before and goes after.
+        if (since <= long) return 1;
+        return soft > 0 ? Math.max(0, 1 - (since - long) / soft, 1 - (24 - since) / soft) : 0;
+    }
+    // How much of a layer is seen now, and how it takes the mouse.
+    presence(l, passed) {
+        let alpha = this.shown(l) ? 1 : 0;
+        const t = this.touch.get(l.id);
+        if (t) {
+            const want = t.flipped ? 1 - alpha : alpha;
+            t.seen += (want - t.seen) * (1 - Math.exp(-Math.min(200, passed) / 90)); if (Math.abs(want - t.seen) < 0.004) t.seen = want;
+            alpha = t.seen;
+        }
+        alpha *= this.daylight(l);
+        if (l.hover && l.hover !== 'none') {
+            const h = this.feel(l), want = this.still(l) ? (l.hover === 'show' ? 1 : 0) : this.under(l) ? 1 : 0;
+            h.heat += (want - h.heat) * (1 - Math.exp(-Math.min(200, passed) / 110)); if (Math.abs(want - h.heat) < 0.004) h.heat = want;
+            if (l.hover === 'show') alpha *= h.heat; else if (l.hover === 'hide') alpha *= 1 - h.heat;
+        }
+        // A picked layer can always be found in the editor.
+        return this.still(l) && this.shown(l) ? Math.max(0.3, alpha) : alpha;
+    }
+
+    layer(g, l, k, there) {
         l = this.now(l);
-        const p = this.place(l);
+        const p = this.place(l), t = this.touch.get(l.id);
+        p.alpha *= there;
+        let light = '';
+        if (t && !this.still(l)) {
+            if (l.hover === 'grow') p.size *= 1 + t.heat * 0.12;
+            else if (l.hover === 'light') light = t.heat > 0.004 ? `brightness(${(1 + t.heat * 0.45).toFixed(3)}) ` : '';
+            else if (l.hover === 'shake') p.rot += Math.sin(this.time * 22) * 0.035 * t.heat;
+            const x = t.pressed >= 0 ? this.time - t.pressed : 1;
+            if (x < 1 && l.click === 'bounce') p.size *= 1 + Math.sin(x * Math.PI * 3) * 0.16 * (1 - x) ** 2;
+            else if (x < 1 && l.click === 'spin') p.rot += WallKilnPlayer.ease('in-out', x) * Math.PI * 2;
+        }
+        if (l.type === 'particles') this.pulled = l.pull && this.pointed ? { ...WallKilnPlayer.within(p, this.inDesign(this.look)), by: Math.max(-1, Math.min(1, l.pull / 100)) } : null;
         g.translate(this.left, this.top);
         g.scale(k, k);
         g.translate(p.x, p.y);
@@ -226,9 +324,206 @@ class WallKilnPlayer {
         g.scale(p.size, p.size);
         g.globalAlpha = Math.max(0, Math.min(1, p.alpha));
         g.globalCompositeOperation = l.blend || 'source-over';
-        if (l.blur) g.filter = 'blur(' + (l.blur * k).toFixed(1) + 'px)';
+        // With a mask these act inside the layer, where the mask says.
+        const filter = light + (l.mask ? '' : WallKilnPlayer.tones(l) + (l.blur ? 'blur(' + (l.blur * k).toFixed(1) + 'px)' : ''));
+        if (filter) g.filter = filter;
         if (l.glow) { g.shadowColor = l.glowColor || '#000000'; g.shadowBlur = l.glow * k; }
-        this['draw_' + l.type]?.(g, l);
+        if (this.special(l)) this.drawSpecial(g, l, k * p.size); else this['draw_' + l.type]?.(g, l);
+    }
+
+    // ── Effects ──
+    // Such a layer is drawn on a sheet of its own first, then bent and cut.
+    special(l) { return this.bends(l) || !!l.mask || (!!l.clip && l.clip !== 'none'); }
+    bends(l) { return !!l.warp && l.warp !== 'none' && l.warpAmount !== 0; }
+    static tone(l) { return [l.bright, l.contrast, l.saturate].map(v => (v == null ? 100 : v) / 100).concat((l.hue || 0) * Math.PI / 180); }
+    static tones(l) {
+        const [b, c, s, h] = WallKilnPlayer.tone(l);
+        return (b !== 1 ? `brightness(${b}) ` : '') + (c !== 1 ? `contrast(${c}) ` : '') + (s !== 1 ? `saturate(${s}) ` : '') + (h ? `hue-rotate(${h}rad) ` : '');
+    }
+    sheet(l, name, w, h) {
+        if (!this.sheets.has(l.id)) this.sheets.set(l.id, {});
+        const all = this.sheets.get(l.id), c = all[name] || (all[name] = document.createElement('canvas'));
+        if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+        const g = c.getContext('2d');
+        g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.filter = 'none'; g.globalAlpha = 1;
+        g.clearRect(0, 0, w, h);
+        return g;
+    }
+    // A picture that can be drawn already, or null.
+    ready(name) {
+        const m = name && this.media.get(name);
+        return m && (m.getContext ? m.width : m.complete && m.naturalWidth) ? m : null;
+    }
+    drawSpecial(g, l, scale) {
+        const box = this.box(l);
+        // What fills its box to the edge must not come loose from it; the rest gets room to bend.
+        const full = ['image', 'video', 'particles'].includes(l.type) || (l.type === 'shape' && l.shape !== 'ellipse' && !l.radius && !l.stroke);
+        const bent = this.bends(l) ? Math.min(400, Math.abs(l.warpAmount == null ? 12 : l.warpAmount)) * 2 : 0;
+        const rim = full ? 0 : (l.stroke || 0) * 2 + bent + (l.size || 0) * 0.3 + (l.mask ? (l.blur || 0) * 2 : 0) + 2;
+        const w = box.w + rim * 2, h = box.h + rim * 2, s = Math.max(0.01, Math.min(scale, 4096 / Math.max(w, h)));
+        const pw = Math.max(1, Math.round(w * s)), ph = Math.max(1, Math.round(h * s));
+        let a = this.sheet(l, 'plain', pw, ph);
+        a.save(); a.translate(pw / 2, ph / 2); a.scale(pw / w, ph / h);
+        this['draw_' + l.type]?.(a, l);
+        a.restore();
+        let from = a.canvas, top = 0;
+        const painting = this.options.painting && this.options.painting.id === l.id && this.options.painting.canvas;
+        const mask = painting || this.ready(l.mask);
+        if (this.bends(l) || mask) {
+            let soft = null;
+            if (mask && l.blur) { soft = this.sheet(l, 'soft', pw, ph); soft.filter = 'blur(' + (l.blur * s).toFixed(1) + 'px)'; soft.drawImage(a.canvas, 0, 0); soft.filter = 'none'; soft = soft.canvas; }
+            const bend = WallKilnPlayer.bender();
+            if (bend) {
+                from = bend.draw({ picture: a.canvas, soft, mask, w, h, rim, pw, ph, time: this.time * (l.warpSpeed == null ? 50 : l.warpSpeed) / 50,
+                    kind: this.bends(l) ? { water: 1, shake: 2, wind: 3 }[l.warp] || 0 : 0, amount: l.warpAmount == null ? 12 : l.warpAmount, wave: Math.max(4, l.warpSize || 160),
+                    tone: mask ? WallKilnPlayer.tone(l) : [1, 1, 1, 0] });
+                top = from.height - ph; // WebGL counts from below
+            }
+        }
+        if (l.clip && l.clip !== 'none') {
+            const cut = this.cutter(l, box, pw, ph, pw / w, ph / h);
+            if (cut) {
+                const c = this.sheet(l, 'cut', pw, ph);
+                c.drawImage(from, 0, top, pw, ph, 0, 0, pw, ph);
+                c.globalCompositeOperation = l.clipOut ? 'destination-out' : 'destination-in';
+                c.drawImage(cut, 0, 0);
+                from = c.canvas; top = 0;
+            }
+        }
+        g.drawImage(from, 0, top, pw, ph, -w / 2, -h / 2, w, h);
+    }
+    // The form a layer is cut to, opaque where it stays.
+    cutter(l, box, pw, ph, sx, sy) {
+        const c = this.sheet(l, 'form', pw, ph), w = box.w, h = box.h;
+        if (l.clipSoft) c.filter = 'blur(' + (l.clipSoft * sx).toFixed(1) + 'px)';
+        c.translate(pw / 2, ph / 2); c.scale(sx, sy); c.fillStyle = '#fff';
+        if (l.clip === 'picture') {
+            const m = this.ready(l.clipAsset); if (!m) return null;
+            const mw = m.naturalWidth || m.width, mh = m.naturalHeight || m.height, s = Math.min(w / mw, h / mh);
+            c.drawImage(l.clipLight ? this.lightOf(l.clipAsset, m) : m, -mw * s / 2, -mh * s / 2, mw * s, mh * s);
+            return c.canvas;
+        }
+        const r = Math.min(w, h) / 2;
+        c.beginPath();
+        const points = (n, inner, turn) => { for (let i = 0; i < n; i++) { const a = turn + i * 2 * Math.PI / n, q = inner && i % 2 ? r * inner : r; c.lineTo(Math.cos(a) * q, Math.sin(a) * q); } c.closePath(); };
+        switch (l.clip) {
+            case 'ellipse': c.ellipse(0, 0, w / 2, h / 2, 0, 0, 7); break;
+            case 'round': c.roundRect(-w / 2, -h / 2, w, h, r * 0.35); break;
+            case 'triangle': c.moveTo(0, -h / 2); c.lineTo(w / 2, h / 2); c.lineTo(-w / 2, h / 2); c.closePath(); break;
+            case 'diamond': c.moveTo(0, -h / 2); c.lineTo(w / 2, 0); c.lineTo(0, h / 2); c.lineTo(-w / 2, 0); c.closePath(); break;
+            case 'hexagon': points(6, 0, 0); break;
+            case 'star': points(10, 0.45, -Math.PI / 2); break;
+            case 'heart':
+                c.moveTo(0, r * 0.9); c.bezierCurveTo(-r * 1.5, -r * 0.1, -r * 0.8, -r * 1.15, 0, -r * 0.4);
+                c.bezierCurveTo(r * 0.8, -r * 1.15, r * 1.5, -r * 0.1, 0, r * 0.9); c.closePath(); break;
+            default: c.rect(-w / 2, -h / 2, w, h);
+        }
+        c.fill();
+        return c.canvas;
+    }
+    // The brightness of a picture as its alpha; made once.
+    lightOf(name, m) {
+        this.lights = this.lights || new Map();
+        if (!this.lights.has(name)) {
+            const w = m.naturalWidth || m.width, h = m.naturalHeight || m.height, s = Math.min(1, 2048 / Math.max(w, h)), c = document.createElement('canvas');
+            c.width = Math.max(1, Math.round(w * s)); c.height = Math.max(1, Math.round(h * s));
+            const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(m, 0, 0, c.width, c.height);
+            const d = g.getImageData(0, 0, c.width, c.height), p = d.data;
+            for (let i = 0; i < p.length; i += 4) p[i + 3] = p[i + 3] * (0.2126 * p[i] + 0.7152 * p[i + 1] + 0.0722 * p[i + 2]) / 255;
+            g.putImageData(d, 0, 0); this.lights.set(name, c);
+        }
+        return this.lights.get(name);
+    }
+    // One WebGL canvas for all players of the page; null where there is no WebGL.
+    static bender() {
+        if (WallKilnPlayer.bent === undefined) {
+            try { WallKilnPlayer.bent = WallKilnPlayer.makeBender(); } catch (e) { console.error('effects', e); WallKilnPlayer.bent = null; }
+        }
+        return WallKilnPlayer.bent;
+    }
+    static makeBender() {
+        const canvas = document.createElement('canvas');
+        const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false });
+        if (!gl) return null;
+        // The driver started anew: make everything again with the next picture.
+        canvas.addEventListener('webglcontextlost', () => { WallKilnPlayer.bent = undefined; });
+        const part = (kind, text) => {
+            const s = gl.createShader(kind); gl.shaderSource(s, text); gl.compileShader(s);
+            if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s));
+            return s;
+        };
+        const program = gl.createProgram();
+        gl.attachShader(program, part(gl.VERTEX_SHADER, 'attribute vec2 at; varying vec2 uv; void main() { uv = vec2(at.x, 1.0 - at.y); gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0); }'));
+        gl.attachShader(program, part(gl.FRAGMENT_SHADER, `
+            precision highp float;
+            varying vec2 uv;
+            uniform sampler2D picture, soft, mask;
+            uniform vec2 size;
+            uniform float rim, time, amount, wave, masked, softened;
+            uniform int kind;
+            uniform vec4 tone;
+            float where(vec2 p) {
+                if (masked < 0.5) return 1.0;
+                vec2 m = (p * size - rim) / (size - 2.0 * rim);
+                return any(lessThan(m, vec2(0.0))) || any(greaterThan(m, vec2(1.0))) ? 0.0 : texture2D(mask, m).a;
+            }
+            void main() {
+                vec2 p = uv * size, d = vec2(0.0);
+                float turn = 6.2831853 / wave, t = time;
+                if (kind == 1) // water: long waves, flatter than high
+                    d = vec2(sin(p.y * turn * 1.9 + t * 1.7) + 0.5 * sin(p.y * turn * 3.7 - t * 2.3 + p.x * turn * 0.6),
+                             0.45 * sin(p.x * turn + t * 1.3) + 0.25 * sin(p.x * turn * 2.3 - t * 1.9 + p.y * turn)) / 1.5;
+                else if (kind == 2) // hot air: small and quick, rising
+                    d = vec2(sin(p.y * turn * 4.0 + t * 7.0 + 2.0 * sin(p.x * turn * 1.7 + t)), 0.6 * sin(p.x * turn * 3.0 + p.y * turn * 2.0 + t * 5.0)) * 0.6;
+                else if (kind == 3) { // wind: the lower edge stands, the upper one sways in gusts
+                    float high = clamp(1.0 - (p.y - rim) / (size.y - 2.0 * rim), 0.0, 1.0), gust = 0.65 + 0.35 * sin(t * 0.45 + p.x * turn * 0.2);
+                    float sway = sin(t * 1.5 + p.x * turn * 0.5) + 0.35 * sin(t * 3.7 + p.x * turn * 1.6 + p.y * turn);
+                    d = vec2(sway * gust, 0.12 * sway * sway) * high * sqrt(high);
+                }
+                float here = where(uv);
+                // Bent only where the mask says; its soft edge bends less.
+                vec2 q = clamp(uv + d * amount * here / size, 0.0, 1.0);
+                vec4 c = texture2D(picture, q);
+                if (softened > 0.5) c = mix(c, texture2D(soft, q), here);
+                if (c.a > 0.0 && tone != vec4(1.0, 1.0, 1.0, 0.0)) {
+                    vec3 v = c.rgb / c.a;
+                    v = clamp(v * tone.x, 0.0, 1.0);
+                    v = clamp((v - 0.5) * tone.y + 0.5, 0.0, 1.0);
+                    v = clamp(mix(vec3(dot(v, vec3(0.213, 0.715, 0.072))), v, tone.z), 0.0, 1.0);
+                    float k = cos(tone.w), s = sin(tone.w);
+                    v = clamp(vec3(
+                        dot(v, vec3(0.213 + k * 0.787 - s * 0.213, 0.715 - k * 0.715 - s * 0.715, 0.072 - k * 0.072 + s * 0.928)),
+                        dot(v, vec3(0.213 - k * 0.213 + s * 0.143, 0.715 + k * 0.285 + s * 0.140, 0.072 - k * 0.072 - s * 0.283)),
+                        dot(v, vec3(0.213 - k * 0.213 - s * 0.787, 0.715 - k * 0.715 + s * 0.715, 0.072 + k * 0.928 + s * 0.072))), 0.0, 1.0);
+                    c.rgb = mix(c.rgb, v * c.a, here);
+                }
+                gl_FragColor = c;
+            }`));
+        gl.linkProgram(program); gl.useProgram(program);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+        const at = gl.getAttribLocation(program, 'at'); gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
+        const u = {}; for (const name of ['picture', 'soft', 'mask', 'size', 'rim', 'time', 'amount', 'wave', 'masked', 'softened', 'kind', 'tone']) u[name] = gl.getUniformLocation(program, name);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        const nothing = document.createElement('canvas'); nothing.width = nothing.height = 1;
+        ['picture', 'soft', 'mask'].forEach((name, i) => {
+            gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); gl.uniform1i(u[name], i);
+            for (const [what, how] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, what, how);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, nothing);
+        });
+        return {
+            draw(o) {
+                // It only grows, so that layers of several sizes do not make it anew each time.
+                if (canvas.width < o.pw) canvas.width = o.pw;
+                if (canvas.height < o.ph) canvas.height = o.ph;
+                gl.viewport(0, 0, o.pw, o.ph); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+                [o.picture, o.soft, o.mask].forEach((m, i) => { if (m) { gl.activeTexture(gl.TEXTURE0 + i); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, m); } });
+                gl.uniform2f(u.size, o.w, o.h); gl.uniform1f(u.rim, o.rim); gl.uniform1f(u.time, o.time); gl.uniform1f(u.amount, o.amount); gl.uniform1f(u.wave, o.wave);
+                gl.uniform1f(u.masked, o.mask ? 1 : 0); gl.uniform1f(u.softened, o.soft ? 1 : 0); gl.uniform1i(u.kind, o.kind); gl.uniform4f(u.tone, ...o.tone);
+                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                return canvas;
+            },
+        };
     }
 
     // Width and height of a layer in the design.
@@ -366,8 +661,17 @@ class WallKilnPlayer {
         const w = l.w, h = l.h, kind = l.kind || 'snow', base = g.globalAlpha;
         const rnd = (i, s) => { const v = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return v - Math.floor(v); };
         const wrap = (v, m) => ((v % m) + m) % m;
+        // From the corner of the layer to its middle, and towards the mouse or away from it.
+        const mouse = this.pulled, reach = 320;
+        const put = (x, y) => {
+            x -= w / 2; y -= h / 2;
+            if (!mouse) return [x, y];
+            const dx = mouse.x - x, dy = mouse.y - y, f = mouse.by * Math.exp(-(dx * dx + dy * dy) / (reach * reach)) * 0.9;
+            return [x + dx * f, y + dy * f];
+        };
         g.beginPath(); g.rect(-w / 2, -h / 2, w, h); g.clip();
         g.fillStyle = g.strokeStyle = this.value(l, 'color') || '#fff';
+        if (kind === 'own') { this.ownParticles(g, l, n, rnd, put, base); return; }
         for (let i = 0; i < n; i++) {
             const a = rnd(i, 1), b = rnd(i, 2), c = rnd(i, 3), near = 0.35 + 0.65 * c;
             let x = a * w, y = b * h, r = 1 + 3 * c, alpha = near;
@@ -376,23 +680,41 @@ class WallKilnPlayer {
             } else if (kind === 'rain') {
                 y = wrap(b * h + t * 1500 * near, h + 60) - 30; x = wrap(a * w - t * 120 * near, w);
                 g.globalAlpha = base * near * 0.55; g.lineWidth = 1.4 * size * near;
-                g.beginPath(); g.moveTo(x, y); g.lineTo(x + 2.6 * size, y - 34 * size * near); g.stroke();
+                const [px, py] = put(x, y); g.beginPath(); g.moveTo(px, py); g.lineTo(px + 2.6 * size, py - 34 * size * near); g.stroke();
                 continue;
             } else if (kind === 'stars') {
                 r = 0.5 + 1.6 * c * c; alpha = 0.25 + 0.75 * Math.abs(Math.sin(t * (0.3 + c) + i));
             } else if (kind === 'fireflies') {
                 x = wrap(x + Math.sin(t * 0.5 * near + i) * 90 + Math.sin(t * 0.23 + i * 2) * 60, w);
                 y = wrap(y + Math.cos(t * 0.4 * near + i * 1.7) * 70, h); r = 1.5 + 2.5 * c; alpha = Math.max(0, Math.sin(t * (0.6 + c) + i * 3));
-                g.globalAlpha = base * alpha * 0.22; g.beginPath(); g.arc(x - w / 2, y - h / 2, r * size * 4, 0, 7); g.fill();
+                g.globalAlpha = base * alpha * 0.22; g.beginPath(); g.arc(...put(x, y), r * size * 4, 0, 7); g.fill();
             } else if (kind === 'dust') {
                 x = wrap(x + t * 14 * near, w); y = wrap(y - t * 9 * near + Math.sin(t * 0.4 + i) * 12, h); r = 0.8 + 2 * c; alpha = 0.15 + 0.4 * c;
             } else if (kind === 'bubbles') {
                 y = wrap(b * h - t * 60 * near, h + 60) - 30; x = wrap(x + Math.sin(t + i) * 14, w); r = 4 + 14 * c;
-                g.globalAlpha = base * 0.5 * near; g.lineWidth = 1.5; g.beginPath(); g.arc(x - w / 2, y - h / 2, r * size, 0, 7); g.stroke();
+                g.globalAlpha = base * 0.5 * near; g.lineWidth = 1.5; g.beginPath(); g.arc(...put(x, y), r * size, 0, 7); g.stroke();
                 continue;
             }
             g.globalAlpha = base * alpha;
-            g.beginPath(); g.arc(x - w / 2, y - h / 2, r * size, 0, 7); g.fill();
+            g.beginPath(); g.arc(...put(x, y), r * size, 0, 7); g.fill();
+        }
+    }
+    // Particles as the user wants them: with a picture, from somewhere, in a direction.
+    ownParticles(g, l, n, rnd, put, base) {
+        const w = l.w, h = l.h, or = (v, other) => v == null ? other : +v, m = this.ready(l.asset), life = Math.max(0.2, or(l.life, 6)), v = or(l.flow, 50) * 3, grain = or(l.grain, 50) / 50;
+        const way = or(l.dir, 0) * Math.PI / 180, wide = or(l.spread, 40) * Math.PI / 180, fall = or(l.fall, 0) * 3, turn = or(l.turn, 0) / 50;
+        for (let i = 0; i < n; i++) {
+            const whole = this.time / life + rnd(i, 1), round = Math.floor(whole), part = whole - round, age = part * life, j = i + (round % 991) * 1013;
+            const a = rnd(j, 2), b = rnd(j, 3), c = rnd(j, 4), d = rnd(j, 5);
+            let x = a * w, y = b * h;
+            if (l.from === 'middle') { x = w / 2; y = h / 2; } else if (l.from === 'top') y = 0; else if (l.from === 'bottom') y = h; else if (l.from === 'left') x = 0; else if (l.from === 'right') x = w;
+            const go = way + (c - 0.5) * wide, fast = v * (0.5 + 0.5 * d);
+            x += Math.sin(go) * fast * age; y += -Math.cos(go) * fast * age + fall * age * age / 2;
+            g.globalAlpha = base * (l.fade === false ? 1 : Math.min(1, part * 8, (1 - part) * 3));
+            const [px, py] = put(x, y), near = 0.5 + 0.5 * rnd(i, 6);
+            if (!m) { g.beginPath(); g.arc(px, py, 5 * grain * near, 0, 7); g.fill(); continue; }
+            const mw = m.naturalWidth || m.width, mh = m.naturalHeight || m.height, s = 70 * grain * near / Math.max(mw, mh);
+            g.save(); g.translate(px, py); g.rotate((turn ? a * 7 : 0) + turn * age * (d > 0.5 ? 1 : -1)); g.drawImage(m, -mw * s / 2, -mh * s / 2, mw * s, mh * s); g.restore();
         }
     }
 
@@ -437,8 +759,11 @@ if (typeof WALLKILN_DESIGN !== 'undefined') {
     const fit = () => player.resize(Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio));
     addEventListener('resize', () => fit());
     addEventListener('mousemove', e => {
-        player.mouse = { x: e.clientX / innerWidth * 2 - 1, y: e.clientY / innerHeight * 2 - 1 };
-        if (WALLKILN_DESIGN.layers.some(l => l.parallax)) player.wake();
+        player.point(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1);
+    });
+    addEventListener('mousedown', e => {
+        if (e.button) return;
+        player.point(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1); player.press();
     });
     window.wallpaperPropertyListener = {
         applyUserProperties: p => player.applyProperties(p),

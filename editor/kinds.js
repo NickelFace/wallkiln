@@ -3,7 +3,10 @@
 //
 // kinds.js — what a layer can be, and the samples a wallpaper can start from.
 'use strict';
-const COMMON = { visible: true, opacity: 100, rot: 0, anim: 'none', speed: 50, amount: 50, parallax: 0, bass: 0, blur: 0, glow: 0, glowColor: '#000000', blend: 'source-over' };
+const COMMON = { visible: true, opacity: 100, rot: 0, anim: 'none', speed: 50, amount: 50, parallax: 0, bass: 0, blur: 0, glow: 0, glowColor: '#000000', blend: 'source-over',
+    bright: 100, contrast: 100, saturate: 100, hue: 0, clip: 'none', clipSoft: 0, clipOut: false, warp: 'none', warpAmount: 12, warpSize: 160, warpSpeed: 50,
+    hover: 'none', click: 'none', clickTarget: '', dayOn: false, dayFrom: 6, dayTo: 18, daySoft: 30 };
+const OWN = { from: 'all', dir: 0, spread: 40, life: 6, fall: 0, turn: 0, fade: true, pull: 0 }; // of particles
 const LETTERS = { size: 90, font: 'Segoe UI', weight: 400, italic: false, color: '#ffffff', align: 'center', spacing: 0, stroke: 0, strokeColor: '#000000' };
 const TYPES = {
     image: { name: T('Picture', 'Картинка'), sign: '▣', pick: 'image/png,image/jpeg,image/webp,image/gif,image/bmp', make: { fit: 'cover', radius: 0 } },
@@ -15,7 +18,7 @@ const TYPES = {
         name: T('Shape', 'Фигура'), sign: '■',
         make: { w: 500, h: 300, shape: 'rect', fill: true, color: '#d9713c', color2: '#2b2f45', gradient: 'none', angle: 180, clear: false, radius: 24, stroke: 0, strokeColor: '#ffffff' },
     },
-    particles: { name: T('Particles', 'Частицы'), sign: '✦', make: { kind: 'snow', count: 180, grain: 50, flow: 50, color: '#ffffff' } },
+    particles: { name: T('Particles', 'Частицы'), sign: '✦', make: { kind: 'snow', count: 180, grain: 50, flow: 50, color: '#ffffff', pull: 0 } },
     sound: { name: T('Sound', 'Эквалайзер'), sign: '▥', make: { w: 1100, h: 260, kind: 'bars', count: 64, thickness: 60, gain: 100, color: '#ffc24b', color2: '#d9713c', gradient: 'none', angle: 180 } },
 };
 const FULL = ['image', 'video', 'particles']; // as large as the wallpaper at first
@@ -24,10 +27,38 @@ const ANIMS = [['none', T('None', 'Нет')], ['float', T('Float', 'Парит')
     ['zoom', T('Slow zoom', 'Медленный наезд')], ['spin', T('Spin', 'Вращается')], ['blink', T('Blink', 'Мерцает')]];
 const BLENDS = [['source-over', T('Normal', 'Обычное')], ['screen', T('Screen', 'Экран')], ['lighter', T('Add light', 'Свечение')], ['multiply', T('Multiply', 'Умножение')],
     ['overlay', T('Overlay', 'Перекрытие')], ['soft-light', T('Soft light', 'Мягкий свет')]];
+const WARPS = [['none', T('None', 'Нет')], ['water', T('Water', 'Вода')], ['shake', T('Hot air', 'Горячий воздух')], ['wind', T('Wind', 'Ветер')]];
+const CLIPS = [['none', T('None', 'Нет')], ['ellipse', T('Ellipse', 'Эллипс')], ['round', T('Round corners', 'Скруглённая')], ['triangle', T('Triangle', 'Треугольник')], ['diamond', T('Diamond', 'Ромб')],
+    ['hexagon', T('Hexagon', 'Шестиугольник')], ['star', T('Star', 'Звезда')], ['heart', T('Heart', 'Сердце')], ['picture', T('Picture…', 'Картинка…')]];
+const HOVERS = [['none', T('Nothing', 'Ничего')], ['grow', T('Grows', 'Растёт')], ['light', T('Lights up', 'Светлеет')], ['shake', T('Shakes', 'Дрожит')], ['show', T('Appears', 'Появляется')], ['hide', T('Disappears', 'Исчезает')]];
+const CLICKS = [['none', T('Nothing', 'Ничего')], ['bounce', T('Bounces', 'Подпрыгивает')], ['spin', T('Turns around', 'Делает оборот')], ['toggle', T('Shows or hides', 'Показывает или скрывает')]];
+const FROMS = [['all', T('Everywhere', 'Везде')], ['middle', T('The middle', 'Середина')], ['top', T('Top edge', 'Верхний край')], ['bottom', T('Bottom edge', 'Нижний край')], ['left', T('Left edge', 'Левый край')], ['right', T('Right edge', 'Правый край')]];
 const FONTS = ['Segoe UI', 'Bahnschrift', 'Arial', 'Georgia', 'Times New Roman', 'Trebuchet MS', 'Verdana', 'Impact', 'Consolas', 'Segoe Script', 'Comic Sans MS'].map(f => [f, f]);
 const FORMATS = [['HH:mm', '23:59'], ['HH:mm:ss', '23:59:59'], ['h:mm A', '11:59 PM'], ['dddd', T('Weekday', 'День недели')], ['D MMMM', T('Day and month', 'Число и месяц')],
     ['dddd, D MMMM', T('Weekday, day, month', 'День недели, число')], ['DD.MM.YYYY', '31.12.2026']];
 const EASES = [['linear', T('Even', 'Ровно')], ['in', T('Slow start', 'Плавное начало')], ['out', T('Slow end', 'Плавный конец')], ['in-out', T('Slow start and end', 'Плавно с обеих сторон')]];
+
+// An earlier WallKiln says that it cannot open what it does not know: keyframes
+// and groups came with 0.4.0, effects with 0.6.0, reactions with 0.7.0.
+function formatOf(design) {
+    const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
+    const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');
+    return all.some(acts) ? 4 : all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;
+}
+// The settings other people get for layers marked "In settings".
+function settingsOf(design) {
+    const p = {}; let order = 1;
+    const rgb = c => [1, 3, 5].map(i => +(parseInt(c.slice(i, i + 2), 16) / 255).toFixed(4)).join(' ');
+    for (const l of design.layers) {
+        if (!l.expose) continue;
+        const name = l.type === 'text' ? l.text.split('\n')[0].slice(0, 40) || l.name : l.name, condition = l.id + '_visible.value';
+        p[l.id + '_visible'] = { order: order++, text: name, type: 'bool', value: l.visible !== false };
+        if (l.type === 'text') p[l.id + '_text'] = { order: order++, text: T('Text', 'Текст'), type: 'textinput', value: l.text, condition };
+        // A colour from the settings would take the place of the keyframes.
+        if (/^#[0-9a-f]{6}$/i.test(l.color || '') && !((l.keys || {}).color || []).length) p[l.id + '_color'] = { order: order++, text: T('Colour', 'Цвет'), type: 'color', value: rgb(l.color), condition };
+    }
+    return p;
+}
 
 const blank = (layers, more) => ({ format: 1, width: 1920, height: 1080, background: '#101426', fps: 30, layers, ...more });
 const layer = (id, type, more) => ({ id, type, name: TYPES[type].name, x: 960, y: 540, ...(FULL.includes(type) ? { w: 1920, h: 1080 } : {}), ...COMMON, ...TYPES[type].make, ...more });
@@ -66,6 +97,16 @@ const TEMPLATES = [
         layer('l5', 'shape', { name: T('Hill', 'Холм'), shape: 'ellipse', x: 960, y: 1230, w: 2700, h: 640, color: '#2f4a3a', color2: '#16251f', gradient: 'linear', locked: true }),
         layer('l6', 'clock', { y: 560, size: 210, weight: 300, expose: true }),
     ], { format: 2, length: 50 })],
+    [T('Moon over a lake', 'Луна над озером'), () => blank([
+        sky('#0c1636', '#51609a'),
+        layer('l2', 'particles', { name: T('Stars', 'Звёзды'), kind: 'stars', count: 200, y: 280, h: 560 }),
+        layer('l3', 'shape', { name: T('Moon', 'Луна'), shape: 'ellipse', x: 1180, y: 260, w: 170, h: 170, color: '#fbf3d6', glow: 90, glowColor: '#bcd0ff' }),
+        layer('l4', 'shape', { name: T('Hill', 'Холм'), shape: 'ellipse', x: 300, y: 720, w: 1500, h: 420, color: '#1c2748', color2: '#10182f', gradient: 'linear' }),
+        layer('l5', 'shape', { name: T('Hill', 'Холм'), shape: 'ellipse', x: 1650, y: 740, w: 1400, h: 360, color: '#172142', color2: '#0d142a', gradient: 'linear' }),
+        layer('l6', 'shape', { name: T('Lake', 'Озеро'), y: 875, w: 1920, h: 410, radius: 0, color: '#3d4c84', color2: '#0b1430', gradient: 'linear' }),
+        layer('l7', 'shape', { name: T('Moon in the water', 'Луна в воде'), shape: 'ellipse', x: 1180, y: 850, w: 150, h: 300, color: '#ffe6a0', opacity: 80, blur: 5, warp: 'water', warpAmount: 34, warpSize: 110, warpSpeed: 45 }),
+        layer('l8', 'clock', { x: 560, y: 330, size: 200, weight: 300, expose: true }),
+    ], { format: 3 })],
     [T('Music', 'Музыка'), () => blank([
         sky('#120c24', '#3a1c4e', 135),
         layer('l2', 'particles', { kind: 'dust', count: 120, color: '#d7b6ff' }),

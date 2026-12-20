@@ -50,6 +50,17 @@ pub fn attach_console() {
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
+/// Do not hand the pipes of this process on to the programs it starts: whoever
+/// reads them would wait for the last of those to end.
+pub fn keep_streams() {
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: a handle that is missing or of another kind is refused.
+        unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
 // ── One process of a kind ─────────────────────────────────────────────────────
 
 fn run_dir() -> PathBuf {
@@ -266,14 +277,23 @@ pub fn set_shown(screen: Option<u32>, show: Show) -> Result<()> {
     shown.save()
 }
 
-/// Give the pages shown now new settings, as the window changes them.
-pub fn set_page_properties(properties: &str) -> Result<()> {
+/// Give the page of the wallpaper in `folder` new settings wherever it is shown.
+pub fn set_page_properties(folder: &Path, properties: &str) -> Result<()> {
+    let own = folder.file_name().unwrap_or_default().to_string_lossy();
+    let web = dirs::data_dir().unwrap_or_default().join("wallkiln").join("web");
+    let its = |page: &Path| {
+        let copy = page.strip_prefix(&web).ok().and_then(|p| p.components().next());
+        copy.is_some_and(|c| crate::web::first_copy(&c.as_os_str().to_string_lossy()) == own)
+    };
     let mut shown = Shown::load();
     let mut changed = false;
     for show in shown.all.iter_mut().chain(shown.screens.values_mut()) {
-        if let Show::Page { properties: p, mouse: true, .. } = show {
-            *p = properties.to_owned();
-            changed = true;
+        match show {
+            Show::Page { page, properties: p, mouse: true, .. } if its(page) => {
+                *p = properties.to_owned();
+                changed = true;
+            }
+            _ => {}
         }
     }
     if changed {
@@ -355,6 +375,14 @@ pub fn clear_shown(screen: Option<u32>) -> Result<bool> {
     }
     shown.save()?;
     Ok(had)
+}
+
+/// The paths of what a monitor shows: the wallpaper's folder where that is
+/// known, or else its file or page.
+pub fn shown_on(screen: u32) -> Option<String> {
+    let shown = Shown::load();
+    let show = shown.get(screen)?;
+    Some(show.scene().unwrap_or(show.needed()).to_string_lossy().into_owned())
 }
 
 /// The list as text, for telling which cached videos are in use.
@@ -1059,6 +1087,24 @@ fn job() -> HANDLE {
             std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         );
         job
+    }
+}
+
+/// A program with everything it starts: all of it ends when this is dropped.
+pub struct Family(HANDLE);
+
+impl Family {
+    pub fn of(child: &Child) -> Family {
+        let job = job();
+        assign(job, child);
+        Family(job)
+    }
+}
+
+impl Drop for Family {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this one's own.
+        unsafe { CloseHandle(self.0) };
     }
 }
 

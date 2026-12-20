@@ -1,0 +1,152 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// assistant.js — changes to a design that an AI assistant asks for over MCP
+// (src/mcp). It runs inside WallKiln, not in a page, after player.js and
+// kinds.js, so that the assistant has the layers and defaults of the editor.
+'use strict';
+const pairs = (...names) => names.map(n => [n]);
+const CHOICES = {
+    anim: ANIMS, blend: BLENDS, warp: WARPS, clip: CLIPS, hover: HOVERS, click: CLICKS, from: FROMS, weight: [[100], [300], [400], [600], [800]],
+    fit: pairs('cover', 'contain', 'stretch'), gradient: pairs('none', 'linear', 'radial'), shape: pairs('rect', 'ellipse'), align: pairs('left', 'center', 'right'),
+};
+const KINDS = { particles: pairs('snow', 'rain', 'stars', 'fireflies', 'dust', 'bubbles', 'own'), sound: pairs('bars', 'mirror', 'ring', 'wave') };
+// What the sliders of the editor allow (fields.js). A huge count or blur would stop the computer.
+const LIMITS = {
+    x: [-16384, 16384], y: [-16384, 16384], w: [1, 16384], h: [1, 16384], rot: [-36000, 36000], opacity: [0, 100], speed: [0, 1000], amount: [0, 1000], parallax: [-100, 100], bass: [0, 200],
+    blur: [0, 80], glow: [0, 120], bright: [0, 200], contrast: [0, 200], saturate: [0, 200], hue: [-180, 180], clipSoft: [0, 200], warpAmount: [0, 120], warpSize: [10, 1000], warpSpeed: [0, 200],
+    dayFrom: [0, 24], dayTo: [0, 24], daySoft: [0, 240], radius: [0, 8192], volume: [0, 100], rate: [10, 300], size: [8, 2000], spacing: [-20, 100], stroke: [0, 60], angle: [0, 360],
+    count: [5, 800], grain: [5, 200], flow: [0, 200], pull: [-100, 100], dir: [-180, 180], spread: [0, 360], life: [1, 30], fall: [-100, 100], turn: [0, 200], thickness: [5, 100], gain: [10, 300],
+};
+const ABOUT = {
+    x: 'middle of the layer, pixels from the left', y: 'middle of the layer, pixels from the top', w: 'width', h: 'height', rot: 'degrees', size: 'height of the letters in pixels',
+    asset: 'file name that add_file returned', fontAsset: 'own font: file name that add_file returned', clipAsset: 'for clip "picture": file name that add_file returned', mask: 'PNG whose opaque parts say where blur, warp and colours act',
+    anim: 'ready-made motion', speed: 'of anim', amount: 'strength of anim', parallax: 'moves with the mouse', bass: 'grows with the bass of the music that is playing', bright: 'percent', contrast: 'percent', saturate: 'percent', hue: 'degrees',
+    clip: 'cut the layer to a form', clipSoft: 'soft edge', clipOut: 'cut the form out instead', clipLight: 'bright parts of clipAsset stay instead of opaque ones', warp: 'bends the layer, moving', glow: 'light or shadow around it', glowColor: 'of glow',
+    hover: 'when the mouse is over the layer', click: 'when it is clicked', clickTarget: 'for click "toggle": id of the layer to show or hide; empty for itself', dayOn: 'seen only between dayFrom and dayTo (hours)', daySoft: 'minutes it takes to come and go',
+    expose: 'people can hide it and change its colour and text in the settings of the wallpaper', locked: 'cannot be moved by hand in the editor', color2: 'second colour, of gradient or the second hand', clear: 'the gradient fades to nothing', fill: 'false: only the outline (stroke)',
+    format: 'HH H hh h mm ss A, dddd ddd D DD, MMMM MMM MM M, YYYY YY, [plain text]', lang: 'language of day names: empty for that of the computer, or ru, en, uk, de, fr, es', count: 'how many', grain: 'size of a particle', flow: 'speed of the particles',
+    kind: 'what it looks like', pull: 'particles go to the mouse, or away when below 0', from: 'kind "own": where they start', dir: 'kind "own": direction, 0 is up', spread: 'kind "own": degrees', life: 'kind "own": seconds', fall: 'kind "own": gravity', turn: 'kind "own"', fade: 'kind "own"',
+    volume: 'percent; heard only when the user turned sound on', rate: 'percent', gain: 'height of the bars', name: 'shown in the list of layers', visible: 'false: hidden until a click shows it', radius: 'of the corners',
+};
+
+// Every field of a type with its default.
+function fieldsOf(type) {
+    const own = TYPES[type]; if (!own) throw Error('there is no layer type "' + type + '"; the types are ' + Object.keys(TYPES).join(', '));
+    const files = { image: { asset: '' }, video: { asset: '' }, particles: { asset: '', ...OWN } }[type] || {}, letters = own.make.font ? { fontAsset: '' } : {};
+    const box = own.make.font ? {} : { w: 1920, h: 1080 };
+    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', expose: false, locked: false };
+}
+const choicesOf = (type, key) => key === 'kind' ? KINDS[type] : key === 'shape' && type !== 'shape' ? null : CHOICES[key];
+const FILES = ['asset', 'fontAsset', 'clipAsset', 'mask'];
+
+function reference(type) {
+    const one = t => Object.fromEntries(Object.entries(fieldsOf(t)).map(([k, v]) => {
+        const f = { default: v }, c = choicesOf(t, k);
+        if (c) f.one_of = c.map(x => x[0]); else if (LIMITS[k]) f.range = LIMITS[k];
+        if (ABOUT[k]) f.about = ABOUT[k];
+        return [k, f];
+    }));
+    if (type) return { type, fields: one(type), keyframe_tracks: tracksOf({ ...fieldsOf(type) }) };
+    // All of them: what they share only once.
+    const shared = Object.keys(fieldsOf('shape')).filter(k => Object.keys(TYPES).every(t => k in fieldsOf(t) && k !== 'name' && JSON.stringify(one(t)[k]) === JSON.stringify(one('shape')[k])));
+    const pick = (o, yes) => Object.fromEntries(Object.entries(o).filter(([k]) => shared.includes(k) === yes));
+    return { every_layer: pick(one('shape'), true), types: Object.fromEntries(Object.keys(TYPES).map(t => [t, pick(one(t), false)])),
+        keyframe_tracks: { place: ['x', 'y'], size: 'size for text and clock, w and h for the others', rot: ['rot'], opacity: ['opacity'], color: ['color'] }, eases: EASES.map(e => e[0]), samples: samples() };
+}
+const samples = () => TEMPLATES.filter(t => t[1]).map(t => t[0]);
+
+function checked(type, key, v) {
+    const all = fieldsOf(type);
+    if (!(key in all)) throw Error('a ' + type + ' layer has no field "' + key + '"; its fields are ' + Object.keys(all).join(', '));
+    const c = choicesOf(type, key), was = all[key];
+    if (c) { if (!c.some(x => x[0] === v)) throw Error(key + ' is one of ' + c.map(x => JSON.stringify(x[0])).join(', ')); return v; }
+    if (typeof was === 'number') {
+        const [low, high] = LIMITS[key] || [-1e5, 1e5];
+        if (typeof v !== 'number' || !isFinite(v) || v < low || v > high) throw Error(key + ' is a number from ' + low + ' to ' + high);
+        return v;
+    }
+    if (typeof was === 'boolean') { if (typeof v !== 'boolean') throw Error(key + ' is true or false'); return v; }
+    if (typeof v !== 'string' || v.length > 4000) throw Error(key + ' is a text of at most 4000 letters');
+    if (/^#/.test(was) && !/^#[0-9a-f]{6}$/i.test(v)) throw Error(key + ' is a colour like #ff8800');
+    return v;
+}
+const layerOf = (d, id) => { const l = d.layers.find(l => l.id === id); if (!l) throw Error('there is no layer "' + id + '"; the layers are ' + (d.layers.map(l => l.id + ' (' + l.name + ')').join(', ') || 'none')); return l; };
+function tracksOf(l) { return { place: ['x', 'y'], size: l.size != null ? ['size'] : ['w', 'h'], rot: ['rot'], opacity: ['opacity'], ...(l.color != null ? { color: ['color'] } : {}) }; }
+
+function fill(d, l, fields) {
+    for (const [k, v] of Object.entries(fields || {})) {
+        const good = checked(l.type, k, v), track = Object.entries(tracksOf(l)).find(([, names]) => names.includes(k));
+        if (track && ((l.keys || {})[track[0]] || []).length) throw Error(k + ' of ' + l.id + ' follows its keyframes: change them with set_keyframes (track "' + track[0] + '"), or remove them first');
+        if (FILES.includes(k) && good === '') delete l[k]; else l[k] = good;
+    }
+    if (l.clickTarget) layerOf(d, l.clickTarget);
+    if ((l.type === 'image' || l.type === 'video') && !l.asset) throw Error('a layer of type ' + l.type + ' needs "asset": add the file with add_file first');
+    if (l.clip === 'picture' && !l.clipAsset) throw Error('clip "picture" needs "clipAsset"');
+}
+function move(d, l, position) {
+    if (position == null) return;
+    if (!Number.isInteger(position) || position < 0) throw Error('position is a whole number; 0 is the back');
+    d.layers = d.layers.filter(o => o !== l); d.layers.splice(Math.min(position, d.layers.length), 0, l);
+}
+
+const ASK = {
+    reference: (d, a) => reference(a.type),
+    start: (d, a) => {
+        if (!a.sample) { d = blank([]); } else {
+            const t = TEMPLATES.find(t => t[1] && t[0].toLowerCase() === String(a.sample).toLowerCase());
+            if (!t) throw Error('there is no sample "' + a.sample + '"; the samples are ' + samples().join(', '));
+            d = t[1]();
+        }
+        return ASK.wallpaper(d, a);
+    },
+    wallpaper: (d, a) => {
+        const whole = (v, low, high, what) => { if (!Number.isInteger(v) || v < low || v > high) throw Error(what + ' is a whole number from ' + low + ' to ' + high); return v; };
+        for (const k of ['width', 'height']) if (a[k] != null) d[k] = whole(a[k], 16, 16384, k);
+        if (a.background != null) { if (!/^#[0-9a-f]{6}$/i.test(a.background)) throw Error('background is a colour like #101426'); d.background = a.background; }
+        if (a.fps != null) { if (a.fps !== 30 && a.fps !== 60) throw Error('fps is 30 or 60'); d.fps = a.fps; }
+        if (a.length != null) { if (typeof a.length !== 'number' || !(a.length >= 1 && a.length <= 600)) throw Error('length is 1 to 600 seconds'); d.length = a.length; }
+        return { design: d };
+    },
+    add: (d, a) => {
+        if (d.layers.length >= 500) throw Error('a wallpaper has at most 500 layers');
+        fieldsOf(a.type);
+        let n = 1; while (d.layers.some(l => l.id === 'l' + n)) n++;
+        const size = FULL.includes(a.type) ? { w: d.width, h: d.height } : {};
+        const l = { id: 'l' + n, type: a.type, name: TYPES[a.type].name, x: d.width / 2, y: d.height / 2, ...size, ...COMMON, ...TYPES[a.type].make };
+        d.layers.push(l); fill(d, l, a.fields); move(d, l, a.position);
+        return { design: d, layer: l.id };
+    },
+    change: (d, a) => { const l = layerOf(d, a.layer); fill(d, l, a.fields); move(d, l, a.position); return { design: d, layer: l.id }; },
+    remove: (d, a) => {
+        const l = layerOf(d, a.layer); d.layers = d.layers.filter(o => o !== l);
+        for (const o of d.layers) if (o.clickTarget === l.id) { o.clickTarget = ''; o.click = 'none'; }
+        for (const g of Object.keys(d.groups || {})) { const left = d.layers.filter(o => o.group === g); if (left.length < 2) { for (const o of left) delete o.group; delete d.groups[g]; } }
+        if (d.groups && !Object.keys(d.groups).length) delete d.groups;
+        return { design: d };
+    },
+    keys: (d, a) => {
+        const l = layerOf(d, a.layer), names = tracksOf(l)[a.track], length = d.length || 10;
+        if (!names) throw Error('the tracks of ' + l.id + ' are ' + Object.keys(tracksOf(l)).join(', '));
+        if (!Array.isArray(a.keys) || a.keys.length > 500) throw Error('keys is a list of at most 500 keyframes');
+        const keys = a.keys.map(k => {
+            if (!k || typeof k.t !== 'number' || !(k.t >= 0 && k.t <= length)) throw Error('t of a keyframe is 0 to ' + length + ' seconds (the length of the wallpaper, see change_design)');
+            const ease = k.ease || 'linear'; if (!EASES.some(e => e[0] === ease)) throw Error('ease is one of ' + EASES.map(e => e[0]).join(', '));
+            const extra = Object.keys(k).find(n => !['t', 'ease', ...names].includes(n)); if (extra) throw Error('a keyframe of the track "' + a.track + '" has no "' + extra + '"; it has t, ease, ' + names.join(', '));
+            // What is not said stays as the layer has it.
+            return { t: Math.round(k.t * 20) / 20, ...Object.fromEntries(names.map(n => [n, checked(l.type, n, k[n] === undefined ? l[n] : k[n])])), e: ease };
+        }).sort((p, q) => p.t - q.t);
+        if (keys.some((k, i) => i && k.t === keys[i - 1].t)) throw Error('two keyframes of a track cannot be at the same moment (steps of 0.05 s)');
+        if (keys.length) l.keys = { ...l.keys, [a.track]: keys };
+        else if (l.keys) { delete l.keys[a.track]; if (!Object.keys(l.keys).length) delete l.keys; }
+        return { design: d, layer: l.id };
+    },
+    settings: d => settingsOf(d),
+};
+function assistant(what, design, args) {
+    try {
+        const done = ASK[what](JSON.parse(design), JSON.parse(args));
+        if (done.design) done.design.format = formatOf(done.design);
+        return JSON.stringify({ ok: done });
+    } catch (e) { return JSON.stringify({ error: e.message }); }
+}

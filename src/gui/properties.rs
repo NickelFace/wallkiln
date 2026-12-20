@@ -129,6 +129,72 @@ impl Panel {
         Ok(())
     }
 
+    /// The settings as an assistant reads them.
+    pub fn describe(&self) -> Value {
+        let one = |d: &Def| {
+            let kind = match d.kind.as_str() {
+                "textinput" => "text",
+                "combo" => "choice",
+                "scenetexture" => "file",
+                k => k,
+            };
+            let mut said = serde_json::json!({"setting": d.name, "label": d.label, "kind": kind, "value": self.values.get(&d.name)});
+            for key in ["min", "max", "step"] {
+                if d.kind == "slider" && d.def[key].is_number() {
+                    said[key] = d.def[key].clone();
+                }
+            }
+            if d.kind == "combo" {
+                said["one_of"] = options(d).into_iter().map(|(label, value)| serde_json::json!({"label": label, "value": value})).collect();
+            }
+            if d.kind == "usershortcut" {
+                said["note"] = "only the user can change it, in the window".into();
+            }
+            said
+        };
+        self.defs.iter().filter(|d| d.kind != "text").map(one).collect()
+    }
+
+    /// Change one setting for an assistant, and save it. `file` gives a file
+    /// back when it may be used. What a click opens stays the user's choice.
+    pub fn set(&mut self, name: &str, value: &Value, file: impl Fn(&str) -> anyhow::Result<String>) -> anyhow::Result<()> {
+        let names = || self.defs.iter().filter(|d| d.kind != "text").map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
+        let d = self.defs.iter().find(|d| d.name == name && d.kind != "text");
+        let d = d.ok_or_else(|| anyhow::anyhow!("there is no setting \"{name}\"; there are {}", names()))?;
+        let value = match d.kind.as_str() {
+            "bool" => value.as_bool().map(Value::Bool).ok_or_else(|| anyhow::anyhow!("{name} is true or false"))?,
+            "slider" => {
+                let (min, max) = (d.def["min"].as_f64().unwrap_or(0.0), d.def["max"].as_f64().unwrap_or(1.0));
+                let fits = value.as_f64().is_some_and(|v| (min..=max).contains(&v));
+                anyhow::ensure!(fits, "{name} is a number from {min} to {max}");
+                value.clone()
+            }
+            "color" => {
+                let parts = value.as_str().and_then(color).ok_or_else(|| anyhow::anyhow!("{name} is a colour like #ff8800"))?;
+                Value::String(format!("{} {} {}", parts[0], parts[1], parts[2]))
+            }
+            "combo" => {
+                let all = options(d);
+                let found =
+                    all.iter().find(|(_, v)| loose_eq(v, value)).or_else(|| all.iter().find(|(l, _)| Some(l.as_str()) == value.as_str()));
+                let said = || all.iter().map(|(l, v)| format!("{v} ({l})")).collect::<Vec<_>>().join(", ");
+                found.ok_or_else(|| anyhow::anyhow!("{name} is one of {}", said()))?.1.clone()
+            }
+            "textinput" => {
+                let text = value.as_str().filter(|t| t.len() <= 4000);
+                Value::String(text.ok_or_else(|| anyhow::anyhow!("{name} is a text of at most 4000 letters"))?.to_owned())
+            }
+            "file" | "scenetexture" => match value.as_str().ok_or_else(|| anyhow::anyhow!("{name} is the whole path of a file"))? {
+                "" => Value::String(String::new()),
+                path => Value::String(file(path)?),
+            },
+            "usershortcut" => anyhow::bail!("{name} says what a click opens: only the user can choose that, in the WallKiln window"),
+            other => anyhow::bail!("a setting of the kind {other} cannot be changed yet"),
+        };
+        self.values.insert(name.to_owned(), value);
+        self.save()
+    }
+
     fn reset(&mut self) {
         self.values = self.defaults.clone();
         if let Some(file) = crate::we::user_file(&self.folder) {
@@ -327,12 +393,7 @@ fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>) -> bool
         }
         "combo" => {
             ui.label(&d.label);
-            let options: Vec<(String, Value)> = d.def["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|o| (named(o["label"].as_str().unwrap_or(""), &text(&o["value"]), None), o["value"].clone()))
-                .collect();
+            let options = options(d);
             let shown = options.iter().find(|(_, v)| loose_eq(v, &value)).map_or_else(|| text(&value), |(l, _)| l.clone());
             egui::ComboBox::from_id_salt(&d.name).selected_text(shown).show_ui(ui, |ui| {
                 for (l, v) in &options {
@@ -362,6 +423,22 @@ fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>) -> bool
         }
         None => false,
     }
+}
+
+/// What a setting of the kind `combo` can be: labels and values.
+fn options(d: &Def) -> Vec<(String, Value)> {
+    let all = d.def["options"].as_array().into_iter().flatten();
+    all.map(|o| (named(o["label"].as_str().unwrap_or(""), &text(&o["value"]), None), o["value"].clone())).collect()
+}
+
+/// `#ff8800`, or three numbers from 0 to 1.
+fn color(text: &str) -> Option<[f32; 3]> {
+    if let Some(hex) = text.strip_prefix('#').filter(|h| h.len() == 6 && h.is_ascii()) {
+        let part = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok().map(|v| v as f32 / 255.0);
+        return Some([part(0)?, part(2)?, part(4)?]);
+    }
+    let parts: Vec<f32> = text.split_whitespace().map(|p| p.parse().ok().filter(|v| (0.0..=1.0).contains(v))).collect::<Option<_>>()?;
+    parts.try_into().ok()
 }
 
 /// The label of a setting without Chinese: what else it says, or else the name
@@ -500,6 +577,50 @@ fn operand(s: &str, values: &Map<String, Value>) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_assistant_changes_only_what_it_may() {
+        let defs = serde_json::json!([
+            {"name": "on", "type": "bool"}, {"name": "speed", "type": "slider", "min": 0, "max": 10}, {"name": "tint", "type": "color"},
+            {"name": "look", "type": "combo", "options": [{"label": "Day", "value": "1"}, {"label": "Night", "value": "2"}]},
+            {"name": "app", "type": "usershortcut"}, {"name": "photo", "type": "file"}, {"name": "note", "type": "text"},
+        ]);
+        let one = |d: &Value| Def { name: text(&d["name"]), kind: text(&d["type"]), label: text(&d["name"]), def: d.clone() };
+        let mut p = Panel {
+            folder: PathBuf::from(format!("wallkiln-test-{}", std::process::id())),
+            kind: "web".into(),
+            defs: defs.as_array().unwrap().iter().map(one).collect(),
+            defaults: Map::new(),
+            values: Map::new(),
+            stale: false,
+            internet: None,
+            asking: None,
+            openable: Vec::new(),
+        };
+        let mut set = |name: &str, value: Value| {
+            let said = p.set(name, &value, |f| if f == "/ok.png" { Ok(f.into()) } else { anyhow::bail!("not there") });
+            said.map(|_| p.values[name].clone()).map_err(|e| e.to_string())
+        };
+        assert_eq!(set("on", true.into()), Ok(true.into()));
+        assert_eq!(set("speed", 10.into()), Ok(10.into()));
+        assert_eq!(set("tint", "#ff0000".into()), Ok("1 0 0".into()));
+        assert_eq!(set("look", "Night".into()), Ok("2".into()));
+        assert_eq!(set("photo", "/ok.png".into()), Ok("/ok.png".into()));
+        for (name, bad) in [
+            ("on", Value::from("yes")),
+            ("speed", 11.into()),
+            ("tint", "red".into()),
+            ("look", "3".into()),
+            ("photo", "/secret".into()),
+            ("app", "cmd.exe".into()),
+            ("note", "x".into()),
+            ("none", 1.into()),
+        ] {
+            assert!(set(name, bad).is_err(), "{name}");
+        }
+        p.reset();
+        assert_eq!(p.describe().as_array().unwrap().len(), 6);
+    }
     use serde_json::json;
 
     #[test]

@@ -1,0 +1,264 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+
+fn temp(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("wallkiln-mcp-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    dir
+}
+
+fn server(dir: &Path) -> Server {
+    Server { root: dir.join("library"), dir: dir.join("work"), job: None, designs: Default::default() }
+}
+
+fn yes(folders: &[PathBuf]) -> Allowed {
+    Allowed { on: true, folders: folders.to_vec() }
+}
+
+/// What a tool answers, or why it does not.
+fn ask(server: &mut Server, allowed: &Allowed, name: &str, args: Value) -> Result<Value, String> {
+    match server.call(name, args.as_object().unwrap(), allowed) {
+        Ok(Said::Data(v)) => Ok(v),
+        Ok(Said::Text(t)) => Ok(t.into()),
+        Ok(Said::Picture(p, _)) => Ok(p.len().into()),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
+#[test]
+fn both_ways_of_the_protocol_are_spoken() {
+    let tmp = temp("protocol");
+    let mut s = server(&tmp);
+    let input = [
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "",
+        r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2099-01-01"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"delete_wallpaper"}}"#,
+        "{not json",
+        r#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#,
+    ]
+    .join("\n");
+    let mut out = Vec::new();
+    s.serve(input.as_bytes(), &mut out).unwrap();
+    let a: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(a.len(), 10, "a notification and an empty line get no answer");
+    assert_eq!(a[0]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!((&a[1]["id"], a[1]["result"].get("resultType")), (&json!("a"), None));
+    assert_eq!(a[2]["result"]["supportedVersions"], json!(["2026-07-28"]));
+    let modern = &a[3]["result"];
+    assert_eq!((&modern["resultType"], &modern["cacheScope"]), (&json!("complete"), &json!("public")));
+    assert_eq!(modern["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "wallkiln");
+    assert_eq!((&a[4]["error"]["code"], &a[4]["error"]["data"]["requested"]), (&json!(-32022), &json!("2099-01-01")));
+    assert_eq!(a[5]["error"]["code"], -32601);
+    assert_eq!(a[6]["error"]["code"], -32602);
+    assert_eq!(a[7]["error"]["code"], -32700);
+    assert_eq!(a[8]["result"]["protocolVersion"], LEGACY[0]);
+    assert_eq!(a[9]["result"], json!({}));
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn nothing_works_until_the_user_turns_it_on() {
+    let tmp = temp("off");
+    let mut s = server(&tmp);
+    let off = Allowed { on: false, folders: vec![tmp.join("in")] };
+    for tool in tools() {
+        assert_eq!(ask(&mut s, &off, tool["name"].as_str().unwrap(), json!({})), Err(OFF.to_owned()));
+    }
+    assert!(!crate::config::Config::default().ai, "it is off at first");
+    assert!(!toml::from_str::<crate::config::Config>("sound = true").unwrap().ai, "also after an update");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn files_are_used_only_in_the_folders_of_the_user() {
+    let tmp = temp("folders");
+    let allowed = yes(&[tmp.join("in")]);
+    for f in ["in/a.png", "out/secret.png", "in-other.png"] {
+        std::fs::write(tmp.join(f), b"x").unwrap();
+    }
+    let at = |p: &str| tmp.join(p).to_string_lossy().into_owned();
+    assert!(allowed.inside(&at("in/a.png")).is_ok());
+    for p in
+        [at("out/secret.png"), at("in/../out/secret.png"), at("in-other.png"), at("in/missing.png"), at("out"), "a.png".into(), "".into()]
+    {
+        assert!(allowed.inside(&p).is_err(), "{p}");
+    }
+    // A missing file outside sounds the same as one that is there.
+    let why = |p: &str| allowed.inside(&at(p)).unwrap_err().to_string().replace(&at(p), "");
+    assert_eq!(why("out/secret.png"), why("out/nothing.png"));
+    assert!(yes(&[]).inside(&at("in/a.png")).is_err());
+
+    let mut s = server(&tmp);
+    assert!(ask(&mut s, &allowed, "import_file", json!({"path": at("out/secret.png")})).is_err());
+    assert!(!tmp.join("library").exists());
+    ask(&mut s, &allowed, "start_design", json!({})).unwrap();
+    assert!(ask(&mut s, &allowed, "add_file", json!({"design": "d1", "path": at("out/secret.png")})).is_err());
+    assert_eq!(ask(&mut s, &allowed, "add_file", json!({"design": "d1", "path": at("in/a.png")})).unwrap()["file"], "a.png");
+
+    assert!(new_file(&at("in/new.zip"), "zip", &allowed).is_ok());
+    std::fs::write(tmp.join("in/old.zip"), b"old").unwrap();
+    for p in ["in/old.zip", "out/new.zip", "in/new.exe", "in/a.txt:b.zip", "in/none/new.zip"] {
+        assert!(new_file(&at(p), "zip", &allowed).is_err(), "{p}");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(tmp.join("out"), tmp.join("in/link")).unwrap();
+        assert!(allowed.inside(&at("in/link/secret.png")).is_err());
+    }
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn arguments_are_checked() {
+    let of = |v: Value| v.as_object().unwrap().clone();
+    assert!(check_args("apply_wallpaper", &of(json!({"wallpaper": "x"}))).is_ok());
+    for (args, why) in [
+        (json!({}), "\"wallpaper\" is missing"),
+        (json!({"wallpaper": 5}), "must be of the type string"),
+        (json!({"wallpaper": "x", "screen": 1.5}), "must be of the type integer"),
+        (json!({"wallpaper": "x", "allow_program": true}), "has no \"allow_program\""),
+    ] {
+        let said = check_args("apply_wallpaper", &of(args)).unwrap_err().to_string();
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+#[test]
+fn there_is_no_tool_for_what_is_the_users_own() {
+    let names: Vec<String> = tools().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
+    for name in &names {
+        assert!(!["delete", "internet", "program", "trash", "rename", "allow"].iter().any(|w| name.contains(w)), "{name}");
+        assert_eq!(names.iter().filter(|n| *n == name).count(), 1);
+    }
+    for t in tools() {
+        let known = &t["inputSchema"]["properties"];
+        for r in t["inputSchema"]["required"].as_array().unwrap() {
+            assert!(known.get(r.as_str().unwrap()).is_some(), "{t}");
+        }
+    }
+}
+
+#[test]
+fn wallpapers_are_found_by_id_and_title() {
+    let one = |id: &str, title: &str| Listed { folder: PathBuf::from(format!("/l/{id}")), id: id.into(), title: title.into() };
+    let all = || vec![one("1", "Rain"), one("2", "Snow"), one("3", "snow"), one("Snow", "Other")];
+    assert_eq!(pick(all(), "2").unwrap().id, "2");
+    assert_eq!(pick(all(), "rain").unwrap().id, "1");
+    assert_eq!(pick(all(), "Snow").unwrap().id, "Snow", "an id goes first");
+    let error = |w: &str| pick(all(), w).err().unwrap().to_string();
+    assert!(error("snow").contains("2, 3"), "{}", error("snow"));
+    assert!(error("../x").contains("no wallpaper"));
+}
+
+#[test]
+fn what_is_shown_is_recognised() {
+    let l = Listed { folder: PathBuf::from("/home/a/Lib/Orbit"), id: "Orbit".into(), title: "Orbit".into() };
+    assert!(l.is_shown_by("/home/a/Lib/Orbit"));
+    assert!(l.is_shown_by("file:///home/a/Lib/Orbit/video.mp4\n"));
+    assert!(l.is_shown_by(r"C:\Users\A\AppData\Roaming\wallkiln\web\orbit\index.html"));
+    assert!(l.is_shown_by("/home/a/.local/share/wallkiln/web/Orbit~2/index.html"));
+    assert!(!l.is_shown_by("/home/a/Lib/Orbit 2/index.html"));
+    assert!(!l.is_shown_by("/home/a/.local/share/wallkiln/web/Orbit 2/index.html"));
+    assert!(!l.is_shown_by("/home/a/.local/share/wallkiln/web/Orbital/index.html"));
+}
+
+#[test]
+fn base64_is_right() {
+    for (from, to) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
+        assert_eq!(base64(from.as_bytes()), to);
+    }
+    assert_eq!(base64(&[0xfb, 0xff]), "+/8=");
+}
+
+#[test]
+fn a_wallpaper_is_designed() {
+    let tmp = temp("design");
+    let (mut s, allowed) = (server(&tmp), yes(&[tmp.join("in")]));
+    std::fs::write(tmp.join("in/photo.png"), b"x").unwrap();
+    std::fs::write(tmp.join("in/clip.mp4"), b"x").unwrap();
+    let mut ask = |name: &str, args: Value| ask(&mut s, &allowed, name, args);
+
+    let all = ask("layer_reference", json!({})).unwrap();
+    assert!(all["samples"].as_array().unwrap().contains(&json!("Snowy night")));
+    assert_eq!(all["types"]["particles"]["kind"]["one_of"][0], "snow");
+    let text = ask("layer_reference", json!({"type": "text"})).unwrap();
+    assert_eq!(text["fields"]["opacity"]["range"], json!([0, 100]));
+
+    let made = ask("start_design", json!({"width": 2560, "height": 1440, "background": "#000010", "title": "Test"})).unwrap();
+    assert_eq!((&made["design"], &made["width"]), (&json!("d1"), &json!(2560)));
+    let added = ask("add_layer", json!({"design": "d1", "type": "text", "fields": {"text": "Hi", "expose": true}})).unwrap();
+    assert_eq!((&added["layer"]["x"], &added["layer"]["size"]), (&json!(1280), &json!(90)), "with the editor's own defaults");
+    ask("add_layer", json!({"design": "d1", "type": "shape", "fields": {"warp": "water"}, "position": 0})).unwrap();
+
+    // What is wrong is said, and changes nothing.
+    let before = ask("get_design", json!({"design": "d1"})).unwrap();
+    assert_eq!(before["design"]["format"], 3, "as the editor would save it");
+    assert_eq!(before["design"]["layers"][0]["id"], "l2");
+    for (name, args, why) in [
+        ("add_layer", json!({"design": "d1", "type": "script"}), "no layer type"),
+        ("add_layer", json!({"design": "d1", "type": "image"}), "needs \"asset\""),
+        ("add_layer", json!({"design": "d1", "type": "image", "fields": {"asset": "other.png"}}), "no file"),
+        ("add_layer", json!({"design": "d1", "type": "image", "fields": {"asset": "../../x.png"}}), "no file"),
+        ("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"opacity": 200}}), "0 to 100"),
+        ("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"opacity": "50"}}), "0 to 100"),
+        ("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"color": "red"}}), "#ff8800"),
+        ("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"id": "x"}}), "no field \"id\""),
+        ("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"__proto__x": 1}}), "no field"),
+        ("change_layer", json!({"design": "d1", "layer": "l9", "fields": {}}), "no layer \"l9\""),
+        ("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"blend": "burn"}}), "one of"),
+        ("set_keyframes", json!({"design": "d1", "layer": "l1", "track": "place", "keys": [{"t": 99}]}), "0 to 10"),
+        ("get_design", json!({"design": "d7"}), "no design"),
+    ] {
+        let said = ask(name, args.clone()).unwrap_err();
+        assert!(said.contains(why), "{args}: {said}");
+    }
+    assert_eq!(ask("get_design", json!({"design": "d1"})).unwrap(), before);
+
+    ask("add_file", json!({"design": "d1", "path": tmp.join("in/photo.png").to_string_lossy()})).unwrap();
+    ask("add_file", json!({"design": "d1", "path": tmp.join("in/clip.mp4").to_string_lossy()})).unwrap();
+    assert!(ask("add_layer", json!({"design": "d1", "type": "video", "fields": {"asset": "photo.png"}})).is_err());
+    ask("add_layer", json!({"design": "d1", "type": "image", "fields": {"asset": "photo.png"}})).unwrap();
+    let keys = json!([{"t": 5, "x": 900}, {"t": 0, "x": 100, "y": 200, "ease": "in-out"}]);
+    let keyed = ask("set_keyframes", json!({"design": "d1", "layer": "l1", "track": "place", "keys": keys})).unwrap();
+    let place = &keyed["layer"]["keys"]["place"];
+    assert_eq!((&place[0]["t"], &place[0]["e"], &place[1]["y"]), (&json!(0), &json!("in-out"), &json!(720)));
+    assert!(ask("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"x": 5}})).unwrap_err().contains("set_keyframes"));
+    ask("set_keyframes", json!({"design": "d1", "layer": "l1", "track": "place", "keys": []})).unwrap();
+    ask("remove_layer", json!({"design": "d1", "layer": "l2"})).unwrap();
+
+    let d = ask("get_design", json!({"design": "d1"})).unwrap();
+    assert_eq!((&d["design"]["format"], d["design"]["layers"].as_array().unwrap().len()), (&json!(1), 2));
+    assert!(d["design"]["layers"][0].get("keys").is_none());
+    let settings = design::ask("settings", &d["design"], &json!({})).unwrap();
+    assert_eq!((&settings["l1_text"]["value"], &settings["l1_color"]["value"]), (&json!("Hi"), &json!("1 1 1")));
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn every_sample_can_be_begun_and_old_designs_go() {
+    let tmp = temp("samples");
+    let (mut s, allowed) = (server(&tmp), yes(&[]));
+    let samples = ask(&mut s, &allowed, "layer_reference", json!({})).unwrap()["samples"].take();
+    for name in samples.as_array().unwrap() {
+        let made = ask(&mut s, &allowed, "start_design", json!({ "sample": name }));
+        assert!(made.is_ok(), "{name}: {made:?}");
+    }
+    assert!(ask(&mut s, &allowed, "start_design", json!({"sample": "Nothing"})).unwrap_err().contains("Snowy night"));
+    for _ in 0..9 {
+        ask(&mut s, &allowed, "start_design", json!({})).unwrap();
+    }
+    assert!(ask(&mut s, &allowed, "get_design", json!({"design": "d1"})).is_err());
+    assert_eq!(std::fs::read_dir(tmp.join("work")).unwrap().count(), 8, "their files go too");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}

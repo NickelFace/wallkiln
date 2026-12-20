@@ -77,8 +77,7 @@ function layerRow(l) {
     return el('div', { className: 'track' }, el('span', { className: 'label' }, el('button', { className: 'name', textContent: layerName(l), title: layerName(l), onclick: () => select([l.id]) })), lane);
 }
 
-// Keyframes and groups are unknown to WallKiln before 0.4.0, which then says so.
-function useFormat() { design.format = design.groups || design.layers.some(l => l.keys) ? 2 : 1; }
+function useFormat() { design.format = formatOf(design); }
 
 function removeKey() {
     if (!pickedKey) return false;
@@ -127,6 +126,7 @@ function drawTimeline() {
 function startTimeline() {
     $('play').title = $('play').ariaLabel = T('Play or stop (Space)', 'Запустить или остановить (пробел)'); $('play').onclick = () => play(!player.playing);
     $('rewind').title = $('rewind').ariaLabel = T('To the start', 'В начало'); $('rewind').onclick = () => goTo(0);
+    $('try').title = $('try').ariaLabel = T('Try what layers do under the mouse', 'Попробовать, что слои делают под мышью'); $('try').onclick = () => tryOut(!trying);
     $('length-label').firstChild.textContent = T('Repeats after, s ', 'Повтор через, с ');
     $('length').oninput = () => {
         const v = +$('length').value; if (!(v >= 1 && v <= 600)) return;

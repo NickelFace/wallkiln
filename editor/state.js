@@ -38,7 +38,7 @@ function redo() { if (drag) return; if (held) keep(); if (future.length) { histo
 function restore() {
     design = JSON.parse(history[history.length - 1]);
     picked = picked.filter(find); pickedKey = null; dirty = true;
-    player.set(design); player.at = Math.min(player.at, player.length()); refresh(); player.draw(performance.now());
+    player.set(design); player.at = Math.min(player.at, player.length()); if (brush) rereadBrush(); refresh(); player.draw(performance.now());
 }
 function buttons() { $('undo').disabled = history.length < 2; $('redo').disabled = !future.length; }
 function refresh() {
@@ -51,7 +51,8 @@ function refresh() {
 const withGroup = l => l.group ? design.layers.filter(o => o.group === l.group).map(o => o.id) : [l.id];
 function select(ids) {
     if (ids.length === picked.length && ids.every(id => picked.includes(id))) return;
-    picked = ids; pickedKey = null; refresh();
+    if (trying && ids.length) tryOut(false);
+    picked = ids; pickedKey = null; stopBrush(); refresh();
 }
 function toggle(ids) { select(ids.every(id => picked.includes(id)) ? picked.filter(id => !ids.includes(id)) : [...new Set([...picked, ...ids])]); }
 
@@ -98,20 +99,20 @@ function write(l, name, v) {
 function add(type, more) {
     const full = FULL.includes(type) ? { w: design.width, h: design.height } : {};
     const l = { id: newId('l', design.layers.map(x => x.id)), type, name: TYPES[type].name, x: design.width / 2, y: design.height / 2, ...full, ...clone(COMMON), ...clone(TYPES[type].make), ...more };
-    design.layers.push(l); picked = [l.id]; pickedKey = null;
+    design.layers.push(l); picked = [l.id]; pickedKey = null; stopBrush();
     change(true); refresh();
     return l;
 }
 function remove() {
     if (!picked.length) return;
-    design.layers = design.layers.filter(l => !picked.includes(l.id)); picked = []; pickedKey = null;
+    design.layers = design.layers.filter(l => !picked.includes(l.id)); picked = []; pickedKey = null; stopBrush();
     tidy(); change(true); refresh();
 }
 // Put copies of layers in front of the picked ones.
 function insert(layers, shift) {
-    const groups = {}, ids = design.layers.map(l => l.id), made = [];
+    const groups = {}, ids = design.layers.map(l => l.id), made = [], names = {};
     for (const from of layers) {
-        const l = clone(from); l.id = newId('l', ids); ids.push(l.id);
+        const l = clone(from); l.id = newId('l', ids); ids.push(l.id); names[from.id] = l.id;
         if (l.group) {
             if (!groups[l.group]) groups[l.group] = newGroup();
             l.group = groups[l.group];
@@ -120,9 +121,10 @@ function insert(layers, shift) {
         for (const k of keysOf(l, 'place')) { k.x += shift; k.y += shift; }
         made.push(l);
     }
+    for (const l of made) if (names[l.clickTarget]) l.clickTarget = names[l.clickTarget];
     const front = Math.max(-1, ...picks().map(l => design.layers.indexOf(l)));
     design.layers.splice(front < 0 ? design.layers.length : front + 1, 0, ...made);
-    picked = made.map(l => l.id); pickedKey = null;
+    picked = made.map(l => l.id); pickedKey = null; stopBrush();
     tidy(); change(true); refresh();
 }
 function duplicate() { if (picked.length) insert(picks(), 40); }

@@ -21,7 +21,7 @@
     <section id="stage"><canvas id="view"></canvas><canvas id="over" tabindex="0"></canvas>
       <div id="zoom"><button id="zoom-out" class="icon">−</button><button id="zoom-value"></button><button id="zoom-in" class="icon">＋</button></div></section>
     <section id="timeline">
-      <div id="time-tools"><button id="rewind" class="icon">⏮</button><button id="play" class="icon">▶</button><output id="now">00.00</output><span id="key-tools"></span><span class="gap"></span>
+      <div id="time-tools"><button id="rewind" class="icon">⏮</button><button id="play" class="icon">▶</button><button id="try" class="icon">☝</button><output id="now">00.00</output><span id="key-tools"></span><span class="gap"></span>
         <label id="length-label"><span></span><input id="length" type="number" min="1" max="600" step="1"></label></div>
       <div id="rows"></div>
     </section>
@@ -31,5 +31,5 @@
 <dialog id="start"><button id="start-language"></button><h1></h1><p></p><div class="cards"></div></dialog>
 <dialog id="info"><h1></h1><label><span></span><textarea id="describe" rows="5" maxlength="1500"></textarea></label><div class="row"><button class="main" id="info-ok"></button></div></dialog>
 <input type="file" id="file" hidden multiple>
-<script src="player.js"></script><script src="ui.js"></script><script src="kinds.js"></script><script src="state.js"></script><script src="layers.js"></script><script src="fields.js"></script><script src="stage.js"></script><script src="timeline.js"></script><script src="files.js"></script><script src="main.js"></script>
+<script src="player.js"></script><script src="ui.js"></script><script src="kinds.js"></script><script src="state.js"></script><script src="layers.js"></script><script src="fields.js"></script><script src="brush.js"></script><script src="stage.js"></script><script src="timeline.js"></script><script src="files.js"></script><script src="main.js"></script>
 </body></html>
