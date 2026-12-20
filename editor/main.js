@@ -57,7 +57,7 @@ function showStart() {
 
 function begin(d) {
     design = d; picked = []; pickedKey = null; history = [JSON.stringify(design)]; future = [];
-    if (player) { player.at = 0; player.set(design); } else player = new WallKilnPlayer(view, design, { editing: true, contain: true, view: look, drawn: () => { if (player && player.playing) moved(); } });
+    if (player) { player.at = 0; player.set(design); } else player = new WallKilnPlayer(view, design, { editing: true, contain: true, view: look, sandbox: 'sandbox.html', say: heardCode, drawn: () => { if (player && player.playing) moved(); } });
     fit(); refresh();
 }
 
@@ -87,7 +87,7 @@ function actions() {
     $('title').oninput = () => { title = $('title').value; dirty = true; };
 }
 async function main() {
-    words(); actions(); startTimeline();
+    words(); actions(); startTimeline(); startCoding();
     addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
     addEventListener('pagehide', () => navigator.sendBeacon('bye'));
     const ping = () => fetch('ping', { method: 'POST' });
@@ -98,7 +98,7 @@ async function main() {
     title = got.title || ''; describe = got.description || ''; $('title').value = title;
     begin(got.design || blank([]));
     new ResizeObserver(fit).observe(stage);
-    setInterval(() => { if ($('demo').checked && design.layers.some(l => l.type === 'sound' || l.bass > 0)) { player.heard = demoSound(performance.now() / 1000); player.wake(); } else player.heard.fill(0); }, 40);
+    setInterval(() => { if ($('demo').checked && (design.layers.some(l => l.type === 'sound' || l.bass > 0) || (trying && WallKilnScripts.listens(design)))) { player.heard = demoSound(performance.now() / 1000); player.wake(); } else player.heard.fill(0); }, 40);
     // The box of a clock changes with the time.
     setInterval(() => { if (!drag) drawOver(); }, 1000);
     document.fonts.ready.then(() => { player.wake(); drawOver(); });

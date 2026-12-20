@@ -24,6 +24,7 @@ const ABOUT = {
     anim: 'ready-made motion', speed: 'of anim', amount: 'strength of anim', parallax: 'moves with the mouse', bass: 'grows with the bass of the music that is playing', bright: 'percent', contrast: 'percent', saturate: 'percent', hue: 'degrees',
     clip: 'cut the layer to a form', clipSoft: 'soft edge', clipOut: 'cut the form out instead', clipLight: 'bright parts of clipAsset stay instead of opaque ones', warp: 'bends the layer, moving', glow: 'light or shadow around it', glowColor: 'of glow',
     hover: 'when the mouse is over the layer', click: 'when it is clicked', clickTarget: 'for click "toggle": id of the layer to show or hide; empty for itself', dayOn: 'seen only between dayFrom and dayTo (hours)', daySoft: 'minutes it takes to come and go',
+    code: 'JavaScript of this layer, without network or files. Events: init(), update(seconds), cursorClick(p), cursorEnter(p), cursorLeave(p), cursorMove(p). It has thisLayer (read and set ' + Object.keys(WallKilnScripts.FIELDS).join(', ') + '; null gives the value of the design back), thisScene.getLayer(name or id), thisScene.width, thisScene.height, engine.runtime, engine.frametime, engine.timeOfDay (0 to 1), engine.bass, engine.audio (64 values), input.cursorWorldPosition, shared, console.log. design_picture shows its errors',
     expose: 'people can hide it and change its colour and text in the settings of the wallpaper', locked: 'cannot be moved by hand in the editor', color2: 'second colour, of gradient or the second hand', clear: 'the gradient fades to nothing', fill: 'false: only the outline (stroke)',
     format: 'HH H hh h mm ss A, dddd ddd D DD, MMMM MMM MM M, YYYY YY, [plain text]', lang: 'language of day names: empty for that of the computer, or ru, en, uk, de, fr, es', count: 'how many', grain: 'size of a particle', flow: 'speed of the particles',
     kind: 'what it looks like', pull: 'particles go to the mouse, or away when below 0', from: 'kind "own": where they start', dir: 'kind "own": direction, 0 is up', spread: 'kind "own": degrees', life: 'kind "own": seconds', fall: 'kind "own": gravity', turn: 'kind "own"', fade: 'kind "own"',
@@ -35,7 +36,7 @@ function fieldsOf(type) {
     const own = TYPES[type]; if (!own) throw Error('there is no layer type "' + type + '"; the types are ' + Object.keys(TYPES).join(', '));
     const files = { image: { asset: '' }, video: { asset: '' }, particles: { asset: '', ...OWN } }[type] || {}, letters = own.make.font ? { fontAsset: '' } : {};
     const box = own.make.font ? {} : { w: 1920, h: 1080 };
-    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', expose: false, locked: false };
+    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, locked: false };
 }
 const choicesOf = (type, key) => key === 'kind' ? KINDS[type] : key === 'shape' && type !== 'shape' ? null : CHOICES[key];
 const FILES = ['asset', 'fontAsset', 'clipAsset', 'mask'];
@@ -67,8 +68,13 @@ function checked(type, key, v) {
         return v;
     }
     if (typeof was === 'boolean') { if (typeof v !== 'boolean') throw Error(key + ' is true or false'); return v; }
+    if (key === 'code') return codeOf(v);
     if (typeof v !== 'string' || v.length > 4000) throw Error(key + ' is a text of at most 4000 letters');
     if (/^#/.test(was) && !/^#[0-9a-f]{6}$/i.test(v)) throw Error(key + ' is a colour like #ff8800');
+    return v;
+}
+function codeOf(v) {
+    if (typeof v !== 'string' || v.length > WallKilnScripts.LONGEST) throw Error('code is a text of at most ' + WallKilnScripts.LONGEST + ' letters');
     return v;
 }
 const layerOf = (d, id) => { const l = d.layers.find(l => l.id === id); if (!l) throw Error('there is no layer "' + id + '"; the layers are ' + (d.layers.map(l => l.id + ' (' + l.name + ')').join(', ') || 'none')); return l; };
@@ -78,7 +84,7 @@ function fill(d, l, fields) {
     for (const [k, v] of Object.entries(fields || {})) {
         const good = checked(l.type, k, v), track = Object.entries(tracksOf(l)).find(([, names]) => names.includes(k));
         if (track && ((l.keys || {})[track[0]] || []).length) throw Error(k + ' of ' + l.id + ' follows its keyframes: change them with set_keyframes (track "' + track[0] + '"), or remove them first');
-        if (FILES.includes(k) && good === '') delete l[k]; else l[k] = good;
+        if ((FILES.includes(k) || k === 'code') && good === '') delete l[k]; else l[k] = good;
     }
     if (l.clickTarget) layerOf(d, l.clickTarget);
     if ((l.type === 'image' || l.type === 'video') && !l.asset) throw Error('a layer of type ' + l.type + ' needs "asset": add the file with add_file first');
@@ -106,6 +112,7 @@ const ASK = {
         if (a.background != null) { if (!/^#[0-9a-f]{6}$/i.test(a.background)) throw Error('background is a colour like #101426'); d.background = a.background; }
         if (a.fps != null) { if (a.fps !== 30 && a.fps !== 60) throw Error('fps is 30 or 60'); d.fps = a.fps; }
         if (a.length != null) { if (typeof a.length !== 'number' || !(a.length >= 1 && a.length <= 600)) throw Error('length is 1 to 600 seconds'); d.length = a.length; }
+        if (a.code != null) { if (codeOf(a.code)) d.code = a.code; else delete d.code; }
         return { design: d };
     },
     add: (d, a) => {

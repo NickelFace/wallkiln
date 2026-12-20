@@ -18,6 +18,7 @@
 //   particles of kind 'own' (asset, from, dir, spread, life, fall, turn, fade) and pull, to the mouse;
 //   hover and click (clickTarget): what a layer does under the mouse;
 //   dayOn, dayFrom, dayTo, daySoft: the hours it is seen in, and the minutes it takes to come and go.
+// Format 5 adds `code` to layers and to the design: see code.js.
 'use strict';
 class WallKilnPlayer {
     constructor(canvas, design, options) {
@@ -42,6 +43,8 @@ class WallKilnPlayer {
         this.user = {}; // values from the wallpaper's settings
         this.at = 0; // seconds into the keyframes
         this.playing = !this.options.editing;
+        this.coded = !this.options.editing; // whether the code of the design runs; in the editor only while it is tried
+        this.scripts = null;
         this.set(design);
     }
 
@@ -58,7 +61,19 @@ class WallKilnPlayer {
             this.media.delete(name);
         }
         for (const id of this.sheets.keys()) if (!design.layers.some(l => l.id === id && this.special(l))) this.sheets.delete(id);
+        this.startCode();
         this.wake();
+    }
+
+    // Run the code of the design, or stop it. The same code goes on as it is.
+    run(on) { this.coded = on; this.startCode(); this.wake(); }
+    startCode() {
+        const all = this.coded ? WallKilnScripts.of(this.design) : [], text = JSON.stringify(all);
+        if (this.scripts && this.scripts.text === text) return;
+        if (this.scripts) { this.scripts.end(); this.scripts = null; }
+        if (!all.length) return;
+        this.scripts = new WallKilnScripts(this, all, this.options.say || (m => (m.kind === 'error' ? console.error : console.log)('code' + (m.id ? ' of ' + m.id : '') + ': ' + m.text)));
+        this.scripts.text = text;
     }
 
     url(name) { return (this.options.assets || 'assets/') + encodeURIComponent(name) + (this.options.version || ''); }
@@ -95,7 +110,11 @@ class WallKilnPlayer {
     }
 
     // ── Values the user of the wallpaper changed ──
-    value(l, name) {
+    // `plain`: without what the code has set.
+    value(l, name, plain) {
+        const set = !plain && this.scripts && this.scripts.values.get(l.id);
+        // What the user hid stays hidden.
+        if (set && name in set && !(name === 'visible' && this.user[l.id + '_visible'] === false && l.visible !== false)) return set[name];
         const v = this.user[l.id + '_' + name];
         return v === undefined ? l[name] : v;
     }
@@ -110,6 +129,7 @@ class WallKilnPlayer {
             } else if (name.endsWith('_visible')) this.user[name] = v === true || v === 'true' || v === 1;
             else if (name.endsWith('_text')) this.user[name] = String(v);
         }
+        if (this.scripts) this.scripts.stale = true;
         this.wake();
     }
 
@@ -117,6 +137,7 @@ class WallKilnPlayer {
     shown(l) { return this.value(l, 'visible') !== false; }
     moves() {
         if (this.options.editing && this.playing) return true;
+        if (this.scripts && this.scripts.moves()) return true;
         const on = l => { const t = this.touch.get(l.id); return this.shown(l) !== !!(t && t.flipped) || this.reacting(l); };
         return this.design.layers.some(l => on(l) && (['video', 'particles', 'sound'].includes(l.type) ||
             (l.anim && l.anim !== 'none') || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.keys && this.playing))) ||
@@ -163,6 +184,8 @@ class WallKilnPlayer {
         this.bass += (Math.min(1, low) - this.bass) * 0.35;
         for (const k of ['x', 'y']) this.look[k] += (this.mouse[k] - this.look[k]) * Math.min(1, passed / 180);
 
+        if (this.scripts) this.scripts.frame(passed);
+
         const g = this.g, W = this.canvas.width, H = this.canvas.height, d = this.design;
         g.setTransform(1, 0, 0, 1, 0, 0);
         g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.filter = 'none'; g.shadowBlur = 0; g.shadowColor = 'transparent';
@@ -183,8 +206,12 @@ class WallKilnPlayer {
 
     // ── Keyframes ──
     length() { const s = +this.design.length; return s > 0 ? Math.min(600, s) : 10; }
-    // The layer with the values its keyframes give it at this moment.
+    // The layer with the values its keyframes and its code give it at this moment.
     now(l) {
+        const o = this.keyed(l), set = this.scripts && this.scripts.values.get(l.id);
+        return set ? { ...o, ...set } : o;
+    }
+    keyed(l) {
         if (!l.keys) return l;
         const o = { ...l };
         for (const track in l.keys) {
@@ -234,7 +261,7 @@ class WallKilnPlayer {
     // ── The mouse and the time of day ──
     // x and y from -1 to 1 over the screen, in the editor over the wallpaper.
     point(x, y) { this.mouse = { x, y }; this.pointed = true; if (this.listens()) this.wake(); }
-    listens() { return this.design.layers.some(l => l.parallax || l.pull || (l.hover && l.hover !== 'none')); }
+    listens() { return (this.scripts && !this.scripts.ended) || this.design.layers.some(l => l.parallax || l.pull || (l.hover && l.hover !== 'none')); }
     inDesign(m) {
         const d = this.design;
         return this.options.editing ? { x: (m.x + 1) / 2 * d.width, y: (m.y + 1) / 2 * d.height }
@@ -256,10 +283,14 @@ class WallKilnPlayer {
         return t;
     }
     still(l) { return !!this.options.still && this.options.still.includes(l.id); }
+    seen(l) { const t = this.touch.get(l.id); return this.shown(l) !== !!(t && t.flipped) && this.daylight(l) > 0.05; }
     press() {
+        const code = this.scripts;
+        if (code && code.clickable({ id: '' })) { code.click(''); this.wake(); } // the code of the wallpaper hears every click
         // Only the front one of those that do something.
-        const l = [...this.design.layers].reverse().find(l => l.click && l.click !== 'none' && (this.shown(l) || this.feel(l).flipped) && this.daylight(l) > 0.05 && this.under(l));
+        const l = [...this.design.layers].reverse().find(l => ((l.click && l.click !== 'none') || (code && code.clickable(l))) && (this.shown(l) || this.feel(l).flipped) && this.daylight(l) > 0.05 && this.under(l));
         if (!l) return false;
+        if (code && code.clickable(l)) code.click(l.id);
         this.feel(l).pressed = this.time || 0;
         if (l.click === 'toggle') {
             const to = l.clickTarget ? this.design.layers.find(o => o.id === l.clickTarget) : l;
@@ -770,7 +801,7 @@ if (typeof WALLKILN_DESIGN !== 'undefined') {
         setPaused: p => player.setPaused(p),
     };
     // Asked for only when it is used: WallKiln then listens to the sound.
-    if (WALLKILN_DESIGN.layers.some(l => l.type === 'sound' || l.bass > 0)) {
+    if (WALLKILN_DESIGN.layers.some(l => l.type === 'sound' || l.bass > 0) || WallKilnScripts.listens(WALLKILN_DESIGN)) {
         const listen = window['wallpaperRegister' + 'AudioListener'];
         if (listen) listen(v => { player.heard = v; });
     }

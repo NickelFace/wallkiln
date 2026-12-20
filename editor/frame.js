@@ -5,11 +5,12 @@
 // (src/editor/frame.rs opens it in a browser without a window).
 'use strict';
 (async () => {
+    const said = []; // by the code of the design
     const tell = (path, body) => fetch(path, { method: 'POST', body });
     try {
         const job = await (await fetch('job')).json(), canvas = document.getElementById('view');
         canvas.width = job.width; canvas.height = job.height;
-        const player = new WallKilnPlayer(canvas, job.design, { editing: true, hour: job.hour });
+        const player = new WallKilnPlayer(canvas, job.design, { editing: true, hour: job.hour, sandbox: 'sandbox.html', say: m => said.push((m.kind === 'error' ? 'error' : 'log') + (m.id ? ' in the code of ' + m.id : ' in the code of the wallpaper') + ': ' + m.text) });
         player.setPaused(true);
         const until = (promise, ms) => Promise.race([promise, new Promise(r => setTimeout(r, ms))]);
         const event = (o, ...names) => new Promise(r => { for (const n of names) o.addEventListener(n, r, { once: true }); });
@@ -24,6 +25,20 @@
         player.playing = false; player.at = job.second % player.length();
         // More than once: the equaliser and the bass rise step by step.
         for (let i = 0; i < 15; i++) { const now = performance.now() + i * 100; player.start = now - job.second * 1000; player.draw(now); }
+        // Code is run from the start to this moment, at most its last 20 seconds.
+        player.run(true);
+        if (player.scripts) {
+            const steps = Math.max(2, Math.min(600, Math.round(job.second * 30))), end = performance.now() + 15000;
+            await player.scripts.answer(8000);
+            if (!player.scripts.ready) player.scripts.late();
+            for (let i = 1; i <= steps && !player.scripts.ended && performance.now() < end; i++) {
+                player.time = job.second - (steps - i) / 30; player.at = player.time % player.length();
+                player.scripts.frame(1000 / 30); await player.scripts.answer(WallKilnScripts.PATIENCE);
+                if (player.scripts.waiting) player.scripts.late();
+            }
+            const now = performance.now(); player.start = now - job.second * 1000; player.at = job.second % player.length(); player.draw(now);
+        }
+        if (said.length) await tell('said', said.slice(0, 20).join('\n').slice(0, 4000));
         const picture = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.9));
         await tell('done', picture);
     } catch (e) { await tell('failed', String(e && e.message || e)); }

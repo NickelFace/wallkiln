@@ -236,6 +236,11 @@ fn a_wallpaper_is_designed() {
     assert!(ask("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"x": 5}})).unwrap_err().contains("set_keyframes"));
     ask("set_keyframes", json!({"design": "d1", "layer": "l1", "track": "place", "keys": []})).unwrap();
     ask("remove_layer", json!({"design": "d1", "layer": "l2"})).unwrap();
+    ask("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"code": "function update() { thisLayer.rot += 1; }"}})).unwrap();
+    assert_eq!(ask("get_design", json!({"design": "d1"})).unwrap()["design"]["format"], 5);
+    assert!(ask("change_design", json!({"design": "d1", "code": "x".repeat(20001)})).unwrap_err().contains("20000"));
+    let without = ask("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"code": ""}})).unwrap();
+    assert!(without["layer"].get("code").is_none());
 
     let d = ask("get_design", json!({"design": "d1"})).unwrap();
     assert_eq!((&d["design"]["format"], d["design"]["layers"].as_array().unwrap().len()), (&json!(1), 2));

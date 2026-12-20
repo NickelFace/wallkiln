@@ -26,15 +26,25 @@ mod frame;
 
 pub use frame::picture;
 
-const PLAYER: &str = include_str!("../editor/player.js");
+/// What draws a wallpaper, in the editor and on the desktop.
+pub const PLAYER: &str = concat!(include_str!("../editor/code.js"), "\n", include_str!("../editor/player.js"));
+const SANDBOX: &[u8] = include_bytes!("../editor/sandbox.html");
+/// The code of a wallpaper runs under this page. It may come from somebody
+/// else, so it gets no origin, no network and nothing of the editor.
+const SANDBOX_POLICY: &str =
+    "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; sandbox allow-scripts; \
+                              frame-ancestors 'self'";
+/// Letters one script may have (`code.js` says the same).
+const LONGEST_CODE: usize = 20_000;
 /// The scripts of the editor's page, in the order it loads them.
-const SCRIPTS: [(&str, &str); 10] = [
+const SCRIPTS: [(&str, &str); 11] = [
     ("ui.js", include_str!("../editor/ui.js")),
     ("kinds.js", include_str!("../editor/kinds.js")),
     ("state.js", include_str!("../editor/state.js")),
     ("layers.js", include_str!("../editor/layers.js")),
     ("fields.js", include_str!("../editor/fields.js")),
     ("brush.js", include_str!("../editor/brush.js")),
+    ("coding.js", include_str!("../editor/coding.js")),
     ("stage.js", include_str!("../editor/stage.js")),
     ("timeline.js", include_str!("../editor/timeline.js")),
     ("files.js", include_str!("../editor/files.js")),
@@ -238,14 +248,16 @@ fn read_design(folder: &Path) -> Result<Value> {
 }
 
 fn check_design(design: &Value) -> Result<()> {
-    // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, since 0.6.0;
-    // 4 has reactions, hours and particles of one's own, since 0.7.0.
-    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=4).contains(&f)), "made by a newer WallKiln");
+    // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, and 4 reactions,
+    // hours and particles of one's own, since 0.8.0; 5 has code, since 0.9.0.
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=5).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     let layers = design["layers"].as_array().context("the design has no layers")?;
     anyhow::ensure!(layers.len() <= 500, "too many layers");
     anyhow::ensure!(layers.iter().all(|l| l["id"].is_string() && l["type"].is_string()), "a layer is damaged");
+    let short = |code: &Value| code.is_null() || code.as_str().is_some_and(|c| c.encode_utf16().count() <= LONGEST_CODE);
+    anyhow::ensure!(layers.iter().chain([design]).all(|l| short(&l["code"])), "the code of a layer is longer than {LONGEST_CODE} letters");
     Ok(())
 }
 
@@ -326,7 +338,13 @@ pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
     let used = names(design)?;
     let title = request["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("My wallpaper").to_owned();
     let layers = design["layers"].as_array().context("no layers")?;
-    let sound = layers.iter().any(|l| l["type"] == "sound" || l["bass"].as_f64().is_some_and(|b| b > 0.0));
+    // As `WallKilnScripts.listens` in code.js.
+    let hears = |code: &Value| {
+        let code: String = code.as_str().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
+        code.contains("engine.bass") || code.contains("engine.audio")
+    };
+    let sound = layers.iter().any(|l| l["type"] == "sound" || l["bass"].as_f64().is_some_and(|b| b > 0.0))
+        || layers.iter().chain([design]).any(|l| hears(&l["code"]));
     let mut project = json!({
         "title": title,
         "description": request["description"].as_str().unwrap_or(""),
@@ -506,6 +524,17 @@ pub fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn send_sandbox(stream: &mut TcpStream) -> Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\
+         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: {SANDBOX_POLICY}\r\n\r\n",
+        SANDBOX.len()
+    )?;
+    stream.write_all(SANDBOX)?;
+    Ok(())
+}
+
 fn reply(stream: &mut TcpStream, status: &str, kind: &str, extra: &str, length: u64) -> Result<()> {
     // The page gets nothing from anywhere else, and tells its address to nobody.
     write!(
@@ -564,6 +593,7 @@ fn get(server: &Server, stream: &mut TcpStream, route: &str, request: &Request) 
     match route {
         "" => send(stream, "text/html; charset=utf-8", include_bytes!("../editor/editor.html")),
         "editor.css" => send(stream, "text/css; charset=utf-8", include_bytes!("../editor/editor.css")),
+        "sandbox.html" => send_sandbox(stream),
         "player.js" => send(stream, "text/javascript; charset=utf-8", PLAYER.as_bytes()),
         // Open as long as the page is, also while the browser lets it sleep.
         "alive" => {
@@ -761,7 +791,7 @@ mod tests {
     fn designs_of_this_and_earlier_versions_are_opened() {
         let of = |format: Value| check_design(&json!({"format": format, "width": 1920, "height": 1080, "layers": []})).is_ok();
         assert!(of(json!(1)) && of(json!(2)) && of(json!(3)) && of(json!(4)));
-        assert!(!of(json!(0)) && !of(json!(5)) && !of(Value::Null));
+        assert!(of(json!(5)) && !of(json!(0)) && !of(json!(6)) && !of(Value::Null));
     }
 
     #[test]
@@ -770,6 +800,76 @@ mod tests {
         let loaded: Vec<&str> = page.split("<script src=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
         let served: Vec<&str> = std::iter::once("player.js").chain(SCRIPTS.iter().map(|(name, _)| *name)).collect();
         assert_eq!(loaded, served);
+    }
+
+    /// The worker of code.js without a browser: what it answers to messages.
+    fn code_says(scripts: Value, messages: &[Value]) -> Vec<Value> {
+        let runtime = rquickjs::Runtime::new().unwrap();
+        let context = rquickjs::Context::full(&runtime).unwrap();
+        context.with(|ctx| {
+            let start = json!({"start": {"scripts": scripts, "width": 1920, "height": 1080,
+                "layers": [{"id": "l1", "name": "Moon", "type": "shape"}, {"id": "l2", "name": "Word", "type": "text"}],
+                "values": {"l1": {"x": 100, "y": 50, "visible": true, "color": "#ffffff"}, "l2": {"x": 5, "text": "Hi"}}}});
+            let all: Vec<Value> = std::iter::once(start).chain(messages.iter().cloned()).collect();
+            let source = format!(
+                "{}\nvar out = [], self = globalThis; self.postMessage = m => out.push(m);\n\
+                 const first = {}; first[0].start.fields = WallKilnScripts.FIELDS;\n\
+                 (0, eval)(WallKilnScripts.source()); for (const data of first) self.onmessage({{ data }}); JSON.stringify(out)",
+                include_str!("../editor/code.js"),
+                Value::Array(all)
+            );
+            let said: String = ctx.eval(source).map_err(|_| format!("{:?}", ctx.catch())).unwrap();
+            serde_json::from_str(&said).unwrap()
+        })
+    }
+
+    fn moment(time: f64, over: &[&str], clicks: &[&str]) -> Value {
+        json!({"frame": {"time": time, "passed": 0.5, "day": 0.5, "mouse": {"x": 7, "y": 8}, "over": over, "clicks": clicks, "values": {}}})
+    }
+
+    #[test]
+    fn code_changes_layers_and_hears_the_mouse() {
+        let code = "let n = 0; const word = thisScene.getLayer('Word');\n\
+            export function init() { thisLayer.x = thisLayer.x + 1; }\n\
+            export function update(s) { thisLayer.y += 10 * s; if (engine.runtime > 1) thisLayer.x = null; }\n\
+            function cursorEnter() { thisLayer.color = '#ff0000'; }\n\
+            function cursorClick(p) { word.text = 'Clicks: ' + (++n) + ' at ' + p.x; shared.n = n; }";
+        let said = code_says(json!([{"id": "l1", "code": code}]), &[moment(0.5, &["l1"], &["l1"]), moment(1.5, &[], &[])]);
+        assert_eq!(said[0]["ready"]["l1"], json!(["init", "update", "cursorClick", "cursorEnter"]));
+        assert_eq!(said[0]["set"], json!({"l1": {"x": 101}}));
+        assert_eq!(said[1]["set"], json!({"l1": {"color": "#ff0000", "y": 55}, "l2": {"text": "Clicks: 1 at 7"}}));
+        assert_eq!(said[2]["set"], json!({"l1": {"y": 60, "x": null}}), "null gives the value of the design back");
+    }
+
+    #[test]
+    fn wrong_code_is_told_and_stops_alone() {
+        let scripts = json!([
+            {"id": "l1", "code": "function update() {\n  thisLayer.x = 'far';\n}"},
+            {"id": "l2", "code": "function update() { thisLayer.size = 1e9; console.log('here', { a: 1 }); }"},
+            {"id": "", "code": "function update( {"},
+        ]);
+        let said = code_says(scripts, &[moment(0.1, &[], &[]), moment(0.2, &[], &[])]);
+        assert_eq!((&said[0]["notes"][0]["kind"], &said[0]["notes"][0]["id"]), (&json!("error"), &json!("")));
+        let error = said[1]["notes"][0]["text"].as_str().unwrap();
+        assert!(error.contains("x must be a number"), "{error}");
+        assert_eq!(said[1]["set"]["l2"]["size"], 2000, "kept within its limits");
+        assert_eq!(said[1]["notes"][1]["text"], "here {\"a\":1}");
+        assert_eq!(said[2]["notes"].as_array().unwrap().len(), 1, "what failed does not run again");
+        let misspelt = code_says(json!([{"id": "l1", "code": "function init() { thisLayer.colour = 1; }"}]), &[]);
+        assert_eq!(misspelt[0]["notes"][0]["kind"], "error");
+        let import = code_says(json!([{"id": "l1", "code": "import x from 'y';"}]), &[]);
+        assert!(import[0]["notes"][0]["text"].as_str().unwrap().contains("import"));
+    }
+
+    #[test]
+    fn code_makes_a_design_of_the_newest_format() {
+        let mut design = json!({"format": 5, "width": 100, "height": 100, "layers": [{"id": "l1", "type": "text", "code": "x"}]});
+        check_design(&design).unwrap();
+        design["layers"][0]["code"] = "x".repeat(LONGEST_CODE + 1).into();
+        assert!(check_design(&design).is_err());
+        design["layers"][0]["code"] = json!({"x": 1});
+        assert!(check_design(&design).is_err());
+        assert!(include_str!("../editor/code.js").contains(&format!("static LONGEST = {LONGEST_CODE};")));
     }
 
     #[test]

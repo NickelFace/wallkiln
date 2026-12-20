@@ -39,11 +39,11 @@ const FORMATS = [['HH:mm', '23:59'], ['HH:mm:ss', '23:59:59'], ['h:mm A', '11:59
 const EASES = [['linear', T('Even', 'Ровно')], ['in', T('Slow start', 'Плавное начало')], ['out', T('Slow end', 'Плавный конец')], ['in-out', T('Slow start and end', 'Плавно с обеих сторон')]];
 
 // An earlier WallKiln says that it cannot open what it does not know: keyframes
-// and groups came with 0.4.0, effects with 0.6.0, reactions with 0.7.0.
+// and groups came with 0.4.0, effects and reactions with 0.8.0, code with 0.9.0.
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
     const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');
-    return all.some(acts) ? 4 : all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;
+    return WallKilnScripts.of(design).length ? 5 : all.some(acts) ? 4 : all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;
 }
 // The settings other people get for layers marked "In settings".
 function settingsOf(design) {
@@ -64,6 +64,38 @@ const blank = (layers, more) => ({ format: 1, width: 1920, height: 1080, backgro
 const layer = (id, type, more) => ({ id, type, name: TYPES[type].name, x: 960, y: 540, ...(FULL.includes(type) ? { w: 1920, h: 1080 } : {}), ...COMMON, ...TYPES[type].make, ...more });
 const sky = (a, b, angle) => layer('l1', 'shape', { name: T('Sky', 'Небо'), w: 1920, h: 1080, radius: 0, color: a, color2: b, gradient: 'linear', angle: angle || 180, locked: true });
 const fade = (...points) => ({ opacity: points.map(([t, opacity, e]) => ({ t, opacity, e: e || 'linear' })) });
+
+// The code of the sample with eyes.
+const PUPIL = `const home = { x: thisLayer.x, y: thisLayer.y };
+
+function update() {
+    // ${T('Towards the mouse, but not out of the eye.', 'К курсору, но не за край глаза.')}
+    const mouse = input.cursorWorldPosition;
+    const dx = mouse.x - home.x, dy = mouse.y - home.y, far = Math.hypot(dx, dy) || 1;
+    const go = Math.min(95, far / 4), part = Math.min(1, engine.frametime * 8);
+    thisLayer.x += (home.x + dx / far * go - thisLayer.x) * part;
+    thisLayer.y += (home.y + dy / far * go - thisLayer.y) * part;
+}
+`;
+const EYE = `// ${T('Blinks now and then, and when it is clicked.', 'Моргает иногда и по щелчку.')}
+const open = thisLayer.h;
+let next = 2 + Math.random() * 4, shut = -1;
+
+function update() {
+    const now = engine.runtime;
+    if (now > next) { shut = now; next = now + 2 + Math.random() * 5; }
+    const x = (now - shut) / 0.25;
+    thisLayer.h = shut >= 0 && x < 1 ? open * Math.max(0.05, Math.abs(1 - 2 * x)) : open;
+}
+function cursorClick() {
+    shut = engine.runtime;
+    shared.clicks = (shared.clicks || 0) + 1;
+}
+`;
+const GREET = `function update() {
+    if (shared.clicks) thisLayer.text = '${T('Ouch! Clicks: ', 'Ой! Щелчков: ')}' + shared.clicks;
+}
+`;
 
 const TEMPLATES = [
     [T('Empty', 'Пустые'), () => blank([])],
@@ -118,5 +150,12 @@ const TEMPLATES = [
         layer('l2', 'particles', { kind: 'rain', count: 320, color: '#bcd4e6' }),
         layer('l3', 'text', { text: T('Slow down', 'Не спеши'), size: 170, weight: 300, spacing: 12, anim: 'float', amount: 25, expose: true }),
     ])],
+    [T('Living eyes (code)', 'Живые глаза (код)'), () => blank([
+        sky('#15324a', '#3f7a6b'),
+        ...[[700, 'l2', 'l3'], [1220, 'l4', 'l5']].flatMap(([x, white, black]) => [
+            layer(white, 'shape', { name: T('Eye', 'Глаз'), shape: 'ellipse', x, y: 480, w: 380, h: 380, color: '#f7f4ea', color2: '#cfd9d6', gradient: 'radial', code: EYE }),
+            layer(black, 'shape', { name: T('Pupil', 'Зрачок'), shape: 'ellipse', x, y: 480, w: 150, h: 150, color: '#16222b', code: PUPIL })]),
+        layer('l6', 'text', { text: T('Click an eye', 'Щёлкните по глазу'), y: 860, size: 70, weight: 300, code: GREET }),
+    ], { format: 5 })],
     [T('From my file…', 'Из моего файла…'), null],
 ];

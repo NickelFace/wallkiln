@@ -96,7 +96,7 @@ function drawFields() {
 function wallpaperFields() {
     const d = [design];
     return [head(T('Wallpaper', 'Обои')), color(d, 'background', T('Background', 'Фон')),
-        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) ? [hourField()] : []),
+        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) ? [hourField()] : []), ...codeFields(design),
         note(T('Pick a layer to change it. Drag to move, pull a corner to resize, the round handle to turn. Shift and a click picks several, Shift and a drag draws a frame around them.',
             'Выберите слой, чтобы изменить его. Тяните, чтобы двигать; за угол — менять размер; за круглую ручку — поворачивать. Shift и щелчок выбирают несколько слоёв, Shift и протягивание — рамкой.')),
         note(T('Ctrl+C, Ctrl+V copy and paste, Ctrl+D doubles, Ctrl+G groups, Delete removes, arrows move by a pixel. Space plays the timeline. Ctrl and the wheel zoom, the wheel moves the view, Ctrl+0 shows all.',
@@ -215,6 +215,7 @@ function layerFields(l) {
     if (seen(l, 'hover') !== 'none' || seen(l, 'click') !== 'none') f.push(note(T('Press ☝ above the timeline to try it.', 'Чтобы попробовать, нажмите ☝ над шкалой времени.')));
     f.push(head(T('Time of day', 'Время суток')), check(a, 'dayOn', T('Only at some hours', 'Только в часы')));
     if (seen(l, 'dayOn')) f.push(slide(a, 'dayFrom', T('From, h', 'С, ч'), 0, 24, 0.25), slide(a, 'dayTo', T('To, h', 'До, ч'), 0, 24, 0.25), slide(a, 'daySoft', T('Comes and goes, min', 'Переход, мин'), 0, 240), hourField());
+    f.push(...codeFields(l));
     f.push(head(T('For others', 'Для других')), check(a, 'expose', T('In settings', 'В настройках'), T('People can show or hide this layer and change its colour and text in WallKiln', 'В WallKiln можно будет скрыть слой, сменить его цвет и текст')));
     f.push(row(el('button', { textContent: T('Duplicate', 'Копировать'), onclick: duplicate }), el('button', { textContent: T('Delete', 'Удалить'), onclick: remove }),
         ...(l.group ? [el('button', { textContent: T('Take out of the group', 'Убрать из группы'), onclick: ungroup })] : [])));
