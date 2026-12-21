@@ -56,7 +56,7 @@ impl Panel {
         let props = project["general"]["properties"].as_object().unwrap_or(&none);
         let mut defs: Vec<(i64, Def)> = props
             .iter()
-            .filter(|(name, _)| *name != "schemecolor")
+            .filter(|(name, p)| *name != "schemecolor" || named_by_author(p))
             .map(|(name, p)| {
                 let def = Def {
                     name: name.clone(),
@@ -456,6 +456,12 @@ fn named(raw: &str, name: &str, kind: Option<&str>) -> String {
     }
 }
 
+/// Every wallpaper has a scheme colour, which Wallpaper Engine uses for its own
+/// window. The ones that draw with it give it a name, such as "Bar color".
+fn named_by_author(scheme_color: &Value) -> bool {
+    scheme_color["text"].as_str().is_some_and(|t| !t.trim().is_empty() && t != "ui_browse_properties_scheme_color")
+}
+
 /// A label without HTML, and Wallpaper Engine's own text keys made readable
 /// (`ui_editor_properties_use_24h_format` → "Use 24h format").
 fn label(raw: &str) -> String {
@@ -654,6 +660,14 @@ mod tests {
         assert_eq!(label("<h3>🎵 Player<br/>Media</h3>"), "🎵 Player Media");
         assert_eq!(label("<img src=\"x.gif\" />"), "");
         assert_eq!(label("Zoom"), "Zoom");
+    }
+
+    #[test]
+    fn a_scheme_colour_is_shown_when_the_author_named_it() {
+        assert!(named_by_author(&json!({"type": "color", "text": "Bar color"})));
+        assert!(named_by_author(&json!({"type": "color", "text": "ui_browse_properties_background_color"})));
+        assert!(!named_by_author(&json!({"type": "color", "text": "ui_browse_properties_scheme_color"})));
+        assert!(!named_by_author(&json!({"type": "color"})));
     }
 
     #[test]

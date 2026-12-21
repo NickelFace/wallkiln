@@ -1522,6 +1522,11 @@ impl WallkilnApp {
                         ui.checkbox(&mut self.state.settings.look_for_updates, "");
                         ui.end_row();
                     }
+
+                    ui.label("Version:");
+                    ui.label(egui::RichText::new(concat!("WallKiln ", env!("WALLKILN_VERSION"))).weak())
+                        .on_hover_text("The same as `wallkiln --version`");
+                    ui.end_row();
                 });
 
                 ui.separator();
