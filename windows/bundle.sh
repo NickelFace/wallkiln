@@ -10,7 +10,15 @@ mkdir -p "$cache/download" "$out"
 cd "$cache/download"
 
 if [ ! -f ffmpeg-url.txt ]; then
-  gh api repos/BtbN/FFmpeg-Builds/releases/latest --jq '.assets[] | select(.name=="ffmpeg-master-latest-win64-gpl.zip" or .name=="checksums.sha256") | .browser_download_url' > ffmpeg-url.txt
+  # The newest release lacks this file while a new build is put up each day; the one tagged "latest" has it.
+  gh api repos/FFmpeg-Builds/FFmpeg-Builds/releases/tags/latest --jq '.assets[] | select(.name=="ffmpeg-master-latest-win64-gpl.zip" or .name=="checksums.sha256") | .browser_download_url' > ffmpeg-url.tmp
+  # Both files, or nothing is kept: an empty list would stay in the cache.
+  if [ "$(wc -l < ffmpeg-url.tmp)" -ne 2 ]; then
+    rm -f ffmpeg-url.tmp
+    echo "FFmpeg-Builds: no ffmpeg-master-latest-win64-gpl.zip in the latest release, try again in a few minutes" >&2
+    exit 1
+  fi
+  mv ffmpeg-url.tmp ffmpeg-url.txt
 fi
 if [ ! -f mpv-url.txt ]; then
   gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest --jq '.assets[] | select(.name|test("^mpv-x86_64-[0-9].*\\.7z$")) | .browser_download_url' > mpv-url.txt

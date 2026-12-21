@@ -10,7 +10,7 @@ mpv (https://mpv.io), a media player, plays the wallpapers.
 FFmpeg (https://ffmpeg.org) renders scenes to video and converts GIFs.
   License: GPL version 3 or later (the "gpl" build, with libx264).
   Source:  https://git.ffmpeg.org/ffmpeg.git ; "ffmpeg -version" shows the commit
-  Build:   https://github.com/BtbN/FFmpeg-Builds (scripts and library sources)
+  Build:   https://github.com/FFmpeg-Builds/FFmpeg-Builds (scripts and library sources)
 
 Every wallkiln.exe also carries WebView2Loader.dll from Microsoft's WebView2
 SDK (as shipped in the webview2-com-sys crate), unpacked to
