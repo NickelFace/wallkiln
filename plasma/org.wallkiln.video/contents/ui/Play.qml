@@ -13,6 +13,18 @@ Window {
     property bool rulesOpen: false
     property bool restarting: false
     readonly property bool web: play.kind === "web"
+    // The words in WallKiln's language, keyed by the English ones.
+    readonly property var words: {
+        try {
+            return JSON.parse(play.words || "{}")
+        } catch (e) {
+            return {}
+        }
+    }
+
+    function tr(english) {
+        return words[english] || english
+    }
 
     function restart() {
         restarting = true
@@ -92,7 +104,7 @@ Window {
             id: menuLabel
 
             anchors.centerIn: parent
-            text: "Menu"
+            text: win.tr("Menu")
             color: "white"
             font.pixelSize: 16
         }
@@ -124,7 +136,7 @@ Window {
 
             Text {
                 width: parent.width
-                text: win.mode === "start" ? (play.title || "WallKiln") : "Paused"
+                text: win.mode === "start" ? (play.title || "WallKiln") : win.tr("Paused")
                 color: "white"
                 font.pixelSize: 40
                 font.bold: true
@@ -150,8 +162,8 @@ Window {
                 text: {
                     const lines = (play.rules || "").split("\n")
                     const body = lines.slice(1).join("\n").trim()
-                    const keys = win.web ? "The mouse and the keyboard play." : "The mouse plays: move it, click and drag."
-                    return (body !== "" ? body + "\n\n" : "") + keys + " The Menu button pauses the game; Esc goes back to the desktop."
+                    const keys = win.web ? win.tr("The mouse and the keyboard play.") : win.tr("The mouse plays: move it, click and drag.")
+                    return (body !== "" ? body + "\n\n" : "") + keys + " " + win.tr("The Menu button pauses the game; Esc goes back to the desktop.")
                 }
             }
 
@@ -162,8 +174,8 @@ Window {
 
             Repeater {
                 model: win.mode === "start"
-                    ? [["Play", "game"], ["Back to Desktop", "quit"]]
-                    : [["Resume", "game"], ["Restart", "restart"], [win.rulesOpen ? "Hide Rules" : "How to Play", "rules"], ["Back to Desktop", "quit"]]
+                    ? [[win.tr("Play"), "game"], [win.tr("Back to Desktop"), "quit"]]
+                    : [[win.tr("Resume"), "game"], [win.tr("Restart"), "restart"], [win.rulesOpen ? win.tr("Hide Rules") : win.tr("How to Play"), "rules"], [win.tr("Back to Desktop"), "quit"]]
 
                 delegate: Rectangle {
                     required property var modelData

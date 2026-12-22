@@ -26,7 +26,7 @@ int main(int argc, char **argv)
         return 2;
 
     QVariantMap play;
-    for (const char *key : {"KIND", "SOURCE", "PROGRAM", "PROPERTIES", "RULES", "TITLE"})
+    for (const char *key : {"KIND", "SOURCE", "PROGRAM", "PROPERTIES", "RULES", "TITLE", "WORDS"})
         play.insert(QString::fromLatin1(key).toLower(), qEnvironmentVariable((QByteArray("WALLKILN_PLAY_") + key).constData()));
     play.insert(QStringLiteral("x"), qEnvironmentVariableIntValue("WALLKILN_PLAY_X"));
     play.insert(QStringLiteral("y"), qEnvironmentVariableIntValue("WALLKILN_PLAY_Y"));

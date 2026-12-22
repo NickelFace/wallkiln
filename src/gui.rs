@@ -2298,7 +2298,14 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.render_fps = settings.render_fps;
         cfg.render_size = settings.render_size;
         cfg.video_cache_gb = settings.video_cache_gb;
-        cfg.language = crate::i18n::known(&settings.language).to_owned();
+        let language = crate::i18n::known(&settings.language);
+        if cfg.language != language {
+            cfg.language = language.to_owned();
+            #[cfg(target_os = "linux")]
+            if let Err(e) = crate::plasma::set_words() {
+                log::warn!("the menu on the desktop keeps its language: {e:#}");
+            }
+        }
         if pauses {
             if let Err(e) = crate::plasma::set_pauses(settings.pause_on_battery, settings.pause_on_lock) {
                 log::warn!("the pauses cannot be changed: {e:#}");

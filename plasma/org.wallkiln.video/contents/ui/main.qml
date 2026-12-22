@@ -22,6 +22,14 @@ WallpaperItem {
     readonly property bool hasLive: page === "" && root.configuration.LiveScene !== ""
     readonly property bool off: root.configuration.LiveOff === "1"
     readonly property string rules: root.configuration.Rules
+    // The words of the menu in WallKiln's language, keyed by the English ones.
+    readonly property var words: {
+        try {
+            return JSON.parse(root.configuration.Words || "{}")
+        } catch (e) {
+            return {}
+        }
+    }
     // A game is only watched on the desktop and played in its own window.
     readonly property bool game: hasLive && !off && root.configuration.Game === "1"
     property bool playHovered: false
@@ -66,30 +74,34 @@ WallpaperItem {
 
     contextualActions: [
         PlasmaCore.Action {
-            text: "Play"
+            text: root.tr("Play")
             icon.name: "input-gaming"
             visible: (root.hasLive && !root.off) || root.page !== ""
             onTriggered: root.playGame()
         },
         PlasmaCore.Action {
-            text: "Restart"
+            text: root.tr("Restart")
             icon.name: "view-refresh"
             visible: (root.hasLive && !root.off) || root.page !== ""
             onTriggered: root.restart()
         },
         PlasmaCore.Action {
-            text: "How to Play"
+            text: root.tr("How to Play")
             icon.name: "help-about"
             visible: root.rules !== ""
             onTriggered: root.rulesShown = true
         },
         PlasmaCore.Action {
-            text: root.off ? "Turn On" : "Turn Off"
+            text: root.off ? root.tr("Turn On") : root.tr("Turn Off")
             icon.name: root.off ? "media-playback-start" : "media-playback-stop"
             visible: root.hasLive
             onTriggered: root.setOff(!root.off)
         }
     ]
+
+    function tr(english) {
+        return words[english] || english
+    }
 
     function load() {
         web.active = false
@@ -332,7 +344,7 @@ WallpaperItem {
 
             anchors.fill: parent
             anchors.margins: 32
-            text: root.rules + "\n\nClick anywhere to close."
+            text: root.rules + "\n\n" + root.tr("Click anywhere to close.")
             color: "white"
             font.pixelSize: 20
             lineHeight: 1.25
@@ -359,7 +371,7 @@ WallpaperItem {
             id: playLabel
 
             anchors.centerIn: parent
-            text: "\u25B6  Play"
+            text: "\u25B6  " + root.tr("Play")
             color: "white"
             font.pixelSize: 20
         }

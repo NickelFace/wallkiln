@@ -82,7 +82,12 @@ pub fn from_settings() {
 
 /// `english` in the current language.
 pub fn t(english: &'static str) -> &'static str {
-    all().get(current()).and_then(|words| words.get(english)).map_or(english, String::as_str)
+    t_in(current(), english)
+}
+
+/// `english` in the language `code`.
+pub fn t_in(code: &str, english: &'static str) -> &'static str {
+    all().get(code).and_then(|words| words.get(english)).map_or(english, String::as_str)
 }
 
 /// `english` in the current language with `{name}` filled in.

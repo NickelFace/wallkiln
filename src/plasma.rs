@@ -226,6 +226,51 @@ fn pause_settings() -> (&'static str, &'static str) {
 }
 
 /// Change the pauses on every desktop that shows our plugin, at once.
+/// The words of the plugin's menu and of the game window in WallKiln's
+/// language, keyed by the English ones the QML has.
+pub fn words() -> String {
+    words_in(crate::i18n::current())
+}
+
+fn words_in(code: &str) -> String {
+    const WORDS: [&str; 14] = [
+        "Play",
+        "Restart",
+        "How to Play",
+        "Hide Rules",
+        "Turn On",
+        "Turn Off",
+        "Click anywhere to close.",
+        "Menu",
+        "Paused",
+        "Resume",
+        "Back to Desktop",
+        "The mouse and the keyboard play.",
+        "The mouse plays: move it, click and drag.",
+        "The Menu button pauses the game; Esc goes back to the desktop.",
+    ];
+    let map: serde_json::Map<String, serde_json::Value> = WORDS
+        .iter()
+        .map(|en| (*en, crate::i18n::t_in(code, en)))
+        .filter(|(en, there)| en != there)
+        .map(|(en, there)| (en.to_owned(), there.into()))
+        .collect();
+    serde_json::Value::Object(map).to_string()
+}
+
+/// Give every screen's menu the words of the language chosen now.
+pub fn set_words() -> Result<()> {
+    if !is_plasma() {
+        return Ok(());
+    }
+    let words = serde_json::to_string(&words())?;
+    evaluate(&format!(
+        "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; d.writeConfig('Words', {words}); }}"
+    ))?;
+    Ok(())
+}
+
 pub fn set_pauses(battery: bool, lock: bool) -> Result<()> {
     if !is_plasma() {
         return Ok(());
@@ -364,6 +409,7 @@ pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, liv
         ("Rules", &rules),
         ("Game", game),
         ("LiveOff", "0"),
+        ("Words", &words()),
         ("WebUrl", ""),
     ])?;
     Ok(true)
@@ -446,6 +492,7 @@ pub fn play(at: Option<(i32, i32)>) -> Result<()> {
         .env("WALLKILN_PLAY_PROPERTIES", text(desktop, "properties"))
         .env("WALLKILN_PLAY_RULES", &about)
         .env("WALLKILN_PLAY_TITLE", &title)
+        .env("WALLKILN_PLAY_WORDS", words())
         .env("WALLKILN_PLAY_X", number(desktop, "x").to_string())
         .env("WALLKILN_PLAY_Y", number(desktop, "y").to_string())
         .stdin(Stdio::null())
@@ -487,6 +534,7 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
         ("Rules", ""),
         ("Game", "0"),
         ("LiveOff", "0"),
+        ("Words", &words()),
         ("WebUrl", &file_url(&page)),
     ])?;
     Ok(true)
@@ -621,6 +669,14 @@ pub fn shown() -> Vec<(Screen, Option<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menu_has_the_words_of_the_language() {
+        let russian: serde_json::Value = serde_json::from_str(&words_in("ru")).unwrap();
+        assert_eq!(russian["Turn Off"], "Выключить");
+        assert_eq!(russian["Back to Desktop"], "Вернуться на рабочий стол");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&words_in("en-AU")).unwrap(), serde_json::json!({}));
+    }
 
     #[test]
     fn script_sets_plugin_and_screen() {
