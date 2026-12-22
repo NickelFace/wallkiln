@@ -51,7 +51,7 @@ dialog h1 { font-size: 19px; margin: 0 0 4px; } dialog p { color: var(--muted); 
 .slide .hour { width: 62px; flex: none; padding: 3px 5px; }
 #zoom { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 4px; opacity: .85; } #zoom-value { min-width: 58px; }
 #timeline { flex: none; height: 206px; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--deep); user-select: none; }
-#time-tools { display: flex; align-items: center; gap: 8px; padding: 6px 12px; min-height: 42px; white-space: nowrap; } #key-tools { display: flex; align-items: center; gap: 8px; color: var(--muted); } #key-tools select { max-width: 190px; }
+#time-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 12px; min-height: 42px; white-space: nowrap; } #key-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; color: var(--muted); } #key-tools select { max-width: 190px; }
 #now { font-variant-numeric: tabular-nums; min-width: 44px; } #length { width: 64px; margin-left: 4px; } #length-label { color: var(--muted); } #length { color: var(--text); }
 #rows { flex: 1; overflow-y: auto; padding: 0 22px 8px 12px; }
 .track { display: flex; align-items: center; height: 25px; } .track .label { width: 132px; flex: none; display: flex; align-items: center; color: var(--muted); overflow: hidden; }
