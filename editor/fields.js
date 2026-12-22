@@ -114,7 +114,7 @@ function hourField() {
 
 function severalFields(all) {
     return [head(isGroup() ? (design.groups || {})[all[0].group] || T('Group', 'Группа') : T('Layers picked: ', 'Выбрано слоёв: ') + all.length), alignRow(),
-        slide(all, 'opacity', T('Opacity, %', 'Непрозрачность, %'), 0, 100), slide(all, 'parallax', T('Follow mouse', 'За мышью'), -100, 100),
+        slide(all, 'opacity', T('Opacity, %', 'Видимость, %'), 0, 100), slide(all, 'parallax', T('Follow mouse', 'За мышью'), -100, 100),
         choose(all, 'blend', T('Blending', 'Наложение'), BLENDS),
         row(...(isGroup() ? [] : [el('button', { textContent: T('Group', 'В группу'), onclick: group })]),
             ...(all.some(l => l.group) ? [el('button', { textContent: T('Ungroup', 'Разгруппировать'), onclick: ungroup })] : []),
@@ -196,7 +196,7 @@ function layerFields(l) {
     f.push(...OWN_FIELDS[l.type](l, a));
     f.push(head(T('Place', 'Положение')), alignRow(), slide(a, 'x', T('Across', 'По горизонтали'), 0, design.width), slide(a, 'y', T('Down', 'По вертикали'), 0, design.height));
     if (l.size == null) f.push(slide(a, 'w', T('Width', 'Ширина'), 4, design.width), slide(a, 'h', T('Height', 'Высота'), 4, design.height));
-    f.push(slide(a, 'rot', T('Turn', 'Поворот'), -180, 180), slide(a, 'opacity', T('Opacity, %', 'Непрозрачность, %'), 0, 100));
+    f.push(slide(a, 'rot', T('Turn', 'Поворот'), -180, 180), slide(a, 'opacity', T('Opacity, %', 'Видимость, %'), 0, 100));
     f.push(head(T('Motion', 'Движение')), choose(a, 'anim', T('Ready-made', 'Готовое'), ANIMS));
     if (l.anim !== 'none') f.push(slide(a, 'speed', T('Speed', 'Скорость'), 1, 200), slide(a, 'amount', T('How much', 'Сила'), 1, 200),
         note(T('A picked layer keeps still. Click beside it to see the motion.', 'Выбранный слой стоит на месте. Щёлкните мимо него, чтобы увидеть движение.')));

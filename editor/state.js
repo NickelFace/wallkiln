@@ -60,7 +60,7 @@ function toggle(ids) { select(ids.every(id => picked.includes(id)) ? picked.filt
 // The parts of a layer that can have keyframes, with the values each holds.
 function tracks(l) {
     const t = [['place', T('Place', 'Положение'), ['x', 'y']], ['size', T('Size', 'Размер'), l.size != null ? ['size'] : ['w', 'h']],
-        ['rot', T('Turn', 'Поворот'), ['rot']], ['opacity', T('Opacity', 'Непрозрачность'), ['opacity']]];
+        ['rot', T('Turn', 'Поворот'), ['rot']], ['opacity', T('Opacity', 'Видимость'), ['opacity']]];
     if (l.color != null) t.push(['color', T('Colour', 'Цвет'), ['color']]);
     return t;
 }
