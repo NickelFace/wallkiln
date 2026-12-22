@@ -65,6 +65,7 @@ only when its signature fits the key built into WallKiln.
 
 | Setting | What it does |
 | --- | --- |
+| Language | Of the window, the tray and the editor: English (Australia, United Kingdom, United States), Spanish, Italian, Chinese, Ukrainian or Russian. The tray and an open editor change after they are opened again |
 | Play sound | Sound of videos and scenes. Off at first |
 | Sound output | Where it plays |
 | Pause on battery, Pause when locked | Save power |

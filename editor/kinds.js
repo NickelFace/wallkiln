@@ -12,7 +12,7 @@ const TYPES = {
     image: { name: T('Picture', 'Картинка'), sign: '▣', pick: 'image/png,image/jpeg,image/webp,image/gif,image/bmp', make: { fit: 'cover', radius: 0 } },
     video: { name: T('Video', 'Видео'), sign: '▶', pick: 'video/mp4,video/webm', make: { fit: 'cover', radius: 0, volume: 0, rate: 100 } },
     text: { name: T('Text', 'Текст'), sign: 'T', make: { text: T('Your text', 'Ваш текст'), ...LETTERS } },
-    clock: { name: T('Clock, date', 'Часы, дата'), sign: '◷', make: { format: 'HH:mm', lang: RU ? 'ru' : '', ...LETTERS, size: 220, weight: 300 } },
+    clock: { name: T('Clock, date', 'Часы, дата'), sign: '◷', make: { format: 'HH:mm', ...LETTERS, size: 220, weight: 300 } },
     analog: { name: T('Dial clock', 'Циферблат'), sign: '◔', make: { w: 420, h: 420, color: '#ffffff', color2: '#ff8a4c', seconds: true, ticks: true } },
     shape: {
         name: T('Shape', 'Фигура'), sign: '■',
@@ -34,8 +34,10 @@ const HOVERS = [['none', T('Nothing', 'Ничего')], ['grow', T('Grows', 'Р�
 const CLICKS = [['none', T('Nothing', 'Ничего')], ['bounce', T('Bounces', 'Подпрыгивает')], ['spin', T('Turns around', 'Делает оборот')], ['toggle', T('Shows or hides', 'Показывает или скрывает')]];
 const FROMS = [['all', T('Everywhere', 'Везде')], ['middle', T('The middle', 'Середина')], ['top', T('Top edge', 'Верхний край')], ['bottom', T('Bottom edge', 'Нижний край')], ['left', T('Left edge', 'Левый край')], ['right', T('Right edge', 'Правый край')]];
 const FONTS = ['Segoe UI', 'Bahnschrift', 'Arial', 'Georgia', 'Times New Roman', 'Trebuchet MS', 'Verdana', 'Impact', 'Consolas', 'Segoe Script', 'Comic Sans MS'].map(f => [f, f]);
-const FORMATS = [['HH:mm', '23:59'], ['HH:mm:ss', '23:59:59'], ['h:mm A', '11:59 PM'], ['dddd', T('Weekday', 'День недели')], ['D MMMM', T('Day and month', 'Число и месяц')],
-    ['dddd, D MMMM', T('Weekday, day, month', 'День недели, число')], ['DD.MM.YYYY', '31.12.2026']];
+// Dates go day, month, year unless another order is picked; Pattern takes any.
+const FORMATS = [['HH:mm', '23:59'], ['HH:mm:ss', '23:59:59'], ['h:mm A', '11:59 PM'], ['dddd', 'Thursday'],
+    ['D MMMM YYYY', '31 December 2026'], ['dddd, D MMMM YYYY', 'Thursday, 31 December 2026'], ['D MMMM', '31 December'],
+    ['DD.MM.YYYY', '31.12.2026'], ['DD/MM/YYYY', '31/12/2026'], ['MMMM D, YYYY', 'December 31, 2026'], ['YYYY-MM-DD', '2026-12-31']];
 const EASES = [['linear', T('Even', 'Ровно')], ['in', T('Slow start', 'Плавное начало')], ['out', T('Slow end', 'Плавный конец')], ['in-out', T('Slow start and end', 'Плавно с обеих сторон')]];
 
 // An earlier WallKiln says that it cannot open what it does not know: keyframes
@@ -105,7 +107,7 @@ const TEMPLATES = [
         layer('l3', 'shape', { name: T('Ground', 'Земля'), x: 960, y: 990, w: 1920, h: 360, radius: 0, color: '#2a2140', color2: '#171226', gradient: 'linear' }),
         layer('l4', 'particles', { kind: 'fireflies', count: 45, y: 800, h: 560, color: '#ffe0a0' }),
         layer('l5', 'clock', { y: 330, size: 250, weight: 300, expose: true }),
-        layer('l6', 'clock', { name: T('Date', 'Дата'), y: 510, size: 54, format: 'dddd, D MMMM' }),
+        layer('l6', 'clock', { name: T('Date', 'Дата'), y: 510, size: 54, format: 'dddd, D MMMM YYYY' }),
     ])],
     [T('Snowy night', 'Снежная ночь'), () => blank([
         sky('#0b1230', '#3c5a8c'),

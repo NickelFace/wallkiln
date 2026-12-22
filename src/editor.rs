@@ -595,6 +595,7 @@ fn get(server: &Server, stream: &mut TcpStream, route: &str, request: &Request) 
         "editor.css" => send(stream, "text/css; charset=utf-8", include_bytes!("../editor/editor.css")),
         "sandbox.html" => send_sandbox(stream),
         "player.js" => send(stream, "text/javascript; charset=utf-8", PLAYER.as_bytes()),
+        "words.js" => send(stream, "text/javascript; charset=utf-8", crate::i18n::script().as_bytes()),
         // Open as long as the page is, also while the browser lets it sleep.
         "alive" => {
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n")?;
@@ -798,7 +799,7 @@ mod tests {
     fn the_page_loads_every_script_there_is() {
         let page = include_str!("../editor/editor.html");
         let loaded: Vec<&str> = page.split("<script src=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
-        let served: Vec<&str> = std::iter::once("player.js").chain(SCRIPTS.iter().map(|(name, _)| *name)).collect();
+        let served: Vec<&str> = ["player.js", "words.js"].into_iter().chain(SCRIPTS.iter().map(|(name, _)| *name)).collect();
         assert_eq!(loaded, served);
     }
 

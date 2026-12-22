@@ -595,16 +595,12 @@ class WallKilnPlayer {
         g.font = (l.italic ? 'italic ' : '') + (l.weight || 400) + ' ' + l.size + 'px ' + (own ? '"' + own + '", ' : '') + (l.font || 'Segoe UI') + ', "Segoe UI", "Noto Sans", sans-serif';
         g.letterSpacing = (l.spacing || 0) + 'px';
     }
-    lines(l) { return l.type === 'clock' ? [this.clock(l.format || 'HH:mm', l.lang || undefined)] : String(this.value(l, 'text') || '').split('\n'); }
-    clock(format, language) {
+    lines(l) { return l.type === 'clock' ? [this.clock(l.format || 'HH:mm')] : String(this.value(l, 'text') || '').split('\n'); }
+    // Names of days and months are always English, whatever `lang` an older design has.
+    clock(format) {
         const now = new Date(), two = n => String(n).padStart(2, '0');
-        const name = o => now.toLocaleDateString(language, o);
-        // Russian months stand in the genitive beside a day ("5 мая").
-        const month = style => {
-            const part = new Intl.DateTimeFormat(language, /D/.test(format.replace(/d/g, '')) ? { day: 'numeric', month: style } : { month: style })
-                .formatToParts(now).find(x => x.type === 'month');
-            return part ? part.value : '';
-        };
+        const name = o => now.toLocaleDateString('en', o);
+        const month = style => now.toLocaleDateString('en', { month: style });
         return format.replace(/\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|dddd|ddd|DD|D|HH|H|hh|h|mm|ss|A/g, (t, plain) => {
             const h = now.getHours();
             switch (t) {

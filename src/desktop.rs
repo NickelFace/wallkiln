@@ -170,10 +170,10 @@ impl ksni::Tray for Tray {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::{MenuItem, StandardItem};
         vec![
-            StandardItem { label: "Open WallKiln".into(), activate: Box::new(|_| open_window()), ..Default::default() }.into(),
+            StandardItem { label: t!("Open WallKiln").into(), activate: Box::new(|_| open_window()), ..Default::default() }.into(),
             MenuItem::Separator,
             StandardItem {
-                label: "Quit tray icon".into(),
+                label: t!("Quit tray icon").into(),
                 // The wallpaper belongs to Plasma and stays.
                 activate: Box::new(|_| std::process::exit(0)),
                 ..Default::default()

@@ -62,7 +62,7 @@ impl Progress {
         let Some(seen) = self.0.lock().ok().and_then(|s| *s) else { return String::new() };
         match left(seen, Instant::now()) {
             Some(left) => format!("{}% · {}", seen.percent, in_words(left)),
-            None if seen.percent >= 100 => "Finishing…".into(),
+            None if seen.percent >= 100 => t!("Finishing…").into(),
             None => format!("{}%", seen.percent),
         }
     }
@@ -80,9 +80,9 @@ fn left(seen: Seen, now: Instant) -> Option<Duration> {
 
 fn in_words(left: Duration) -> String {
     match left.as_secs() {
-        0..=1 => "almost ready".into(),
-        s @ 2..=59 => format!("about {s} s left"),
-        s => format!("about {} min {:02} s left", s / 60, s % 60),
+        0..=1 => t!("almost ready").into(),
+        s @ 2..=59 => tf!("about {s} s left", s = s),
+        s => tf!("about {min} min {s} s left", min = s / 60, s = format!("{:02}", s % 60)),
     }
 }
 

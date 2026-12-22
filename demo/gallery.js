@@ -38,8 +38,8 @@ window.GALLERY = (() => {
         });
     }
     const ground = (name, canvas, more) => picture(name, canvas, { y: H - canvas.height / 2 + 30, ...more });
-    const clock = more => mk('clock', { size: 190, weight: 300, lang: '', expose: true, ...more });
-    const date = more => mk('clock', { name: T('Date', 'Дата'), size: 44, format: 'dddd, D MMMM', lang: '', expose: true, ...more });
+    const clock = more => mk('clock', { size: 190, weight: 300, expose: true, ...more });
+    const date = more => mk('clock', { name: 'Date', size: 44, format: 'dddd, D MMMM YYYY', expose: true, ...more });
     function pine(g, x, y, h, color) {
         g.fillStyle = color; g.fillRect(x - h * 0.02, y - h * 0.1, h * 0.04, h * 0.12);
         for (let i = 0; i < 6; i++) { const top = y - h + i * h * 0.14, wide = h * (0.07 + i * 0.035); g.beginPath(); g.moveTo(x, top); g.lineTo(x + wide * rnd(0.85, 1.15), top + h * 0.24); g.lineTo(x - wide * rnd(0.85, 1.15), top + h * 0.24); g.fill(); }

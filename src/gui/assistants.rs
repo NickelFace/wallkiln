@@ -41,7 +41,7 @@ impl Assistants {
             config.ai_folders = self.folders.clone();
             config.save(&path)
         });
-        self.said = saved.err().map(|e| format!("Not saved: {e:#}")).unwrap_or_default();
+        self.said = saved.err().map(|e| tf!("Not saved: {e}", e = format!("{e:#}"))).unwrap_or_default();
         // Show what is true, not what was wished.
         self.load();
     }
@@ -50,8 +50,8 @@ impl Assistants {
 impl WallkilnApp {
     /// The row of Settings.
     pub(super) fn draw_assistants_row(&mut self, ui: &mut egui::Ui) {
-        ui.label("AI assistants:");
-        if ui.button("Set up…").on_hover_text("Let Claude, ChatGPT and others choose and make wallpapers").clicked() {
+        ui.label(t!("AI assistants:"));
+        if ui.button(t!("Set up…")).on_hover_text(t!("Let Claude, ChatGPT and others choose and make wallpapers")).clicked() {
             self.assistants.load();
             self.assistants.said.clear();
             self.assistants.open = true;
@@ -80,7 +80,7 @@ impl WallkilnApp {
         }
         let mut changed = false;
         let mut open = true;
-        egui::Window::new("AI assistants")
+        egui::Window::new(t!("AI assistants"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -88,49 +88,49 @@ impl WallkilnApp {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_max_width(520.0);
-                changed |= ui.checkbox(&mut a.on, "Let AI assistants on this computer use WallKiln").changed();
+                changed |= ui.checkbox(&mut a.on, t!("Let AI assistants on this computer use WallKiln")).changed();
                 ui.label(
                     "They can list, apply and stop wallpapers, change their settings, and make new ones. They cannot start wallpapers \
                      that are programs, give a page the internet, or remove or overwrite your wallpapers.",
                 );
                 ui.separator();
-                ui.label("Folders they may take files from, and export to:");
+                ui.label(t!("Folders they may take files from, and export to:"));
                 let mut remove = None;
                 for (i, folder) in a.folders.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        if ui.button("Remove").on_hover_text("The folder itself stays").clicked() {
+                        if ui.button(t!("Remove")).on_hover_text(t!("The folder itself stays")).clicked() {
                             remove = Some(i);
                         }
                         ui.add(egui::Label::new(folder.to_string_lossy()).truncate());
                     });
                 }
                 if a.folders.is_empty() {
-                    ui.label(RichText::new("None: they can make wallpapers, but not from your files.").weak());
+                    ui.label(RichText::new(t!("None: they can make wallpapers, but not from your files.")).weak());
                 }
                 if let Some(i) = remove {
                     a.folders.remove(i);
                     changed = true;
                 }
-                if ui.add_enabled(a.choosing.is_none(), egui::Button::new("Add folder…")).clicked() {
+                if ui.add_enabled(a.choosing.is_none(), egui::Button::new(t!("Add folder…"))).clicked() {
                     let (send, receive) = channel();
                     a.choosing = Some(receive);
                     std::thread::spawn(move || {
-                        send.send(ask_path("Folder for AI assistants", Pick::Folder, &dirs::home_dir().unwrap_or_default()))
+                        send.send(ask_path(t!("Folder for AI assistants"), Pick::Folder, &dirs::home_dir().unwrap_or_default()))
                     });
                 }
                 ui.separator();
                 let exe = crate::desktop::executable();
-                ui.label("To connect an assistant that knows MCP, put this into its settings and start it again:");
+                ui.label(t!("To connect an assistant that knows MCP, put this into its settings and start it again:"));
                 let json = as_json(&exe);
                 ui.add(egui::Label::new(RichText::new(&json).monospace().small()).wrap());
                 ui.horizontal(|ui| {
-                    if ui.button("Copy").clicked() {
+                    if ui.button(t!("Copy")).clicked() {
                         ui.output_mut(|o| o.copied_text = json.clone());
-                        a.said = "Copied.".into();
+                        a.said = t!("Copied.").into();
                     }
-                    if ui.button("Copy the command for Claude Code").on_hover_text(as_command(&exe)).clicked() {
+                    if ui.button(t!("Copy the command for Claude Code")).on_hover_text(as_command(&exe)).clicked() {
                         ui.output_mut(|o| o.copied_text = as_command(&exe));
-                        a.said = "Copied.".into();
+                        a.said = t!("Copied.").into();
                     }
                     ui.label(&a.said);
                 });

@@ -55,22 +55,22 @@ fn window(title: &str) -> egui::Window<'_> {
 impl WallkilnApp {
     /// The rows of Settings.
     pub(super) fn draw_storage_rows(&mut self, ui: &mut egui::Ui) {
-        ui.label("Library folder:");
+        ui.label(t!("Library folder:"));
         ui.horizontal(|ui| {
             let root = crate::library::root().unwrap_or_default();
             ui.add_sized([220.0, 18.0], egui::Label::new(root.to_string_lossy()).truncate()).on_hover_text(root.to_string_lossy());
-            if ui.add_enabled(self.storage.choosing.is_none(), egui::Button::new("Change…")).clicked() {
+            if ui.add_enabled(self.storage.choosing.is_none(), egui::Button::new(t!("Change…"))).clicked() {
                 let (send, receive) = std::sync::mpsc::channel();
                 self.storage.choosing = Some(receive);
                 std::thread::spawn(move || {
-                    send.send(ask_path("Folder for the library", Pick::Folder, &dirs::home_dir().unwrap_or_default()))
+                    send.send(ask_path(t!("Folder for the library"), Pick::Folder, &dirs::home_dir().unwrap_or_default()))
                 });
             }
         });
         ui.end_row();
 
-        ui.label("Duplicates:");
-        if ui.button("Show…").on_hover_text("Wallpapers that are in the library and in Steam").clicked() {
+        ui.label(t!("Duplicates:"));
+        if ui.button(t!("Show…")).on_hover_text(t!("Wallpapers that are in the library and in Steam")).clicked() {
             self.storage.doubles = Some(self.find_doubles());
             self.settings_open = false;
         }
@@ -96,8 +96,8 @@ impl WallkilnApp {
                 let video = folder_info(&path).1 == "video" && folder_info(other).1 != "video";
                 let own_files = !video && crate::storage::has_more(&path, other);
                 let note = match (video, own_files) {
-                    (true, _) => "video; Steam has the scene",
-                    (_, true) => "has files Steam lacks",
+                    (true, _) => t!("video; Steam has the scene"),
+                    (_, true) => t!("has files Steam lacks"),
                     _ => "",
                 };
                 Some(Double { bytes: crate::storage::bytes(&path), path, title, note, own_files, marked: false })
@@ -128,15 +128,15 @@ impl WallkilnApp {
     fn draw_move(&mut self, ctx: &egui::Context) {
         if let Some((to, count, bytes)) = self.storage.confirm.take() {
             let mut answer = None;
-            window("Move the library").show(ctx, |ui| {
-                ui.label(format!("{count} wallpapers ({}) move to", size(bytes)));
+            window(t!("Move the library")).show(ctx, |ui| {
+                ui.label(tf!("{count} wallpapers ({size}) move to", count = count, size = size(bytes)));
                 ui.label(RichText::new(to.to_string_lossy()).strong());
-                ui.label("Every copy is checked first; then the old ones go to the trash.");
+                ui.label(t!("Every copy is checked first; then the old ones go to the trash."));
                 ui.horizontal(|ui| {
-                    if ui.add(theme::primary("Move")).clicked() {
+                    if ui.add(theme::primary(t!("Move"))).clicked() {
                         answer = Some(true);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(t!("Cancel")).clicked() {
                         answer = Some(false);
                     }
                 });
@@ -154,14 +154,14 @@ impl WallkilnApp {
             HANDS_OFF.store(false, std::sync::atomic::Ordering::Relaxed);
             self.reload_library();
             self.status_msg = if status.success() {
-                "The library has moved.".into()
+                t!("The library has moved.").into()
             } else {
-                "The library could not be moved completely. Nothing is lost: try again.".into()
+                t!("The library could not be moved completely. Nothing is lost: try again.").into()
             };
             return;
         }
         let (fraction, text) = (progress.fraction().unwrap_or(0.0), progress.text());
-        window("Moving the library").show(ctx, |ui| {
+        window(t!("Moving the library")).show(ctx, |ui| {
             ui.add(egui::ProgressBar::new(fraction).desired_width(320.0).text(text).animate(true));
         });
     }
@@ -173,7 +173,7 @@ impl WallkilnApp {
             Ok(started) => self.storage.moving = Some(started),
             Err(e) => {
                 HANDS_OFF.store(false, std::sync::atomic::Ordering::Relaxed);
-                self.status_msg = format!("Failed to start: {e}");
+                self.status_msg = tf!("Failed to start: {e}", e = e);
             }
         }
     }
@@ -198,16 +198,20 @@ impl WallkilnApp {
     fn draw_doubles(&mut self, ctx: &egui::Context) {
         let Some(mut doubles) = self.storage.doubles.take() else { return };
         let (mut close, mut remove) = (false, false);
-        window("Duplicates").min_width(560.0).show(ctx, |ui| {
+        window(t!("Duplicates")).min_width(560.0).show(ctx, |ui| {
             if doubles.is_empty() {
-                ui.label("No wallpaper is both in the library and in Steam.");
-                close = ui.button("Close").clicked();
+                ui.label(t!("No wallpaper is both in the library and in Steam."));
+                close = ui.button(t!("Close")).clicked();
                 return;
             }
             let all: u64 = doubles.iter().map(|d| d.bytes).sum();
-            ui.label(format!("{} wallpapers in the library are in Steam too: {}. Steam's copies stay.", doubles.len(), size(all)));
+            ui.label(tf!(
+                "{count} wallpapers in the library are in Steam too: {size}. Steam's copies stay.",
+                count = doubles.len(),
+                size = size(all)
+            ));
             let mut every = doubles.iter().all(|d| d.marked || d.own_files);
-            if ui.checkbox(&mut every, "All").changed() {
+            if ui.checkbox(&mut every, t!("All")).changed() {
                 doubles.iter_mut().for_each(|d| d.marked = every && !d.own_files);
             }
             ui.separator();
@@ -233,14 +237,14 @@ impl WallkilnApp {
             ui.horizontal(|ui| {
                 let text = format!("{} ({})", marked.len(), size(marked.iter().sum()));
                 if self.storage.sure && !marked.is_empty() {
-                    ui.label(format!("Move {text} to the trash?"));
-                    remove = ui.add(theme::primary("Yes")).clicked();
-                    if ui.button("No").clicked() {
+                    ui.label(tf!("Move {text} to the trash?", text = text));
+                    remove = ui.add(theme::primary(t!("Yes"))).clicked();
+                    if ui.button(t!("No")).clicked() {
                         self.storage.sure = false;
                     }
                 } else {
-                    self.storage.sure = ui.add_enabled(!marked.is_empty(), egui::Button::new(format!("Remove {text}…"))).clicked();
-                    close = ui.button("Close").clicked();
+                    self.storage.sure = ui.add_enabled(!marked.is_empty(), egui::Button::new(tf!("Remove {text}…", text = text))).clicked();
+                    close = ui.button(t!("Close")).clicked();
                 }
             });
         });
@@ -259,8 +263,11 @@ impl WallkilnApp {
                 self.drop_entry(&d.path);
                 false
             });
-            self.status_msg =
-                if failed == 0 { "The duplicates are in the trash.".into() } else { format!("{failed} could not be moved to the trash.") };
+            self.status_msg = if failed == 0 {
+                t!("The duplicates are in the trash.").into()
+            } else {
+                tf!("{failed} could not be moved to the trash.", failed = failed)
+            };
         }
         if !close {
             self.storage.doubles = Some(doubles);

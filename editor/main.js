@@ -46,7 +46,6 @@ function showStart() {
     const d = $('start'), cards = d.querySelector('.cards');
     d.querySelector('h1').textContent = T('New wallpaper', 'Новые обои');
     d.querySelector('p').textContent = T('Start from a sample or from your own picture or video. Everything can be changed.', 'Начните с образца, своей картинки или видео. Потом можно изменить всё.');
-    $('start-language').textContent = RU ? 'English' : 'По-русски'; $('start-language').onclick = () => $('language').click();
     cards.replaceChildren(...TEMPLATES.map(([name, make]) => el('button', { onclick: () => {
         d.close();
         if (make) { begin(make()); dirty = !!design.layers.length; if (design.layers.some(l => l.keys)) play(true); }
@@ -63,7 +62,7 @@ function begin(d) {
 
 // ── Start ──
 function words() {
-    document.documentElement.lang = RU ? 'ru' : 'en';
+    document.documentElement.lang = LANGUAGE;
     document.title = T('WallKiln editor', 'Редактор WallKiln');
     for (const [id, text] of [['save', T('Save', 'Сохранить')], ['apply', T('Put on desktop', 'На рабочий стол')], ['about', T('Description…', 'Описание…')], ['add-head', T('Add', 'Добавить')],
         ['layers-head', T('Layers, front first', 'Слои, верхний — первый')], ['info-ok', T('Done', 'Готово')]]) $(id).textContent = text;
@@ -73,11 +72,9 @@ function words() {
     $('demo-label').lastElementChild.textContent = T('Sample sound', 'Пример звука');
     $('demo-label').title = T('Let sound layers move in the editor. On the desktop they follow the sound that is playing.', 'Чтобы слои со звуком двигались в редакторе. На рабочем столе они следуют за настоящим звуком.');
     $('info').querySelector('h1').textContent = T('Description', 'Описание'); $('info').querySelector('label span').textContent = T('What others read about the wallpaper', 'Что прочитают об обоях другие');
-    $('language').textContent = RU ? 'EN' : 'RU'; $('language').title = RU ? 'English' : 'По-русски';
 }
 function actions() {
     for (const [type, t] of Object.entries(TYPES)) $('add').append(el('button', { textContent: t.sign + '  ' + t.name, onclick: () => t.pick ? browse(t.pick, names => { for (const n of names) add(type, { asset: n }); }) : add(type) }));
-    $('language').onclick = () => { document.cookie = 'wallkiln_language=' + (RU ? 'en' : 'ru') + '; path=/; max-age=31536000; samesite=strict'; location.reload(); };
     $('undo').onclick = undo; $('redo').onclick = redo;
     $('zoom-out').onclick = () => zoomBy(0.8); $('zoom-in').onclick = () => zoomBy(1.25); $('zoom-value').onclick = zoomAll;
     $('save').onclick = () => save();

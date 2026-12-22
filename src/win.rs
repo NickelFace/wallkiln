@@ -1327,9 +1327,9 @@ pub fn run_host() -> Result<()> {
         std::thread::spawn(move || crate::storage::clear_leftovers(&shown));
     }
 
-    let open = MenuItem::new("Open WallKiln", true, None);
-    let pause = MenuItem::new("Pause wallpapers", true, None);
-    let quit = MenuItem::new("Quit (stop wallpapers)", true, None);
+    let open = MenuItem::new(t!("Open WallKiln"), true, None);
+    let pause = MenuItem::new(t!("Pause wallpapers"), true, None);
+    let quit = MenuItem::new(t!("Quit (stop wallpapers)"), true, None);
     let menu = Menu::new();
     menu.append_items(&[&open, &pause, &PredefinedMenuItem::separator(), &quit])?;
     let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("WallKiln");
@@ -1370,7 +1370,7 @@ pub fn run_host() -> Result<()> {
                 crate::desktop::open_window();
             } else if event.id == pause.id() {
                 paused_by_user = !paused_by_user;
-                pause.set_text(if paused_by_user { "Resume wallpapers" } else { "Pause wallpapers" });
+                pause.set_text(if paused_by_user { t!("Resume wallpapers") } else { t!("Pause wallpapers") });
                 next = Instant::now();
             } else if event.id == quit.id() {
                 break 'run;

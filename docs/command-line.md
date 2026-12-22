@@ -42,6 +42,7 @@ ai = false                          # AI assistants may use WallKiln
 ai_folders = []                     # folders they may use
 pause_on_battery = true
 pause_on_lock = true
+language = "en-AU"                 # en-AU, en-GB, en-US, es, it, zh, uk or ru
 ```
 
 ## Folders

@@ -220,17 +220,17 @@ impl Panel {
             }
         }
         ui.horizontal(|ui| {
-            ui.heading("Wallpaper settings");
+            ui.heading(t!("Wallpaper settings"));
         });
         ui.horizontal(|ui| {
-            if ui.button("Reset").on_hover_text("Back to the wallpaper's own values").clicked() {
+            if ui.button(t!("Reset")).on_hover_text(t!("Back to the wallpaper's own values")).clicked() {
                 self.reset();
                 changed = true;
             }
             // On Windows the desktop follows the settings by itself.
             if self.is_scene() && !cfg!(windows) {
-                let apply = ui.add_enabled(self.stale, super::theme::primary("Apply to desktop"));
-                if apply.on_hover_text("A scene is rendered again with these values").clicked() {
+                let apply = ui.add_enabled(self.stale, super::theme::primary(t!("Apply to desktop")));
+                if apply.on_hover_text(t!("A scene is rendered again with these values")).clicked() {
                     action = Action::Apply;
                     self.stale = false;
                 }
@@ -238,7 +238,7 @@ impl Panel {
         });
         #[cfg(windows)]
         if let Some(on) = self.internet.as_mut() {
-            let answer = ui.checkbox(on, "Let this page use the internet").on_hover_text(
+            let answer = ui.checkbox(on, t!("Let this page use the internet")).on_hover_text(
                 "Off: the page sees only its own files, nothing leaves the computer. \
                  On: it may reach secure (https) sites, for weather, lyrics or news; \
                  those sites then see your address. Turn it on only for pages you trust.",
@@ -301,9 +301,9 @@ fn openable() -> Vec<(String, String)> {
 fn ask(d: &Def) -> std::sync::mpsc::Receiver<Result<String, ()>> {
     let (send, answer) = std::sync::mpsc::channel();
     let (title, pick) = if d.kind == "usershortcut" || d.def["fileType"].as_str().is_some_and(|t| t != "image") {
-        ("Choose a file", super::Pick::OpenFile)
+        (t!("Choose a file"), super::Pick::OpenFile)
     } else {
-        ("Choose a picture", super::Pick::OpenPicture)
+        (t!("Choose a picture"), super::Pick::OpenPicture)
     };
     let start = dirs::home_dir().unwrap_or_default();
     std::thread::spawn(move || send.send(super::ask_path(title, pick, &start)));
@@ -317,11 +317,12 @@ fn draw_choice(ui: &mut egui::Ui, d: &Def, value: &str, openable: &[(String, Str
     let label = if d.label.is_empty() { &d.name } else { &d.label };
     ui.label(label);
     let name = openable.iter().find(|(v, _)| v == value).map(|(_, n)| n.clone());
-    let name = name.or_else(|| Path::new(value).file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Nothing".into());
+    let name =
+        name.or_else(|| Path::new(value).file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| t!("Nothing").into());
     ui.horizontal(|ui| {
         if d.kind == "usershortcut" {
             egui::ComboBox::from_id_salt(&d.name).selected_text(name).show_ui(ui, |ui| {
-                if ui.selectable_label(value.is_empty(), "Nothing").clicked() {
+                if ui.selectable_label(value.is_empty(), t!("Nothing")).clicked() {
                     new = Some(String::new());
                 }
                 for (v, n) in openable {
@@ -332,11 +333,11 @@ fn draw_choice(ui: &mut egui::Ui, d: &Def, value: &str, openable: &[(String, Str
             });
         } else {
             ui.label(RichText::new(name).weak()).on_hover_text(value);
-            if !value.is_empty() && ui.button("Remove").clicked() {
+            if !value.is_empty() && ui.button(t!("Remove")).clicked() {
                 new = Some(String::new());
             }
         }
-        browse = ui.button("Choose file").clicked();
+        browse = ui.button(t!("Choose file")).clicked();
     });
     ui.add_space(4.0);
     (new, browse)
@@ -411,8 +412,8 @@ fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>) -> bool
             }
         }
         other => {
-            ui.add_enabled(false, egui::Label::new(format!("{} ({other}: not supported here)", d.label)))
-                .on_disabled_hover_text("WallKiln cannot change this kind of setting yet");
+            ui.add_enabled(false, egui::Label::new(tf!("{label} ({other}: not supported here)", label = d.label, other = other)))
+                .on_disabled_hover_text(t!("WallKiln cannot change this kind of setting yet"));
         }
     }
     ui.add_space(4.0);

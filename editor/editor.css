@@ -37,7 +37,6 @@ h2 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 6px;
 .field { display: grid; grid-template-columns: 104px 1fr; gap: 8px; align-items: center; margin: 6px 0; }
 .field > * { min-width: 0; }
 .field > span:first-child { color: var(--muted); }
-#start-language { float: right; }
 .field input[type=text], .field input[type=number], .field select, .field textarea { width: 100%; min-width: 0; }
 .field textarea { resize: vertical; } .field input[type=color] { width: 100%; height: 28px; padding: 2px; }
 .field .slide { display: flex; gap: 6px; align-items: center; } .slide input[type=range] { flex: 1; min-width: 0; padding: 0; accent-color: var(--ember); } .slide input[type=number] { width: 62px; flex: none; padding: 3px 5px; }

@@ -139,8 +139,7 @@ const OWN_FIELDS = {
     clock: (l, a) => {
         const pattern = line(l, 'format', T('Pattern', 'Шаблон'));
         pattern.title = 'HH H hh h mm ss A · dddd ddd D DD · MMMM MMM MM M · YYYY YY · [' + T('plain text', 'обычный текст') + ']';
-        return [choose(a, 'lang', T('Language', 'Язык даты'), [['', T('Of the computer', 'Как на компьютере')], ['ru', 'Русский'], ['en', 'English'], ['uk', 'Українська'], ['de', 'Deutsch'], ['fr', 'Français'], ['es', 'Español']]),
-            choose(a, 'format', T('Shows', 'Показывает'), FORMATS), pattern, ...letterFields(l, a)];
+        return [choose(a, 'format', T('Shows', 'Показывает'), FORMATS), pattern, ...letterFields(l, a)];
     },
     image: (l, a) => [
         row(el('button', { textContent: T('Replace file…', 'Заменить файл…'), onclick: () => browse(TYPES[l.type].pick, names => { l.asset = names[0]; change(true); }) }),

@@ -68,6 +68,8 @@ struct GuiSettings {
     render_size: u32,
     /// How many gigabytes rendered scenes may take.
     video_cache_gb: u32,
+    /// Code of the language (`i18n::LANGUAGES`); empty takes the settings file's.
+    language: String,
 }
 
 impl Default for GuiSettings {
@@ -82,6 +84,7 @@ impl Default for GuiSettings {
             render_fps: 30,
             render_size: 1920,
             video_cache_gb: 2,
+            language: String::new(),
         }
     }
 }
@@ -98,9 +101,9 @@ pub(crate) enum WallpaperStatus {
 impl WallpaperStatus {
     fn badge_text(&self) -> &str {
         match self {
-            Self::Works => "works",
-            Self::Partial(_) => "partial",
-            Self::NotSupported(_) => "unsupported",
+            Self::Works => t!("works"),
+            Self::Partial(_) => t!("partial"),
+            Self::NotSupported(_) => t!("unsupported"),
         }
     }
 
@@ -353,7 +356,7 @@ impl WallkilnApp {
 
     fn add_path(&mut self, path: PathBuf) {
         if !path.exists() {
-            self.status_msg = format!("Path not found: {}", path.display());
+            self.status_msg = tf!("Path not found: {path}", path = path.display());
             return;
         }
         // Avoid duplicates
@@ -399,17 +402,20 @@ impl WallkilnApp {
     fn draw_rename(&mut self, ctx: &egui::Context) {
         let Some((path, mut name)) = self.renaming.take() else { return };
         let (mut done, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
-        egui::Window::new("Rename").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-            let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0));
-            done = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if !field.has_focus() && !done {
-                field.request_focus();
-            }
-            ui.horizontal(|ui| {
-                done |= ui.button("Rename").clicked();
-                cancel |= ui.button("Cancel").clicked();
-            });
-        });
+        egui::Window::new(t!("Rename")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
+            ctx,
+            |ui| {
+                let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0));
+                done = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if !field.has_focus() && !done {
+                    field.request_focus();
+                }
+                ui.horizontal(|ui| {
+                    done |= ui.button(t!("Rename")).clicked();
+                    cancel |= ui.button(t!("Cancel")).clicked();
+                });
+            },
+        );
         if done {
             self.rename(&path, &name);
         } else if !cancel {
@@ -423,7 +429,7 @@ impl WallkilnApp {
         command.arg("editor").args(folder).stdin(std::process::Stdio::null());
         match command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
             Ok(mut child) => {
-                self.status_msg = "The editor opens in a window of its own.".into();
+                self.status_msg = t!("The editor opens in a window of its own.").into();
                 let (send, ctx) = (self.edited.0.clone(), ctx.clone());
                 std::thread::spawn(move || {
                     use std::io::{BufRead, Read};
@@ -447,12 +453,12 @@ impl WallkilnApp {
                     if !child.wait().is_ok_and(|s| s.success()) {
                         let text = errors.and_then(|e| e.join().ok()).unwrap_or_default();
                         let why = text.lines().find(|l| l.starts_with("Error: ")).unwrap_or("Error: it ended early").to_owned();
-                        let _ = send.send(Edited::Failed(format!("The editor could not go on. {why}")));
+                        let _ = send.send(Edited::Failed(tf!("The editor could not go on. {why}", why = why)));
                         ctx.request_repaint();
                     }
                 });
             }
-            Err(e) => self.status_msg = format!("Failed to start: {e}"),
+            Err(e) => self.status_msg = tf!("Failed to start: {e}", e = e),
         }
     }
 
@@ -463,12 +469,12 @@ impl WallkilnApp {
                 Edited::Saved(folder) => {
                     let title = folder_info(&folder).0;
                     self.show_imported(Ok(vec![folder]));
-                    self.status_msg = format!("{title} is saved in the library.");
+                    self.status_msg = tf!("{title} is saved in the library.", title = title);
                 }
                 Edited::Applied(folder) => {
                     self.state.last_applied = Some(folder);
                     save_gui_state(&self.state);
-                    self.status_msg = "Wallpaper applied.".into();
+                    self.status_msg = t!("Wallpaper applied.").into();
                 }
                 Edited::Failed(why) => self.status_msg = why,
             }
@@ -492,12 +498,12 @@ impl WallkilnApp {
         // Picked again by hand: no longer hidden.
         self.state.hidden.retain(|h| *h != path);
         if self.importing.is_some() {
-            self.status_msg = "Still importing the previous one.".into();
+            self.status_msg = t!("Still importing the previous one.").into();
             return;
         }
         let (send, receive) = std::sync::mpsc::channel();
         self.importing = Some(receive);
-        self.status_msg = "Importing…".into();
+        self.status_msg = t!("Importing…").into();
         std::thread::spawn(move || {
             let added = crate::library::root()
                 .ok_or_else(|| anyhow::anyhow!("no data directory"))
@@ -508,12 +514,12 @@ impl WallkilnApp {
 
     fn keep_from_steam(&mut self, path: &Path) {
         if self.importing.is_some() {
-            self.status_msg = "Still importing the previous one.".into();
+            self.status_msg = t!("Still importing the previous one.").into();
             return;
         }
         let (send, receive) = std::sync::mpsc::channel();
         self.importing = Some(receive);
-        self.status_msg = "Copying from Steam…".into();
+        self.status_msg = t!("Copying from Steam…").into();
         let folders = crate::library::only_in_steam(path);
         std::thread::spawn(move || {
             let kept = crate::library::root()
@@ -526,19 +532,19 @@ impl WallkilnApp {
     /// Copy what Wallpaper Engine has and the library lacks, in the background.
     fn import_wallpaper_engine(&mut self) {
         if self.importing.is_some() {
-            self.status_msg = "Still importing the previous one.".into();
+            self.status_msg = t!("Still importing the previous one.").into();
             return;
         }
         let (send, receive) = std::sync::mpsc::channel();
         self.importing = Some(receive);
-        self.status_msg = "Copying wallpapers from Wallpaper Engine…".into();
+        self.status_msg = t!("Copying wallpapers from Wallpaper Engine…").into();
         std::thread::spawn(move || {
             let report = crate::library::root()
                 .ok_or_else(|| anyhow::anyhow!("no data directory"))
                 .and_then(|root| crate::library::import_wallpaper_engine(&root));
             let _ = send.send(match report {
                 Ok(r) if r.copied.is_empty() && r.failed.is_empty() => {
-                    Err(format!("Nothing new: all {} Wallpaper Engine wallpapers are in the library.", r.already))
+                    Err(tf!("Nothing new: all {count} Wallpaper Engine wallpapers are in the library.", count = r.already))
                 }
                 Ok(r) => {
                     for f in &r.failed {
@@ -609,8 +615,8 @@ impl WallkilnApp {
         // Show it even if another kind only was listed.
         self.filter = "all";
         self.status_msg = match folders.len() {
-            1 => "Imported. Double-click it to apply.".into(),
-            n => format!("Imported {n} wallpapers. Double-click one to apply."),
+            1 => t!("Imported. Double-click it to apply.").into(),
+            n => tf!("Imported {n} wallpapers. Double-click one to apply.", n = n),
         };
     }
 
@@ -633,9 +639,9 @@ impl WallkilnApp {
         std::thread::spawn(move || {
             let start = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
             let _ = send.send(if many {
-                ask_path("Export wallpapers to a folder", Pick::Folder, &start)
+                ask_path(t!("Export wallpapers to a folder"), Pick::Folder, &start)
             } else {
-                ask_path("Export wallpaper", Pick::SaveZip, &start.join(format!("{name}.zip")))
+                ask_path(t!("Export wallpaper"), Pick::SaveZip, &start.join(format!("{name}.zip")))
             });
         });
     }
@@ -675,14 +681,23 @@ impl WallkilnApp {
             match progress::Progress::spawn(command.stdout(std::process::Stdio::null())) {
                 Ok((child, progress)) => {
                     self.exported = progress;
-                    let of = if self.export_total > 1 { format!(" ({number} of {})", self.export_total) } else { String::new() };
-                    self.status_msg = format!("Exporting {title}{of}{}…", if scene { ", rendering the scene first" } else { "" });
+                    let of = if self.export_total > 1 {
+                        tf!(" ({number} of {total})", number = number, total = self.export_total)
+                    } else {
+                        String::new()
+                    };
+                    self.status_msg = tf!(
+                        "Exporting {title}{of}{first}…",
+                        title = title,
+                        of = of,
+                        first = if scene { t!(", rendering the scene first") } else { "" }
+                    );
                     self.exporting = Some((child, folder, zip, title));
                     return;
                 }
                 Err(e) => {
                     self.export_failed += 1;
-                    self.status_msg = format!("Failed to start: {e}");
+                    self.status_msg = tf!("Failed to start: {e}", e = e);
                 }
             }
         }
@@ -703,7 +718,7 @@ impl WallkilnApp {
         let left = self.export_queue.len() + 1;
         self.export_queue.clear();
         let saved = self.export_total - self.export_failed - left;
-        self.status_msg = format!("Export stopped: {saved} of {} saved.", self.export_total);
+        self.status_msg = tf!("Export stopped: {saved} of {total} saved.", saved = saved, total = self.export_total);
     }
 
     fn finish_export(&mut self, ok: bool, folder: &Path, zip: &Path, title: &str) {
@@ -718,18 +733,25 @@ impl WallkilnApp {
             return;
         }
         let note =
-            if self.export_rights > 0 { " Made with Wallpaper Engine content: pass on only with the author's permission." } else { "" };
+            if self.export_rights > 0 { t!(" Made with Wallpaper Engine content: pass on only with the author's permission.") } else { "" };
         self.status_msg = if self.export_total == 1 {
             if ok {
-                format!("Saved {}.{note}", zip.display())
+                tf!("Saved {file}.{note}", file = zip.display(), note = note)
             } else {
-                format!("Export of {title} failed.")
+                tf!("Export of {title} failed.", title = title)
             }
         } else {
             let saved = self.export_total - self.export_failed;
             let dir = zip.parent().map(|d| d.display().to_string()).unwrap_or_default();
-            let failed = if self.export_failed > 0 { format!(", {} failed", self.export_failed) } else { String::new() };
-            format!("Saved {saved} of {} to {dir}{failed}.{note}", self.export_total)
+            let failed = if self.export_failed > 0 { tf!(", {count} failed", count = self.export_failed) } else { String::new() };
+            tf!(
+                "Saved {saved} of {total} to {dir}{failed}.{note}",
+                saved = saved,
+                total = self.export_total,
+                dir = dir,
+                failed = failed,
+                note = note
+            )
         };
     }
 
@@ -742,7 +764,7 @@ impl WallkilnApp {
         self.picking = Some(receive);
         std::thread::spawn(move || {
             let start = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
-            let _ = send.send(ask_path("Import wallpaper", if folder { Pick::Folder } else { Pick::OpenWallpaper }, &start));
+            let _ = send.send(ask_path(t!("Import wallpaper"), if folder { Pick::Folder } else { Pick::OpenWallpaper }, &start));
         });
     }
 
@@ -768,7 +790,7 @@ impl WallkilnApp {
             let path = entry.path.clone();
             self.state.hidden.push(path.clone());
             self.drop_entry(&path);
-            self.status_msg = "Removed from the window; the folder itself stays where it is.".into();
+            self.status_msg = t!("Removed from the window; the folder itself stays where it is.").into();
         }
     }
 
@@ -823,7 +845,7 @@ impl WallkilnApp {
             // A page on the desktop takes new values at once.
             properties::Action::Changed if shown && !is_scene => {
                 if let Err(e) = crate::web::properties(&folder).and_then(|p| crate::plasma::set_web_properties(&folder, &p)) {
-                    self.status_msg = format!("The page could not be given the new values: {e:#}");
+                    self.status_msg = tf!("The page could not be given the new values: {e}", e = format!("{e:#}"));
                 }
             }
             #[cfg(windows)]
@@ -844,22 +866,27 @@ impl WallkilnApp {
     fn draw_confirm_remove(&mut self, ctx: &egui::Context) {
         let Some(path) = self.confirm_remove.clone() else { return };
         let title = self.library.iter().find(|e| e.path == path).map_or_else(String::new, |e| e.title.clone());
-        egui::Window::new("Remove wallpaper").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
+        egui::Window::new(t!("Remove wallpaper")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
             ctx,
             |ui| {
-                ui.label(format!("Move \"{title}\" to the trash? It is WallKiln's own copy; you can restore it from the trash."));
+                ui.label(tf!(
+                    "Move \"{title}\" to the trash? It is WallKiln's own copy; you can restore it from the trash.",
+                    title = title
+                ));
                 ui.horizontal(|ui| {
-                    if ui.button("Move to trash").clicked() {
+                    if ui.button(t!("Move to trash")).clicked() {
                         self.confirm_remove = None;
                         match move_to_trash(&path) {
                             Ok(()) => {
                                 self.drop_entry(&path);
-                                self.status_msg = format!("{title} is in the trash.");
+                                self.status_msg = tf!("{title} is in the trash.", title = title);
                             }
-                            Err(e) => self.status_msg = format!("Could not move {title} to the trash: {e:#}"),
+                            Err(e) => {
+                                self.status_msg = tf!("Could not move {title} to the trash: {e}", title = title, e = format!("{e:#}"))
+                            }
                         }
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(t!("Cancel")).clicked() {
                         self.confirm_remove = None;
                     }
                 });
@@ -879,26 +906,27 @@ impl WallkilnApp {
     fn draw_confirm_program(&mut self, ctx: &egui::Context) {
         let Some((folder, program)) = self.confirm_program.clone() else { return };
         let title = folder_info(&folder).0;
-        egui::Window::new("Run a program?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
+        egui::Window::new(t!("Run a program?")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
             ctx,
             |ui| {
-                ui.label(format!(
-                    "\"{title}\" is not a picture or a page but a program:\n{}\n\n\
+                ui.label(tf!(
+                    "\"{title}\" is not a picture or a page but a program:\n{program}\n\n\
                      WallKiln would start it behind your desktop icons. It runs with your rights and can do \
                      whatever a program you start yourself can do, so allow it only if you trust where it came from. \
                      WallKiln asks again if the program changes.",
-                    program.display()
+                    title = title,
+                    program = program.display()
                 ));
                 ui.horizontal(|ui| {
-                    if ui.add(theme::primary("Allow and apply")).clicked() {
+                    if ui.add(theme::primary(t!("Allow and apply"))).clicked() {
                         self.confirm_program = None;
                         #[cfg(windows)]
                         match crate::win::allow_program(&program) {
                             Ok(()) => self.apply_wallpaper(&folder),
-                            Err(e) => self.status_msg = format!("Could not allow {title}: {e:#}"),
+                            Err(e) => self.status_msg = tf!("Could not allow {title}: {e}", title = title, e = format!("{e:#}")),
                         }
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(t!("Cancel")).clicked() {
                         self.confirm_program = None;
                     }
                 });
@@ -932,12 +960,12 @@ impl WallkilnApp {
             Ok((child, progress)) => {
                 self.daemon_process = Some(child);
                 self.applying = progress;
-                self.status_msg = "Applying…".into();
+                self.status_msg = t!("Applying…").into();
                 self.state.last_applied = Some(path.to_path_buf());
                 save_gui_state(&self.state);
             }
             Err(e) => {
-                self.status_msg = format!("Failed to start: {e}");
+                self.status_msg = tf!("Failed to start: {e}", e = e);
             }
         }
     }
@@ -960,7 +988,7 @@ impl WallkilnApp {
                 Ok(crate::win::Tried::UntilRendered) => {}
                 Ok(_) => self.retune = None,
                 Err(e) => {
-                    self.status_msg = format!("The scene could not be given the new values: {e:#}");
+                    self.status_msg = tf!("The scene could not be given the new values: {e}", e = format!("{e:#}"));
                     self.retune = None;
                 }
             }
@@ -979,9 +1007,9 @@ impl WallkilnApp {
             Ok((child, progress)) => {
                 self.daemon_process = Some(child);
                 self.applying = progress;
-                self.status_msg = "Rendering with the new settings…".into();
+                self.status_msg = t!("Rendering with the new settings…").into();
             }
-            Err(e) => self.status_msg = format!("Failed to start: {e}"),
+            Err(e) => self.status_msg = tf!("Failed to start: {e}", e = e),
         }
     }
 
@@ -994,9 +1022,9 @@ impl WallkilnApp {
             self.retune = None;
         }
         self.status_msg = match crate::plasma::restore_previous(self.target_screen) {
-            Ok(true) => "Stopped: the wallpaper from before WallKiln is back.".into(),
-            Ok(false) => "Stopped. There is no earlier wallpaper to put back: pick one in the desktop settings.".into(),
-            Err(e) => format!("Stopped, but the earlier wallpaper could not be put back: {e:#}"),
+            Ok(true) => t!("Stopped: the wallpaper from before WallKiln is back.").into(),
+            Ok(false) => t!("Stopped. There is no earlier wallpaper to put back: pick one in the desktop settings.").into(),
+            Err(e) => tf!("Stopped, but the earlier wallpaper could not be put back: {e}", e = format!("{e:#}")),
         };
     }
 
@@ -1006,10 +1034,10 @@ impl WallkilnApp {
         match progress::Progress::spawn(std::process::Command::new(crate::desktop::executable()).arg("convert").arg(&entry.path)) {
             Ok((child, progress)) => {
                 self.prepared = progress;
-                self.status_msg = format!("Preparing video of {}…", entry.title);
+                self.status_msg = tf!("Preparing video of {title}…", title = entry.title);
                 self.preparing = Some((child, entry.title.clone()));
             }
-            Err(e) => self.status_msg = format!("Failed to start: {e}"),
+            Err(e) => self.status_msg = tf!("Failed to start: {e}", e = e),
         }
     }
 
@@ -1038,12 +1066,15 @@ impl WallkilnApp {
                 .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.colored_label(theme::FLAME, "WallKiln's Plasma plugin was updated. Plasma shows the new one after a restart.");
-                        if ui.add(theme::primary("Restart Plasma")).clicked() {
+                        ui.colored_label(
+                            theme::FLAME,
+                            t!("WallKiln's Plasma plugin was updated. Plasma shows the new one after a restart."),
+                        );
+                        if ui.add(theme::primary(t!("Restart Plasma"))).clicked() {
                             self.plugin_updated = false;
                             self.status_msg = match crate::plasma::restart_plasma() {
-                                Ok(()) => "Plasma is restarting.".into(),
-                                Err(e) => format!("Plasma could not be restarted: {e:#}"),
+                                Ok(()) => t!("Plasma is restarting.").into(),
+                                Err(e) => tf!("Plasma could not be restarted: {e}", e = format!("{e:#}")),
                             };
                         }
                     });
@@ -1055,14 +1086,15 @@ impl WallkilnApp {
             if let Some(logo) = &self.logo {
                 ui.add(egui::Image::new(egui::load::SizedTexture::new(logo.id(), Vec2::splat(24.0))));
             }
-            ui.label(RichText::new("WallKiln").strong().size(16.0).color(theme::text(ui)));
+            ui.label(RichText::new(t!("WallKiln")).strong().size(16.0).color(theme::text(ui)));
             ui.add_space(12.0);
             self.draw_pages(ui);
             ui.separator();
 
             // Add folder text field
-            let re = ui.add(egui::TextEdit::singleline(&mut self.add_folder_buf).hint_text("File or folder path…").desired_width(220.0));
-            if ui.button("+ Add").clicked() || (re.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+            let re =
+                ui.add(egui::TextEdit::singleline(&mut self.add_folder_buf).hint_text(t!("File or folder path…")).desired_width(220.0));
+            if ui.button(t!("+ Add")).clicked() || (re.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                 let path = PathBuf::from(self.add_folder_buf.trim());
                 if !path.as_os_str().is_empty() {
                     self.add_folder_buf.clear();
@@ -1070,18 +1102,18 @@ impl WallkilnApp {
                 }
             }
 
-            ui.menu_button("Import ⏷", |ui| {
-                if ui.button("File…").clicked() {
+            ui.menu_button(t!("Import ⏷"), |ui| {
+                if ui.button(t!("File…")).clicked() {
                     ui.close_menu();
                     self.pick(false);
                 }
-                if ui.button("Folder…").clicked() {
+                if ui.button(t!("Folder…")).clicked() {
                     ui.close_menu();
                     self.pick(true);
                 }
                 if ui
-                    .button("From Wallpaper Engine")
-                    .on_hover_text("Copy the Wallpaper Engine wallpapers the library does not have yet, so they stay without Steam")
+                    .button(t!("From Wallpaper Engine"))
+                    .on_hover_text(t!("Copy the Wallpaper Engine wallpapers the library does not have yet, so they stay without Steam"))
                     .clicked()
                 {
                     ui.close_menu();
@@ -1089,17 +1121,21 @@ impl WallkilnApp {
                 }
             });
 
-            if ui.button("Create").on_hover_text("Make your own wallpaper from pictures, text, clocks, particles and sound").clicked() {
+            if ui
+                .button(t!("Create"))
+                .on_hover_text(t!("Make your own wallpaper from pictures, text, clocks, particles and sound"))
+                .clicked()
+            {
                 self.open_editor(ui.ctx(), None);
             }
 
             ui.separator();
 
-            if ui.button("⏹ Stop").clicked() {
+            if ui.button(t!("⏹ Stop")).clicked() {
                 self.stop_wallpaper();
             }
 
-            if ui.button("⚙ Settings").clicked() {
+            if ui.button(t!("⚙ Settings")).clicked() {
                 self.settings_open = !self.settings_open;
                 if self.settings_open {
                     self.sound_outputs = crate::plasma::sound_outputs();
@@ -1127,7 +1163,9 @@ impl WallkilnApp {
     fn draw_filter_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
-            for (kind, label) in [("all", "All"), ("scene", "Scenes"), ("video", "Video"), ("image", "Images"), ("web", "Web")] {
+            for (kind, label) in
+                [("all", t!("All")), ("scene", t!("Scenes")), ("video", t!("Video")), ("image", t!("Images")), ("web", t!("Web"))]
+            {
                 let count = self.library.iter().filter(|e| (kind == "all" || e.kind == kind) && self.found(e)).count();
                 if ui.selectable_label(self.filter == kind, format!("{label} ({count})")).clicked() {
                     self.filter = kind;
@@ -1138,7 +1176,7 @@ impl WallkilnApp {
             ui.separator();
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("🔍 Search by name (Ctrl+F)")
+                    .hint_text(t!("🔍 Search by name (Ctrl+F)"))
                     .desired_width((ui.available_width() - 140.0).clamp(80.0, 220.0)),
             );
             if std::mem::take(&mut self.focus_search) {
@@ -1152,14 +1190,14 @@ impl WallkilnApp {
             if field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.search.clear();
             }
-            if !self.search.is_empty() && ui.small_button("✕").on_hover_text("Clear the search").clicked() {
+            if !self.search.is_empty() && ui.small_button("✕").on_hover_text(t!("Clear the search")).clicked() {
                 self.search.clear();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.selectable_label(self.list_view, "List").clicked() {
+                if ui.selectable_label(self.list_view, t!("List")).clicked() {
                     self.list_view = true;
                 }
-                if ui.selectable_label(!self.list_view, "Tiles").clicked() {
+                if ui.selectable_label(!self.list_view, t!("Tiles")).clicked() {
                     self.list_view = false;
                 }
             });
@@ -1212,18 +1250,22 @@ impl WallkilnApp {
     fn draw_library_actions(&mut self, ui: &mut egui::Ui) {
         let can_act = self.selected.is_some();
 
-        if ui.add_enabled(can_act, theme::primary("▶  Apply")).clicked() {
+        if ui.add_enabled(can_act, theme::primary(t!("▶  Apply"))).clicked() {
             if let Some(path) = self.selected.and_then(|i| self.library.get(i)).map(|e| e.path.clone()) {
                 self.apply_wallpaper(&path);
             }
         }
 
         if self.screens.len() > 1 {
-            let current =
-                self.screens.iter().find(|s| Some(s.index) == self.target_screen).map_or("All screens", |s| s.label.as_str()).to_owned();
+            let current = self
+                .screens
+                .iter()
+                .find(|s| Some(s.index) == self.target_screen)
+                .map_or(t!("All screens"), |s| s.label.as_str())
+                .to_owned();
             let before = self.target_screen;
             egui::ComboBox::from_id_salt("screen").selected_text(current).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.target_screen, None, "All screens");
+                ui.selectable_value(&mut self.target_screen, None, t!("All screens"));
                 for s in &self.screens {
                     ui.selectable_value(&mut self.target_screen, Some(s.index), &s.label);
                 }
@@ -1239,24 +1281,24 @@ impl WallkilnApp {
             && crate::plasma::is_plasma()
             && self.selected.and_then(|i| self.library.get(i)).is_some_and(|e| e.kind == "scene");
         if ui
-            .add_enabled(can_prepare, egui::Button::new("⟳ Prepare video"))
-            .on_hover_text("Render the scene now, so that Apply is instant later")
+            .add_enabled(can_prepare, egui::Button::new(t!("⟳ Prepare video")))
+            .on_hover_text(t!("Render the scene now, so that Apply is instant later"))
             .clicked()
         {
             self.prepare_selected();
         }
 
         let can_export = self.exporting.is_none() && self.picking.is_none() && (can_act || !self.marked.is_empty());
-        let label = if self.marked.len() > 1 { format!("Export ({})…", self.marked.len()) } else { "Export…".to_string() };
+        let label = if self.marked.len() > 1 { tf!("Export ({count})…", count = self.marked.len()) } else { t!("Export…").to_string() };
         if ui
             .add_enabled(can_export, egui::Button::new(label))
-            .on_hover_text("Save as a ZIP to pass on. A scene is saved as its rendered video. Ctrl+A or Ctrl+click picks several.")
+            .on_hover_text(t!("Save as a ZIP to pass on. A scene is saved as its rendered video. Ctrl+A or Ctrl+click picks several."))
             .clicked()
         {
             self.export_selected();
         }
 
-        if can_act && ui.button("Remove").clicked() {
+        if can_act && ui.button(t!("Remove")).clicked() {
             self.remove_selected();
         }
     }
@@ -1279,8 +1321,8 @@ impl WallkilnApp {
                         format!("{:.0}%", fraction * 100.0)
                     };
                     ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(text).animate(true))
-                        .on_hover_text(format!("Exporting {title}"));
-                    if ui.small_button("Stop").on_hover_text("Stop exporting; what is saved stays").clicked() {
+                        .on_hover_text(tf!("Exporting {title}", title = title));
+                    if ui.small_button(t!("Stop")).on_hover_text(t!("Stop exporting; what is saved stays")).clicked() {
                         self.stop_export();
                     }
                 }
@@ -1289,7 +1331,7 @@ impl WallkilnApp {
                 for progress in applying.into_iter().chain(preparing) {
                     if let Some(fraction) = progress.fraction() {
                         ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(progress.text()).animate(true))
-                            .on_hover_text("The scene is rendered once; after that it is applied at once");
+                            .on_hover_text(t!("The scene is rendered once; after that it is applied at once"));
                     }
                 }
                 if !self.status_msg.is_empty() {
@@ -1399,34 +1441,34 @@ impl WallkilnApp {
                     ui.add(egui::Image::new(egui::load::SizedTexture::new(logo.id(), Vec2::splat(96.0))));
                 }
                 ui.add_space(10.0);
-                ui.label(RichText::new("Your library is empty").size(20.0).strong());
-                ui.label(RichText::new("Add a video, a picture, a web page or a Wallpaper Engine wallpaper.").color(theme::MUTED));
+                ui.label(RichText::new(t!("Your library is empty")).size(20.0).strong());
+                ui.label(RichText::new(t!("Add a video, a picture, a web page or a Wallpaper Engine wallpaper.")).color(theme::MUTED));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     // Centre the three buttons.
                     let width = 360.0;
                     ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-                    if ui.add(theme::primary("Import file…")).clicked() {
+                    if ui.add(theme::primary(t!("Import file…"))).clicked() {
                         self.pick(false);
                     }
-                    if ui.button("Import folder…").clicked() {
+                    if ui.button(t!("Import folder…")).clicked() {
                         self.pick(true);
                     }
-                    if ui.button("From Wallpaper Engine").clicked() {
+                    if ui.button(t!("From Wallpaper Engine")).clicked() {
                         self.import_wallpaper_engine();
                     }
                 });
             } else if !self.search.is_empty() {
-                ui.label(RichText::new("Nothing matches your search").size(17.0).strong());
+                ui.label(RichText::new(t!("Nothing matches your search")).size(17.0).strong());
                 ui.label(RichText::new(format!("No wallpaper has every word of \"{}\".", self.search.trim())).color(theme::MUTED));
                 ui.add_space(8.0);
-                if ui.button("Clear the search").clicked() {
+                if ui.button(t!("Clear the search")).clicked() {
                     self.search.clear();
                 }
             } else {
-                ui.label(RichText::new("No wallpapers of this type").size(17.0).strong());
+                ui.label(RichText::new(t!("No wallpapers of this type")).size(17.0).strong());
                 ui.add_space(8.0);
-                if ui.button("Show all").clicked() {
+                if ui.button(t!("Show all")).clicked() {
                     self.filter = "all";
                 }
             }
@@ -1439,7 +1481,7 @@ impl WallkilnApp {
         }
 
         let mut open = self.settings_open;
-        egui::Window::new("Settings")
+        egui::Window::new(t!("Settings"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -1447,20 +1489,34 @@ impl WallkilnApp {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 egui::Grid::new("settings_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    ui.label("Play sound:");
+                    ui.label(t!("Language:"));
+                    let code = crate::i18n::known(&self.state.settings.language);
+                    let name = crate::i18n::LANGUAGES.iter().find(|(c, _)| *c == code).map_or(code, |(_, n)| n);
+                    egui::ComboBox::from_id_salt("language_cb").selected_text(name).width(220.0).show_ui(ui, |ui| {
+                        for (c, n) in crate::i18n::LANGUAGES {
+                            if ui.selectable_label(c == code, n).clicked() {
+                                self.state.settings.language = c.to_owned();
+                                // Shown at once; Cancel takes it back.
+                                crate::i18n::set(c);
+                            }
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label(t!("Play sound:"));
                     ui.checkbox(&mut self.state.settings.sound, "");
                     ui.end_row();
 
-                    ui.label("Sound output:");
+                    ui.label(t!("Sound output:"));
                     let chosen = &self.state.settings.sound_output;
                     let shown = if chosen.is_empty() {
-                        "Default".to_owned()
+                        t!("Default").to_owned()
                     } else {
                         self.sound_outputs.iter().find(|(n, _)| n == chosen).map_or_else(|| chosen.clone(), |(_, d)| d.clone())
                     };
                     ui.add_enabled_ui(self.state.settings.sound, |ui| {
                         egui::ComboBox::from_id_salt("sound_output_cb").selected_text(shown).width(220.0).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.state.settings.sound_output, String::new(), "Default");
+                            ui.selectable_value(&mut self.state.settings.sound_output, String::new(), t!("Default"));
                             for (name, description) in &self.sound_outputs {
                                 ui.selectable_value(&mut self.state.settings.sound_output, name.clone(), description);
                             }
@@ -1468,22 +1524,22 @@ impl WallkilnApp {
                     });
                     ui.end_row();
 
-                    ui.label("Pause on battery:");
+                    ui.label(t!("Pause on battery:"));
                     ui.checkbox(&mut self.state.settings.pause_on_battery, "");
                     ui.end_row();
 
-                    ui.label("Pause when locked:");
+                    ui.label(t!("Pause when locked:"));
                     ui.checkbox(&mut self.state.settings.pause_on_lock, "");
                     ui.end_row();
 
-                    ui.label("Scene smoothness:");
+                    ui.label(t!("Scene smoothness:"));
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.state.settings.render_fps, 30, "30 fps");
-                        ui.selectable_value(&mut self.state.settings.render_fps, 60, "60 fps");
+                        ui.selectable_value(&mut self.state.settings.render_fps, 30, t!("30 fps"));
+                        ui.selectable_value(&mut self.state.settings.render_fps, 60, t!("60 fps"));
                     });
                     ui.end_row();
 
-                    ui.label("Scene size:");
+                    ui.label(t!("Scene size:"));
                     egui::ComboBox::from_id_salt("render_size_cb")
                         .selected_text(format!("{} px", self.state.settings.render_size))
                         .show_ui(ui, |ui| {
@@ -1495,19 +1551,20 @@ impl WallkilnApp {
 
                     self.draw_storage_rows(ui);
 
-                    ui.label("Keep rendered scenes:").on_hover_text("A scene shown again is not rendered again. The oldest go first");
+                    ui.label(t!("Keep rendered scenes:"))
+                        .on_hover_text(t!("A scene shown again is not rendered again. The oldest go first"));
                     egui::ComboBox::from_id_salt("video_cache_cb")
-                        .selected_text(format!("up to {} GB", self.state.settings.video_cache_gb))
+                        .selected_text(tf!("up to {size} GB", size = self.state.settings.video_cache_gb))
                         .show_ui(ui, |ui| {
                             for size in [1, 2, 5, 10, 20] {
-                                ui.selectable_value(&mut self.state.settings.video_cache_gb, size, format!("up to {size} GB"));
+                                ui.selectable_value(&mut self.state.settings.video_cache_gb, size, tf!("up to {size} GB", size = size));
                             }
                         });
                     ui.end_row();
 
                     self.draw_assistants_row(ui);
 
-                    ui.label("Start at login:");
+                    ui.label(t!("Start at login:"));
                     let prev_login = self.state.settings.start_at_login;
                     ui.checkbox(&mut self.state.settings.start_at_login, "");
                     if self.state.settings.start_at_login != prev_login {
@@ -1517,21 +1574,21 @@ impl WallkilnApp {
 
                     #[cfg(windows)]
                     {
-                        ui.label("Look for updates:")
-                            .on_hover_text("Asks the server of Discover for a newer WallKiln when the window opens");
+                        ui.label(t!("Look for updates:"))
+                            .on_hover_text(t!("Asks the server of Discover for a newer WallKiln when the window opens"));
                         ui.checkbox(&mut self.state.settings.look_for_updates, "");
                         ui.end_row();
                     }
 
-                    ui.label("Version:");
+                    ui.label(t!("Version:"));
                     ui.label(egui::RichText::new(concat!("WallKiln ", env!("WALLKILN_VERSION"))).weak())
-                        .on_hover_text("The same as `wallkiln --version`");
+                        .on_hover_text(t!("The same as `wallkiln --version`"));
                     ui.end_row();
                 });
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.add(theme::primary("Apply")).clicked() {
+                    if ui.add(theme::primary(t!("Apply"))).clicked() {
                         // Write settings to config.toml so daemon picks them up
                         if let Some(m) = apply_settings_to_config(&self.state.settings) {
                             self.status_msg = m;
@@ -1539,13 +1596,19 @@ impl WallkilnApp {
                         save_gui_state(&self.state);
                         self.settings_open = false;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(t!("Cancel")).clicked() {
                         // Reload from disk to discard changes
+                        crate::i18n::from_settings();
                         self.state = load_gui_state();
                         self.settings_open = false;
                     }
                 });
             });
+        // Closed without Apply: the language tried out goes back too.
+        if !open {
+            crate::i18n::from_settings();
+            self.state.settings.language = crate::i18n::current().to_owned();
+        }
         // The rows may have closed it as well.
         self.settings_open &= open;
     }
@@ -1556,7 +1619,8 @@ impl eframe::App for WallkilnApp {
         // Report when the apply process is done (a video wallpaper needs no process afterwards).
         if let Some(status) = self.daemon_process.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
             self.daemon_process = None;
-            self.status_msg = if status.success() { "Wallpaper applied.".into() } else { format!("Failed to apply ({status}).") };
+            self.status_msg =
+                if status.success() { "Wallpaper applied.".into() } else { tf!("Failed to apply ({status}).", status = status) };
             self.plugin_updated = crate::plasma::plugin_waits_for_restart();
         }
         if let Some(status) = self.exporting.as_mut().and_then(|(c, _, _, _)| c.try_wait().ok().flatten()) {
@@ -1570,9 +1634,9 @@ impl eframe::App for WallkilnApp {
         if let Some(status) = self.preparing.as_mut().and_then(|(c, _)| c.try_wait().ok().flatten()) {
             if let Some((_, title)) = self.preparing.take() {
                 self.status_msg = if status.success() {
-                    format!("Video of {title} is ready.")
+                    tf!("Video of {title} is ready.", title = title)
                 } else {
-                    format!("No video was made of {title} ({status}).")
+                    tf!("No video was made of {title} ({status}).", title = title, status = status)
                 };
             }
         }
@@ -1585,7 +1649,7 @@ impl eframe::App for WallkilnApp {
                 Ok(path) if !path.is_empty() && self.save_for.is_some() => self.start_export(PathBuf::from(path)),
                 Ok(path) if !path.is_empty() => self.add_entry(PathBuf::from(path)),
                 Ok(_) => self.save_for = None,
-                Err(()) => self.status_msg = "No file dialog (kdialog). Type the path instead.".into(),
+                Err(()) => self.status_msg = t!("No file dialog (kdialog). Type the path instead.").into(),
             }
         }
         if self.picking.is_some() {
@@ -1605,7 +1669,7 @@ impl eframe::App for WallkilnApp {
         if !ctx.wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
                 self.marked = self.shown().into_iter().map(|i| self.library[i].path.clone()).collect();
-                self.status_msg = format!("{} selected. Export… saves them all, Esc clears.", self.marked.len());
+                self.status_msg = tf!("{count} selected. Export… saves them all, Esc clears.", count = self.marked.len());
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.marked.clear();
@@ -1801,18 +1865,20 @@ fn check_status(original: &Path) -> WallpaperStatus {
     if proj_path.exists() {
         let proj = match crate::library::read_project(path) {
             Ok(v) => v,
-            Err(_) => return WallpaperStatus::NotSupported("Cannot read project.json".into()),
+            Err(_) => return WallpaperStatus::NotSupported(t!("Cannot read project.json").into()),
         };
         let kind = crate::library::project_kind(&proj);
         if kind.is_empty() {
             if let Some(id) = proj["dependency"].as_str().filter(|d| !d.is_empty()) {
                 if crate::library::preset_video(path).is_some() {
-                    return WallpaperStatus::Partial(vec![format!(
-                        "a preset of Workshop wallpaper {id}, which is not here: only the preset's own video plays"
+                    return WallpaperStatus::Partial(vec![tf!(
+                        "a preset of Workshop wallpaper {id}, which is not here: only the preset's own video plays",
+                        id = id
                     )]);
                 }
-                return WallpaperStatus::NotSupported(format!(
-                    "a preset of Workshop wallpaper {id}, which is not here; import that wallpaper too"
+                return WallpaperStatus::NotSupported(tf!(
+                    "a preset of Workshop wallpaper {id}, which is not here; import that wallpaper too",
+                    id = id
                 ));
             }
         }
@@ -1825,7 +1891,7 @@ fn check_status(original: &Path) -> WallpaperStatus {
                 if found {
                     WallpaperStatus::Works
                 } else {
-                    WallpaperStatus::NotSupported("No video file found".into())
+                    WallpaperStatus::NotSupported(t!("No video file found").into())
                 }
             }
             "image" => {
@@ -1835,14 +1901,14 @@ fn check_status(original: &Path) -> WallpaperStatus {
                 if found {
                     WallpaperStatus::Works
                 } else {
-                    WallpaperStatus::NotSupported("No image file found".into())
+                    WallpaperStatus::NotSupported(t!("No image file found").into())
                 }
             }
             "scene" => {
                 // A scene that came with Wallpaper Engine is not packed.
                 let pkg_path = crate::compose::package_path(path);
                 if !pkg_path.exists() && !pkg_path.with_extension("json").exists() {
-                    return WallpaperStatus::NotSupported("scene.pkg not found".into());
+                    return WallpaperStatus::NotSupported(t!("scene.pkg not found").into());
                 }
                 let gaps = crate::support::scene_gaps(path);
                 if gaps.is_empty() {
@@ -1860,22 +1926,22 @@ fn check_status(original: &Path) -> WallpaperStatus {
                 }
             }
             "application" => application_status(path),
-            "" => WallpaperStatus::NotSupported("project.json does not say what kind of wallpaper it is".into()),
-            other => WallpaperStatus::NotSupported(format!("Unsupported WE type: {other}")),
+            "" => WallpaperStatus::NotSupported(t!("project.json does not say what kind of wallpaper it is").into()),
+            other => WallpaperStatus::NotSupported(tf!("Unsupported WE type: {other}", other = other)),
         };
     }
 
-    WallpaperStatus::NotSupported("Not a recognized wallpaper folder".into())
+    WallpaperStatus::NotSupported(t!("Not a recognized wallpaper folder").into())
 }
 
 /// A Windows program runs through Wine, drawn by the live module.
 #[cfg(target_os = "linux")]
 fn application_status(path: &Path) -> WallpaperStatus {
     if crate::program::program(path).is_none() {
-        return WallpaperStatus::NotSupported("the Windows program is missing".into());
+        return WallpaperStatus::NotSupported(t!("the Windows program is missing").into());
     }
     match crate::program::missing() {
-        Some(why) => WallpaperStatus::NotSupported(format!("a Windows program; {why}")),
+        Some(why) => WallpaperStatus::NotSupported(tf!("a Windows program; {why}", why = why)),
         None => WallpaperStatus::Works,
     }
 }
@@ -1885,7 +1951,7 @@ fn application_status(path: &Path) -> WallpaperStatus {
 fn application_status(path: &Path) -> WallpaperStatus {
     match wallpaper_program(path) {
         Some(_) => WallpaperStatus::Works,
-        None => WallpaperStatus::NotSupported("the program it names is missing".into()),
+        None => WallpaperStatus::NotSupported(t!("the program it names is missing").into()),
     }
 }
 
@@ -1965,8 +2031,8 @@ fn ask_path(title: &str, pick: Pick, start: &Path) -> Result<String, ()> {
     let dialog = rfd::FileDialog::new().set_title(title);
     let chosen = match pick {
         Pick::Folder => dialog.set_directory(start).pick_folder(),
-        Pick::OpenWallpaper => dialog.set_directory(start).add_filter("Wallpapers", &WALLPAPER_FILES).pick_file(),
-        Pick::OpenPicture => dialog.set_directory(start).add_filter("Pictures", &PICTURE_FILES).pick_file(),
+        Pick::OpenWallpaper => dialog.set_directory(start).add_filter(t!("Wallpapers"), &WALLPAPER_FILES).pick_file(),
+        Pick::OpenPicture => dialog.set_directory(start).add_filter(t!("Pictures"), &PICTURE_FILES).pick_file(),
         Pick::OpenFile => dialog.set_directory(start).pick_file(),
         Pick::SaveZip => {
             let dialog = dialog.add_filter("ZIP archive", &["zip"]);
@@ -2188,11 +2254,10 @@ fn gui_state_path() -> PathBuf {
 
 fn load_gui_state() -> GuiState {
     let path = gui_state_path();
-    if !path.exists() {
-        return GuiState::default();
-    }
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    serde_json::from_str(&text).unwrap_or_default()
+    let mut state: GuiState = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    // The language lives in the settings file, which the editor and the tray read too.
+    state.settings.language = crate::i18n::current().to_owned();
+    state
 }
 
 fn save_gui_state(state: &GuiState) {
@@ -2216,7 +2281,7 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
     if settings.sound {
         match crate::plasma::use_pulse_backend() {
             Ok(true) => message = Some(
-                "Sound is on. Restart Plasma once so every output (Bluetooth too) can be used: systemctl --user restart plasma-plasmashell"
+                t!("Sound is on. Restart Plasma once so every output (Bluetooth too) can be used: systemctl --user restart plasma-plasmashell")
                     .to_owned(),
             ),
             Ok(false) => {}
@@ -2233,13 +2298,14 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.render_fps = settings.render_fps;
         cfg.render_size = settings.render_size;
         cfg.video_cache_gb = settings.video_cache_gb;
+        cfg.language = crate::i18n::known(&settings.language).to_owned();
         if pauses {
             if let Err(e) = crate::plasma::set_pauses(settings.pause_on_battery, settings.pause_on_lock) {
                 log::warn!("the pauses cannot be changed: {e:#}");
             }
         }
         if quality && message.is_none() {
-            message = Some("Scenes are rendered with the new smoothness and size the next time they are applied.".to_owned());
+            message = Some(t!("Scenes are rendered with the new smoothness and size the next time they are applied.").to_owned());
         }
         cfg.sound = settings.sound;
         cfg.sound_output = settings.sound_output.clone();
@@ -2445,7 +2511,7 @@ impl Card<'_> {
                         egui::Spinner::new().size(18.0).color(theme::FAINT).paint_at(ui, middle);
                     } else {
                         let font = egui::FontId::proportional(11.0);
-                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No preview", font, theme::FAINT);
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, t!("No preview"), font, theme::FAINT);
                     }
                 }
                 ui.add_space(5.0);
@@ -2477,23 +2543,25 @@ fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> Asked {
     ui.add_space(4.0);
     let mut asked = Asked::Nothing;
     ui.horizontal(|ui| {
-        if ui.add(theme::primary("▶  Apply")).clicked() {
+        if ui.add(theme::primary(t!("▶  Apply"))).clicked() {
             asked = Asked::Apply;
         }
-        if entry.editable && ui.button("Edit").on_hover_text("Change it in the editor. A picture or video is opened as a copy").clicked() {
+        if entry.editable
+            && ui.button(t!("Edit")).on_hover_text(t!("Change it in the editor. A picture or video is opened as a copy")).clicked()
+        {
             asked = Asked::Edit;
         }
         ui.menu_button("…", |ui| {
-            if ui.button("Rename").clicked() {
+            if ui.button(t!("Rename")).clicked() {
                 asked = Asked::Rename;
                 ui.close_menu();
             }
             let steam = !crate::library::only_in_steam(&entry.path).is_empty();
-            if steam && ui.button("Copy from Steam").on_hover_text("It stays in the library when Steam removes it").clicked() {
+            if steam && ui.button(t!("Copy from Steam")).on_hover_text(t!("It stays in the library when Steam removes it")).clicked() {
                 asked = Asked::Keep;
                 ui.close_menu();
             }
-            if ui.button("Open folder").clicked() {
+            if ui.button(t!("Open folder")).clicked() {
                 let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(&entry.path).spawn();
                 ui.close_menu();
             }

@@ -6,7 +6,7 @@ close the window.
 
 ![The editor while the mouse is tried](images/editor.jpg)
 
-**RU** and **EN** at the top change the language.
+The editor speaks the language chosen in *Settings → Language*.
 
 ## What can be edited
 

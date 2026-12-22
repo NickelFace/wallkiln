@@ -52,20 +52,21 @@ impl WallkilnApp {
         let Some(release) = self.update.found.clone() else { return };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let Some(getting) = &self.update.getting else {
-                if ui.add(theme::primary("Update")).on_hover_text(format!("WallKiln {} is out", release.version)).clicked() {
+                if ui.add(theme::primary(t!("Update"))).on_hover_text(tf!("WallKiln {version} is out", version = release.version)).clicked()
+                {
                     self.update.sure = true;
                 }
                 return;
             };
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            if ui.small_button("✕").on_hover_text("Cancel the update").clicked() {
+            if ui.small_button("✕").on_hover_text(t!("Cancel the update")).clicked() {
                 getting.stop.store(true, Ordering::Relaxed);
             }
             let part = getting.got.load(Ordering::Relaxed) as f32 / release.bytes as f32;
             ui.add(egui::ProgressBar::new(part.min(1.0)).desired_width(130.0).text(format!("{:.0}%", part.min(1.0) * 100.0)).animate(true));
             match getting.done.try_recv() {
                 Ok(Ok(())) => {
-                    self.status_msg = "Setup is running. WallKiln starts again by itself.".into();
+                    self.status_msg = t!("Setup is running. WallKiln starts again by itself.").into();
                     self.update = Update::default();
                 }
                 Ok(Err(e)) => {
@@ -79,22 +80,25 @@ impl WallkilnApp {
 
     pub(super) fn draw_confirm_update(&mut self, ctx: &egui::Context) {
         let Some(release) = self.update.found.clone().filter(|_| self.update.sure) else { return };
-        egui::Window::new("Update").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-            ui.label(format!("Install WallKiln {} ({})?", release.version, storage::size(release.bytes)));
-            ui.label("WallKiln closes and starts again. If the editor is open, save your work first.");
-            ui.horizontal(|ui| {
-                if ui.add(theme::primary("Install")).clicked() {
-                    self.update.sure = false;
-                    let (send, done) = channel();
-                    let (got, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
-                    let (got2, stop2) = (got.clone(), stop.clone());
-                    std::thread::spawn(move || send.send(install(&release, &got2, &stop2).map_err(|e| format!("{e:#}"))));
-                    self.update.getting = Some(Getting { got, stop, done });
-                }
-                if ui.button("Later").clicked() {
-                    self.update.sure = false;
-                }
-            });
-        });
+        egui::Window::new(t!("Update")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
+            ctx,
+            |ui| {
+                ui.label(tf!("Install WallKiln {version} ({size})?", version = release.version, size = storage::size(release.bytes)));
+                ui.label(t!("WallKiln closes and starts again. If the editor is open, save your work first."));
+                ui.horizontal(|ui| {
+                    if ui.add(theme::primary(t!("Install"))).clicked() {
+                        self.update.sure = false;
+                        let (send, done) = channel();
+                        let (got, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+                        let (got2, stop2) = (got.clone(), stop.clone());
+                        std::thread::spawn(move || send.send(install(&release, &got2, &stop2).map_err(|e| format!("{e:#}"))));
+                        self.update.getting = Some(Getting { got, stop, done });
+                    }
+                    if ui.button(t!("Later")).clicked() {
+                        self.update.sure = false;
+                    }
+                });
+            },
+        );
     }
 }

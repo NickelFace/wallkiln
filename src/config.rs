@@ -64,6 +64,14 @@ pub struct Config {
     /// Pause wallpapers while the screen is locked.
     #[serde(default = "yes")]
     pub pause_on_lock: bool,
+
+    /// Language of the window, the tray and the editor (`i18n::LANGUAGES`).
+    #[serde(default = "default_language")]
+    pub language: String,
+}
+
+fn default_language() -> String {
+    crate::i18n::DEFAULT.to_owned()
 }
 
 fn default_fps() -> u32 {
@@ -93,6 +101,7 @@ impl Default for Config {
             ai_folders: Vec::new(),
             pause_on_battery: true,
             pause_on_lock: true,
+            language: default_language(),
         }
     }
 }

@@ -88,10 +88,12 @@ impl Discover {
 impl WallkilnApp {
     /// The two pages of the window.
     pub(super) fn draw_pages(&mut self, ui: &mut egui::Ui) {
-        if ui.selectable_label(!self.discover.open, "Library").clicked() {
+        if ui.selectable_label(!self.discover.open, t!("Library")).clicked() {
             self.discover.open = false;
         }
-        if ui.selectable_label(self.discover.open, "Discover").on_hover_text("Wallpapers to download").clicked() && !self.discover.open {
+        if ui.selectable_label(self.discover.open, t!("Discover")).on_hover_text(t!("Wallpapers to download")).clicked()
+            && !self.discover.open
+        {
             self.discover.open = true;
             self.find_downloaded();
             if self.discover.asked.is_none() && !matches!(self.discover.items, Some(Ok(_))) {
@@ -118,7 +120,7 @@ impl WallkilnApp {
                 let filter = self.filter;
                 self.show_imported(Ok(vec![folder]));
                 self.filter = filter;
-                self.status_msg = format!("{title} is in the library.");
+                self.status_msg = tf!("{title} is in the library.", title = title);
                 self.find_downloaded();
             }
             Err(e) => self.status_msg = format!("{title}: {e}"),
@@ -149,14 +151,14 @@ impl WallkilnApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                let field = egui::TextEdit::singleline(&mut self.discover.search).hint_text("🔍 Search (Ctrl+F)").desired_width(220.0);
+                let field = egui::TextEdit::singleline(&mut self.discover.search).hint_text(t!("🔍 Search (Ctrl+F)")).desired_width(220.0);
                 let field = ui.add(field);
                 if std::mem::take(&mut self.focus_search) {
                     field.request_focus();
                 }
                 if self.discover.asked.is_some() {
                     ui.spinner();
-                } else if ui.button("⟳").on_hover_text("Look for new wallpapers").clicked() {
+                } else if ui.button("⟳").on_hover_text(t!("Look for new wallpapers")).clicked() {
                     self.discover.ask(ctx);
                 }
             });
@@ -169,16 +171,16 @@ impl WallkilnApp {
         let shown: Vec<&Item> = items.iter().filter(|i| matches_search(&self.discover.search, &i.title, &i.author)).collect();
         if shown.is_empty() {
             let (text, again) = match &self.discover.items {
-                None => ("Reading the catalogue…".to_owned(), false),
+                None => (t!("Reading the catalogue…").to_owned(), false),
                 Some(Err(e)) => (e.clone(), true),
-                Some(Ok(all)) if all.is_empty() => ("The catalogue is still empty.".to_owned(), true),
-                Some(Ok(_)) => ("Nothing matches your search.".to_owned(), false),
+                Some(Ok(all)) if all.is_empty() => (t!("The catalogue is still empty.").to_owned(), true),
+                Some(Ok(_)) => (t!("Nothing matches your search.").to_owned(), false),
             };
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() * 0.35).max(20.0));
                 ui.label(RichText::new(text).size(17.0).strong());
                 ui.add_space(8.0);
-                if again && self.discover.asked.is_none() && ui.button("Try again").clicked() {
+                if again && self.discover.asked.is_none() && ui.button(t!("Try again")).clicked() {
                     self.discover.ask(ui.ctx());
                 }
             });
@@ -202,7 +204,7 @@ impl WallkilnApp {
                         };
                         let r = card.show(ui, width, 18.0, |ui| {
                             let have = self.discover.here.contains_key(&item.id);
-                            let text = if have { format!("{} · in the library", item.author) } else { item.author.clone() };
+                            let text = if have { tf!("{author} · in the library", author = item.author) } else { item.author.clone() };
                             ui.add(egui::Label::new(RichText::new(text).size(11.0).color(theme::MUTED)).selectable(false));
                         });
                         if r.hovered() {
@@ -240,12 +242,12 @@ impl WallkilnApp {
                 let got = d.got.load(Ordering::Relaxed).min(item.bytes);
                 let part = got as f32 / item.bytes as f32;
                 let text = if got == item.bytes {
-                    "Checking…".to_owned()
+                    t!("Checking…").to_owned()
                 } else {
                     format!("{:.0}% of {}", part * 100.0, storage::size(item.bytes))
                 };
                 ui.add(egui::ProgressBar::new(part).text(text).animate(true));
-                if ui.button("Cancel").clicked() {
+                if ui.button(t!("Cancel")).clicked() {
                     d.stop.store(true, Ordering::Relaxed);
                 }
             }
@@ -254,7 +256,7 @@ impl WallkilnApp {
                 ui.horizontal(|ui| {
                     let newer = here.as_ref().is_some_and(|(version, _)| *version < item.version);
                     if let Some((_, folder)) = &here {
-                        if ui.add(theme::primary("▶  Apply")).clicked() {
+                        if ui.add(theme::primary(t!("▶  Apply"))).clicked() {
                             apply = Some(folder.clone());
                         }
                     }

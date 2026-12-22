@@ -15,6 +15,8 @@
 // opens no console; `main` attaches to the console it was started from, if any.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[macro_use]
+mod i18n;
 mod animate;
 mod audio;
 mod catalogue;
@@ -283,6 +285,7 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     win::attach_console();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("wallkiln=info")).init();
+    i18n::from_settings();
 
     // A double click in Explorer passes no command: open the window.
     let double_clicked = cfg!(windows) && std::env::args_os().len() == 1;
