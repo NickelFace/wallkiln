@@ -249,7 +249,37 @@ fn words_in(code: &str) -> String {
         "The mouse plays: move it, click and drag.",
         "The Menu button pauses the game; Esc goes back to the desktop.",
     ];
-    let map: serde_json::Map<String, serde_json::Value> = WORDS
+    words_of(&WORDS, code)
+}
+
+/// The words of the desktop widget (org.wallkiln.widgets), which asks for
+/// them with `wallkiln words widgets`: WallKiln does not install it.
+pub fn widget_words() -> String {
+    widget_words_in(crate::i18n::current())
+}
+
+fn widget_words_in(code: &str) -> String {
+    const WORDS: [&str; 13] = [
+        "Cannot reach open-meteo.com",
+        "City not found",
+        "Type a city and press Enter",
+        "City",
+        "Data: open-meteo.com",
+        "{city}: humidity {humidity}, {temperature}",
+        "No music in the folder",
+        "No games found",
+        "No open windows",
+        "Games",
+        "ml",
+        "Timer",
+        "Time is up",
+    ];
+    words_of(&WORDS, code)
+}
+
+/// A JSON object of the words that `code` has other than the English ones.
+fn words_of(words: &[&'static str], code: &str) -> String {
+    let map: serde_json::Map<String, serde_json::Value> = words
         .iter()
         .map(|en| (*en, crate::i18n::t_in(code, en)))
         .filter(|(en, there)| en != there)
@@ -676,6 +706,8 @@ mod tests {
         assert_eq!(russian["Turn Off"], "Выключить");
         assert_eq!(russian["Back to Desktop"], "Вернуться на рабочий стол");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&words_in("en-AU")).unwrap(), serde_json::json!({}));
+        let widget: serde_json::Value = serde_json::from_str(&widget_words_in("uk")).unwrap();
+        assert_eq!(widget.as_object().map(|o| o.len()), Some(13));
     }
 
     #[test]

@@ -26,9 +26,31 @@ Item {
     property double until: 0
     readonly property bool counting: until > 0
     readonly property string today: Qt.formatDate(new Date(), "yyyy-MM-dd")
+    // Words in WallKiln's language, keyed by the English ones; English without WallKiln.
+    property var words: ({})
 
     implicitWidth: 560
     implicitHeight: 440
+
+    function tr(english, values) {
+        let out = words[english] || english
+        for (const name in values || {})
+            out = out.replace("{" + name + "}", values[name])
+        return out
+    }
+
+    // Asked again whenever a panel opens, so a new language shows without a restart.
+    function askWords() {
+        shell.run("wallkiln words widgets", out => {
+            try {
+                words = JSON.parse(out || "{}")
+            } catch (e) {
+                words = {}
+            }
+        })
+    }
+
+    Component.onCompleted: askWords()
 
     function quoted(text) {
         return "'" + String(text).replace(/'/g, "'\\''") + "'"
@@ -40,6 +62,7 @@ Item {
 
     function toggle(name) {
         open = open === name ? "" : name
+        askWords()
         if (open === "music")
             findMusic()
         if (open === "games")
@@ -77,7 +100,7 @@ Item {
             if (request.readyState !== XMLHttpRequest.DONE)
                 return
             if (request.status !== 200) {
-                weatherError = "Cannot reach open-meteo.com"
+                weatherError = root.tr("Cannot reach open-meteo.com")
                 return
             }
             done(JSON.parse(request.responseText))
@@ -90,7 +113,7 @@ Item {
         weatherError = ""
         get("https://geocoding-api.open-meteo.com/v1/search?count=1&language=ru&name=" + encodeURIComponent(name), answer => {
             if (!answer.results) {
-                weatherError = "City not found"
+                weatherError = root.tr("City not found")
                 return
             }
             settings.city = answer.results[0].name
@@ -152,7 +175,7 @@ Item {
             root.remaining = Math.max(0, Math.ceil((root.until - Date.now()) / 1000))
             if (root.remaining === 0) {
                 root.until = 0
-                shell.run("notify-send -a WallKiln -u critical 'Timer' 'Time is up'")
+                shell.run("notify-send -a WallKiln -u critical " + root.quoted(root.tr("Timer")) + " " + root.quoted(root.tr("Time is up")))
             }
         }
     }
@@ -221,13 +244,13 @@ Item {
                 color: "white"
                 font.pixelSize: 15
                 text: root.settings.city
-                      ? root.settings.city + ": humidity " + (root.humidity || "…") + ", " + (root.temperature || "…")
-                      : "Type a city and press Enter"
+                      ? root.tr("{city}: humidity {humidity}, {temperature}", {city: root.settings.city, humidity: root.humidity || "…", temperature: root.temperature || "…"})
+                      : root.tr("Type a city and press Enter")
             }
 
             QQC2.TextField {
                 width: parent.width
-                placeholderText: "City"
+                placeholderText: root.tr("City")
                 onAccepted: {
                     root.findCity(text.trim())
                     text = ""
@@ -237,7 +260,7 @@ Item {
             Text {
                 color: root.weatherError ? "#ff9a9a" : "#99ffffff"
                 font.pixelSize: 11
-                text: root.weatherError || "Data: open-meteo.com"
+                text: root.weatherError || root.tr("Data: open-meteo.com")
             }
         }
 
@@ -312,7 +335,7 @@ Item {
                 anchors.centerIn: parent
                 visible: list.count === 0
                 color: "#99ffffff"
-                text: root.open === "music" ? "No music in the folder" : root.open === "games" ? "No games found" : "No open windows"
+                text: root.open === "music" ? root.tr("No music in the folder") : root.open === "games" ? root.tr("No games found") : root.tr("No open windows")
             }
         }
     }
@@ -335,7 +358,7 @@ Item {
 
         Pill {
             icon: "color-fill"
-            label: root.water + " ml"
+            label: root.water + " " + root.tr("ml")
             onClicked: root.drink(250)
             onSecondary: root.drink(-250)
         }
@@ -376,7 +399,7 @@ Item {
 
         Pill {
             icon: "input-gamepad"
-            label: "Games"
+            label: root.tr("Games")
             active: root.open === "games"
             onClicked: root.toggle("games")
         }

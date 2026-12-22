@@ -142,6 +142,12 @@ enum Command {
     /// Check what WallKiln needs on this computer and say what is missing.
     Doctor,
 
+    /// Print the words of a Plasma plugin in WallKiln's language, as JSON
+    /// keyed by the English ones: `widgets` or `menu`.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    Words { part: String },
+
     /// Open the wallpaper of a screen as a game, in a window over the whole
     /// screen, with its own menu (the desktop's menu starts this: Play).
     Play {
@@ -351,6 +357,12 @@ fn main() -> Result<()> {
         }
         #[cfg(windows)]
         Command::Live { path, window, .. } => animate::live_window(&path, window.context("--window is needed")?)?,
+        #[cfg(target_os = "linux")]
+        Command::Words { part } => match part.as_str() {
+            "widgets" => println!("{}", plasma::widget_words()),
+            "menu" => println!("{}", plasma::words()),
+            other => anyhow::bail!("no words of {other}: widgets or menu"),
+        },
         Command::Doctor => {
             if !doctor::run() {
                 std::process::exit(1);

@@ -145,3 +145,6 @@ kpackagetool6 -t Plasma/Applet -i plasma/org.wallkiln.widgets
 Then add "WallKiln Widgets" from the desktop's widget list. Its settings (`city`, `latitude`,
 `longitude`, `musicFolder`, `waterMl`, `waterDay`) are stored by Plasma and changed in the widget
 itself.
+
+The widget speaks the language chosen in WallKiln's Settings: it asks `wallkiln words widgets` for its
+words when it starts and whenever a panel opens. Without WallKiln it stays in English.
