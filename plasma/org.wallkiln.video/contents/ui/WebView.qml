@@ -328,7 +328,10 @@ Item {
         }
 
         onNavigationRequested: request => {
-            const folder = web.source.substring(0, web.source.lastIndexOf("/") + 1)
+            // Both as the engine writes them: the page's own address has
+            // %20 for a space, the request a plain space.
+            const page = Qt.resolvedUrl(web.source).toString()
+            const folder = page.substring(0, page.lastIndexOf("/") + 1)
             if (!request.url.toString().startsWith(folder))
                 request.reject()
         }
