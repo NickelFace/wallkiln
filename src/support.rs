@@ -336,6 +336,59 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
     (gaps, reacts)
 }
 
+/// The kinds of line that `analyse` and `page_gaps` give, in English.
+const LINES: [&str; 6] = [
+    SOUND,
+    "follows the mouse",
+    "scripts that need the live scene",
+    "missing for its scripts",
+    "particle motions left out",
+    "child particle systems left out",
+];
+const WHOLE: [&str; 6] = [
+    PAGE_SOUND,
+    PAGE_MEDIA,
+    PAGE_NETWORK,
+    "web page: cannot take random files from a folder",
+    "the scene package cannot be read",
+    "scene.json cannot be read",
+];
+
+/// A line of `scene_gaps` or `page_gaps` in WallKiln's language. The lines
+/// stay English inside, where they are compared; names of layers and of
+/// script calls are kept as they are.
+pub fn said(gap: &str) -> String {
+    said_in(crate::i18n::current(), gap)
+}
+
+fn said_in(code: &str, gap: &str) -> String {
+    let t = |english: &'static str| crate::i18n::t_in(code, english);
+    if let Some(whole) = WHOLE.iter().find(|w| **w == gap) {
+        return t(whole).to_owned();
+    }
+    for kind in LINES {
+        let Some(names) = gap.strip_prefix(kind).and_then(|r| r.strip_prefix(": ")) else { continue };
+        let (names, more) = match names.rsplit_once(" and ").and_then(|(n, m)| Some((n, m.strip_suffix(" more")?.parse::<usize>().ok()?))) {
+            Some((n, more)) => (n, Some(more)),
+            None => (names, None),
+        };
+        let mut out = names
+            .split(", ")
+            .map(|n| match n.strip_prefix("layer ").and_then(|i| i.parse::<usize>().ok()) {
+                Some(i) => t("layer {n}").replace("{n}", &i.to_string()),
+                None if n == "camera parallax" => t("camera parallax").to_owned(),
+                None => n.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if let Some(more) = more {
+            out.push_str(&t(" and {n} more").replace("{n}", &more.to_string()));
+        }
+        return format!("{}: {out}", t(kind));
+    }
+    gap.to_owned()
+}
+
 /// At most three names, then how many more.
 fn short_list(names: &BTreeSet<String>) -> String {
     let mut s = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
@@ -412,6 +465,17 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reasons_are_said_in_the_language_and_compared_in_english() {
+        let mouse = super::said_in("ru", "follows the mouse: camera parallax, Fish, layer 4 and 2 more");
+        let page = super::said_in("ru", super::PAGE_MEDIA);
+        let other = super::said_in("ru", "something new: x");
+        assert_eq!(mouse, "следит за мышью: параллакс камеры, Fish, слой 4 и ещё 2");
+        assert_eq!(page, "веб-страница: не видит, что играет медиаплеер");
+        assert_eq!(other, "something new: x");
+        assert_eq!(super::said_in("en-AU", "reacts to sound: Bars"), "reacts to sound: Bars");
+    }
+
     #[test]
     fn a_page_that_loads_from_the_internet_is_told_apart() {
         assert!(super::uses_network("const u = `https://api.open-meteo.com/v1?x=1`; fetch(u)"));

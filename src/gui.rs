@@ -1229,7 +1229,7 @@ impl WallkilnApp {
                 let picked = self.selected == Some(idx) || self.marked.contains(&entry.path);
                 let response = list_row(ui, entry, &self.columns, row % 2 == 1, picked);
                 let response = match &entry.status {
-                    WallpaperStatus::Partial(msgs) => response.on_hover_text(msgs.join("\n")),
+                    WallpaperStatus::Partial(msgs) => response.on_hover_text(said(msgs)),
                     WallpaperStatus::NotSupported(msg) => response.on_hover_text(msg),
                     WallpaperStatus::Works => response,
                 };
@@ -1391,7 +1391,7 @@ impl WallkilnApp {
                             now_hovered = Some(idx);
                         }
                         let note = match &self.library[idx].status {
-                            WallpaperStatus::Partial(msgs) => Some(msgs.join("\n")),
+                            WallpaperStatus::Partial(msgs) => Some(said(msgs)),
                             WallpaperStatus::NotSupported(msg) => Some(msg.clone()),
                             _ => None,
                         };
@@ -1764,10 +1764,10 @@ fn list_header(ui: &mut egui::Ui, columns: &mut [f32; 2], sort: &mut (usize, boo
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), egui::Sense::hover());
     let edges = column_edges(rect, columns);
     let line = ui.visuals().widgets.noninteractive.bg_stroke;
-    for (i, name) in COLUMNS.iter().enumerate() {
+    for (i, name) in COLUMNS.iter().map(|c| crate::i18n::t(c)).enumerate() {
         let area = egui::Rect::from_x_y_ranges(edges[i]..=edges[i + 1], rect.y_range());
         let response = ui.interact(area, ui.id().with(("column", i)), egui::Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *name));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
         if response.hovered() {
             let hover = if ui.visuals().dark_mode { theme::CARD_HOVER } else { Color32::from_gray(0xd6) };
             ui.painter().rect_filled(area, 0.0, hover);
@@ -2540,7 +2540,7 @@ fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> Asked {
         WallpaperStatus::Works => {}
         WallpaperStatus::Partial(msgs) => {
             for m in msgs {
-                ui.label(RichText::new(format!("• {m}")).size(11.5).color(theme::FLAME));
+                ui.label(RichText::new(format!("• {}", crate::support::said(m))).size(11.5).color(theme::FLAME));
             }
         }
         WallpaperStatus::NotSupported(msg) => {
@@ -2603,6 +2603,11 @@ fn grid_columns(avail: f32, min_card: f32, gap: f32) -> (usize, f32) {
 fn matches_search(search: &str, title: &str, folder: &str) -> bool {
     let (title, folder) = (title.to_lowercase(), folder.to_lowercase());
     search.to_lowercase().split_whitespace().all(|w| title.contains(w) || folder.contains(w))
+}
+
+/// Why a wallpaper is partial, a line a reason, in WallKiln's language.
+fn said(msgs: &[String]) -> String {
+    msgs.iter().map(|m| crate::support::said(m)).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
