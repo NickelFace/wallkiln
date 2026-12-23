@@ -19,6 +19,7 @@ class WallKilnScripts {
         x: [-1e5, 1e5], y: [-1e5, 1e5], w: [1, 16384], h: [1, 16384], rot: [-1e6, 1e6], opacity: [0, 100], size: [1, 2000], blur: [0, 80], glow: [0, 120],
         bright: [0, 200], contrast: [0, 200], saturate: [0, 200], hue: [-1e6, 1e6], radius: [0, 8192], spacing: [-100, 300], stroke: [0, 60], angle: [-1e6, 1e6],
         count: [1, 800], grain: [1, 200], flow: [0, 200], pull: [-100, 100], gain: [0, 300], thickness: [1, 100], warpAmount: [0, 120], warpSize: [10, 1000],
+        row: [0, 63], frame: [0, 1e6], fps: [0, 60], flip: 'switch',
         color: 'color', color2: 'color', glowColor: 'color', strokeColor: 'color', text: 'text', format: 'text', visible: 'switch',
     };
     static LONGEST = 20000; // letters of one script

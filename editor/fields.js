@@ -5,7 +5,7 @@
 'use strict';
 
 // ── Kinds of fields ── `all` are the objects a field changes: layers, or the design.
-const seen = (o, key) => { if (o === design) return o[key]; const v = player.now(o)[key]; return v == null ? COMMON[key] ?? OWN[key] : v; }; // earlier layers lack what is new
+const seen = (o, key) => { if (o === design) return o[key]; const v = player.now(o)[key]; return v == null ? COMMON[key] ?? OWN[key] ?? SHEET[key] : v; }; // earlier layers lack what is new
 const put = (all, key, v) => { for (const o of all) if (o === design) o[key] = v; else write(o, key, v); };
 
 function slide(all, key, label, low, high, step) {
@@ -145,7 +145,7 @@ const OWN_FIELDS = {
         row(el('button', { textContent: T('Replace file…', 'Заменить файл…'), onclick: () => browse(TYPES[l.type].pick, names => { l.asset = names[0]; change(true); }) }),
             el('button', { textContent: T('Fill the screen', 'На весь экран'), onclick: () => { for (const [k, v] of Object.entries({ x: design.width / 2, y: design.height / 2, w: design.width, h: design.height, rot: 0 })) write(l, k, v); change(true); drawFields(); drawTimeline(); } })),
         choose(a, 'fit', T('Fit', 'Вписать'), [['cover', T('Fill, cut edges', 'Заполнить, обрезав края')], ['contain', T('Whole picture', 'Целиком')], ['stretch', T('Stretch', 'Растянуть')]]),
-        slide(a, 'radius', T('Round corners', 'Скругление'), 0, 540)],
+        slide(a, 'radius', T('Round corners', 'Скругление'), 0, 540), ...(l.type === 'image' ? sheetFields(l, a) : [])],
     video: (l, a) => [...OWN_FIELDS.image(l, a), slide(a, 'volume', T('Volume', 'Громкость'), 0, 100), slide(a, 'rate', T('Speed, %', 'Скорость, %'), 10, 300)],
     shape: (l, a) => [
         choose(a, 'shape', T('Shape', 'Форма'), [['rect', T('Rectangle', 'Прямоугольник')], ['ellipse', T('Ellipse', 'Эллипс')]]), check(a, 'fill', T('Fill', 'Заливка')),
@@ -190,6 +190,22 @@ async function seesThrough(name) {
     return g.getImageData(0, 0, 64, 64).data.some((v, i) => i % 4 === 3 && v < 250);
 }
 
+// A field after which others come or go.
+function redraws(f) { for (const i of f.querySelectorAll('input')) i.addEventListener('change', () => drawFields()); return f; }
+// A picture may be a sheet of frames: cells of one size, a row for each motion.
+function sheetFields(l, a) {
+    const o = player.now(l), cols = Math.max(1, o.cols | 0 || 1), rows = Math.max(1, o.rows | 0 || 1);
+    const f = [check(a, 'pixel', T('Sharp pixels', 'Чёткие пиксели'), T('Pixel art grows without blurring', 'Пиксельная графика увеличивается без размытия')),
+        check(a, 'flip', T('Mirror', 'Отразить')),
+        redraws(slide(a, 'cols', T('Frames across', 'Кадров в ряду'), 1, 64)), redraws(slide(a, 'rows', T('Rows of frames', 'Рядов кадров'), 1, 64))];
+    if (cols > 1 || rows > 1) {
+        if (rows > 1) f.push(slide(a, 'row', T('Row', 'Ряд'), 0, rows - 1));
+        f.push(redraws(slide(a, 'fps', T('Frames a second', 'Кадров в секунду'), 0, 60)));
+        if (!(o.fps > 0)) f.push(slide(a, 'frame', T('Frame', 'Кадр'), 0, cols - 1));
+    }
+    return f;
+}
+
 function layerFields(l) {
     const a = [l], f = [head(TYPES[l.type].name)];
     if (l.type !== 'text') f.push(line(l, 'name', T('Name', 'Название')));
@@ -197,6 +213,8 @@ function layerFields(l) {
     f.push(head(T('Place', 'Положение')), alignRow(), slide(a, 'x', T('Across', 'По горизонтали'), 0, design.width), slide(a, 'y', T('Down', 'По вертикали'), 0, design.height));
     if (l.size == null) f.push(slide(a, 'w', T('Width', 'Ширина'), 4, design.width), slide(a, 'h', T('Height', 'Высота'), 4, design.height));
     f.push(slide(a, 'rot', T('Turn', 'Поворот'), -180, 180), slide(a, 'opacity', T('Opacity, %', 'Видимость, %'), 0, 100));
+    f.push(check(a, 'sortY', T('Lower is in front', 'Кто ниже, тот впереди'),
+        T('Among neighbouring layers with this on, the one lower on the screen is drawn in front, as in a view from above', 'Среди соседних слоёв с этой галочкой тот, кто ниже на экране, рисуется впереди, как при виде сверху')));
     f.push(head(T('Motion', 'Движение')), choose(a, 'anim', T('Ready-made', 'Готовое'), ANIMS));
     if (l.anim !== 'none') f.push(slide(a, 'speed', T('Speed', 'Скорость'), 1, 200), slide(a, 'amount', T('How much', 'Сила'), 1, 200),
         note(T('A picked layer keeps still. Click beside it to see the motion.', 'Выбранный слой стоит на месте. Щёлкните мимо него, чтобы увидеть движение.')));

@@ -69,6 +69,21 @@ The panel on the right has these parts:
 
 A picked layer keeps still so that you can move it. Click beside it to see its motion.
 
+### Pixel art and frames
+
+A picture can be a sheet of frames: cells of one size, a row for each motion, as made for games.
+
+- **Frames across** and **Rows of frames** say how the sheet is cut. The layer then shows one cell.
+- **Row** picks the motion. **Frames a second** plays the row in a loop; at 0, **Frame** picks a cell.
+- **Sharp pixels** makes pixel art larger without blurring. It looks best when the wallpaper grows by a whole number,
+  such as a design of 640 × 360 on a screen of 1920 × 1080.
+- **Mirror** turns the picture left to right, so a sheet drawn facing right also walks left.
+- **Lower is in front**, under Place, is for a view from above. Among neighbouring layers that have it, the one whose
+  bottom is lower on the screen is drawn in front, so animals walking past each other overlap the right way.
+
+Code can change the row, the frame, the speed and the mirroring while the wallpaper runs, see
+[Code in a wallpaper](scripting.md).
+
 ## The timeline
 
 Place, size, turn, opacity and colour can change over time.
@@ -105,5 +120,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Keyframes, groups | 0.4.0 |
 | Colours, forms, bending, brush, mouse, hours, own particles | 0.8.0 |
 | Code | 0.9.0 |
+| Sheets of frames, sharp pixels, mirroring, lower is in front | 0.11.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

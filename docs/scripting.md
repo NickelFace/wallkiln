@@ -78,6 +78,8 @@ thisLayer.visible = false;
 | `warpAmount`, `warpSize` | Strength and wave length of the bending |
 | `count`, `grain`, `flow`, `pull` | Particles: how many, size, speed, towards the mouse |
 | `gain`, `thickness` | Sound bars: height and width in percent |
+| `row`, `frame`, `fps` | A picture that is a sheet of frames: which row, which cell when `fps` is 0, frames a second |
+| `flip` | `true` turns a picture left to right |
 
 `id`, `name` and `type` can be read only.
 
@@ -150,6 +152,28 @@ function update() {
     const push = input.cursorSeen ? Math.max(0, 400 - far) : 0;
     thisLayer.x += (home.x - thisLayer.x) * part + dx / far * push * part;
     thisLayer.y += (home.y - thisLayer.y) * part + dy / far * push * part;
+}
+```
+
+An animal from a sheet of frames, drawn facing right, with standing in row 0 and walking in row 1. It walks to a place,
+stands a while and picks another:
+
+```js
+let goal = { x: thisLayer.x, y: thisLayer.y };
+
+function update() {
+    const dx = goal.x - thisLayer.x, dy = goal.y - thisLayer.y, far = Math.hypot(dx, dy);
+    if (far < 2) {
+        thisLayer.row = 0;
+        if (Math.random() < engine.frametime / 4) goal = { x: Math.random() * thisScene.width, y: Math.random() * thisScene.height };
+        return;
+    }
+    const step = Math.min(far, 30 * engine.frametime);
+    thisLayer.x += dx / far * step;
+    thisLayer.y += dy / far * step;
+    thisLayer.row = 1;
+    thisLayer.fps = 9;
+    thisLayer.flip = dx < 0;
 }
 ```
 

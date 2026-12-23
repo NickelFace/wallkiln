@@ -6,6 +6,8 @@
 const COMMON = { visible: true, opacity: 100, rot: 0, anim: 'none', speed: 50, amount: 50, parallax: 0, bass: 0, blur: 0, glow: 0, glowColor: '#000000', blend: 'source-over',
     bright: 100, contrast: 100, saturate: 100, hue: 0, clip: 'none', clipSoft: 0, clipOut: false, warp: 'none', warpAmount: 12, warpSize: 160, warpSpeed: 50,
     hover: 'none', click: 'none', clickTarget: '', dayOn: false, dayFrom: 6, dayTo: 18, daySoft: 30 };
+// Of a picture that is a sheet of frames; only the fields need them, layers keep what differs.
+const SHEET = { cols: 1, rows: 1, row: 0, frame: 0, fps: 0 };
 const OWN = { from: 'all', dir: 0, spread: 40, life: 6, fall: 0, turn: 0, fade: true, pull: 0 }; // of particles
 const LETTERS = { size: 90, font: 'Segoe UI', weight: 400, italic: false, color: '#ffffff', align: 'center', spacing: 0, stroke: 0, strokeColor: '#000000' };
 const TYPES = {
@@ -41,11 +43,15 @@ const FORMATS = [['HH:mm', '23:59'], ['HH:mm:ss', '23:59:59'], ['h:mm A', '11:59
 const EASES = [['linear', T('Even', 'Ровно')], ['in', T('Slow start', 'Плавное начало')], ['out', T('Slow end', 'Плавный конец')], ['in-out', T('Slow start and end', 'Плавно с обеих сторон')]];
 
 // An earlier WallKiln says that it cannot open what it does not know: keyframes
-// and groups came with 0.4.0, effects and reactions with 0.8.0, code with 0.9.0.
+// and groups came with 0.4.0, effects and reactions with 0.8.0, code with 0.9.0,
+// sheets of frames, sharp pixels, mirroring and the order by height with 0.11.0.
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
     const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');
-    return WallKilnScripts.of(design).length ? 5 : all.some(acts) ? 4 : all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;
+    const sheets = l => l.pixel || l.flip || l.sortY || l.cols > 1 || l.rows > 1;
+    const scripts = WallKilnScripts.of(design);
+    if (all.some(sheets) || scripts.some(s => /\.\s*(row|frame|fps|flip)\s*=[^=]/.test(s.code))) return 6;
+    return scripts.length ? 5 : all.some(acts) ? 4 : all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;
 }
 // The settings other people get for layers marked "In settings".
 function settingsOf(design) {

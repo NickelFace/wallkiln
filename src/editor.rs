@@ -249,8 +249,9 @@ fn read_design(folder: &Path) -> Result<Value> {
 
 fn check_design(design: &Value) -> Result<()> {
     // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, and 4 reactions,
-    // hours and particles of one's own, since 0.8.0; 5 has code, since 0.9.0.
-    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=5).contains(&f)), "made by a newer WallKiln");
+    // hours and particles of one's own, since 0.8.0; 5 has code, since 0.9.0; 6 sheets of frames,
+    // sharp pixels, mirroring and the order by height, since 0.11.0.
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=6).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     let layers = design["layers"].as_array().context("the design has no layers")?;
@@ -792,7 +793,7 @@ mod tests {
     fn designs_of_this_and_earlier_versions_are_opened() {
         let of = |format: Value| check_design(&json!({"format": format, "width": 1920, "height": 1080, "layers": []})).is_ok();
         assert!(of(json!(1)) && of(json!(2)) && of(json!(3)) && of(json!(4)));
-        assert!(of(json!(5)) && !of(json!(0)) && !of(json!(6)) && !of(Value::Null));
+        assert!(of(json!(5)) && of(json!(6)) && !of(json!(0)) && !of(json!(7)) && !of(Value::Null));
     }
 
     #[test]
@@ -871,6 +872,21 @@ mod tests {
         design["layers"][0]["code"] = json!({"x": 1});
         assert!(check_design(&design).is_err());
         assert!(include_str!("../editor/code.js").contains(&format!("static LONGEST = {LONGEST_CODE};")));
+    }
+
+    #[test]
+    fn sheets_of_frames_make_format_six_and_code_may_pick_their_frames() {
+        let mut design = json!({"format": 6, "width": 640, "height": 360, "layers": [{"id": "l1", "type": "image", "cols": 6, "rows": 8}]});
+        check_design(&design).unwrap();
+        design["format"] = 7.into();
+        assert!(check_design(&design).is_err());
+        let picks = code_says(
+            json!([{"id": "l1", "code": "function update() { thisLayer.row = 2; thisLayer.fps = 9; thisLayer.flip = true; }"}]),
+            &[],
+        );
+        assert!(picks[0]["notes"].as_array().unwrap().iter().all(|n| n["kind"] != "error"), "{picks:?}");
+        let kinds = include_str!("../editor/kinds.js");
+        assert!(kinds.contains("return 6;"), "the editor gives such designs format 6");
     }
 
     #[test]

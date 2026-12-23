@@ -140,7 +140,7 @@ class WallKilnPlayer {
         if (this.scripts && this.scripts.moves()) return true;
         const on = l => { const t = this.touch.get(l.id); return this.shown(l) !== !!(t && t.flipped) || this.reacting(l); };
         return this.design.layers.some(l => on(l) && (['video', 'particles', 'sound'].includes(l.type) ||
-            (l.anim && l.anim !== 'none') || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.keys && this.playing))) ||
+            (l.anim && l.anim !== 'none') || (l.type === 'image' && l.fps > 0 && (l.cols > 1 || l.rows > 1)) || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.keys && this.playing))) ||
             (Math.abs(this.look.x - this.mouse.x) + Math.abs(this.look.y - this.mouse.y) > 0.002 && this.design.layers.some(l => l.parallax));
     }
     // Draw soon; goes on by itself while something moves.
@@ -194,7 +194,7 @@ class WallKilnPlayer {
         const look = this.options.view || { zoom: 1, x: 0, y: 0 }; // the editor may look closer
         const k = (this.options.contain ? Math.min(W / d.width, H / d.height) : Math.max(W / d.width, H / d.height)) * look.zoom;
         this.scale = k; this.left = (W - d.width * k) / 2 + look.x; this.top = (H - d.height * k) / 2 + look.y;
-        for (const l of d.layers) {
+        for (const l of this.order(d.layers)) {
             const there = this.presence(l, since);
             if (there <= 0.004) continue;
             g.save();
@@ -288,7 +288,7 @@ class WallKilnPlayer {
         const code = this.scripts;
         if (code && code.clickable({ id: '' })) { code.click(''); this.wake(); } // the code of the wallpaper hears every click
         // Only the front one of those that do something.
-        const l = [...this.design.layers].reverse().find(l => ((l.click && l.click !== 'none') || (code && code.clickable(l))) && (this.shown(l) || this.feel(l).flipped) && this.daylight(l) > 0.05 && this.under(l));
+        const l = this.order(this.design.layers).reverse().find(l => ((l.click && l.click !== 'none') || (code && code.clickable(l))) && (this.shown(l) || this.feel(l).flipped) && this.daylight(l) > 0.05 && this.under(l));
         if (!l) return false;
         if (code && code.clickable(l)) code.click(l.id);
         this.feel(l).pressed = this.time || 0;
@@ -573,20 +573,45 @@ class WallKilnPlayer {
 
     draw_image(g, l) {
         const m = this.media.get(l.asset);
-        const w = m && (m.naturalWidth || m.videoWidth), h = m && (m.naturalHeight || m.videoHeight);
-        if (!w || (m.readyState !== undefined && m.readyState < 2)) {
+        const W = m && (m.naturalWidth || m.videoWidth), H = m && (m.naturalHeight || m.videoHeight);
+        if (!W || (m.readyState !== undefined && m.readyState < 2)) {
             if (this.options.editing) { g.fillStyle = 'rgba(128,128,150,0.25)'; g.fillRect(-l.w / 2, -l.h / 2, l.w, l.h); }
             return;
         }
+        // A sheet of frames shows one cell: the column the time or the code picks, in the row it names.
+        const f = WallKilnPlayer.cell(l, this.time), w = W / f.cols, h = H / f.rows, x0 = f.col * w, y0 = f.row * h;
+        if (l.pixel) g.imageSmoothingEnabled = false;
+        if (l.flip) g.scale(-1, 1);
         if (l.radius) { g.beginPath(); g.roundRect(-l.w / 2, -l.h / 2, l.w, l.h, Math.min(l.radius, l.w / 2, l.h / 2)); g.clip(); }
-        if (l.fit === 'stretch') { g.drawImage(m, -l.w / 2, -l.h / 2, l.w, l.h); return; }
+        if (l.fit === 'stretch') { g.drawImage(m, x0, y0, w, h, -l.w / 2, -l.h / 2, l.w, l.h); return; }
         if (l.fit === 'contain') {
             const s = Math.min(l.w / w, l.h / h);
-            g.drawImage(m, -w * s / 2, -h * s / 2, w * s, h * s);
+            g.drawImage(m, x0, y0, w, h, -w * s / 2, -h * s / 2, w * s, h * s);
             return;
         }
         const s = Math.max(l.w / w, l.h / h), cw = l.w / s, ch = l.h / s;
-        g.drawImage(m, (w - cw) / 2, (h - ch) / 2, cw, ch, -l.w / 2, -l.h / 2, l.w, l.h);
+        g.drawImage(m, x0 + (w - cw) / 2, y0 + (h - ch) / 2, cw, ch, -l.w / 2, -l.h / 2, l.w, l.h);
+    }
+    // The cell of a sheet of frames that a picture shows now.
+    static cell(l, time) {
+        const whole = (v, low, high) => Math.max(low, Math.min(high, Math.floor(+v || 0)));
+        const cols = whole(l.cols, 1, 64), rows = whole(l.rows, 1, 64);
+        const at = l.fps > 0 ? Math.floor(time * Math.min(60, l.fps)) : Math.floor(+l.frame || 0);
+        return { cols, rows, col: ((at % cols) + cols) % cols, row: whole(l.row, 0, rows - 1) };
+    }
+    // The layers in the order they are drawn. Neighbours that are ordered by height are drawn from the top of the
+    // screen down, so that what stands lower is in front, as in a view from above.
+    order(layers) {
+        const out = [];
+        for (let i = 0; i < layers.length; i++) {
+            if (!layers[i].sortY) { out.push(layers[i]); continue; }
+            let j = i;
+            while (j < layers.length && layers[j].sortY) j++;
+            const foot = l => { const p = this.now(l); return (+p.y || 0) + (+p.h || 0) / 2; };
+            out.push(...layers.slice(i, j).map(l => [foot(l), l]).sort((a, b) => a[0] - b[0]).map(e => e[1]));
+            i = j - 1;
+        }
+        return out;
     }
     draw_video(g, l) { this.draw_image(g, l); }
 
