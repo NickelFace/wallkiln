@@ -37,6 +37,7 @@ mod plasma;
 mod program;
 #[cfg(target_os = "linux")]
 mod rules;
+mod setup;
 // On Windows the same calls show wallpapers through windows behind the desktop
 // icons, so the rest of the program does not need to know which system it runs on.
 mod library;
@@ -141,6 +142,17 @@ enum Command {
 
     /// Check what WallKiln needs on this computer and say what is missing.
     Doctor,
+
+    /// Install what WallKiln needs with apt or pacman: lists the packages and
+    /// why, asks once, installs them and says what came of it.
+    Setup {
+        /// Only what WallKiln cannot work without
+        #[arg(long)]
+        only_required: bool,
+        /// Only list what would be installed
+        #[arg(long)]
+        dry_run: bool,
+    },
 
     /// Print the words of a Plasma plugin in WallKiln's language, as JSON
     /// keyed by the English ones: `widgets` or `menu`.
@@ -365,6 +377,11 @@ fn main() -> Result<()> {
         },
         Command::Doctor => {
             if !doctor::run() {
+                std::process::exit(1);
+            }
+        }
+        Command::Setup { only_required, dry_run } => {
+            if !setup::run(only_required, dry_run)? {
                 std::process::exit(1);
             }
         }

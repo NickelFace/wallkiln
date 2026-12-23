@@ -4,7 +4,7 @@
 # Arch Linux package of WallKiln from its git repository: makepkg -si
 # Not yet built on Arch itself.
 pkgname=wallkiln-git
-pkgver=0.2.0
+pkgver=0.10.0
 pkgrel=1
 pkgdesc="Live wallpapers for KDE Plasma 6: video, scene and web wallpapers, without Steam"
 arch=('x86_64')
@@ -17,7 +17,9 @@ optdepends=('qt6-webengine: web wallpapers'
             'zip: export'
             'unzip: import of ZIP archives'
             'kdialog: file dialogs'
-            'glib2: Remove sends library copies to the trash')
+            'glib2: Remove sends library copies to the trash'
+            'wine: wallpapers that are Windows programs'
+            'xorg-server-xvfb: wallpapers that are Windows programs')
 makedepends=('git' 'cargo' 'cmake')
 provides=('wallkiln')
 conflicts=('wallkiln')

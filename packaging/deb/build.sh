@@ -41,6 +41,7 @@ Maintainer: WallKiln Contributors <noreply@github.com>
 Installed-Size: $size
 Depends: libc6, libgcc-s1, libegl1, libqt6core6t64 | libqt6core6, libqt6gui6t64 | libqt6gui6, libqt6qml6, libqt6quick6, ffmpeg, qdbus-qt6, qml6-module-qtmultimedia, qml6-module-org-kde-plasma-plasma5support, plasma-workspace
 Recommends: curl, qml6-module-qtwebengine, pulseaudio-utils, zip, unzip, kdialog, libglib2.0-bin, libxkbcommon0, libwayland-client0
+Suggests: wine, xvfb
 Section: x11
 Priority: optional
 Homepage: https://github.com/NickelFace/wallkiln

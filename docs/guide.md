@@ -3,7 +3,8 @@
 ## First steps
 
 1. Install WallKiln, see [Install](../README.md#install) for Linux and [Windows](../README.md#windows).
-2. Open it from the menu. On Linux run `wallkiln doctor` once: it lists what is missing.
+2. Open it from the menu. On Linux run `wallkiln setup` once in a terminal. It lists the packages
+   WallKiln still needs and what each is for, asks once and installs them.
 3. Get a wallpaper: **Discover** has some to download, **Import** takes your own files, **Create** opens the
    [editor](editor.md).
 4. Pick it in the library and apply it.

@@ -2,16 +2,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! doctor.rs — what WallKiln needs on this computer, and what is missing.
+//! `setup.rs` installs the packages that the checks here name.
 
 use std::process::{Command, Stdio};
 
-struct Check {
-    ok: bool,
-    what: &'static str,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Group {
+    /// Without it WallKiln does not work.
+    Required,
+    /// A part of WallKiln is missing without it.
+    Recommended,
+    /// Only wallpapers that are programs for Windows need it.
+    Programs,
+}
+
+impl Group {
+    pub fn title(self) -> &'static str {
+        match self {
+            Group::Required => "needed to work",
+            Group::Recommended => "recommended",
+            Group::Programs => "for wallpapers that are Windows programs",
+        }
+    }
+}
+
+pub struct Check {
+    pub ok: bool,
+    pub what: &'static str,
     /// What to do when it is missing.
-    hint: &'static str,
-    /// Without it WallKiln does not work; otherwise only a part is missing.
-    required: bool,
+    pub hint: &'static str,
+    pub group: Group,
+    /// The packages that bring it, on Debian and Ubuntu; none when no package does.
+    pub apt: &'static [&'static str],
+    /// The same on Arch.
+    pub pacman: &'static [&'static str],
 }
 
 /// What `command` printed, when it ran and succeeded.
@@ -26,7 +50,8 @@ pub fn on_path(name: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn checks() -> Vec<Check> {
+pub fn checks() -> Vec<Check> {
+    use Group::*;
     let qml = crate::plasma::system_qml_dirs();
     let module = |path: &str| qml.iter().any(|d| d.join(path).join("qmldir").is_file());
     let ffmpeg = on_path("ffmpeg");
@@ -35,63 +60,116 @@ fn checks() -> Vec<Check> {
         c.args(["-hide_banner", "-encoders"]);
         output(c).is_some_and(|s| s.contains("libx264"))
     };
-    let tool = |name, what, hint, required| Check { ok: on_path(name), what, hint, required };
+    let check = |ok, what, hint, group, apt, pacman| Check { ok, what, hint, group, apt, pacman };
     vec![
-        Check {
-            ok: crate::plasma::is_plasma(),
-            what: "a KDE Plasma 6 session",
-            hint: "WallKiln shows wallpapers only in KDE Plasma 6; run this from a Plasma session.",
-            required: true,
-        },
-        tool("ffmpeg", "ffmpeg: renders scenes, imports GIFs", "Install ffmpeg (Kubuntu: ffmpeg).", true),
-        Check {
-            ok: x264,
-            what: "ffmpeg with the libx264 encoder",
-            hint: "Scenes are encoded with libx264; install an ffmpeg built with it.",
-            required: true,
-        },
-        tool("qdbus6", "qdbus6: tells Plasma which wallpaper to show", "Install qdbus6 (Kubuntu: qdbus-qt6).", true),
-        Check {
-            ok: module("QtMultimedia"),
-            what: "QtMultimedia QML module: plays videos and sounds",
-            hint: "Install it (Kubuntu: qml6-module-qtmultimedia).",
-            required: true,
-        },
-        Check {
-            ok: module("org/kde/plasma/plasma5support"),
-            what: "Plasma 5 support QML module: pauses on battery and on the lock screen",
-            hint: "Install it (Kubuntu: qml6-module-org-kde-plasma-plasma5support); without it the plugin does not load.",
-            required: true,
-        },
-        Check {
-            ok: module("org/kde/taskmanager"),
-            what: "KDE task manager QML module: pauses under full-screen windows",
-            hint: "Install plasma-workspace.",
-            required: true,
-        },
-        Check {
-            ok: module("QtWebEngine"),
-            what: "QtWebEngine QML module: web wallpapers",
-            hint: "Install it (Kubuntu: qml6-module-qtwebengine) to show web wallpapers.",
-            required: false,
-        },
-        Check {
-            ok: crate::plasma::live_module().is_some(),
-            what: "org.wallkiln.live module: scenes that react to sound or the mouse, sound for web pages",
-            hint: "Such scenes play as videos. Build it with live/install.sh, or install the WallKiln package.",
-            required: false,
-        },
-        tool("pactl", "pactl: lists sound outputs", "Install pulseaudio-utils (works with PipeWire too).", false),
-        tool("parec", "parec: hears what plays, for scenes and pages that react to sound", "Install pulseaudio-utils.", false),
-        tool("zip", "zip: exports wallpapers", "Install zip.", false),
-        tool("unzip", "unzip: imports ZIP archives", "Install unzip.", false),
-        tool("kdialog", "kdialog: file dialogs of the window", "Install kdialog.", false),
-        tool("gio", "gio: Remove sends library copies to the trash", "Install gio (Kubuntu: libglib2.0-bin).", false),
+        check(
+            crate::plasma::is_plasma(),
+            "a KDE Plasma 6 session",
+            "WallKiln shows wallpapers only in KDE Plasma 6; run this from a Plasma session.",
+            Required,
+            &[],
+            &[],
+        ),
+        check(ffmpeg, "ffmpeg: renders scenes, imports GIFs", "Install ffmpeg (Kubuntu: ffmpeg).", Required, &["ffmpeg"], &["ffmpeg"]),
+        check(
+            // The ffmpeg of Debian, Ubuntu and Arch has it.
+            x264,
+            "ffmpeg with the libx264 encoder",
+            "Scenes are encoded with libx264; install an ffmpeg built with it.",
+            Required,
+            &["ffmpeg"],
+            &["ffmpeg"],
+        ),
+        check(
+            on_path("qdbus6"),
+            "qdbus6: tells Plasma which wallpaper to show",
+            "Install qdbus6 (Kubuntu: qdbus-qt6).",
+            Required,
+            &["qdbus-qt6"],
+            &["qt6-tools"],
+        ),
+        check(
+            module("QtMultimedia"),
+            "QtMultimedia QML module: plays videos and sounds",
+            "Install it (Kubuntu: qml6-module-qtmultimedia).",
+            Required,
+            &["qml6-module-qtmultimedia"],
+            &["qt6-multimedia"],
+        ),
+        check(
+            module("org/kde/plasma/plasma5support"),
+            "Plasma 5 support QML module: pauses on battery and on the lock screen",
+            "Install it (Kubuntu: qml6-module-org-kde-plasma-plasma5support); without it the plugin does not load.",
+            Required,
+            &["qml6-module-org-kde-plasma-plasma5support"],
+            &["plasma5support"],
+        ),
+        check(
+            module("org/kde/taskmanager"),
+            "KDE task manager QML module: pauses under full-screen windows",
+            "Install plasma-workspace.",
+            Required,
+            &["plasma-workspace"],
+            &["plasma-workspace"],
+        ),
+        check(
+            module("QtWebEngine"),
+            "QtWebEngine QML module: web wallpapers",
+            "Install it (Kubuntu: qml6-module-qtwebengine) to show web wallpapers.",
+            Recommended,
+            &["qml6-module-qtwebengine"],
+            &["qt6-webengine"],
+        ),
+        check(
+            crate::plasma::live_module().is_some(),
+            "org.wallkiln.live module: scenes that react to sound or the mouse, sound for web pages",
+            "Such scenes play as videos. Build it with live/install.sh, or install the WallKiln package.",
+            Recommended,
+            &[],
+            &[],
+        ),
+        check(on_path("curl"), "curl: downloads from Discover", "Install curl.", Recommended, &["curl"], &["curl"]),
+        check(
+            on_path("pactl"),
+            "pactl: lists sound outputs",
+            "Install pulseaudio-utils (works with PipeWire too).",
+            Recommended,
+            &["pulseaudio-utils"],
+            &["libpulse"],
+        ),
+        check(
+            on_path("parec"),
+            "parec: hears what plays, for scenes and pages that react to sound",
+            "Install pulseaudio-utils.",
+            Recommended,
+            &["pulseaudio-utils"],
+            &["libpulse"],
+        ),
+        check(on_path("zip"), "zip: exports wallpapers", "Install zip.", Recommended, &["zip"], &["zip"]),
+        check(on_path("unzip"), "unzip: imports ZIP archives", "Install unzip.", Recommended, &["unzip"], &["unzip"]),
+        check(on_path("kdialog"), "kdialog: file dialogs of the window", "Install kdialog.", Recommended, &["kdialog"], &["kdialog"]),
+        check(
+            on_path("gio"),
+            "gio: Remove sends library copies to the trash",
+            "Install gio (Kubuntu: libglib2.0-bin).",
+            Recommended,
+            &["libglib2.0-bin"],
+            &["glib2"],
+        ),
+        check(on_path("wine"), "wine: runs wallpapers that are Windows programs", "Install wine.", Programs, &["wine"], &["wine"]),
+        check(
+            on_path("Xvfb"),
+            "Xvfb: the hidden screen such programs draw on",
+            "Install xvfb.",
+            Programs,
+            &["xvfb"],
+            &["xorg-server-xvfb"],
+        ),
     ]
 }
 
 #[cfg(windows)]
-fn checks() -> Vec<Check> {
+pub fn checks() -> Vec<Check> {
     let runs = |name: &str| {
         let mut c = crate::desktop::tool(name);
         c.arg("-version");
@@ -104,19 +182,25 @@ fn checks() -> Vec<Check> {
             ok: output(mpv).is_some(),
             what: "mpv: plays the wallpapers",
             hint: "Put mpv.exe next to wallkiln.exe or on PATH.",
-            required: true,
+            group: Group::Required,
+            apt: &[],
+            pacman: &[],
         },
         Check {
             ok: runs("ffmpeg"),
             what: "ffmpeg: renders scenes, imports GIFs",
             hint: "Put ffmpeg.exe next to wallkiln.exe or on PATH.",
-            required: true,
+            group: Group::Required,
+            apt: &[],
+            pacman: &[],
         },
         Check {
             ok: crate::win_web::available(),
             what: "Microsoft Edge WebView2 runtime: web wallpapers, clocks and sounds of scenes",
             hint: "Install the WebView2 runtime from Microsoft (Windows 11 has it; most Windows 10 do too).",
-            required: false,
+            group: Group::Recommended,
+            apt: &[],
+            pacman: &[],
         },
     ]
 }
@@ -126,10 +210,11 @@ pub fn run() -> bool {
     println!("WallKiln {}", env!("WALLKILN_VERSION"));
     println!();
     let mut fine = true;
+    let mut installable = false;
     for c in checks() {
         let mark = if c.ok {
             "✓"
-        } else if c.required {
+        } else if c.group == Group::Required {
             "✗"
         } else {
             "–"
@@ -137,10 +222,14 @@ pub fn run() -> bool {
         println!("  {mark}  {}", c.what);
         if !c.ok {
             println!("       {}", c.hint);
-            fine &= !c.required;
+            fine &= c.group != Group::Required;
+            installable |= !c.apt.is_empty();
         }
     }
     println!();
     println!("{}", if fine { "WallKiln has what it needs." } else { "Something WallKiln needs is missing (✗)." });
+    if cfg!(target_os = "linux") && installable {
+        println!("To install what is missing: wallkiln setup");
+    }
     fine
 }

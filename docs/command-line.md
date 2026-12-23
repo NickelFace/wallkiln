@@ -18,6 +18,7 @@
 | `wallkiln play` | Opens the wallpaper of a screen as a game. `--at x,y` picks the screen |
 | `wallkiln check <folder>` | Says which parts of a wallpaper are supported |
 | `wallkiln doctor` | Says what is missing on this computer |
+| `wallkiln setup` | Installs what is missing with apt or pacman, after listing it and asking once. `--only-required`, `--dry-run` |
 | `wallkiln library` | Says where the library is. `--move-to <folder>` moves it |
 | `wallkiln cache` | Size of the rendered videos. `--clean` deletes those no screen shows |
 | `wallkiln convert <scene> --out x.mp4` | Renders a scene to a video |

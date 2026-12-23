@@ -54,6 +54,11 @@ Some scene shaders and particle steps, and sounds played by scene scripts on Win
 
 Run `wallkiln doctor` after installing: it lists what WallKiln found and what is missing.
 
+`wallkiln setup` installs what is missing, with apt on Debian and Ubuntu or pacman on Arch. Before it changes anything
+it lists every package, what each is for and what is already here, and asks once. Then it installs them all with one
+command, checks again and says what was installed. `--only-required` leaves out what WallKiln can work without, such
+as Wine for wallpapers that are Windows programs; `--dry-run` only shows the list.
+
 ### Package
 
 On Kubuntu and other Debian-based systems with Plasma 6, build a `.deb` that holds the program, the
@@ -109,6 +114,7 @@ wallkiln add <file or folder>       # import into the library
 wallkiln export <folder> out.zip    # pack a wallpaper (--as-video for scenes)
 wallkiln check <folder>             # what works for this wallpaper
 wallkiln doctor                     # what WallKiln needs on this computer
+wallkiln setup                      # install what is missing (apt or pacman), after asking once
 wallkiln library                    # where the library is (--move-to <folder>: move it)
 wallkiln cache --clean              # delete rendered videos no screen shows
 wallkiln convert <scene> --out x.mp4
