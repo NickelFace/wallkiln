@@ -264,7 +264,7 @@ pub fn import(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
 /// A wallpaper, a web page with its files, or a collection of both and media.
 fn folder(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     if path.join("project.json").is_file() {
-        return Ok(vec![path.to_path_buf()]);
+        return Ok(vec![adopt(path, root)?]);
     }
     if path.join("index.html").is_file() {
         let name = stem(path);
@@ -279,7 +279,10 @@ fn folder(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     // One level only, so that naming a home folder does not copy all of it.
     for entry in entries {
         if entry.is_dir() && entry.join("project.json").is_file() {
-            found.push(entry);
+            match adopt(&entry, root) {
+                Ok(copy) => found.push(copy),
+                Err(e) => log::warn!("{}: {e:#}", entry.display()),
+            }
         } else if importable(&entry) {
             match import(&entry, root) {
                 Ok(more) => found.extend(more),
@@ -289,6 +292,48 @@ fn folder(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     }
     anyhow::ensure!(!found.is_empty(), "no wallpapers in {}", path.display());
     Ok(found)
+}
+
+/// Copy a folder with all in it, for tests.
+#[cfg(test)]
+pub fn copy_folder(from: &Path, to: &Path) -> Result<()> {
+    copy_tree(from, to, &mut (0, 0), 0)
+}
+
+/// Whether `path` is in the library already.
+pub fn in_library(path: &Path, root: &Path) -> bool {
+    match (path.canonicalize(), root.canonicalize()) {
+        (Ok(path), Ok(root)) => path.starts_with(root),
+        _ => false,
+    }
+}
+
+/// A wallpaper folder from somewhere else, copied into the library under its
+/// title. One made in the editor keeps where it came from, so adding it again
+/// takes the place of the copy and the editor still changes it.
+fn adopt(path: &Path, root: &Path) -> Result<PathBuf> {
+    if in_library(path, root) {
+        return Ok(path.to_path_buf());
+    }
+    let mut project = read_project(path)?;
+    anyhow::ensure!(project.is_object(), "bad project.json in {}", path.display());
+    let made_here = project["source"].as_str().is_some_and(|s| s.starts_with(crate::editor::SOURCE));
+    if !made_here {
+        project["source"] = path.to_string_lossy().as_ref().into();
+    }
+    let source = project["source"].as_str().unwrap_or_default().to_owned();
+    let title: String = project["title"]
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .take(60)
+        .map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' })
+        .collect();
+    let name = if title.trim().is_empty() { stem(path) } else { title.trim().to_owned() };
+    let slot = slot(root, &name, Path::new(&source))?;
+    copy_tree(path, &slot.part, &mut (0, 0), 0)?;
+    std::fs::write(slot.part.join("project.json"), serde_json::to_string_pretty(&project)?)?;
+    slot.commit()
 }
 
 fn stem(path: &Path) -> String {
@@ -715,6 +760,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("in")).unwrap();
         tmp
+    }
+
+    #[test]
+    fn a_wallpaper_folder_from_elsewhere_is_copied_into_the_library() {
+        let tmp = temp("adopt");
+        let (mine, lib) = (tmp.join("in/meadow"), tmp.join("lib"));
+        std::fs::create_dir_all(mine.join("assets")).unwrap();
+        std::fs::write(mine.join("assets/a.png"), b"a").unwrap();
+        std::fs::write(
+            mine.join("project.json"),
+            r#"{"title": "Apple: Meadow", "type": "web", "file": "w.html", "source": "wallkiln-editor:abc"}"#,
+        )
+        .unwrap();
+        let copy = import(&mine, &lib).unwrap().remove(0);
+        assert_eq!(copy, lib.join("Apple_ Meadow"));
+        assert!(copy.join("assets/a.png").is_file() && mine.join("project.json").is_file());
+        assert_eq!(read_project(&copy).unwrap()["source"], "wallkiln-editor:abc", "the editor still knows it");
+        // Added again: the same one, and one in the library stays where it is.
+        assert_eq!(import(&mine, &lib).unwrap(), vec![copy.clone()]);
+        assert_eq!(import(&copy, &lib).unwrap(), vec![copy.clone()]);
+
+        // Of somebody else: where it came from is remembered, as for an archive.
+        let other = tmp.join("in/other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("project.json"), r#"{"title": "", "type": "video", "file": "v.mp4"}"#).unwrap();
+        let theirs = import(&other, &lib).unwrap().remove(0);
+        assert_eq!(theirs, lib.join("other"));
+        assert_eq!(read_project(&theirs).unwrap()["source"], other.canonicalize().unwrap().to_string_lossy().as_ref());
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     #[test]

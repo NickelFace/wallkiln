@@ -110,7 +110,10 @@ editing.
 
 ## Saving
 
-**Save** puts the wallpaper into the library. **Put on desktop** saves and applies it. **Description…** is what other people
+**Save** puts the wallpaper into the library. A wallpaper in the library is changed in place; one opened from a folder
+elsewhere (`wallkiln editor <folder>`) is saved into the library, and its folder is left as it was. Saved again later, it
+replaces that copy.
+**Put on desktop** saves and applies it. **Description…** is what other people
 read about it.
 
 A saved wallpaper is a folder with a web page. `design.js` holds the design, `player.js` draws it, and the files you used lie in

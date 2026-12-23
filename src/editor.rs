@@ -130,9 +130,23 @@ pub fn run(folder: Option<&Path>, print_url: bool) -> Result<()> {
     let dir = data.join(std::process::id().to_string());
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("assets"))?;
-    let result = open(folder, &dir).and_then(|work| serve(work, root, print_url));
+    let result = open(folder, &dir).and_then(|mut work| {
+        outside(&mut work, &root);
+        serve(work, root, print_url)
+    });
     let _ = std::fs::remove_dir_all(&dir);
     result
+}
+
+/// A wallpaper opened from outside of the library is saved into it: the
+/// library is what WallKiln shows, and the folder stays as it was. It keeps
+/// its source, so saving it again replaces the copy made before, as adding it
+/// with `wallkiln add` does.
+fn outside(work: &mut Work, root: &Path) {
+    if work.folder.as_deref().is_some_and(|f| !crate::library::in_library(f, root)) {
+        work.folder = None;
+        work.copy = true;
+    }
 }
 
 /// Begin a design for an assistant, in the new folder `dir`. What is opened is
@@ -797,6 +811,24 @@ mod tests {
         let opened = open(Some(&folder), &dir2).unwrap();
         assert_eq!((opened.title.as_str(), opened.folder.as_deref(), opened.copy), ("Other", Some(folder.as_path()), false));
         assert_eq!(opened.design["layers"][0]["type"], "sound");
+        let mut kept = opened;
+        outside(&mut kept, &root);
+        assert_eq!(kept.folder.as_deref(), Some(folder.as_path()), "in the library it is changed in place");
+
+        // One opened from a folder of the user's goes into the library as a new one.
+        let elsewhere = tmp.join("mine");
+        crate::library::copy_folder(&folder, &elsewhere).unwrap();
+        let mut mine = open(Some(&elsewhere), &dir2).unwrap();
+        outside(&mut mine, &root);
+        assert!(mine.copy && mine.folder.is_none());
+        let made = save(&mut mine, &root, &json!({"title": "Other", "design": design(json!([]))})).unwrap();
+        assert!(made.starts_with(&root) && made != folder, "{}", made.display());
+        let pages =
+            |f: &Path| std::fs::read_dir(f).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".html")).count();
+        assert_eq!(pages(&elsewhere), 1, "the folder is left as it was");
+        let mut later = open(Some(&elsewhere), &dir2).unwrap();
+        outside(&mut later, &root);
+        assert_eq!(save(&mut later, &root, &json!({"title": "Other", "design": design(json!([]))})).unwrap(), made, "the same copy");
 
         // One that was imported from elsewhere is edited as a copy.
         let mut project = crate::library::read_project(&folder).unwrap();

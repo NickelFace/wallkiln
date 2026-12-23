@@ -11,7 +11,7 @@
 | `wallkiln run <folder or video>` | Applies a wallpaper. `--screen <n>` for one screen, counted from 0 |
 | `wallkiln run <folder> --allow-program` | Windows: lets this program run from now on |
 | `wallkiln run <folder> --allow-internet` | Windows: lets this page use the internet from now on |
-| `wallkiln add <file or folder>` | Imports into the library |
+| `wallkiln add <file or folder>` | Imports into the library. A wallpaper folder is copied there; added again, the copy is replaced |
 | `wallkiln import-wallpaper-engine` | Copies what the library does not have yet |
 | `wallkiln export <folder> [out.zip]` | Packs a wallpaper. `--as-video` for a scene as its video |
 | `wallkiln editor [folder]` | Opens the editor |
