@@ -17,6 +17,7 @@ const LIMITS = {
     blur: [0, 80], glow: [0, 120], bright: [0, 200], contrast: [0, 200], saturate: [0, 200], hue: [-180, 180], clipSoft: [0, 200], warpAmount: [0, 120], warpSize: [10, 1000], warpSpeed: [0, 200],
     dayFrom: [0, 24], dayTo: [0, 24], daySoft: [0, 240], radius: [0, 8192], volume: [0, 100], rate: [10, 300], size: [8, 2000], spacing: [-20, 100], stroke: [0, 60], angle: [0, 360],
     count: [5, 800], grain: [5, 200], flow: [0, 200], pull: [-100, 100], dir: [-180, 180], spread: [0, 360], life: [1, 30], fall: [-100, 100], turn: [0, 200], thickness: [5, 100], gain: [10, 300],
+    cols: [1, 64], rows: [1, 64], row: [0, 63], frame: [0, 1e6], fps: [0, 60],
 };
 const ABOUT = {
     x: 'middle of the layer, pixels from the left', y: 'middle of the layer, pixels from the top', w: 'width', h: 'height', rot: 'degrees', size: 'height of the letters in pixels',
@@ -28,15 +29,19 @@ const ABOUT = {
     expose: 'people can hide it and change its colour and text in the settings of the wallpaper', locked: 'cannot be moved by hand in the editor', color2: 'second colour, of gradient or the second hand', clear: 'the gradient fades to nothing', fill: 'false: only the outline (stroke)',
     format: 'HH H hh h mm ss A, dddd ddd D DD, MMMM MMM MM M, YYYY YY, [plain text]; dates day, month, year unless asked otherwise, such as D MMMM YYYY', count: 'how many', grain: 'size of a particle', flow: 'speed of the particles',
     kind: 'what it looks like', pull: 'particles go to the mouse, or away when below 0', from: 'kind "own": where they start', dir: 'kind "own": direction, 0 is up', spread: 'kind "own": degrees', life: 'kind "own": seconds', fall: 'kind "own": gravity', turn: 'kind "own"', fade: 'kind "own"',
+    pixel: 'sharp pixels: pixel art grows without blurring; best when the wallpaper grows by a whole number, such as 640 x 360 on 1920 x 1080',
+    flip: 'turns the picture left to right', cols: 'a sheet of frames: cells across; the layer shows one cell', rows: 'a sheet of frames: rows of cells, one for each motion',
+    row: 'which row of the sheet plays', frame: 'which cell of the row is shown when fps is 0', fps: 'frames a second; the row plays in a loop',
+    sortY: 'among neighbouring layers that have it, the one whose bottom is lower on the screen is drawn in front, as in a view from above',
     volume: 'percent; heard only when the user turned sound on', rate: 'percent', gain: 'height of the bars', name: 'shown in the list of layers', visible: 'false: hidden until a click shows it', radius: 'of the corners',
 };
 
 // Every field of a type with its default.
 function fieldsOf(type) {
     const own = TYPES[type]; if (!own) throw Error('there is no layer type "' + type + '"; the types are ' + Object.keys(TYPES).join(', '));
-    const files = { image: { asset: '' }, video: { asset: '' }, particles: { asset: '', ...OWN } }[type] || {}, letters = own.make.font ? { fontAsset: '' } : {};
+    const files = { image: { asset: '', ...SHEET, pixel: false, flip: false }, video: { asset: '' }, particles: { asset: '', ...OWN } }[type] || {}, letters = own.make.font ? { fontAsset: '' } : {};
     const box = own.make.font ? {} : { w: 1920, h: 1080 };
-    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, locked: false };
+    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, locked: false, sortY: false };
 }
 const choicesOf = (type, key) => key === 'kind' ? KINDS[type] : key === 'shape' && type !== 'shape' ? null : CHOICES[key];
 const FILES = ['asset', 'fontAsset', 'clipAsset', 'mask'];

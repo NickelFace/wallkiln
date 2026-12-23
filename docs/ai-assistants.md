@@ -47,6 +47,9 @@ WallKiln was tested with a small MCP client of its own. If an assistant does not
 The fields of a layer are those of the [editor](editor.md). With the field `code` an assistant can write
 [scripts](scripting.md). They run without files and network, like all code of wallpapers.
 
+Pixel art works too: a picture can be a sheet of frames (`cols`, `rows`, `row`, `frame`, `fps`) with sharp pixels
+(`pixel`) and mirroring (`flip`), and `sortY` draws what stands lower in front, as in a view from above.
+
 ## What it cannot do
 
 - Start a wallpaper that is a program.

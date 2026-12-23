@@ -251,6 +251,33 @@ fn a_wallpaper_is_designed() {
 }
 
 #[test]
+fn an_assistant_makes_pixel_art_of_a_sheet_of_frames() {
+    let tmp = temp("sheet");
+    let (mut s, allowed) = (server(&tmp), yes(&[tmp.join("in")]));
+    std::fs::write(tmp.join("in/sheep.png"), b"x").unwrap();
+    let mut ask = |name: &str, args: Value| ask(&mut s, &allowed, name, args);
+
+    let image = ask("layer_reference", json!({"type": "image"})).unwrap();
+    assert_eq!(image["fields"]["cols"]["range"], json!([1, 64]));
+    assert!(image["fields"]["pixel"]["about"].as_str().unwrap().contains("pixel art"));
+    let all = ask("layer_reference", json!({})).unwrap();
+    assert!(all["every_layer"].get("sortY").is_some(), "every layer can be ordered by height");
+
+    ask("start_design", json!({"width": 640, "height": 360})).unwrap();
+    ask("add_file", json!({"design": "d1", "path": tmp.join("in/sheep.png").to_string_lossy()})).unwrap();
+    let sheet = json!({"asset": "sheep.png", "w": 48, "h": 40, "pixel": true, "flip": true, "cols": 6, "rows": 8, "row": 1, "fps": 9, "sortY": true});
+    let added = ask("add_layer", json!({"design": "d1", "type": "image", "fields": sheet})).unwrap();
+    assert_eq!((&added["layer"]["cols"], &added["layer"]["flip"]), (&json!(6), &json!(true)));
+    ask("add_layer", json!({"design": "d1", "type": "text", "fields": {"text": "Baa", "sortY": true}})).unwrap();
+    for (fields, why) in [(json!({"cols": 0}), "1 to 64"), (json!({"fps": 99}), "0 to 60"), (json!({"flip": "yes"}), "true or false")] {
+        let said = ask("change_layer", json!({"design": "d1", "layer": "l1", "fields": fields})).unwrap_err();
+        assert!(said.contains(why), "{fields}: {said}");
+    }
+    assert_eq!(ask("get_design", json!({"design": "d1"})).unwrap()["design"]["format"], 6, "as the editor would save it");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
 fn every_sample_can_be_begun_and_old_designs_go() {
     let tmp = temp("samples");
     let (mut s, allowed) = (server(&tmp), yes(&[]));
