@@ -98,7 +98,9 @@ pub fn call(server: &mut Server, name: &str, args: &Map<String, Value>, allowed:
             let file = allowed.inside(text("path").unwrap_or(""))?;
             anyhow::ensure!(file.is_file(), "{} is not a file", file.display());
             let name = editor::add_asset(work, &file)?;
-            Ok(Said::Data(json!({"file": name, "use": "as asset, fontAsset, clipAsset or mask of a layer"})))
+            Ok(Said::Data(
+                json!({"file": name, "use": "as asset, fontAsset, clipAsset or mask of a layer; a sound goes in sounds of change_design"}),
+            ))
         }
         "design_picture" => {
             let number = |key: &str| args.get(key).and_then(Value::as_f64);
@@ -190,6 +192,7 @@ pub fn tools(wallpaper: &Value) -> Vec<Value> {
             "length": {"type": "number", "description": "seconds until the keyframes start over, 1 to 600, 10 at first"},
             "title": {"type": "string"},
             "code": {"type": "string", "description": "JavaScript of the whole wallpaper, like the field \"code\" of a layer but without thisLayer; empty removes it"},
+            "sounds": {"type": "array", "items": {"type": "string"}, "description": "sound files (added with add_file) that code plays with engine.playSound(file); an empty list removes them"},
         });
         if let (Some(all), Value::Object(more)) = (all.as_object_mut(), more) {
             all.extend(more);
@@ -227,7 +230,7 @@ pub fn tools(wallpaper: &Value) -> Vec<Value> {
             "change_design",
             "Change a design",
             "adds",
-            "Change the size, background, smoothness, length, title or description.",
+            "Change the size, background, smoothness, length, title, description, code or sounds.",
             with(json!({"design": design, "description": {"type": "string"}})),
             &["design"],
         ),
@@ -274,7 +277,7 @@ pub fn tools(wallpaper: &Value) -> Vec<Value> {
             "add_file",
             "Add a file",
             "adds",
-            "Copy a picture (PNG, JPEG, WebP, GIF, BMP), video (MP4, WebM) or font into the design, from a folder the user allowed.",
+            "Copy a picture (PNG, JPEG, WebP, GIF, BMP), video (MP4, WebM), font or sound (OGG, MP3, WAV) into the design, from a folder the user allowed.",
             json!({"design": design, "path": {"type": "string", "description": "whole path"}}),
             &["design", "path"],
         ),

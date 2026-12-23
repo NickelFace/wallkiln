@@ -88,7 +88,7 @@ function drawPath(g, at, all) {
 over.onpointerdown = e => {
     if (e.button === 1) { e.preventDefault(); drag = { kind: 'pan', from: inCanvas(e), was: { ...look } }; over.setPointerCapture(e.pointerId); over.style.cursor = 'grabbing'; return; }
     if (e.button) return;
-    if (trying) { pointAt(toDesign(e)); player.press(); return; }
+    if (trying) { over.setPointerCapture(e.pointerId); pointAt(toDesign(e)); player.press(); return; }
     if (brush) { drag = { kind: 'paint' }; brush.last = null; over.setPointerCapture(e.pointerId); over.focus(); dab(toDesign(e)); return; }
     const p = toDesign(e), h = !e.shiftKey && handleAt(p), hit = under(p);
     play(false);
@@ -130,7 +130,8 @@ over.onpointermove = e => {
     ({ move: moveTo, size: sizeTo, turn: turnTo })[drag.kind](p, e);
     drag.changed = true; change(); syncFields(); drawTimeline();
 };
-over.onpointerup = over.onpointercancel = () => {
+over.onpointerup = over.onpointercancel = e => {
+    if (trying) { pointAt(toDesign(e)); player.release(); return; }
     if (!drag) return;
     const d = drag; drag = null; guides = [];
     if (d.kind === 'paint') { if (brush) keepMask(); return; }

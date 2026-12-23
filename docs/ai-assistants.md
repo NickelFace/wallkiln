@@ -49,6 +49,8 @@ The fields of a layer are those of the [editor](editor.md). With the field `code
 
 Pixel art works too: a picture can be a sheet of frames (`cols`, `rows`, `row`, `frame`, `fps`) with sharp pixels
 (`pixel`) and mirroring (`flip`), and `sortY` draws what stands lower in front, as in a view from above.
+Sound files added with `add_file` and listed in `sounds` of `change_design` can be played by code with
+`engine.playSound`.
 
 ## What it cannot do
 

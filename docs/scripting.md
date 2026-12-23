@@ -38,6 +38,8 @@ Write a function with one of these names and WallKiln calls it. All of them are 
 | `init()` | Once, before the first picture |
 | `update(seconds)` | Before every picture, 30 or 60 times a second. `seconds` is the time since the last one |
 | `cursorClick(p)` | The left button was pressed on this layer |
+| `cursorDown(p)` | The left button went down on this layer |
+| `cursorUp(p)` | The button went up again, wherever the mouse is now. Comes to the layer that got `cursorDown` |
 | `cursorEnter(p)` | The mouse came onto this layer |
 | `cursorLeave(p)` | The mouse left this layer |
 | `cursorMove(p)` | The mouse moved, anywhere on the screen |
@@ -48,7 +50,9 @@ Code outside of these functions runs once at the start, before `init`. That is t
 kept between calls.
 
 A click goes to the front layer under the mouse that does something when clicked. The code of the whole wallpaper has no
-layer: it gets `cursorClick` for every click, and no `cursorEnter` or `cursorLeave`.
+layer: it gets `cursorClick`, `cursorDown` and `cursorUp` for every click, and no `cursorEnter` or `cursorLeave`.
+
+`cursorDown`, `cursorMove` and `cursorUp` together are what dragging needs: see the examples.
 
 ## The layer
 
@@ -127,11 +131,15 @@ function update() { thisLayer.text = 'Clicks: ' + (shared.clicks || 0); }
 | `engine.audio` | 64 numbers from 0 to 1, low tones first |
 | `input.cursorWorldPosition` | `{ x, y }` of the mouse in pixels of the design. The middle until the mouse has been seen |
 | `input.cursorSeen` | Whether the mouse has been seen |
+| `engine.playSound(file, volume)` | Plays a sound file of the wallpaper. `volume` is 0 to 100, 100 if left out |
 
 Multiply movement by `engine.frametime`. The speed is then the same at 30 and at 60 pictures a second.
 
 WallKiln listens to the sound only for wallpapers that need it, and looks for `engine.bass` or `engine.audio` in the code
 to find out. Write these names out.
+
+Sounds to play are added under **Sounds** in the settings of the wallpaper: OGG, MP3 or WAV. Code can play only those, and
+each at most four times at once. On the desktop they are heard only when sound is on in WallKiln.
 
 In the editor, **Sample sound** plays the part of the music, and **Look at** (shown when a layer has hours) changes
 `engine.timeOfDay`.
@@ -175,6 +183,22 @@ function update() {
     thisLayer.fps = 9;
     thisLayer.flip = dx < 0;
 }
+```
+
+A layer that can be picked up and carried, and bleats when it is picked up:
+
+```js
+let held = false, grip = { x: 0, y: 0 };
+
+function cursorDown(p) {
+    held = true;
+    grip = { x: thisLayer.x - p.x, y: thisLayer.y - p.y };
+    engine.playSound('bleat-1.ogg', 80);
+}
+function cursorMove(p) {
+    if (held) { thisLayer.x = p.x + grip.x; thisLayer.y = p.y + grip.y; }
+}
+function cursorUp() { held = false; }
 ```
 
 A text that greets by the hour:

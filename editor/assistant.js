@@ -25,7 +25,7 @@ const ABOUT = {
     anim: 'ready-made motion', speed: 'of anim', amount: 'strength of anim', parallax: 'moves with the mouse', bass: 'grows with the bass of the music that is playing', bright: 'percent', contrast: 'percent', saturate: 'percent', hue: 'degrees',
     clip: 'cut the layer to a form', clipSoft: 'soft edge', clipOut: 'cut the form out instead', clipLight: 'bright parts of clipAsset stay instead of opaque ones', warp: 'bends the layer, moving', glow: 'light or shadow around it', glowColor: 'of glow',
     hover: 'when the mouse is over the layer', click: 'when it is clicked', clickTarget: 'for click "toggle": id of the layer to show or hide; empty for itself', dayOn: 'seen only between dayFrom and dayTo (hours)', daySoft: 'minutes it takes to come and go',
-    code: 'JavaScript of this layer, without network or files. Events: init(), update(seconds), cursorClick(p), cursorEnter(p), cursorLeave(p), cursorMove(p). It has thisLayer (read and set ' + Object.keys(WallKilnScripts.FIELDS).join(', ') + '; null gives the value of the design back), thisScene.getLayer(name or id), thisScene.width, thisScene.height, engine.runtime, engine.frametime, engine.timeOfDay (0 to 1), engine.bass, engine.audio (64 values), input.cursorWorldPosition, shared, console.log. design_picture shows its errors',
+    code: 'JavaScript of this layer, without network or files. Events: init(), update(seconds), cursorClick(p), cursorDown(p), cursorUp(p) (the button went down on the layer, and up again wherever the mouse is: for dragging), cursorEnter(p), cursorLeave(p), cursorMove(p). It has thisLayer (read and set ' + Object.keys(WallKilnScripts.FIELDS).join(', ') + '; null gives the value of the design back), thisScene.getLayer(name or id), thisScene.width, thisScene.height, engine.runtime, engine.frametime, engine.timeOfDay (0 to 1), engine.bass, engine.audio (64 values), engine.playSound(file, volume 0 to 100) for a file listed in sounds of the design, input.cursorWorldPosition, shared, console.log. design_picture shows its errors',
     expose: 'people can hide it and change its colour and text in the settings of the wallpaper', locked: 'cannot be moved by hand in the editor', color2: 'second colour, of gradient or the second hand', clear: 'the gradient fades to nothing', fill: 'false: only the outline (stroke)',
     format: 'HH H hh h mm ss A, dddd ddd D DD, MMMM MMM MM M, YYYY YY, [plain text]; dates day, month, year unless asked otherwise, such as D MMMM YYYY', count: 'how many', grain: 'size of a particle', flow: 'speed of the particles',
     kind: 'what it looks like', pull: 'particles go to the mouse, or away when below 0', from: 'kind "own": where they start', dir: 'kind "own": direction, 0 is up', spread: 'kind "own": degrees', life: 'kind "own": seconds', fall: 'kind "own": gravity', turn: 'kind "own"', fade: 'kind "own"',
@@ -118,6 +118,10 @@ const ASK = {
         if (a.fps != null) { if (a.fps !== 30 && a.fps !== 60) throw Error('fps is 30 or 60'); d.fps = a.fps; }
         if (a.length != null) { if (typeof a.length !== 'number' || !(a.length >= 1 && a.length <= 600)) throw Error('length is 1 to 600 seconds'); d.length = a.length; }
         if (a.code != null) { if (codeOf(a.code)) d.code = a.code; else delete d.code; }
+        if (a.sounds != null) {
+            if (!Array.isArray(a.sounds) || a.sounds.length > 32 || !a.sounds.every(s => typeof s === 'string' && /\.(ogg|mp3|wav)$/i.test(s))) throw Error('sounds is a list of at most 32 sound files (OGG, MP3 or WAV) added with add_file');
+            if (a.sounds.length) d.sounds = [...new Set(a.sounds)]; else delete d.sounds;
+        }
         return { design: d };
     },
     add: (d, a) => {

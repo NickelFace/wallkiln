@@ -278,6 +278,37 @@ fn an_assistant_makes_pixel_art_of_a_sheet_of_frames() {
 }
 
 #[test]
+fn an_assistant_gives_a_wallpaper_sounds_for_its_code() {
+    let tmp = temp("sounds");
+    let (mut s, allowed) = (server(&tmp), yes(&[tmp.join("in")]));
+    std::fs::write(tmp.join("in/bleat.ogg"), b"x").unwrap();
+    std::fs::write(tmp.join("in/photo.png"), b"x").unwrap();
+    let mut ask = |name: &str, args: Value| ask(&mut s, &allowed, name, args);
+
+    ask("start_design", json!({})).unwrap();
+    for file in ["bleat.ogg", "photo.png"] {
+        ask("add_file", json!({"design": "d1", "path": tmp.join("in").join(file).to_string_lossy()})).unwrap();
+    }
+    for (sounds, why) in [(json!(["moo.ogg"]), "no file"), (json!(["photo.png"]), "OGG, MP3 or WAV"), (json!("bleat.ogg"), "array")] {
+        let said = ask("change_design", json!({"design": "d1", "sounds": sounds})).unwrap_err();
+        assert!(said.contains(why), "{sounds}: {said}");
+    }
+    ask(
+        "change_design",
+        json!({"design": "d1", "sounds": ["bleat.ogg"], "code": "function cursorDown() { engine.playSound('bleat.ogg'); }"}),
+    )
+    .unwrap();
+    let d = ask("get_design", json!({"design": "d1"})).unwrap();
+    assert_eq!((&d["design"]["sounds"], &d["design"]["format"]), (&json!(["bleat.ogg"]), &json!(6)));
+    let help = ask("layer_reference", json!({"type": "shape"})).unwrap();
+    let about = help["fields"]["code"]["about"].as_str().unwrap();
+    assert!(about.contains("cursorDown") && about.contains("engine.playSound"), "{about}");
+    ask("change_design", json!({"design": "d1", "sounds": []})).unwrap();
+    assert!(ask("get_design", json!({"design": "d1"})).unwrap()["design"].get("sounds").is_none());
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
 fn every_sample_can_be_begun_and_old_designs_go() {
     let tmp = temp("samples");
     let (mut s, allowed) = (server(&tmp), yes(&[]));

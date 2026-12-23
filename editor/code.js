@@ -30,6 +30,8 @@ class WallKilnScripts {
         if (design.code && design.code.trim()) all.unshift({ id: '', code: String(design.code) });
         return all;
     }
+    // The sound files code may play; only those of the design.
+    static soundsOf(design) { return Array.isArray(design.sounds) ? design.sounds.filter(s => typeof s === 'string').slice(0, 32) : []; }
     static listens(design) { return WallKilnScripts.of(design).some(s => /\bengine\s*\.\s*(bass|audio)\b/.test(s.code)); }
     // A value as the player can use it, or undefined.
     static good(name, v) {
@@ -47,10 +49,10 @@ class WallKilnScripts {
         this.player = player; this.say = say || (() => {});
         this.values = new Map(); // layer → what its code has set
         this.has = new Map(); // layer → names of the events it has
-        this.clicks = []; this.over = []; this.passed = 0; this.asked = 0; this.draws = 0; this.waiting = false; this.ready = false; this.stale = true; this.ended = false;
+        this.clicks = []; this.presses = []; this.over = []; this.passed = 0; this.asked = 0; this.draws = 0; this.waiting = false; this.ready = false; this.stale = true; this.ended = false;
         this.hears = scripts.some(s => /\bengine\s*\.\s*(bass|audio)\b/.test(s.code));
         const d = player.design;
-        this.first = { start: { check: !!check, scripts, fields: WallKilnScripts.FIELDS, width: d.width, height: d.height, layers: d.layers.map(l => ({ id: l.id, name: l.name || '', type: l.type })), values: this.base(true) } };
+        this.first = { start: { check: !!check, scripts, fields: WallKilnScripts.FIELDS, sounds: WallKilnScripts.soundsOf(d), width: d.width, height: d.height, layers: d.layers.map(l => ({ id: l.id, name: l.name || '', type: l.type })), values: this.base(true) } };
         this.open();
     }
     static source() { return '({' + WallKilnScripts.worker.toString() + '}).worker();'; }
@@ -93,8 +95,16 @@ class WallKilnScripts {
         }
         return out;
     }
-    moves() { return !this.ended && (!this.ready || this.waiting || this.clicks.length > 0 || [...this.has.values()].some(h => h.includes('update'))); }
+    moves() { return !this.ended && (!this.ready || this.waiting || this.clicks.length > 0 || this.presses.length > 0 || [...this.has.values()].some(h => h.includes('update'))); }
     clickable(l) { const h = this.has.get(l.id); return !!h && h.includes('cursorClick') && !this.ended; }
+    // Whether the code of a layer wants to know when the button goes down or up on it.
+    pressable(l) { const h = this.has.get(l.id); return !!h && !this.ended && ['cursorClick', 'cursorDown', 'cursorUp'].some(n => h.includes(n)); }
+    // The button went down (true) or up on a layer, or anywhere for the code of the whole wallpaper ('').
+    pressed(id, down) {
+        const h = this.has.get(id);
+        if (this.ended || !h || !h.includes(down ? 'cursorDown' : 'cursorUp')) return;
+        this.presses.push({ id, down }); if (this.presses.length > 40) this.presses.shift();
+    }
     click(id) { if (!this.ended) { this.clicks.push(id); if (this.clicks.length > 20) this.clicks.shift(); } }
 
     // Once for each picture. A picture is never kept waiting: what the code says is used in the next one.
@@ -111,9 +121,9 @@ class WallKilnScripts {
         const p = this.player, at = p.pointed && p.scale !== undefined ? p.inDesign(p.mouse) : null;
         const over = at ? p.design.layers.filter(l => this.has.has(l.id) && p.seen(l) && p.under(l)).map(l => l.id) : [];
         const when = new Date(), hour = p.options.hour != null ? p.options.hour : when.getHours() + when.getMinutes() / 60 + when.getSeconds() / 3600;
-        const m = { time: p.time, passed: this.passed / 1000, day: hour / 24, mouse: at, over, clicks: this.clicks, values: this.base(this.stale) };
+        const m = { time: p.time, passed: this.passed / 1000, day: hour / 24, mouse: at, over, clicks: this.clicks, presses: this.presses, values: this.base(this.stale) };
         if (this.hears) { m.bass = Math.max(0, Math.min(1, p.bass)); m.audio = Array.from({ length: 64 }, (_, i) => Math.min(1, (p.levels[i] + p.levels[i + 64]) / 2)); }
-        this.clicks = []; this.passed = 0; this.stale = false; this.waiting = true; this.asked = now; this.draws = 0; this.sent = p.mouse;
+        this.clicks = []; this.presses = []; this.passed = 0; this.stale = false; this.waiting = true; this.asked = now; this.draws = 0; this.sent = p.mouse;
         this.send({ frame: m });
     }
     heard(m) {
@@ -123,6 +133,7 @@ class WallKilnScripts {
             this.has = new Map(Object.entries(m.ready).filter(([, h]) => Array.isArray(h)).map(([id, h]) => [id, h.map(String)]));
             this.ready = true; this.asked = 0;
         } else if (m.frame) this.waiting = false;
+        for (const s of Array.isArray(m.sounds) ? m.sounds.slice(0, 8) : []) if (s && typeof s.name === 'string') this.player.playSound(s.name, +s.volume);
         let changed = false;
         for (const [id, set] of Object.entries(m.set || {})) {
             if (!set || !this.player.design.layers.some(l => l.id === id)) continue;
@@ -136,7 +147,7 @@ class WallKilnScripts {
             this.values.set(id, mine);
         }
         if (this.done) this.done();
-        if (changed || this.clicks.length || (this.sent && this.sent !== this.player.mouse)) this.player.wake();
+        if (changed || this.clicks.length || this.presses.length || (this.sent && this.sent !== this.player.mouse)) this.player.wake();
     }
     // For a picture of one moment: the answer to what was asked last.
     answer(ms) { return new Promise(r => { if (this.ended || (this.ready && !this.waiting)) { r(); return; } const t = setTimeout(() => { this.done = null; r(); }, ms); this.done = () => { if (this.ended || (this.ready && !this.waiting)) { clearTimeout(t); this.done = null; r(); } }; }); }
@@ -145,8 +156,8 @@ class WallKilnScripts {
     static worker() {
         'use strict';
         const post = self.postMessage.bind(self), layers = new Map(), scripts = [];
-        const EVENTS = ['init', 'update', 'cursorClick', 'cursorEnter', 'cursorLeave', 'cursorMove'];
-        let fields = {}, set = {}, notes = [], state = { time: 0, passed: 0, day: 0, mouse: null, bass: 0, audio: new Array(64).fill(0) }, lost = 0;
+        const EVENTS = ['init', 'update', 'cursorClick', 'cursorDown', 'cursorUp', 'cursorEnter', 'cursorLeave', 'cursorMove'];
+        let fields = {}, set = {}, notes = [], sounds = [], known = [], state = { time: 0, passed: 0, day: 0, mouse: null, bass: 0, audio: new Array(64).fill(0) }, lost = 0;
         for (const name of ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'importScripts', 'Worker', 'SharedWorker', 'BroadcastChannel', 'indexedDB', 'caches', 'WebTransport'])
             try { Object.defineProperty(self, name, { value: undefined }); } catch { /* it is not there */ }
         const note = (kind, id, text) => { if (notes.length < 50) notes.push({ kind, id, text: String(text).slice(0, 500) }); else lost++; };
@@ -179,12 +190,17 @@ class WallKilnScripts {
             if (!s.on[event] || s.off) return;
             try { s.on[event](...args); } catch (e) { s.off = true; note('error', s.id, why(e)); }
         };
-        const answer = more => { post({ ...more, set, notes }); set = {}; notes = []; };
+        const answer = more => { post({ ...more, set, notes, sounds }); set = {}; notes = []; sounds = []; };
+        const playSound = (name, volume = 100) => {
+            if (!known.includes(name)) throw new TypeError('there is no sound ' + show(name) + (known.length ? '; the sounds are ' + known.join(', ') : '; add sound files to the wallpaper first'));
+            if (typeof volume !== 'number' || !isFinite(volume)) throw new TypeError('the volume must be a number from 0 to 100, not ' + show(volume));
+            if (sounds.length < 8) sounds.push({ name, volume: Math.max(0, Math.min(100, volume)) });
+        };
         const start = o => {
-            fields = o.fields; o.layers.forEach(make); based(o.values);
+            fields = o.fields; known = Array.isArray(o.sounds) ? o.sounds : []; o.layers.forEach(make); based(o.values);
             const getLayer = which => { const l = layers.get(which) || [...layers.values()].find(l => l.face.name === which); return l ? l.face : null; };
             const scene = Object.freeze({ width: o.width, height: o.height, getLayer, layers: Object.freeze([...layers.values()].map(l => l.face)) });
-            const engine = Object.freeze({ get runtime() { return state.time; }, get frametime() { return state.passed; }, get timeOfDay() { return state.day; }, get bass() { return state.bass; }, get audio() { return state.audio; } });
+            const engine = Object.freeze({ get runtime() { return state.time; }, get frametime() { return state.passed; }, get timeOfDay() { return state.day; }, get bass() { return state.bass; }, get audio() { return state.audio; }, playSound });
             const input = Object.freeze({ get cursorWorldPosition() { return state.mouse ? { x: state.mouse.x, y: state.mouse.y } : { x: o.width / 2, y: o.height / 2 }; }, get cursorSeen() { return !!state.mouse; } });
             const shared = {}, ready = {};
             for (const from of o.scripts) {
@@ -209,6 +225,7 @@ class WallKilnScripts {
                 const over = m.over.includes(s.id);
                 if (over !== s.over) { s.over = over; run(s, over ? 'cursorEnter' : 'cursorLeave', at(m.mouse)); }
                 if (moved) run(s, 'cursorMove', at(m.mouse));
+                for (const p of m.presses || []) if (p.id === s.id) run(s, p.down ? 'cursorDown' : 'cursorUp', at(m.mouse));
                 for (const id of m.clicks) if (id === s.id) run(s, 'cursorClick', at(m.mouse));
                 run(s, 'update', m.passed);
             }

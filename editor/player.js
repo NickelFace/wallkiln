@@ -40,6 +40,8 @@ class WallKilnPlayer {
         this.last = 0;
         this.start = performance.now();
         this.sheets = new Map(); // layer → canvases for its effects
+        this.voices = new Map(); // sound file → audio elements that play it, a few at a time
+        this.held = null; // the layer whose code got the button going down
         this.user = {}; // values from the wallpaper's settings
         this.at = 0; // seconds into the keyframes
         this.playing = !this.options.editing;
@@ -158,6 +160,7 @@ class WallKilnPlayer {
     }
     setPaused(p) {
         this.paused = !!p;
+        if (p) for (const all of this.voices.values()) for (const a of all) a.pause();
         for (const m of this.media.values()) if (m.pause) p ? m.pause() : m.play().catch(() => {});
         if (!p) this.wake();
     }
@@ -286,10 +289,13 @@ class WallKilnPlayer {
     seen(l) { const t = this.touch.get(l.id); return this.shown(l) !== !!(t && t.flipped) && this.daylight(l) > 0.05; }
     press() {
         const code = this.scripts;
+        this.held = null;
+        if (code) code.pressed('', true);
         if (code && code.clickable({ id: '' })) { code.click(''); this.wake(); } // the code of the wallpaper hears every click
         // Only the front one of those that do something.
-        const l = this.order(this.design.layers).reverse().find(l => ((l.click && l.click !== 'none') || (code && code.clickable(l))) && (this.shown(l) || this.feel(l).flipped) && this.daylight(l) > 0.05 && this.under(l));
-        if (!l) return false;
+        const l = this.order(this.design.layers).reverse().find(l => ((l.click && l.click !== 'none') || (code && code.pressable(l))) && (this.shown(l) || this.feel(l).flipped) && this.daylight(l) > 0.05 && this.under(l));
+        if (!l) { this.wake(); return false; }
+        if (code) { code.pressed(l.id, true); this.held = l.id; }
         if (code && code.clickable(l)) code.click(l.id);
         this.feel(l).pressed = this.time || 0;
         if (l.click === 'toggle') {
@@ -298,6 +304,29 @@ class WallKilnPlayer {
         }
         this.wake();
         return true;
+    }
+    // The button went up: the layer that got it going down hears it, wherever the mouse is now.
+    release() {
+        const code = this.scripts;
+        if (!code) return;
+        code.pressed('', false);
+        if (this.held) code.pressed(this.held, false);
+        this.held = null;
+        this.wake();
+    }
+    // A sound file of the design, asked for by code. The host mutes the page when sound is off.
+    playSound(name, volume) {
+        if (this.paused || !(Array.isArray(this.design.sounds) && this.design.sounds.includes(name))) return;
+        let all = this.voices.get(name);
+        if (!all) { all = []; this.voices.set(name, all); }
+        let a = all.find(a => a.paused || a.ended);
+        if (!a) {
+            if (all.length >= 4) return; // the same sound four times at once is enough
+            a = new Audio(this.url(name)); a.preload = 'auto'; all.push(a);
+        }
+        a.volume = Math.max(0, Math.min(1, (isFinite(volume) ? volume : 100) / 100));
+        a.currentTime = 0;
+        a.play().catch(() => {});
     }
     reacting(l) {
         const t = this.touch.get(l.id); if (!t) return false;
@@ -816,6 +845,10 @@ if (typeof WALLKILN_DESIGN !== 'undefined') {
     addEventListener('mousedown', e => {
         if (e.button) return;
         player.point(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1); player.press();
+    });
+    addEventListener('mouseup', e => {
+        if (e.button) return;
+        player.point(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1); player.release();
     });
     window.wallpaperPropertyListener = {
         applyUserProperties: p => player.applyProperties(p),

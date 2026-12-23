@@ -84,6 +84,12 @@ A picture can be a sheet of frames: cells of one size, a row for each motion, as
 Code can change the row, the frame, the speed and the mirroring while the wallpaper runs, see
 [Code in a wallpaper](scripting.md).
 
+### Sounds
+
+**Sounds**, in the settings of the wallpaper when no layer is picked, holds OGG, MP3 and WAV files. A sound file dropped
+onto the picture goes there too. ▶ listens to one. Code plays them with `engine.playSound('name.ogg')`, for example
+when an animal is clicked. On the desktop they are heard only when sound is on in WallKiln.
+
 ## The timeline
 
 Place, size, turn, opacity and colour can change over time.
@@ -120,6 +126,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Keyframes, groups | 0.4.0 |
 | Colours, forms, bending, brush, mouse, hours, own particles | 0.8.0 |
 | Code | 0.9.0 |
-| Sheets of frames, sharp pixels, mirroring, lower is in front | 0.11.0 |
+| Sheets of frames, sharp pixels, mirroring, lower is in front, sounds, the button going down and up in code | 0.11.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

@@ -26,6 +26,7 @@ const kindOf = name => /\.(mp4|webm)$/i.test(name) ? 'video' : 'image';
 async function place(files) {
     try {
         for (const name of await upload(files)) {
+            if (/\.(ogg|mp3|wav)$/i.test(name)) { addSounds([name]); continue; }
             if (!/\.(ttf|otf|woff2?)$/i.test(name)) { add(kindOf(name), { asset: name }); continue; }
             for (const l of picks()) if (l.size != null) l.fontAsset = name;
             change(true); refresh();

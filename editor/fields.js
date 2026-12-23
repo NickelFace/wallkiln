@@ -96,11 +96,30 @@ function drawFields() {
 function wallpaperFields() {
     const d = [design];
     return [head(T('Wallpaper', 'Обои')), color(d, 'background', T('Background', 'Фон')),
-        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) ? [hourField()] : []), ...codeFields(design),
+        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) ? [hourField()] : []), ...codeFields(design), ...soundFields(),
         note(T('Pick a layer to change it. Drag to move, pull a corner to resize, the round handle to turn. Shift and a click picks several, Shift and a drag draws a frame around them.',
             'Выберите слой, чтобы изменить его. Тяните, чтобы двигать; за угол — менять размер; за круглую ручку — поворачивать. Shift и щелчок выбирают несколько слоёв, Shift и протягивание — рамкой.')),
         note(T('Ctrl+C, Ctrl+V copy and paste, Ctrl+D doubles, Ctrl+G groups, Delete removes, arrows move by a pixel. Space plays the timeline. Ctrl and the wheel zoom, the wheel moves the view, Ctrl+0 shows all.',
             'Ctrl+C и Ctrl+V — копировать и вставить, Ctrl+D — удвоить, Ctrl+G — в группу, Delete — удалить, стрелки двигают на пиксель. Пробел запускает шкалу времени. Ctrl и колесо меняют масштаб, колесо двигает вид, Ctrl+0 — всё целиком.'))];
+}
+
+// Sound files that the code plays with engine.playSound(name).
+const SOUNDS = 'audio/ogg,audio/mpeg,audio/wav,.ogg,.mp3,.wav';
+function addSounds(names) {
+    design.sounds = [...new Set([...(design.sounds || []), ...names])].slice(0, 32);
+    change(true); refresh();
+}
+function soundFields() {
+    const all = design.sounds || [];
+    const listen = name => { const a = new Audio(player.url(name)); a.play().catch(() => {}); };
+    const drop = name => { design.sounds = all.filter(n => n !== name); if (!design.sounds.length) delete design.sounds; change(true); refresh(); };
+    return [head(T('Sounds', 'Звуки')),
+        ...all.map(name => row(el('span', { className: 'sound', textContent: name, title: "engine.playSound('" + name + "')" }),
+            el('button', { textContent: '▶', title: T('Listen', 'Послушать'), onclick: () => listen(name) }),
+            el('button', { textContent: '✕', title: T('Remove', 'Убрать'), onclick: () => drop(name) }))),
+        row(el('button', { textContent: T('Add sound…', 'Добавить звук…'), onclick: () => browse(SOUNDS, addSounds) })),
+        note(T('Code plays them: engine.playSound(name). On the desktop they are heard only when sound is on in WallKiln.',
+            'Их проигрывает код: engine.playSound(имя). На рабочем столе они слышны, только если звук включён в WallKiln.'))];
 }
 
 // The editor may show the wallpaper as it is at another hour.

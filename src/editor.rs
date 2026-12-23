@@ -54,7 +54,7 @@ const DESIGN_START: &str = "const WALLKILN_DESIGN = ";
 /// How `source` in project.json begins for a wallpaper made here.
 pub const SOURCE: &str = "wallkiln-editor:";
 /// What browsers show, with their types. Anything else is refused.
-const ASSETS: [(&str, &str); 12] = [
+const ASSETS: [(&str, &str); 15] = [
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
     ("jpeg", "image/jpeg"),
@@ -67,6 +67,9 @@ const ASSETS: [(&str, &str); 12] = [
     ("otf", "font/otf"),
     ("woff", "font/woff"),
     ("woff2", "font/woff2"),
+    ("ogg", "audio/ogg"),
+    ("mp3", "audio/mpeg"),
+    ("wav", "audio/wav"),
 ];
 const MAX_ASSET: u64 = 2 << 30;
 const MAX_JSON: u64 = 8 << 20;
@@ -147,7 +150,7 @@ pub fn begin(folder: Option<&Path>, dir: &Path) -> Result<Work> {
     Ok(work)
 }
 
-/// Copy a picture, video or font into a design; the name it has there.
+/// Copy a picture, video, font or sound into a design; the name it has there.
 pub fn add_asset(work: &Work, file: &Path) -> Result<String> {
     anyhow::ensure!(file.metadata()?.len() <= MAX_ASSET, "{} is larger than 2 GB", file.display());
     let dir = work.dir.join("assets");
@@ -173,7 +176,17 @@ pub fn check_files(work: &Work, design: &Value) -> Result<()> {
             anyhow::ensure!(kind.starts_with(of(key)), "{key}: {name} is of the type {kind}, {}… is needed", of(key));
         }
     }
+    for name in sounds(design) {
+        let there = is_plain(name) && work.dir.join("assets").join(name).is_file();
+        anyhow::ensure!(there, "sounds: there is no file \"{name}\" in this design; add it with add_file");
+        anyhow::ensure!(asset_type(name).is_some_and(|k| k.starts_with("audio/")), "sounds: {name} is no sound (OGG, MP3 or WAV)");
+    }
     Ok(())
+}
+
+/// The sound files a design lists for its code.
+fn sounds(design: &Value) -> impl Iterator<Item = &str> {
+    design["sounds"].as_array().into_iter().flatten().filter_map(Value::as_str)
 }
 
 /// Files left by an editor that was killed more than two days ago.
@@ -272,6 +285,12 @@ fn names(design: &Value) -> Result<Vec<String>> {
             if !found.iter().any(|f| f == name) {
                 found.push(name.to_owned());
             }
+        }
+    }
+    for name in sounds(design) {
+        anyhow::ensure!(is_plain(name), "bad file name: {name}");
+        if !found.iter().any(|f| f == name) {
+            found.push(name.to_owned());
         }
     }
     Ok(found)
@@ -809,7 +828,7 @@ mod tests {
         let runtime = rquickjs::Runtime::new().unwrap();
         let context = rquickjs::Context::full(&runtime).unwrap();
         context.with(|ctx| {
-            let start = json!({"start": {"scripts": scripts, "width": 1920, "height": 1080,
+            let start = json!({"start": {"scripts": scripts, "width": 1920, "height": 1080, "sounds": ["bleat-1.ogg"],
                 "layers": [{"id": "l1", "name": "Moon", "type": "shape"}, {"id": "l2", "name": "Word", "type": "text"}],
                 "values": {"l1": {"x": 100, "y": 50, "visible": true, "color": "#ffffff"}, "l2": {"x": 5, "text": "Hi"}}}});
             let all: Vec<Value> = std::iter::once(start).chain(messages.iter().cloned()).collect();
@@ -827,6 +846,26 @@ mod tests {
 
     fn moment(time: f64, over: &[&str], clicks: &[&str]) -> Value {
         json!({"frame": {"time": time, "passed": 0.5, "day": 0.5, "mouse": {"x": 7, "y": 8}, "over": over, "clicks": clicks, "values": {}}})
+    }
+
+    fn pressing(down: bool) -> Value {
+        json!({"frame": {"time": 1, "passed": 0.1, "day": 0.5, "mouse": {"x": 7, "y": 8}, "over": [], "clicks": [],
+            "presses": [{"id": "l1", "down": down}], "values": {}}})
+    }
+
+    #[test]
+    fn code_hears_the_button_go_down_and_up_and_plays_sounds() {
+        let code = "let held = false;\n\
+            function cursorDown(p) { held = true; thisLayer.x = p.x; engine.playSound('bleat-1.ogg', 50); }\n\
+            function cursorUp(p) { held = false; thisLayer.y = p.y; }";
+        let said = code_says(json!([{"id": "l1", "code": code}]), &[pressing(true), pressing(false)]);
+        assert_eq!(said[0]["ready"]["l1"], json!(["cursorDown", "cursorUp"]));
+        assert_eq!((&said[1]["set"], &said[1]["sounds"]), (&json!({"l1": {"x": 7}}), &json!([{"name": "bleat-1.ogg", "volume": 50}])));
+        assert_eq!((&said[2]["set"], &said[2]["sounds"]), (&json!({"l1": {"y": 8}}), &json!([])));
+
+        let wrong = code_says(json!([{"id": "l1", "code": "function cursorDown() { engine.playSound('moo.ogg'); }"}]), &[pressing(true)]);
+        let text = wrong[1]["notes"][0]["text"].as_str().unwrap();
+        assert!(text.contains("no sound moo.ogg") && text.contains("bleat-1.ogg"), "{text}");
     }
 
     #[test]
