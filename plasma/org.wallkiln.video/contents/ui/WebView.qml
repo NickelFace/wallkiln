@@ -12,7 +12,8 @@ Item {
     property string source
     property string properties
     property bool paused: false
-    // On the desktop a page stays silent; a game in its own window is heard.
+    // Silent until told otherwise: on the desktop it is heard while sound is on
+    // in WallKiln, and a game in its own window always.
     property bool muted: true
     // One store per monitor: two engine profiles must not share one. Set it
     // before the source, so that the page starts with what it saved.

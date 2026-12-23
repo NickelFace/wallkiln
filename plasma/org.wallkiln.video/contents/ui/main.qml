@@ -325,6 +325,8 @@ WallpaperItem {
             item.properties = Qt.binding(() => root.configuration.WebProperties)
             item.program = Qt.binding(() => root.configuration.LiveProgram)
             item.paused = Qt.binding(() => root.paused)
+            // As on Windows: the page is heard while sound is on in WallKiln.
+            item.muted = Qt.binding(() => root.volume <= 0 || root.paused)
         }
     }
 
