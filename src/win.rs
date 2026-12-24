@@ -127,6 +127,7 @@ const HOST: &str = "wallkiln-tray.sock";
 /// Start the tray process unless it runs; it shows what `shown.json` says.
 pub fn ensure_host() {
     if reach(HOST).is_none() {
+        log::info!("the tray does not answer: starting it");
         crate::desktop::spawn_tray();
     }
 }
@@ -274,7 +275,18 @@ pub fn set_shown(screen: Option<u32>, show: Show) -> Result<()> {
             shown.screens.clear();
         }
     }
+    log::info!("shown.json: {} shows {}", screen.map_or("every screen".into(), |n| format!("screen {}", n + 1)), describe(shown.all.as_ref().filter(|_| screen.is_none()).or_else(|| screen.and_then(|n| shown.screens.get(&n)))));
     shown.save()
+}
+
+/// A short name of what is shown, for the journal.
+fn describe(show: Option<&Show>) -> String {
+    match show {
+        None => "nothing".into(),
+        Some(Show::File(f)) => format!("the file {}", f.display()),
+        Some(Show::Page { page, .. }) => format!("the page {}", page.display()),
+        Some(other) => format!("{other:?}").chars().take(200).collect(),
+    }
 }
 
 /// Give the page of the wallpaper in `folder` new settings wherever it is shown.
@@ -1116,6 +1128,8 @@ struct Host {
     stamp: Option<SystemTime>,
     /// Last failure per monitor, so a broken wallpaper is not retried every second.
     failed: BTreeMap<usize, (Show, Instant)>,
+    /// Wallpapers whose files are missing, said once in the journal.
+    missing: Vec<(usize, Show)>,
     settings: Settings,
     /// What is playing, while a page listens to it.
     spectrum: Option<crate::audio::Spectrum>,
@@ -1148,8 +1162,12 @@ impl Host {
         let monitors = monitors();
         let stamp = std::fs::metadata(Shown::path()).and_then(|m| m.modified()).ok();
         if stamp != self.stamp {
+            if self.stamp.is_some() || stamp.is_some() {
+                log::info!("tray: shown.json changed");
+            }
             self.stamp = stamp;
             self.failed.clear();
+            self.missing.clear();
         }
         let shown = Shown::load();
         self.slots.resize_with(monitors.len().max(self.slots.len()), || None);
@@ -1158,12 +1176,22 @@ impl Host {
             if let Some(slot) = &mut self.slots[i] {
                 slot.fall_back(&Start { worker, rect: *rect, job: self.job, config: &self.settings.config });
             }
-            let wanted = shown.get(i as u32).filter(|s| s.there());
+            let asked = shown.get(i as u32);
+            let wanted = asked.filter(|s| s.there());
+            if let (Some(show), None) = (asked, wanted) {
+                if !self.missing.contains(&(i, show.clone())) {
+                    log::warn!("tray: screen {}: {} is not there, so nothing is shown", i + 1, describe(Some(show)));
+                    self.missing.push((i, show.clone()));
+                }
+            }
             let keep = match (&mut self.slots[i], wanted) {
                 (Some(slot), Some(show)) => {
                     let same = slot.show.same_view(show) && same_rect(&slot.rect, rect);
                     // A view that ends at once is not restarted in a loop.
                     let keep = same && !(slot.broken() && slot.started.elapsed() > Duration::from_secs(10));
+                    if same && !keep {
+                        log::warn!("tray: screen {}: {} stopped working, starting it again", i + 1, describe(Some(show)));
+                    }
                     if keep {
                         if let (View::Web(web), Show::Page { properties, .. }) = (&mut slot.view, show) {
                             web.set_properties(properties);
@@ -1181,9 +1209,11 @@ impl Host {
             let Some(show) = wanted else { continue };
             let old = old.filter(|o| show.scene().is_some() && o.show.scene() == show.scene() && same_rect(&o.rect, rect));
             if self.failed.get(&i).is_some_and(|(s, when)| s == show && when.elapsed() < Duration::from_secs(60)) {
+                log::debug!("tray: screen {}: failed less than a minute ago, not tried again yet", i + 1);
                 continue;
             }
             let start = Start { worker, rect: *rect, job: self.job, config: &self.settings.config };
+            log::info!("tray: screen {}: showing {}", i + 1, describe(Some(show)));
             match Slot::new(&start, show) {
                 Ok(mut slot) => {
                     if let Some(old) = old {
@@ -1346,6 +1376,7 @@ pub fn run_host() -> Result<()> {
         slots: Vec::new(),
         stamp: None,
         failed: BTreeMap::new(),
+        missing: Vec::new(),
         settings: Settings { stamp: None, config: Default::default() },
         spectrum: None,
         heard: Instant::now(),

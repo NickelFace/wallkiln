@@ -26,6 +26,14 @@ use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GetCur
 /// What Wallpaper Engine offers to a page, the same as on Plasma (WebView.qml).
 const SHIM: &str = r#"
 (function () {
+    // Errors of the page go to WallKiln's journal.
+    const tell = function (text) {
+        try { window.chrome.webview.postMessage('wallkiln-error ' + String(text).slice(0, 500)); } catch (e) {}
+    };
+    window.addEventListener('error', function (e) {
+        tell((e.message || 'error') + (e.filename ? ' at ' + e.filename + ':' + e.lineno : ''));
+    });
+    window.addEventListener('unhandledrejection', function (e) { tell('unhandled promise: ' + (e.reason && e.reason.message || e.reason)); });
     delete window.RTCPeerConnection;
     delete window.webkitRTCPeerConnection;
 
@@ -352,8 +360,19 @@ impl Web {
                 &mut token,
             )?;
             let seen = events.clone();
+            let shown_page = page.page.display().to_string();
             view.add_NavigationCompleted(
-                &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                    let (mut ok, mut status) = (windows::core::BOOL(1), COREWEBVIEW2_WEB_ERROR_STATUS::default());
+                    if let Some(args) = args {
+                        args.IsSuccess(&mut ok)?;
+                        args.WebErrorStatus(&mut status)?;
+                    }
+                    if ok.as_bool() {
+                        log::info!("web: loaded {shown_page}");
+                    } else {
+                        log::warn!("web: {shown_page} did not load (WebView2 error {})", status.0);
+                    }
                     seen.loaded.set(true);
                     Ok(())
                 })),
@@ -366,11 +385,26 @@ impl Web {
                     if let Some(args) = args {
                         args.ProcessFailedKind(&mut kind)?;
                     }
+                    log::warn!("web: a WebView2 process failed (kind {})", kind.0);
                     // The browser replaces its other helpers by itself.
                     if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
                         || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
                     {
                         seen.dead.set(true);
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            view.add_WebMessageReceived(
+                &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut text = PWSTR::null();
+                    if args.TryGetWebMessageAsString(&mut text).is_ok() {
+                        let text = take_pwstr(text);
+                        if let Some(error) = text.strip_prefix("wallkiln-error ") {
+                            log::warn!("web: the page says: {error}");
+                        }
                     }
                     Ok(())
                 })),

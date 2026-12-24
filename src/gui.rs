@@ -472,6 +472,7 @@ impl WallkilnApp {
                     self.status_msg = tf!("{title} is saved in the library.", title = title);
                 }
                 Edited::Applied(folder) => {
+                    log::info!("the editor applied {}", folder.display());
                     self.state.last_applied = Some(folder);
                     save_gui_state(&self.state);
                     self.status_msg = t!("Wallpaper applied.").into();
@@ -935,15 +936,18 @@ impl WallkilnApp {
     }
 
     fn apply_wallpaper(&mut self, path: &Path) {
+        log::info!("apply {}{}", path.display(), self.target_screen.map(|n| format!(" on screen {n}")).unwrap_or_default());
         #[cfg(windows)]
         if let Some(program) = wallpaper_program(path) {
             if !crate::win::program_allowed(&program) {
+                log::info!("waiting for the user to allow the program {}", program.display());
                 self.confirm_program = Some((path.to_path_buf(), program));
                 return;
             }
         }
         // Replace whatever is running: one wallpaper process at a time.
         if send_socket_cmd("stop") {
+            log::info!("asked the running wallpaper process to stop");
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
 
@@ -958,6 +962,7 @@ impl WallkilnApp {
         command.arg("run").arg(path).args(self.target_screen.map(|n| format!("--screen={n}")));
         match progress::Progress::spawn(&mut command) {
             Ok((child, progress)) => {
+                log::info!("started the apply process {}", child.id());
                 self.daemon_process = Some(child);
                 self.applying = progress;
                 self.status_msg = t!("Applying…").into();
@@ -965,6 +970,7 @@ impl WallkilnApp {
                 save_gui_state(&self.state);
             }
             Err(e) => {
+                log::error!("cannot start the apply process: {e:#}");
                 self.status_msg = tf!("Failed to start: {e}", e = e);
             }
         }
@@ -972,6 +978,7 @@ impl WallkilnApp {
 
     fn stop_rendering(&mut self) {
         if let Some(mut child) = self.daemon_process.take() {
+            log::info!("stopping the apply process {} before it ended", child.id());
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -1005,6 +1012,7 @@ impl WallkilnApp {
         self.stop_rendering();
         match progress::Progress::spawn(std::process::Command::new(crate::desktop::executable()).arg("refresh").arg(&retune.folder)) {
             Ok((child, progress)) => {
+                log::info!("started the apply process {}", child.id());
                 self.daemon_process = Some(child);
                 self.applying = progress;
                 self.status_msg = t!("Rendering with the new settings…").into();
@@ -1619,6 +1627,7 @@ impl eframe::App for WallkilnApp {
         // Report when the apply process is done (a video wallpaper needs no process afterwards).
         if let Some(status) = self.daemon_process.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
             self.daemon_process = None;
+            log::info!("the apply process ended: {status}");
             self.status_msg =
                 if status.success() { "Wallpaper applied.".into() } else { tf!("Failed to apply ({status}).", status = status) };
             self.plugin_updated = crate::plasma::plugin_waits_for_restart();

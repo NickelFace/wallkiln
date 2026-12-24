@@ -17,6 +17,7 @@
 
 #[macro_use]
 mod i18n;
+mod journal;
 mod animate;
 mod audio;
 mod catalogue;
@@ -276,6 +277,16 @@ enum Command {
         public: PathBuf,
     },
 
+    /// Show the end of the journal, where every WallKiln process writes what it did; --path only names the file.
+    Log {
+        /// How many of the last lines to show.
+        #[arg(long, default_value_t = 80)]
+        lines: usize,
+        /// Only say where the journal is.
+        #[arg(long)]
+        path: bool,
+    },
+
     /// Say where the library is, or move it to another folder.
     Library {
         /// The new folder. Copies are checked before the old ones go to the trash.
@@ -302,7 +313,7 @@ enum Command {
 fn main() -> Result<()> {
     #[cfg(windows)]
     win::attach_console();
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("wallkiln=info")).init();
+    journal::init();
     i18n::from_settings();
 
     // A double click in Explorer passes no command: open the window.
@@ -492,6 +503,13 @@ fn main() -> Result<()> {
                 println!("{} wallpapers are in the new library", storage::move_library(&to)?);
             }
             println!("{}", library::root().context("no data directory")?.display());
+        }
+
+        Command::Log { lines, path } => {
+            if !path {
+                println!("{}", journal::tail(lines));
+            }
+            println!("{}", journal::file().display());
         }
 
         Command::Tray => desktop::run_tray()?,
