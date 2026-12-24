@@ -2303,6 +2303,7 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
 
 /// Header of the shared frame file `live` writes, before two frame buffers.
 /// All numbers little-endian.
+#[cfg(unix)]
 pub mod shared {
     pub const MAGIC: u32 = u32::from_le_bytes(*b"WKL2");
     pub const MAGIC_AT: u64 = 0;

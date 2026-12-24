@@ -352,7 +352,11 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
     }
 }
 
+/// How many values a web page gets, and `share` writes.
+const PAGE_VALUES: usize = 128;
+
 /// Layout of the file `share` writes, read by the live module's AudioSpectrum.
+#[cfg(unix)]
 pub mod shared {
     pub const MAGIC: u32 = u32::from_le_bytes(*b"WKS1");
     pub const MAGIC_AT: u64 = 0;
@@ -362,15 +366,14 @@ pub mod shared {
     pub const SEQ_AT: u64 = 8;
     /// 128 f32: 64 bands of the left channel, then 64 of the right (as Wallpaper Engine gives pages).
     pub const DATA_AT: u64 = 16;
-    pub const VALUES: usize = 128;
 }
 
 /// The 128 values a web page gets: 64 bands left, then 64 right.
 pub fn for_pages(values: &[f32]) -> Vec<f32> {
-    let mut out = Vec::with_capacity(shared::VALUES);
+    let mut out = Vec::with_capacity(PAGE_VALUES);
     out.extend_from_slice(Spectrum::bands(values, 64, false));
     out.extend_from_slice(Spectrum::bands(values, 64, true));
-    out.resize(shared::VALUES, 0.0);
+    out.resize(PAGE_VALUES, 0.0);
     out
 }
 
@@ -387,7 +390,7 @@ pub fn share(out: &std::path::Path) -> anyhow::Result<()> {
         .truncate(true)
         .open(out)
         .with_context(|| format!("creating {}", out.display()))?;
-    file.set_len(shared::DATA_AT + 4 * shared::VALUES as u64)?;
+    file.set_len(shared::DATA_AT + 4 * PAGE_VALUES as u64)?;
     file.write_at(&shared::MAGIC.to_le_bytes(), shared::MAGIC_AT)?;
     let spectrum = Spectrum::start();
     let parent = std::os::unix::process::parent_id();

@@ -13,6 +13,7 @@ pub enum Group {
     /// A part of WallKiln is missing without it.
     Recommended,
     /// Only wallpapers that are programs for Windows need it.
+    #[cfg(target_os = "linux")]
     Programs,
 }
 
@@ -21,6 +22,7 @@ impl Group {
         match self {
             Group::Required => "needed to work",
             Group::Recommended => "recommended",
+            #[cfg(target_os = "linux")]
             Group::Programs => "for wallpapers that are Windows programs",
         }
     }
