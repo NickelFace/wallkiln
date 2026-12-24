@@ -127,6 +127,7 @@ const HOST: &str = "wallkiln-tray.sock";
 /// Start the tray process unless it runs; it shows what `shown.json` says.
 pub fn ensure_host() {
     if reach(HOST).is_none() {
+        log::info!("the tray does not answer: starting it");
         crate::desktop::spawn_tray();
     }
 }
@@ -274,7 +275,22 @@ pub fn set_shown(screen: Option<u32>, show: Show) -> Result<()> {
             shown.screens.clear();
         }
     }
+    log::info!(
+        "shown.json: {} shows {}",
+        screen.map_or("every screen".into(), |n| format!("screen {}", n + 1)),
+        describe(shown.all.as_ref().filter(|_| screen.is_none()).or_else(|| screen.and_then(|n| shown.screens.get(&n))))
+    );
     shown.save()
+}
+
+/// A short name of what is shown, for the journal.
+fn describe(show: Option<&Show>) -> String {
+    match show {
+        None => "nothing".into(),
+        Some(Show::File(f)) => format!("the file {}", f.display()),
+        Some(Show::Page { page, .. }) => format!("the page {}", page.display()),
+        Some(other) => format!("{other:?}").chars().take(200).collect(),
+    }
 }
 
 /// Give the page of the wallpaper in `folder` new settings wherever it is shown.
@@ -1116,6 +1132,8 @@ struct Host {
     stamp: Option<SystemTime>,
     /// Last failure per monitor, so a broken wallpaper is not retried every second.
     failed: BTreeMap<usize, (Show, Instant)>,
+    /// Wallpapers whose files are missing, said once in the journal.
+    missing: Vec<(usize, Show)>,
     settings: Settings,
     /// What is playing, while a page listens to it.
     spectrum: Option<crate::audio::Spectrum>,
@@ -1148,8 +1166,12 @@ impl Host {
         let monitors = monitors();
         let stamp = std::fs::metadata(Shown::path()).and_then(|m| m.modified()).ok();
         if stamp != self.stamp {
+            if self.stamp.is_some() || stamp.is_some() {
+                log::info!("tray: shown.json changed");
+            }
             self.stamp = stamp;
             self.failed.clear();
+            self.missing.clear();
         }
         let shown = Shown::load();
         self.slots.resize_with(monitors.len().max(self.slots.len()), || None);
@@ -1158,12 +1180,22 @@ impl Host {
             if let Some(slot) = &mut self.slots[i] {
                 slot.fall_back(&Start { worker, rect: *rect, job: self.job, config: &self.settings.config });
             }
-            let wanted = shown.get(i as u32).filter(|s| s.there());
+            let asked = shown.get(i as u32);
+            let wanted = asked.filter(|s| s.there());
+            if let (Some(show), None) = (asked, wanted) {
+                if !self.missing.contains(&(i, show.clone())) {
+                    log::warn!("tray: screen {}: {} is not there, so nothing is shown", i + 1, describe(Some(show)));
+                    self.missing.push((i, show.clone()));
+                }
+            }
             let keep = match (&mut self.slots[i], wanted) {
                 (Some(slot), Some(show)) => {
                     let same = slot.show.same_view(show) && same_rect(&slot.rect, rect);
                     // A view that ends at once is not restarted in a loop.
                     let keep = same && !(slot.broken() && slot.started.elapsed() > Duration::from_secs(10));
+                    if same && !keep {
+                        log::warn!("tray: screen {}: {} stopped working, starting it again", i + 1, describe(Some(show)));
+                    }
                     if keep {
                         if let (View::Web(web), Show::Page { properties, .. }) = (&mut slot.view, show) {
                             web.set_properties(properties);
@@ -1181,9 +1213,11 @@ impl Host {
             let Some(show) = wanted else { continue };
             let old = old.filter(|o| show.scene().is_some() && o.show.scene() == show.scene() && same_rect(&o.rect, rect));
             if self.failed.get(&i).is_some_and(|(s, when)| s == show && when.elapsed() < Duration::from_secs(60)) {
+                log::debug!("tray: screen {}: failed less than a minute ago, not tried again yet", i + 1);
                 continue;
             }
             let start = Start { worker, rect: *rect, job: self.job, config: &self.settings.config };
+            log::info!("tray: screen {}: showing {}", i + 1, describe(Some(show)));
             match Slot::new(&start, show) {
                 Ok(mut slot) => {
                     if let Some(old) = old {
@@ -1339,6 +1373,7 @@ pub fn run_host() -> Result<()> {
     let tray = builder.build().context("creating the tray icon")?;
     // From now on there is an icon to take away before ending.
     QUIT_GENTLY.store(true, Ordering::Relaxed);
+    watch_for_updates();
 
     let mut host = Host {
         job: job(),
@@ -1346,6 +1381,7 @@ pub fn run_host() -> Result<()> {
         slots: Vec::new(),
         stamp: None,
         failed: BTreeMap::new(),
+        missing: Vec::new(),
         settings: Settings { stamp: None, config: Default::default() },
         spectrum: None,
         heard: Instant::now(),
@@ -1393,6 +1429,130 @@ pub fn run_host() -> Result<()> {
     drop(host);
     drop(tray);
     Ok(())
+}
+
+// ── News of a newer version ───────────────────────────────────────────────────
+
+/// How Windows knows WallKiln in its notifications.
+const NOTICE_APP: &str = "WallKiln.WallKiln";
+const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// The notification last shown, kept so that a click still finds its handler.
+static NOTICE: std::sync::Mutex<Option<windows::UI::Notifications::ToastNotification>> = std::sync::Mutex::new(None);
+
+/// While the tray runs, as Claude does: look for a newer WallKiln a minute
+/// after it starts and then once an hour, download and check it in the
+/// background, and then tell once, with a notification of Windows, that it is
+/// ready. A click on it restarts WallKiln into the new version; without one it
+/// goes in at the next login. *Settings → Look for updates* turns all this off.
+fn watch_for_updates() {
+    std::thread::spawn(|| {
+        // SAFETY: this thread's own COM, for the notifications; never undone.
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        // Not among everything that starts at login.
+        std::thread::sleep(Duration::from_secs(60));
+        loop {
+            if crate::gui::looks_for_updates() {
+                let ready = match crate::update::newer() {
+                    Ok(Some(release)) => crate::update::download(&release).map(|setup| Some((release.version, setup))),
+                    Ok(None) => Ok(None),
+                    Err(e) => Err(e),
+                };
+                match ready {
+                    Ok(Some((version, setup))) => tell_once(&version, setup),
+                    Ok(None) => {}
+                    Err(e) => {
+                        log::info!("no newer version now: {e:#}");
+                        // GitHub may not answer: one downloaded before is still there.
+                        if let Some((release, setup)) = crate::update::ready() {
+                            tell_once(&release.version, setup);
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
+    });
+}
+
+/// A notification that `version` is ready, unless one was shown for it before.
+fn tell_once(version: &str, setup: PathBuf) {
+    let Ok(cache) = crate::catalogue::cache() else { return };
+    let told = cache.join("told-of-version.txt");
+    if std::fs::read_to_string(&told).is_ok_and(|v| v.trim() == version) {
+        return;
+    }
+    match notify(version, setup) {
+        Ok(()) => {
+            let _ = std::fs::write(&told, version);
+        }
+        Err(e) => log::warn!("no notification of WallKiln {version}: {e:#}"),
+    }
+}
+
+fn notify(version: &str, setup: PathBuf) -> Result<()> {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::Foundation::TypedEventHandler;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    name_for_notifications()?;
+    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let xml = format!(
+        r#"<toast launch="update"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
+        escape(&tf!("WallKiln {version} is ready", version = version)),
+        escape(t!("Click to restart WallKiln and update it."))
+    );
+    let document = XmlDocument::new()?;
+    document.LoadXml(&HSTRING::from(xml))?;
+    let toast = ToastNotification::CreateToastNotification(&document)?;
+    toast.Activated(&TypedEventHandler::new(move |_, _| {
+        // Checked again: it may have been installed or changed since.
+        match crate::update::ready() {
+            Some((_, ready)) if ready == setup => {
+                if let Err(e) = crate::update::start(&ready, crate::update::Then::Window) {
+                    log::warn!("{e:#}");
+                    open_window_to_update();
+                }
+            }
+            _ => open_window_to_update(),
+        }
+        Ok(())
+    }))?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(NOTICE_APP))?.Show(&toast)?;
+    *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(toast);
+    Ok(())
+}
+
+/// The name and the picture Windows shows on WallKiln's notifications. A
+/// program without a package of the Store gives them under its own key.
+fn name_for_notifications() -> Result<()> {
+    use windows_sys::Win32::System::Registry::*;
+    let picture = run_dir().join("wallkiln-notification.png");
+    if !picture.is_file() {
+        std::fs::write(&picture, crate::desktop::ICON_64)?;
+    }
+    let key = wide(&format!(r"Software\Classes\AppUserModelId\{NOTICE_APP}"));
+    for (name, value) in [("DisplayName", "WallKiln".to_owned()), ("IconUri", crate::plasma::plain(&picture).display().to_string())] {
+        let (name, value) = (wide(name), wide(&value));
+        // SAFETY: plain registry calls with null-terminated strings.
+        let status = unsafe {
+            RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32)
+        };
+        anyhow::ensure!(status == 0, "the registry refused WallKiln's name for notifications ({status})");
+    }
+    Ok(())
+}
+
+/// The window, asking whether to install the newer version.
+fn open_window_to_update() {
+    match std::process::Command::new(crate::desktop::executable()).args(["gui", "--update"]).spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => log::warn!("cannot open the window: {e}"),
+    }
 }
 
 // ── mpv and ffmpeg built into the program ─────────────────────────────────────
