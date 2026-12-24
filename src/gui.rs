@@ -2260,6 +2260,12 @@ fn load_gui_state() -> GuiState {
     state
 }
 
+/// Whether *Settings → Look for updates* is on, for the tray.
+#[cfg(windows)]
+pub fn looks_for_updates() -> bool {
+    load_gui_state().settings.look_for_updates
+}
+
 fn save_gui_state(state: &GuiState) {
     if !storage::may_save() {
         return;
@@ -2419,7 +2425,7 @@ fn take_socket(socket: &Path) {
 // ── Public entry point ────────────────────────────────────────────────────────
 
 /// Launch the egui GUI window.
-pub fn run_gui(restore: bool, minimized: bool) -> anyhow::Result<()> {
+pub fn run_gui(restore: bool, minimized: bool, update: bool) -> anyhow::Result<()> {
     // Beside the user's own window, when a debug build is tried out.
     let trial = cfg!(debug_assertions) && std::env::var_os("WALLKILN_TEST_CONFIG").is_some();
     if !trial {
@@ -2453,7 +2459,15 @@ pub fn run_gui(restore: bool, minimized: bool) -> anyhow::Result<()> {
             if minimized {
                 cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
-            Ok(Box::new(WallkilnApp::new(cc, restore)))
+            #[allow(unused_mut)]
+            let mut app = WallkilnApp::new(cc, restore);
+            #[cfg(windows)]
+            if update {
+                app.update.install_when_found(&cc.egui_ctx);
+            }
+            #[cfg(not(windows))]
+            let _ = update;
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| anyhow::anyhow!("GUI error: {e}"))

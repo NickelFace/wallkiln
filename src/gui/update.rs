@@ -21,6 +21,8 @@ pub struct Update {
     found: Option<Release>,
     /// The user pressed Update and is asked whether now is a good time.
     sure: bool,
+    /// Opened from the notification: ask as soon as the version is found.
+    ask_when_found: bool,
     getting: Option<Getting>,
 }
 
@@ -39,6 +41,7 @@ impl Update {
         self.when = Some(Instant::now());
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            crate::update::clear_setups();
             let found = newer().unwrap_or_else(|e| {
                 log::info!("no news of a newer version: {e:#}");
                 None
@@ -46,6 +49,13 @@ impl Update {
             let _ = send.send(found);
             ctx.request_repaint();
         });
+    }
+
+    /// Look now, even with looking turned off, and ask whether to install what
+    /// is found.
+    pub fn install_when_found(&mut self, ctx: &egui::Context) {
+        self.ask_when_found = true;
+        self.ask(ctx);
     }
 }
 
@@ -55,8 +65,10 @@ impl WallkilnApp {
         if let Some(found) = self.update.asked.as_ref().and_then(|r| r.try_recv().ok()) {
             self.update.asked = None;
             // No answer, offline perhaps, does not take away a version found before.
+            let ask = std::mem::take(&mut self.update.ask_when_found);
             if found.is_some() {
                 self.update.found = found;
+                self.update.sure |= ask;
             }
         }
         // Again once an hour, unless it is downloading or was turned off.

@@ -54,6 +54,8 @@ Name: "{userdesktop}\WallKiln"; Filename: "{app}\wallkiln.exe"; Parameters: "gui
 [Registry]
 ; WallKiln writes this value when "Start at login" is on. Setup only removes it on uninstall.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "WallKiln"; ValueType: none; Flags: dontcreatekey uninsdeletevalue
+; WallKiln writes this for its notifications of a newer version. Setup only removes it on uninstall.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\WallKiln.WallKiln"; ValueType: none; Flags: dontcreatekey uninsdeletekey
 
 [Run]
 Filename: "{app}\wallkiln.exe"; Parameters: "gui"; Description: "{cm:LaunchProgram,WallKiln}"; Flags: nowait postinstall skipifsilent

@@ -1339,6 +1339,7 @@ pub fn run_host() -> Result<()> {
     let tray = builder.build().context("creating the tray icon")?;
     // From now on there is an icon to take away before ending.
     QUIT_GENTLY.store(true, Ordering::Relaxed);
+    watch_for_updates();
 
     let mut host = Host {
         job: job(),
@@ -1393,6 +1394,109 @@ pub fn run_host() -> Result<()> {
     drop(host);
     drop(tray);
     Ok(())
+}
+
+// ── News of a newer version ───────────────────────────────────────────────────
+
+/// How Windows knows WallKiln in its notifications.
+const NOTICE_APP: &str = "WallKiln.WallKiln";
+const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// The notification last shown, kept so that a click still finds its handler.
+static NOTICE: std::sync::Mutex<Option<windows::UI::Notifications::ToastNotification>> = std::sync::Mutex::new(None);
+
+/// While the tray runs, look for a newer WallKiln a minute after it starts and
+/// then once an hour, and tell of each new version once, with a notification of
+/// Windows. A click on it opens the window, which asks whether to install it.
+/// *Settings → Look for updates* turns this off too.
+fn watch_for_updates() {
+    std::thread::spawn(|| {
+        // SAFETY: this thread's own COM, for the notifications; never undone.
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        // Not among everything that starts at login.
+        std::thread::sleep(Duration::from_secs(60));
+        loop {
+            if crate::gui::looks_for_updates() {
+                match crate::update::newer() {
+                    Ok(Some(release)) => tell_once(&release.version),
+                    Ok(None) => {}
+                    Err(e) => log::info!("no news of a newer version: {e:#}"),
+                }
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
+    });
+}
+
+/// A notification for `version`, unless one was shown for it before.
+fn tell_once(version: &str) {
+    let Ok(cache) = crate::catalogue::cache() else { return };
+    let told = cache.join("told-of-version.txt");
+    if std::fs::read_to_string(&told).is_ok_and(|v| v.trim() == version) {
+        return;
+    }
+    match notify(version) {
+        Ok(()) => {
+            let _ = std::fs::write(&told, version);
+        }
+        Err(e) => log::warn!("no notification of WallKiln {version}: {e:#}"),
+    }
+}
+
+fn notify(version: &str) -> Result<()> {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::Foundation::TypedEventHandler;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    name_for_notifications()?;
+    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let xml = format!(
+        r#"<toast launch="update"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
+        escape(&tf!("WallKiln {version} is out", version = version)),
+        escape(t!("Click here to install it."))
+    );
+    let document = XmlDocument::new()?;
+    document.LoadXml(&HSTRING::from(xml))?;
+    let toast = ToastNotification::CreateToastNotification(&document)?;
+    toast.Activated(&TypedEventHandler::new(|_, _| {
+        open_window_to_update();
+        Ok(())
+    }))?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(NOTICE_APP))?.Show(&toast)?;
+    *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(toast);
+    Ok(())
+}
+
+/// The name and the picture Windows shows on WallKiln's notifications. A
+/// program without a package of the Store gives them under its own key.
+fn name_for_notifications() -> Result<()> {
+    use windows_sys::Win32::System::Registry::*;
+    let picture = run_dir().join("wallkiln-notification.png");
+    if !picture.is_file() {
+        std::fs::write(&picture, crate::desktop::ICON_64)?;
+    }
+    let key = wide(&format!(r"Software\Classes\AppUserModelId\{NOTICE_APP}"));
+    for (name, value) in [("DisplayName", "WallKiln".to_owned()), ("IconUri", crate::plasma::plain(&picture).display().to_string())] {
+        let (name, value) = (wide(name), wide(&value));
+        // SAFETY: plain registry calls with null-terminated strings.
+        let status = unsafe {
+            RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32)
+        };
+        anyhow::ensure!(status == 0, "the registry refused WallKiln's name for notifications ({status})");
+    }
+    Ok(())
+}
+
+/// The window, asking whether to install the newer version.
+fn open_window_to_update() {
+    match std::process::Command::new(crate::desktop::executable()).args(["gui", "--update"]).spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => log::warn!("cannot open the window: {e}"),
+    }
 }
 
 // ── mpv and ffmpeg built into the program ─────────────────────────────────────

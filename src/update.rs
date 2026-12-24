@@ -5,8 +5,9 @@
 //!
 //! The releases of WallKiln on GitHub carry its Setup and, once the maintainer
 //! signed it, `release.json`, which names that version, its size and checksum.
-//! The window looks there when it opens and then once an hour, unless that is
-//! turned off in Settings. A release without `release.json` is not offered.
+//! The window looks there when it opens and then once an hour, and so does the
+//! tray, which tells of a new version with a notification of Windows (`win.rs`),
+//! unless that is turned off in Settings. A release without `release.json` is not offered.
 //! Setup is downloaded and started only when the user says so, and only when it
 //! has the size and the checksum that `release.json` gives.
 //!
@@ -149,34 +150,45 @@ fn read(text: &str, trusted: &str) -> Result<Release> {
     Ok(release)
 }
 
-/// The newest release when it is newer than this program.
+/// Take away the Setups that have done their work. Only the window, which
+/// downloads them, does this.
 #[cfg(windows)]
-pub fn newer() -> Result<Option<Release>> {
-    use std::sync::atomic::{AtomicBool, AtomicU64};
-    let cache = crate::catalogue::cache()?;
-    // A Setup that has done its work.
+pub fn clear_setups() {
+    let Ok(cache) = crate::catalogue::cache() else { return };
     for entry in std::fs::read_dir(&cache).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with("WallKiln-Setup-") {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    let get = |url: &str, to: &Path, most| crate::catalogue::fetch(url, to, most, &AtomicU64::new(0), &AtomicBool::new(false), true);
-    let list = cache.join("releases.json");
-    // Pre-releases too: which one is offered, the signature decides.
-    anyhow::ensure!(
-        get(&format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"), &list, MAX_LIST)?,
-        "GitHub does not know {REPOSITORY}"
-    );
-    let Some((version, signed, setup)) = pick(&std::fs::read_to_string(&list)?)? else { return Ok(None) };
-    if !is_newer(&version, env!("CARGO_PKG_VERSION")) {
-        return Ok(None);
-    }
-    let file = cache.join("release.json");
-    anyhow::ensure!(get(&signed, &file, 64 << 10)?, "release.json of {version} is not there");
-    let mut release = read(&std::fs::read_to_string(&file)?, TRUSTED)?;
-    matches(&release, &version, &setup)?;
-    release.setup_url = setup.browser_download_url;
-    Ok(Some(release))
+}
+
+/// The newest release when it is newer than this program. The window and the
+/// tray may ask at once: each keeps its files apart.
+#[cfg(windows)]
+pub fn newer() -> Result<Option<Release>> {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    let folder = crate::catalogue::cache()?.join(format!("update-{}", std::process::id()));
+    let found = (|| {
+        let get = |url: &str, to: &Path, most| crate::catalogue::fetch(url, to, most, &AtomicU64::new(0), &AtomicBool::new(false), true);
+        let list = folder.join("releases.json");
+        // Pre-releases too: which one is offered, the signature decides.
+        anyhow::ensure!(
+            get(&format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"), &list, MAX_LIST)?,
+            "GitHub does not know {REPOSITORY}"
+        );
+        let Some((version, signed, setup)) = pick(&std::fs::read_to_string(&list)?)? else { return Ok(None) };
+        if !is_newer(&version, env!("CARGO_PKG_VERSION")) {
+            return Ok(None);
+        }
+        let file = folder.join("release.json");
+        anyhow::ensure!(get(&signed, &file, 64 << 10)?, "release.json of {version} is not there");
+        let mut release = read(&std::fs::read_to_string(&file)?, TRUSTED)?;
+        matches(&release, &version, &setup)?;
+        release.setup_url = setup.browser_download_url;
+        Ok(Some(release))
+    })();
+    let _ = std::fs::remove_dir_all(&folder);
+    found
 }
 
 /// Download Setup, check it, and start it. Setup ends this program and starts
