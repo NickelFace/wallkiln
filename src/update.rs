@@ -206,8 +206,124 @@ pub fn install(release: &Release, got: &std::sync::atomic::AtomicU64, stop: &std
         let _ = std::fs::remove_file(&setup);
         anyhow::bail!("The download is damaged or was changed, so it was not started. Try again later.");
     }
-    std::process::Command::new(&setup).args(["/SILENT", "/NORESTART", "/update=1"]).spawn().context("Setup could not be started")?;
+    start(&setup, Then::Window)
+}
+
+/// What Setup starts when it has installed the new version.
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Then {
+    /// The window, quietly but with Setup's progress shown: the user asked for it.
+    Window,
+    /// Only the tray, with no window of Setup at all: at login.
+    Tray,
+}
+
+/// Start a checked Setup. It ends WallKiln, installs and starts it again.
+#[cfg(windows)]
+pub fn start(setup: &Path, then: Then) -> Result<()> {
+    let (quiet, update) = match then {
+        Then::Window => ("/SILENT", "/update=1"),
+        Then::Tray => ("/VERYSILENT", "/update=tray"),
+    };
+    std::process::Command::new(setup)
+        .args([quiet, "/SUPPRESSMSGBOXES", "/NORESTART", update])
+        .spawn()
+        .context("Setup could not be started")?;
     Ok(())
+}
+
+/// Where the tray keeps a newer version it downloaded by itself.
+#[cfg(windows)]
+fn ready_folder() -> Result<std::path::PathBuf> {
+    Ok(crate::catalogue::cache()?.join("ready"))
+}
+
+/// A newer version downloaded before and ready to install: its release and its
+/// Setup. Its signature, version, size and checksum are checked each time; what
+/// fails, or is not newer than this program any more, is taken away.
+#[cfg(windows)]
+pub fn ready() -> Option<(Release, std::path::PathBuf)> {
+    ready_in(&ready_folder().ok()?, TRUSTED, env!("CARGO_PKG_VERSION"))
+}
+
+#[cfg(any(windows, test))]
+fn ready_in(folder: &Path, trusted: &str, running: &str) -> Option<(Release, std::path::PathBuf)> {
+    let found = (|| -> Result<Option<(Release, std::path::PathBuf)>> {
+        // Written last, once the Setup beside it was checked.
+        let Ok(text) = std::fs::read_to_string(folder.join("release.json")) else { return Ok(None) };
+        let release = read(&text, trusted)?;
+        anyhow::ensure!(is_newer(&release.version, running), "WallKiln {} is installed", release.version);
+        let setup = folder.join(setup_name(&release.version));
+        let (bytes, sum) = crate::catalogue::checksum(&setup)?;
+        anyhow::ensure!(
+            bytes == release.bytes && sum.eq_ignore_ascii_case(&release.sha256),
+            "the Setup of {} was changed",
+            release.version
+        );
+        Ok(Some((release, setup)))
+    })();
+    found.unwrap_or_else(|e| {
+        log::info!("the version downloaded before is not used: {e:#}");
+        let _ = std::fs::remove_dir_all(folder);
+        None
+    })
+}
+
+/// Download the Setup of `release` in the background and keep it, checked, for
+/// `ready`. Only the tray does this, one download at a time.
+#[cfg(windows)]
+pub fn download(release: &Release) -> Result<std::path::PathBuf> {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    if let Some((_, setup)) = ready().filter(|(r, _)| r.version == release.version) {
+        return Ok(setup);
+    }
+    let folder = ready_folder()?;
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder)?;
+    let setup = folder.join(setup_name(&release.version));
+    let got = crate::catalogue::fetch(&release.setup_url, &setup, release.bytes, &AtomicU64::new(0), &AtomicBool::new(false), true);
+    let checked = got.and_then(|there| {
+        anyhow::ensure!(there, "the Setup of {} is not there yet", release.version);
+        let (bytes, sum) = crate::catalogue::checksum(&setup)?;
+        anyhow::ensure!(
+            bytes == release.bytes && sum.eq_ignore_ascii_case(&release.sha256),
+            "the download of {} is damaged",
+            release.version
+        );
+        std::fs::write(folder.join("release.json"), serde_json::to_string_pretty(release)?)?;
+        Ok(())
+    });
+    if let Err(e) = checked {
+        let _ = std::fs::remove_dir_all(&folder);
+        return Err(e);
+    }
+    Ok(setup)
+}
+
+/// Install a version that is ready when the tray starts at login, before any
+/// wallpaper is shown, as Claude does. Once for each version: if its Setup
+/// failed, the tray starts as usual and the Update button stays. True when
+/// Setup was started and the tray should end.
+#[cfg(windows)]
+pub fn install_ready_at_start() -> bool {
+    let Some((release, setup)) = ready() else { return false };
+    let Ok(folder) = ready_folder() else { return false };
+    let tried = folder.join("tried");
+    if std::fs::read_to_string(&tried).is_ok_and(|v| v.trim() == release.version) {
+        return false;
+    }
+    let _ = std::fs::write(&tried, &release.version);
+    match start(&setup, Then::Tray) {
+        Ok(()) => {
+            log::info!("installing WallKiln {}, downloaded before", release.version);
+            true
+        }
+        Err(e) => {
+            log::warn!("WallKiln {} was not installed: {e:#}", release.version);
+            false
+        }
+    }
 }
 
 /// Make a key for signing releases: the secret one into the new file `secret`,
@@ -349,6 +465,46 @@ mod tests {
             })
             .collect();
         serde_json::json!({"tag_name": tag, "draft": draft, "prerelease": true, "assets": assets})
+    }
+
+    #[test]
+    fn a_version_downloaded_before_is_checked_again() {
+        let tmp = std::env::temp_dir().join(format!("wallkiln-ready-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ready = tmp.join("ready");
+        std::fs::create_dir_all(&ready).unwrap();
+        let setup = ready.join("WallKiln-Setup-0.11.0.exe");
+        std::fs::write(&setup, "abc").unwrap();
+        let (secret, public) = (tmp.join("keys/update.key"), tmp.join("update-key.pub"));
+        make_key(&secret, &public).unwrap();
+        let trusted = std::fs::read_to_string(&public).unwrap();
+        // As download leaves it: the Setup, and release.json beside it.
+        let release = prepare_for(&setup, &tmp.join("catalogue"), &secret, &trusted).unwrap();
+        let put = || std::fs::write(ready.join("release.json"), serde_json::to_string_pretty(&release).unwrap()).unwrap();
+        put();
+        assert_eq!(ready_in(&ready, &trusted, "0.10.3").map(|(r, s)| (r.version, s)), Some(("0.11.0".into(), setup.clone())));
+
+        // Installed already: it goes.
+        assert!(ready_in(&ready, &trusted, "0.11.0").is_none());
+        assert!(!ready.exists());
+        // Changed after it was checked: it goes.
+        std::fs::create_dir_all(&ready).unwrap();
+        std::fs::write(&setup, "abd").unwrap();
+        put();
+        assert!(ready_in(&ready, &trusted, "0.10.3").is_none());
+        assert!(!ready.exists());
+        // Signed by another key: it goes.
+        std::fs::create_dir_all(&ready).unwrap();
+        std::fs::write(&setup, "abc").unwrap();
+        put();
+        assert!(ready_in(&ready, "", "0.10.3").is_none());
+        assert!(!ready.exists());
+        // Still downloading, release.json not there yet: it stays.
+        std::fs::create_dir_all(&ready).unwrap();
+        std::fs::write(ready.join("WallKiln-Setup-0.11.0.part"), "a").unwrap();
+        assert!(ready_in(&ready, &trusted, "0.10.3").is_none());
+        assert!(ready.join("WallKiln-Setup-0.11.0.part").exists());
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]

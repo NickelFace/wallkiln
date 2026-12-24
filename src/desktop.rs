@@ -102,6 +102,9 @@ pub fn install_launcher() -> Result<()> {
     write_if_changed(&data.join("applications/wallkiln.desktop"), &entry)
 }
 
+/// Set for a tray that the window started.
+pub const TRAY_FROM_WINDOW: &str = "WALLKILN_TRAY_FROM_WINDOW";
+
 /// Start the tray icon as its own process, so that it outlives the window.
 pub fn spawn_tray() {
     let mut command = Command::new(executable());
@@ -110,6 +113,8 @@ pub fn spawn_tray() {
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let child = command
         .arg("tray")
+        // Not at login: a version downloaded before is not installed under the window.
+        .env(TRAY_FROM_WINDOW, "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -187,6 +192,10 @@ impl ksni::Tray for Tray {
 #[cfg(windows)]
 pub fn run_tray() -> Result<()> {
     crate::gui::take_over("wallkiln-tray.sock");
+    // At login a newer version downloaded before goes in first, as in Claude.
+    if std::env::var_os(TRAY_FROM_WINDOW).is_none() && crate::gui::looks_for_updates() && crate::update::install_ready_at_start() {
+        return Ok(());
+    }
     if let Err(e) = install_launcher() {
         log::warn!("no Start menu shortcut: {e:#}");
     }

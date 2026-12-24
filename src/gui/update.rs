@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! update.rs — the Update button, which is there only when a newer version is.
+//! When the tray has downloaded it already, the button restarts WallKiln into
+//! it at once, as in Claude.
 
 use super::*;
 use crate::update::{install, newer, Release};
@@ -13,12 +15,17 @@ use std::time::{Duration, Instant};
 /// How often an open window, minimised too, looks for a newer version.
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
+/// A newer version, and its Setup when that is downloaded and checked already.
+type Found = (Release, Option<PathBuf>);
+
 #[derive(Default)]
 pub struct Update {
-    asked: Option<Receiver<Option<Release>>>,
+    asked: Option<Receiver<Option<Found>>>,
     /// When it last asked.
     when: Option<Instant>,
     found: Option<Release>,
+    /// Its Setup, ready to start.
+    ready: Option<PathBuf>,
     /// The user pressed Update and is asked whether now is a good time.
     sure: bool,
     /// Opened from the notification: ask as soon as the version is found.
@@ -42,10 +49,15 @@ impl Update {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             crate::update::clear_setups();
-            let found = newer().unwrap_or_else(|e| {
-                log::info!("no news of a newer version: {e:#}");
-                None
-            });
+            let found = match crate::update::ready() {
+                Some((release, setup)) => Some((release, Some(setup))),
+                None => newer()
+                    .unwrap_or_else(|e| {
+                        log::info!("no news of a newer version: {e:#}");
+                        None
+                    })
+                    .map(|release| (release, None)),
+            };
             let _ = send.send(found);
             ctx.request_repaint();
         });
@@ -66,8 +78,9 @@ impl WallkilnApp {
             self.update.asked = None;
             // No answer, offline perhaps, does not take away a version found before.
             let ask = std::mem::take(&mut self.update.ask_when_found);
-            if found.is_some() {
-                self.update.found = found;
+            if let Some((release, ready)) = found {
+                self.update.found = Some(release);
+                self.update.ready = ready;
                 self.update.sure |= ask;
             }
         }
@@ -81,8 +94,11 @@ impl WallkilnApp {
         let Some(release) = self.update.found.clone() else { return };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let Some(getting) = &self.update.getting else {
-                if ui.add(theme::primary(t!("Update"))).on_hover_text(tf!("WallKiln {version} is out", version = release.version)).clicked()
-                {
+                let (label, hint) = match self.update.ready {
+                    Some(_) => (t!("Restart to update"), tf!("WallKiln {version} is ready", version = release.version)),
+                    None => (t!("Update"), tf!("WallKiln {version} is out", version = release.version)),
+                };
+                if ui.add(theme::primary(label)).on_hover_text(hint).clicked() {
                     self.update.sure = true;
                 }
                 return;
@@ -112,6 +128,30 @@ impl WallkilnApp {
         egui::Window::new(t!("Update")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
             ctx,
             |ui| {
+                if let Some(setup) = self.update.ready.clone() {
+                    // Downloaded already: nothing to wait for.
+                    ui.label(tf!("WallKiln {version} is ready", version = release.version));
+                    ui.label(t!("WallKiln closes and starts again. If the editor is open, save your work first."));
+                    ui.horizontal(|ui| {
+                        if ui.add(theme::primary(t!("Restart"))).clicked() {
+                            self.update.sure = false;
+                            match crate::update::start(&setup, crate::update::Then::Window) {
+                                Ok(()) => {
+                                    self.status_msg = t!("Setup is running. WallKiln starts again by itself.").into();
+                                    self.update = Update::default();
+                                }
+                                Err(e) => {
+                                    self.status_msg = format!("{e:#}");
+                                    self.update.ready = None;
+                                }
+                            }
+                        }
+                        if ui.button(t!("Later")).clicked() {
+                            self.update.sure = false;
+                        }
+                    });
+                    return;
+                }
                 ui.label(tf!("Install WallKiln {version} ({size})?", version = release.version, size = storage::size(release.bytes)));
                 ui.label(t!("WallKiln closes and starts again. If the editor is open, save your work first."));
                 ui.horizontal(|ui| {

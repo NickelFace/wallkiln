@@ -1405,10 +1405,11 @@ const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// The notification last shown, kept so that a click still finds its handler.
 static NOTICE: std::sync::Mutex<Option<windows::UI::Notifications::ToastNotification>> = std::sync::Mutex::new(None);
 
-/// While the tray runs, look for a newer WallKiln a minute after it starts and
-/// then once an hour, and tell of each new version once, with a notification of
-/// Windows. A click on it opens the window, which asks whether to install it.
-/// *Settings → Look for updates* turns this off too.
+/// While the tray runs, as Claude does: look for a newer WallKiln a minute
+/// after it starts and then once an hour, download and check it in the
+/// background, and then tell once, with a notification of Windows, that it is
+/// ready. A click on it restarts WallKiln into the new version; without one it
+/// goes in at the next login. *Settings → Look for updates* turns all this off.
 fn watch_for_updates() {
     std::thread::spawn(|| {
         // SAFETY: this thread's own COM, for the notifications; never undone.
@@ -1419,10 +1420,21 @@ fn watch_for_updates() {
         std::thread::sleep(Duration::from_secs(60));
         loop {
             if crate::gui::looks_for_updates() {
-                match crate::update::newer() {
-                    Ok(Some(release)) => tell_once(&release.version),
+                let ready = match crate::update::newer() {
+                    Ok(Some(release)) => crate::update::download(&release).map(|setup| Some((release.version, setup))),
+                    Ok(None) => Ok(None),
+                    Err(e) => Err(e),
+                };
+                match ready {
+                    Ok(Some((version, setup))) => tell_once(&version, setup),
                     Ok(None) => {}
-                    Err(e) => log::info!("no news of a newer version: {e:#}"),
+                    Err(e) => {
+                        log::info!("no newer version now: {e:#}");
+                        // GitHub may not answer: one downloaded before is still there.
+                        if let Some((release, setup)) = crate::update::ready() {
+                            tell_once(&release.version, setup);
+                        }
+                    }
                 }
             }
             std::thread::sleep(LOOK_EVERY);
@@ -1430,14 +1442,14 @@ fn watch_for_updates() {
     });
 }
 
-/// A notification for `version`, unless one was shown for it before.
-fn tell_once(version: &str) {
+/// A notification that `version` is ready, unless one was shown for it before.
+fn tell_once(version: &str, setup: PathBuf) {
     let Ok(cache) = crate::catalogue::cache() else { return };
     let told = cache.join("told-of-version.txt");
     if std::fs::read_to_string(&told).is_ok_and(|v| v.trim() == version) {
         return;
     }
-    match notify(version) {
+    match notify(version, setup) {
         Ok(()) => {
             let _ = std::fs::write(&told, version);
         }
@@ -1445,7 +1457,7 @@ fn tell_once(version: &str) {
     }
 }
 
-fn notify(version: &str) -> Result<()> {
+fn notify(version: &str, setup: PathBuf) -> Result<()> {
     use windows::core::HSTRING;
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::Foundation::TypedEventHandler;
@@ -1454,14 +1466,23 @@ fn notify(version: &str) -> Result<()> {
     let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let xml = format!(
         r#"<toast launch="update"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
-        escape(&tf!("WallKiln {version} is out", version = version)),
-        escape(t!("Click here to install it."))
+        escape(&tf!("WallKiln {version} is ready", version = version)),
+        escape(t!("Click to restart WallKiln and update it."))
     );
     let document = XmlDocument::new()?;
     document.LoadXml(&HSTRING::from(xml))?;
     let toast = ToastNotification::CreateToastNotification(&document)?;
-    toast.Activated(&TypedEventHandler::new(|_, _| {
-        open_window_to_update();
+    toast.Activated(&TypedEventHandler::new(move |_, _| {
+        // Checked again: it may have been installed or changed since.
+        match crate::update::ready() {
+            Some((_, ready)) if ready == setup => {
+                if let Err(e) = crate::update::start(&ready, crate::update::Then::Window) {
+                    log::warn!("{e:#}");
+                    open_window_to_update();
+                }
+            }
+            _ => open_window_to_update(),
+        }
         Ok(())
     }))?;
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(NOTICE_APP))?.Show(&toast)?;
