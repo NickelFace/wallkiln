@@ -780,6 +780,19 @@ impl WallkilnApp {
         }
     }
 
+    /// What was picked in the menu of a wallpaper, opened with the right button.
+    fn do_picked(&mut self, ctx: &egui::Context, idx: usize, picked: Picked) {
+        let Some(entry) = self.library.get(idx) else { return };
+        let path = entry.path.clone();
+        self.selected = Some(idx);
+        match picked {
+            Picked::Apply => self.apply_wallpaper(&path),
+            Picked::Edit => self.open_editor(ctx, Some(&path)),
+            Picked::Rename => self.renaming = Some((path, entry.title.clone())),
+            Picked::Remove => self.remove_selected(),
+        }
+    }
+
     /// A copy in the library goes to the trash, after asking. A folder that
     /// lies elsewhere is only taken out of the window, and stays out.
     fn remove_selected(&mut self) {
@@ -792,6 +805,12 @@ impl WallkilnApp {
             self.drop_entry(&path);
             self.status_msg = t!("Removed from the window; the folder itself stays where it is.").into();
         }
+    }
+
+    /// The same for a wallpaper of the library that is not the selected one.
+    fn remove_folder(&mut self, folder: &Path) {
+        self.selected = self.library.iter().position(|e| e.path == folder);
+        self.remove_selected();
     }
 
     fn drop_entry(&mut self, path: &Path) {
@@ -807,6 +826,7 @@ impl WallkilnApp {
         self.marked.remove(path);
         self.recheck_presets();
         self.sync_state();
+        self.find_downloaded();
     }
 
     /// The settings of the selected wallpaper, on the right.
@@ -1223,6 +1243,7 @@ impl WallkilnApp {
         egui::ScrollArea::vertical().id_salt("library_list").auto_shrink([false; 2]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut apply = None;
+            let mut picked_in_menu = None;
             // The rows touch, so that every point of the list belongs to one.
             for (row, idx) in shown.into_iter().enumerate() {
                 let entry = &self.library[idx];
@@ -1237,6 +1258,12 @@ impl WallkilnApp {
                 if response.clicked() {
                     self.select(idx, path.clone(), ui.input(|i| i.modifiers.command));
                 }
+                if response.secondary_clicked() {
+                    self.selected = Some(idx);
+                }
+                if let Some(picked) = entry_menu(&response, self.library[idx].editable) {
+                    picked_in_menu = Some((idx, picked));
+                }
                 if response.double_clicked() {
                     apply = Some(path);
                 }
@@ -1244,18 +1271,14 @@ impl WallkilnApp {
             if let Some(path) = apply {
                 self.apply_wallpaper(&path);
             }
+            if let Some((idx, picked)) = picked_in_menu {
+                self.do_picked(ui.ctx(), idx, picked);
+            }
         });
     }
 
-    fn draw_library_actions(&mut self, ui: &mut egui::Ui) {
-        let can_act = self.selected.is_some();
-
-        if ui.add_enabled(can_act, theme::primary(t!("▶  Apply"))).clicked() {
-            if let Some(path) = self.selected.and_then(|i| self.library.get(i)).map(|e| e.path.clone()) {
-                self.apply_wallpaper(&path);
-            }
-        }
-
+    /// Which monitor Apply is for; nothing to choose with one.
+    fn draw_screen_choice(&mut self, ui: &mut egui::Ui) {
         if self.screens.len() > 1 {
             let current = self
                 .screens
@@ -1275,6 +1298,18 @@ impl WallkilnApp {
                 save_gui_state(&self.state);
             }
         }
+    }
+
+    fn draw_library_actions(&mut self, ui: &mut egui::Ui) {
+        let can_act = self.selected.is_some();
+
+        if ui.add_enabled(can_act, theme::primary(t!("▶  Apply"))).clicked() {
+            if let Some(path) = self.selected.and_then(|i| self.library.get(i)).map(|e| e.path.clone()) {
+                self.apply_wallpaper(&path);
+            }
+        }
+
+        self.draw_screen_choice(ui);
 
         // Only scenes on Plasma are played from a rendered video.
         let can_prepare = self.preparing.is_none()
@@ -1306,7 +1341,9 @@ impl WallkilnApp {
     fn draw_action_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             // These are for what is picked in the library.
-            if !self.discover.open {
+            if self.discover.open {
+                self.draw_screen_choice(ui);
+            } else {
                 self.draw_library_actions(ui);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1358,6 +1395,7 @@ impl WallkilnApp {
             let entries_len = shown.len();
             let mut new_selected = self.selected;
             let mut now_hovered = None;
+            let mut picked_in_menu = None;
 
             if entries_len == 0 {
                 self.draw_empty(ui);
@@ -1412,6 +1450,12 @@ impl WallkilnApp {
                                 self.marked.clear();
                             }
                         }
+                        if card_response.secondary_clicked() {
+                            new_selected = Some(idx);
+                        }
+                        if let Some(picked) = entry_menu(&card_response, self.library[idx].editable) {
+                            picked_in_menu = Some((idx, picked));
+                        }
                         if card_response.double_clicked() {
                             new_selected = Some(idx);
                             let path = self.library[idx].path.clone();
@@ -1425,6 +1469,9 @@ impl WallkilnApp {
             }
 
             self.selected = new_selected;
+            if let Some((idx, picked)) = picked_in_menu {
+                self.do_picked(ui.ctx(), idx, picked);
+            }
             if now_hovered != self.hovered {
                 self.hovered = now_hovered;
                 ui.ctx().request_repaint();
@@ -2480,6 +2527,34 @@ fn draw_picture(ui: &mut egui::Ui, texture: Option<&TextureHandle>) {
 }
 
 /// A wallpaper in a grid: its picture, its name, and perhaps a note.
+/// A line of the menu of a wallpaper in the library.
+enum Picked {
+    Apply,
+    Edit,
+    Rename,
+    Remove,
+}
+
+/// The menu the right button opens on a wallpaper, and what was picked in it.
+fn entry_menu(response: &egui::Response, editable: bool) -> Option<Picked> {
+    let mut picked = None;
+    response.context_menu(|ui| {
+        let lines = [(Picked::Apply, t!("Apply"), true), (Picked::Edit, t!("Edit"), editable), (Picked::Rename, t!("Rename"), true)];
+        for (line, text, shown) in lines {
+            if shown && ui.button(text).clicked() {
+                picked = Some(line);
+                ui.close_menu();
+            }
+        }
+        ui.separator();
+        if ui.button(t!("Remove")).clicked() {
+            picked = Some(Picked::Remove);
+            ui.close_menu();
+        }
+    });
+    picked
+}
+
 struct Card<'a> {
     texture: Option<&'a TextureHandle>,
     /// The picture is still to come.

@@ -102,7 +102,7 @@ impl WallkilnApp {
         }
     }
 
-    fn find_downloaded(&mut self) {
+    pub(super) fn find_downloaded(&mut self) {
         let folders = self.library.iter().map(|e| e.path.clone());
         self.discover.here = folders.filter_map(|p| catalogue::origin(&p).map(|(id, version)| (id, (version, p)))).collect();
     }
@@ -211,6 +211,10 @@ impl WallkilnApp {
                             hovered = Some(item.id.clone());
                         }
                         if r.clicked() {
+                            // What is said below was about the one picked before.
+                            if self.discover.selected.as_ref() != Some(&item.id) {
+                                self.status_msg.clear();
+                            }
                             self.discover.selected = Some(item.id.clone());
                         }
                         ui.add_space(GAP);
@@ -236,7 +240,7 @@ impl WallkilnApp {
         }
         ui.add_space(4.0);
         let here = self.discover.here.get(&item.id).cloned();
-        let (mut start, mut apply) = (false, None);
+        let (mut start, mut apply, mut remove) = (false, None, None);
         match &self.discover.download {
             Some(d) if d.item.id == item.id => {
                 let got = d.got.load(Ordering::Relaxed).min(item.bytes);
@@ -265,6 +269,11 @@ impl WallkilnApp {
                         let button = if newer { egui::Button::new(text) } else { theme::primary(&text) };
                         start = ui.add_enabled(free, button).clicked();
                     }
+                    if let Some((_, folder)) = &here {
+                        if ui.button(t!("Remove")).on_hover_text(t!("Take it out of the library; it can be downloaded again")).clicked() {
+                            remove = Some(folder.clone());
+                        }
+                    }
                 });
             }
         }
@@ -273,6 +282,9 @@ impl WallkilnApp {
         }
         if let Some(folder) = apply {
             self.apply_wallpaper(&folder);
+        }
+        if let Some(folder) = remove {
+            self.remove_folder(&folder);
         }
     }
 }
