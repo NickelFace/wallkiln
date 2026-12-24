@@ -3,7 +3,7 @@
 
 [package]
 name = "wallkiln"
-version = "0.10.1"
+version = "0.10.2"
 edition = "2021"
 description = "WallKiln: live wallpapers for KDE Plasma 6 on Wayland and for Windows"
 license = "GPL-3.0-or-later"
