@@ -294,6 +294,9 @@ enum Command {
         /// Open the window minimised (used for autostart).
         #[arg(long)]
         minimized: bool,
+        /// Ask at once whether to install a newer version (Windows; from the notification).
+        #[arg(long)]
+        update: bool,
     },
 }
 
@@ -501,8 +504,8 @@ fn main() -> Result<()> {
 
         Command::Tray => desktop::run_tray()?,
 
-        Command::Gui { restore, minimized } => {
-            gui::run_gui(restore, minimized)?;
+        Command::Gui { restore, minimized, update } => {
+            gui::run_gui(restore, minimized, update)?;
         }
     }
 
