@@ -33,7 +33,7 @@
  "Apply": "Применить",
  "Apply to desktop": "Применить к рабочему столу",
  "Applying…": "Применяю…",
- "Asks the server of Discover for a newer WallKiln when the window opens": "При открытии окна спрашивает у сервера Каталога, нет ли новой версии WallKiln",
+ "Looks on GitHub for a newer WallKiln when the window opens and then once an hour": "При открытии окна и затем раз в час ищет на GitHub новую версию WallKiln",
  "Back": "Ниже",
  "Back to Desktop": "Вернуться на рабочий стол",
  "Back to the present hour": "Вернуть настоящее время",

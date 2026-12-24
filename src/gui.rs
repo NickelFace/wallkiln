@@ -1575,7 +1575,7 @@ impl WallkilnApp {
                     #[cfg(windows)]
                     {
                         ui.label(t!("Look for updates:"))
-                            .on_hover_text(t!("Asks the server of Discover for a newer WallKiln when the window opens"));
+                            .on_hover_text(t!("Looks on GitHub for a newer WallKiln when the window opens and then once an hour"));
                         ui.checkbox(&mut self.state.settings.look_for_updates, "");
                         ui.end_row();
                     }

@@ -33,7 +33,7 @@
  "Apply": "应用",
  "Apply to desktop": "应用到桌面",
  "Applying…": "正在应用…",
- "Asks the server of Discover for a newer WallKiln when the window opens": "窗口打开时向 Discover 服务器查询是否有新版 WallKiln",
+ "Looks on GitHub for a newer WallKiln when the window opens and then once an hour": "窗口打开时及之后每小时在 GitHub 上查找新版 WallKiln",
  "Back": "下移",
  "Back to Desktop": "返回桌面",
  "Back to the present hour": "回到当前时刻",

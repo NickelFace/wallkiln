@@ -33,7 +33,7 @@
  "Apply": "Aplicar",
  "Apply to desktop": "Aplicar al escritorio",
  "Applying…": "Aplicando…",
- "Asks the server of Discover for a newer WallKiln when the window opens": "Pregunta al servidor de Discover si hay un WallKiln más reciente al abrir la ventana",
+ "Looks on GitHub for a newer WallKiln when the window opens and then once an hour": "Busca en GitHub un WallKiln más reciente al abrir la ventana y luego cada hora",
  "Back": "Atrás",
  "Back to Desktop": "Volver al escritorio",
  "Back to the present hour": "Volver a la hora actual",
