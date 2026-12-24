@@ -763,6 +763,10 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("wallkiln-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("in")).unwrap();
+        // Spelt as the system spells it: Windows may give the temporary folder a short name (RUNNER~1).
+        let tmp = tmp.canonicalize().unwrap();
+        #[cfg(windows)]
+        let tmp = crate::plasma::plain(&tmp);
         tmp
     }
 
