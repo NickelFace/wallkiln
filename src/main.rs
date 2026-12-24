@@ -17,7 +17,6 @@
 
 #[macro_use]
 mod i18n;
-mod journal;
 mod animate;
 mod audio;
 mod catalogue;
@@ -30,6 +29,7 @@ mod doctor;
 mod editor;
 mod fx;
 mod gui;
+mod journal;
 mod particles;
 mod pkg;
 #[cfg(target_os = "linux")]

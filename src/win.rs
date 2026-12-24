@@ -275,7 +275,11 @@ pub fn set_shown(screen: Option<u32>, show: Show) -> Result<()> {
             shown.screens.clear();
         }
     }
-    log::info!("shown.json: {} shows {}", screen.map_or("every screen".into(), |n| format!("screen {}", n + 1)), describe(shown.all.as_ref().filter(|_| screen.is_none()).or_else(|| screen.and_then(|n| shown.screens.get(&n)))));
+    log::info!(
+        "shown.json: {} shows {}",
+        screen.map_or("every screen".into(), |n| format!("screen {}", n + 1)),
+        describe(shown.all.as_ref().filter(|_| screen.is_none()).or_else(|| screen.and_then(|n| shown.screens.get(&n))))
+    );
     shown.save()
 }
 

@@ -74,14 +74,7 @@ pub fn init() {
     let written = file.is_some();
     env_logger::Builder::from_env(env)
         .format(move |out, record| {
-            writeln!(
-                out,
-                "{} {pid:>6} {role:<6} {:<5} {}: {}",
-                chrono_like_now(),
-                record.level(),
-                record.target(),
-                record.args()
-            )
+            writeln!(out, "{} {pid:>6} {role:<6} {:<5} {}: {}", chrono_like_now(), record.level(), record.target(), record.args())
         })
         .target(env_logger::Target::Pipe(Box::new(Both { file })))
         .init();
