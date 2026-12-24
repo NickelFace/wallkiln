@@ -313,6 +313,10 @@ pub fn in_library(path: &Path, root: &Path) -> bool {
 /// takes the place of the copy and the editor still changes it.
 fn adopt(path: &Path, root: &Path) -> Result<PathBuf> {
     if in_library(path, root) {
+        // Without Windows' `\\?\`, so that it is the same folder as the library lists.
+        #[cfg(windows)]
+        return Ok(crate::plasma::plain(path));
+        #[cfg(not(windows))]
         return Ok(path.to_path_buf());
     }
     let mut project = read_project(path)?;
