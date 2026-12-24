@@ -129,6 +129,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Keyframes, groups | 0.4.0 |
 | Colours, forms, bending, brush, mouse, hours, own particles | 0.8.0 |
 | Code | 0.9.0 |
-| Sheets of frames, sharp pixels, mirroring, lower is in front, sounds, the button going down and up in code | 0.11.0 |
+| Sheets of frames, sharp pixels, mirroring, lower is in front, sounds, the button going down and up in code | 0.10.1 |
 
 On the desktop it runs with older versions too, because it brings its own player.

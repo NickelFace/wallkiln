@@ -45,7 +45,7 @@ const EASES = [['linear', T('Even', 'Ровно')], ['in', T('Slow start', 'Пл
 // An earlier WallKiln says that it cannot open what it does not know: keyframes
 // and groups came with 0.4.0, effects and reactions with 0.8.0, code with 0.9.0,
 // sheets of frames, sharp pixels, mirroring, the order by height, the button going down
-// and up and sounds played by code with 0.11.0.
+// and up and sounds played by code with 0.10.1.
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
     const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');

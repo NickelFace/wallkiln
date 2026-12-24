@@ -277,7 +277,7 @@ fn read_design(folder: &Path) -> Result<Value> {
 fn check_design(design: &Value) -> Result<()> {
     // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, and 4 reactions,
     // hours and particles of one's own, since 0.8.0; 5 has code, since 0.9.0; 6 sheets of frames,
-    // sharp pixels, mirroring and the order by height, since 0.11.0.
+    // sharp pixels, mirroring and the order by height, since 0.10.1.
     anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=6).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
