@@ -17,6 +17,13 @@ struct Download {
     done: Receiver<Result<PathBuf, String>>,
 }
 
+/// A line of the menu of a wallpaper of the catalogue.
+enum Picked {
+    Apply,
+    Download,
+    Remove,
+}
+
 #[derive(Default)]
 pub struct Discover {
     /// It is shown instead of the library.
@@ -190,6 +197,8 @@ impl WallkilnApp {
         egui::ScrollArea::vertical().id_salt("discover_scroll").auto_shrink([false; 2]).show(ui, |ui| {
             let (cols, width) = grid_columns(ui.available_width() - 6.0, 165.0, GAP);
             let mut hovered = None;
+            let mut picked = None;
+            let free = self.discover.download.is_none();
             for row in shown.chunks(cols) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
@@ -210,7 +219,30 @@ impl WallkilnApp {
                         if r.hovered() {
                             hovered = Some(item.id.clone());
                         }
-                        if r.clicked() {
+                        // The right button: the same as the buttons beside the list.
+                        let here = self.discover.here.get(&item.id);
+                        let newer = here.is_some_and(|(version, _)| *version < item.version);
+                        r.context_menu(|ui| {
+                            if here.is_some() && ui.button(t!("Apply")).clicked() {
+                                picked = Some((*item, Picked::Apply));
+                                ui.close_menu();
+                            }
+                            if here.is_none() || newer {
+                                let text = if newer { "Update" } else { "Download" };
+                                if ui.add_enabled(free, egui::Button::new(text)).clicked() {
+                                    picked = Some((*item, Picked::Download));
+                                    ui.close_menu();
+                                }
+                            }
+                            if here.is_some() {
+                                ui.separator();
+                                if ui.button(t!("Remove")).clicked() {
+                                    picked = Some((*item, Picked::Remove));
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                        if r.clicked() || r.secondary_clicked() {
                             // What is said below was about the one picked before.
                             if self.discover.selected.as_ref() != Some(&item.id) {
                                 self.status_msg.clear();
@@ -221,6 +253,15 @@ impl WallkilnApp {
                     }
                 });
                 ui.add_space(GAP);
+            }
+            if let Some((item, picked)) = picked {
+                let folder = self.discover.here.get(&item.id).map(|(_, folder)| folder.clone());
+                match (picked, folder) {
+                    (Picked::Download, _) => self.start_download(item),
+                    (Picked::Apply, Some(folder)) => self.apply_wallpaper(&folder),
+                    (Picked::Remove, Some(folder)) => self.remove_folder(&folder),
+                    _ => {}
+                }
             }
             if hovered != self.discover.hovered {
                 self.discover.hovered = hovered;
