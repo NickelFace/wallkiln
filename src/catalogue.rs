@@ -129,19 +129,31 @@ fn trouble(code: Option<i32>) -> &'static str {
 /// Get `path` from the catalogue into the file `to`; `false` when it is not
 /// there. `got` counts the bytes; `stop` ends it.
 pub fn get(path: &str, to: &Path, most: u64, got: &AtomicU64, stop: &AtomicBool) -> Result<bool> {
-    let url = format!("{}/v1/{path}", address()?);
+    fetch(&format!("{}/v1/{path}", address()?), to, most, got, stop, false)
+}
+
+/// Get `url` into the file `to`, as `get` does. With `follow`, redirects are
+/// followed, over https only: GitHub hands its files out from another host.
+pub fn fetch(url: &str, to: &Path, most: u64, got: &AtomicU64, stop: &AtomicBool, follow: bool) -> Result<bool> {
     let part = to.with_extension("part");
     std::fs::create_dir_all(to.parent().context("bad path")?)?;
     let _ = std::fs::remove_file(&part);
-    let mut child = curl()
-        // No settings of the user, no redirects to elsewhere.
-        .args(["--disable", "--silent", "--max-redirs", "0", "--proto", "=https,http", "--connect-timeout", "15"])
+    let mut command = curl();
+    // No settings of the user.
+    command.args(["--disable", "--silent", "--connect-timeout", "15"]);
+    if follow {
+        command.args(["--location", "--max-redirs", "5", "--proto", "=https", "--proto-redir", "=https"]);
+    } else {
+        // No redirects to elsewhere.
+        command.args(["--max-redirs", "0", "--proto", "=https,http"]);
+    }
+    let mut child = command
         .args(["--speed-limit", "100", "--speed-time", "30", "--user-agent", "WallKiln", "--write-out", "%{http_code}"])
         .arg("--max-filesize")
         .arg(most.to_string())
         .arg("--output")
         .arg(&part)
-        .arg(&url)
+        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

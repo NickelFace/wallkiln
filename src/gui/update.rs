@@ -8,10 +8,16 @@ use crate::update::{install, newer, Release};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How often an open window, minimised too, looks for a newer version.
+const EVERY: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Default)]
 pub struct Update {
     asked: Option<Receiver<Option<Release>>>,
+    /// When it last asked.
+    when: Option<Instant>,
     found: Option<Release>,
     /// The user pressed Update and is asked whether now is a good time.
     sure: bool,
@@ -30,6 +36,7 @@ impl Update {
     pub fn ask(&mut self, ctx: &egui::Context) {
         let (send, receive) = channel();
         self.asked = Some(receive);
+        self.when = Some(Instant::now());
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let found = newer().unwrap_or_else(|e| {
@@ -47,7 +54,17 @@ impl WallkilnApp {
     pub(super) fn draw_update(&mut self, ui: &mut egui::Ui) {
         if let Some(found) = self.update.asked.as_ref().and_then(|r| r.try_recv().ok()) {
             self.update.asked = None;
-            self.update.found = found;
+            // No answer, offline perhaps, does not take away a version found before.
+            if found.is_some() {
+                self.update.found = found;
+            }
+        }
+        // Again once an hour, unless it is downloading or was turned off.
+        if self.state.settings.look_for_updates && self.update.asked.is_none() && self.update.getting.is_none() {
+            match self.update.when.map(|w| w.elapsed()) {
+                Some(since) if since < EVERY => ui.ctx().request_repaint_after(EVERY - since),
+                _ => self.update.ask(ui.ctx()),
+            }
         }
         let Some(release) = self.update.found.clone() else { return };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

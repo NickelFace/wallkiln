@@ -485,6 +485,11 @@ fn main() -> Result<()> {
         Command::Release { setup, into, key } => {
             let release = update::prepare(&setup, &into, &key)?;
             println!("WallKiln {}, {:.1} MB, is ready in {}", release.version, release.bytes as f64 / 1e6, into.join("v1").display());
+            println!(
+                "Add {} to the release v{} on GitHub: WallKiln 0.10.3 and newer offer it then. Older ones read it from the catalogue.",
+                into.join("v1").join("release.json").display(),
+                release.version
+            );
         }
 
         Command::Library { move_to } => {
