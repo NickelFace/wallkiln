@@ -2640,6 +2640,7 @@ impl Stored {
 
 /// The button's presses (`true`) and releases since the counts in `known`,
 /// which take turns.
+#[cfg(any(unix, test))]
 pub fn presses(known: &mut [u32; 2], now: [u32; 2]) -> Vec<bool> {
     let mut out = Vec::new();
     // The viewer counts up; anything else is not worth catching up with.

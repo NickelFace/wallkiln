@@ -386,12 +386,7 @@ pub fn set_sound(_on: bool, _output: &str) -> Result<()> {
     Ok(())
 }
 
-/// Show a web page, a copy made by `web::prepare`, with the user properties of its project.
-pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
-    apply_web_online(page, properties, false)
-}
-
-/// Show a web wallpaper; `internet`: the user lets it use the internet (and
+/// Show a web page, a copy made by `web::prepare`, with the user properties of its project; `internet`: the user lets it use the internet (and
 /// its copy was made with the policy that allows that).
 pub fn apply_web_online(page: &Path, properties: &str, internet: bool) -> Result<bool> {
     anyhow::ensure!(crate::win_web::available(), "web wallpapers need the WebView2 runtime from Microsoft, which is not installed");

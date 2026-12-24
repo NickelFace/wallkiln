@@ -879,7 +879,9 @@ impl WallkilnApp {
             }
             properties::Action::Changed => {}
             properties::Action::Apply => self.apply_wallpaper(&folder),
+            #[cfg(windows)]
             properties::Action::Reload if shown => self.apply_wallpaper(&folder),
+            #[cfg(windows)]
             properties::Action::Reload => {}
         }
     }

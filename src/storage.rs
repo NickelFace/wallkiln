@@ -246,8 +246,11 @@ fn repoint_file(file: &Path, moved: &[(PathBuf, PathBuf)]) -> Result<()> {
     Ok(())
 }
 
+/// Where each wallpaper was, and where it went.
+type Moved = Vec<(PathBuf, PathBuf)>;
+
 /// Copy all of `sources` to `to`. Gives where each wallpaper went, and the stand-ins found.
-fn copy_all(sources: &[PathBuf], to: &Path, progress: &mut dyn FnMut(u32)) -> Result<(Vec<(PathBuf, PathBuf)>, Vec<PathBuf>)> {
+fn copy_all(sources: &[PathBuf], to: &Path, progress: &mut dyn FnMut(u32)) -> Result<(Moved, Vec<PathBuf>)> {
     let (mut all, mut stand_ins) = (Vec::new(), Vec::new());
     for source in sources {
         anyhow::ensure!(

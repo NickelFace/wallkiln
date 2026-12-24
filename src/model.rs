@@ -112,12 +112,12 @@ fn read(data: &[u8], per_mesh_flags: bool) -> Result<Vec<Mesh>> {
             layout = Layout::from_flags(flags);
         }
         let size = r.u32()? as usize;
-        if size % (layout.stride * 4) != 0 {
+        if !size.is_multiple_of(layout.stride * 4) {
             bail!("vertices of {material} do not match the model's flags {flags:#x}");
         }
-        let vertices: Vec<f32> = r.bytes(size)?.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        let vertices: Vec<f32> = r.bytes(size)?.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
         let size = r.u32()? as usize;
-        let indices: Vec<u16> = r.bytes(size)?.chunks_exact(2).map(|c| u16::from_le_bytes(c.try_into().unwrap())).collect();
+        let indices: Vec<u16> = r.bytes(size)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         let n = vertices.len() / layout.stride;
         if indices.iter().any(|&i| i as usize >= n) {
             bail!("triangles of {material} point past its vertices");

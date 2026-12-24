@@ -71,7 +71,7 @@ impl Spectrum {
             let mut analyser = Analyser::new();
             let mut bytes = vec![0u8; HOP * 8];
             while stream.read_exact(&mut bytes).is_ok() {
-                let samples = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                let samples = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b));
                 let now = analyser.push(samples);
                 if let Ok(mut v) = shared.lock() {
                     v.copy_from_slice(now);

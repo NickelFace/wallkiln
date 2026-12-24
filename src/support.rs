@@ -440,7 +440,7 @@ fn combo_on(source: &str, chosen: &HashMap<String, i64>, combo: &str) -> bool {
         let json: Value = serde_json::from_str(&l[l.find('{')?..]).ok()?;
         (json["combo"].as_str()? == combo).then(|| json["default"].as_i64().unwrap_or(0))
     });
-    declared.map_or(true, |n| n != 0)
+    declared.is_none_or(|n| n != 0)
 }
 
 /// Materials a `.mdl` model names inside its binary data.

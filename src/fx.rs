@@ -13,10 +13,13 @@ use khronos_egl as egl;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+/// Location, type and size of each uniform asked for; `None` for those a program lacks.
+type Uniforms = HashMap<(glow::Program, String), Option<(glow::UniformLocation, u32, i32)>>;
+
 pub struct Gpu {
     pub gl: glow::Context,
     /// Uniform locations and types, looked up once per program.
-    uniforms: RefCell<HashMap<(glow::Program, String), Option<(glow::UniformLocation, u32, i32)>>>,
+    uniforms: RefCell<Uniforms>,
     /// Vertices of the full quad that most drawing uses.
     quad: glow::VertexArray,
 }
@@ -150,7 +153,6 @@ unsafe fn set_pixel_format(dc: windows_sys::Win32::Graphics::Gdi::HDC) -> Result
 /// A window that a scene is drawn into live, with the context of `Gpu`.
 #[cfg(windows)]
 pub struct Screen {
-    pub window: windows_sys::Win32::Foundation::HWND,
     dc: windows_sys::Win32::Graphics::Gdi::HDC,
 }
 
@@ -167,7 +169,7 @@ impl Gpu {
             let dc = GetDC(window);
             set_pixel_format(dc)?;
             anyhow::ensure!(wglMakeCurrent(dc, rc) != 0, "the window cannot be drawn into");
-            Ok(Screen { window, dc })
+            Ok(Screen { dc })
         }
     }
 

@@ -1050,6 +1050,7 @@ pub fn stands_for(project: &serde_json::Value) -> Vec<String> {
 
 /// The number of the Workshop wallpaper a preset is made from, when neither
 /// that nor anything in its place is here.
+#[cfg(test)]
 pub fn missing_dependency(folder: &Path) -> Option<String> {
     let project = read_project(folder).ok()?;
     let id = project["dependency"].as_str().filter(|d| !d.is_empty())?;

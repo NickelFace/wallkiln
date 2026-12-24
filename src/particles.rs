@@ -330,12 +330,6 @@ impl Field {
 }
 
 impl System {
-    /// Draw `child` around every particle of this system.
-    #[cfg(test)]
-    pub fn follow(&mut self, child: System) {
-        self.attach(child, Spawn::Follow, [0.0, 0.0], 1.0);
-    }
-
     /// Run `child` as `spawn` says, `origin` away from this system's origin.
     pub fn attach(&mut self, child: System, spawn: Spawn, origin: [f32; 2], probability: f32) {
         self.children.push(Child { system: child, spawn, origin, probability });

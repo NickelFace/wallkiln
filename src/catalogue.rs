@@ -421,7 +421,7 @@ mod tests {
         let second = prepare(&from, &server, &about()).unwrap();
         assert_eq!(second.version, 2);
         let items = read_list(&std::fs::read_to_string(server.join("v1/catalogue.json")).unwrap()).unwrap();
-        assert_eq!(items, [second.clone()]);
+        assert_eq!(items, std::slice::from_ref(&second));
 
         let zip = server.join("v1/wallpapers/evening-clock-2.zip");
         check_file(&zip, &second).unwrap();

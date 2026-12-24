@@ -25,6 +25,7 @@ pub enum Action {
     /// Render and show the wallpaper again with its values.
     Apply,
     /// Show the wallpaper again if it is on the desktop: its page must start over.
+    #[cfg(windows)]
     Reload,
 }
 
@@ -40,6 +41,7 @@ pub struct Panel {
     /// A scene must be rendered again to show changed values.
     pub stale: bool,
     /// For a web wallpaper on Windows: whether the user lets it use the internet.
+    #[cfg(windows)]
     internet: Option<bool>,
     /// The setting a file dialog is open for, and where its answer comes from.
     asking: Option<(String, std::sync::mpsc::Receiver<Result<String, ()>>)>,
@@ -74,7 +76,7 @@ impl Panel {
         #[cfg(windows)]
         let internet = (kind == "web").then(|| crate::win::internet_allowed(folder));
         #[cfg(not(windows))]
-        let internet = None;
+        let internet: Option<bool> = None;
         if defs.is_empty() && internet.is_none() {
             return None;
         }
@@ -104,6 +106,7 @@ impl Panel {
             defaults,
             values,
             stale: false,
+            #[cfg(windows)]
             internet,
             asking: None,
             openable: Vec::new(),
@@ -600,6 +603,7 @@ mod tests {
             defaults: Map::new(),
             values: Map::new(),
             stale: false,
+            #[cfg(windows)]
             internet: None,
             asking: None,
             openable: Vec::new(),

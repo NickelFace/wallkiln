@@ -17,12 +17,12 @@ pub enum Group {
     Programs,
 }
 
+#[cfg(target_os = "linux")]
 impl Group {
     pub fn title(self) -> &'static str {
         match self {
             Group::Required => "needed to work",
             Group::Recommended => "recommended",
-            #[cfg(target_os = "linux")]
             Group::Programs => "for wallpapers that are Windows programs",
         }
     }
@@ -37,6 +37,7 @@ pub struct Check {
     /// The packages that bring it, on Debian and Ubuntu; none when no package does.
     pub apt: &'static [&'static str],
     /// The same on Arch.
+    #[cfg(target_os = "linux")]
     pub pacman: &'static [&'static str],
 }
 
@@ -186,7 +187,6 @@ pub fn checks() -> Vec<Check> {
             hint: "Put mpv.exe next to wallkiln.exe or on PATH.",
             group: Group::Required,
             apt: &[],
-            pacman: &[],
         },
         Check {
             ok: runs("ffmpeg"),
@@ -194,7 +194,6 @@ pub fn checks() -> Vec<Check> {
             hint: "Put ffmpeg.exe next to wallkiln.exe or on PATH.",
             group: Group::Required,
             apt: &[],
-            pacman: &[],
         },
         Check {
             ok: crate::win_web::available(),
@@ -202,7 +201,6 @@ pub fn checks() -> Vec<Check> {
             hint: "Install the WebView2 runtime from Microsoft (Windows 11 has it; most Windows 10 do too).",
             group: Group::Recommended,
             apt: &[],
-            pacman: &[],
         },
     ]
 }

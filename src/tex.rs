@@ -169,7 +169,7 @@ fn decode_pixels(format: u32, w: u32, h: u32, p: &[u8]) -> Result<RgbaImage> {
         4 | 6 | 7 => decode_dxt(format, w, h, p)?,
         8 => {
             ensure!(p.len() >= n * 2, "RG88 data too short");
-            p.chunks_exact(2).take(n).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect()
+            p.as_chunks::<2>().0.iter().take(n).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect()
         }
         9 => {
             ensure!(p.len() >= n, "R8 data too short");
