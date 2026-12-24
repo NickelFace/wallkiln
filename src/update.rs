@@ -3,16 +3,20 @@
 
 //! update.rs — learn that a newer WallKiln is out, and install it (Windows).
 //!
-//! Beside the catalogue (`catalogue.rs`) lie `/v1/release.json`, which names
-//! the newest version, and its Setup under `/v1/releases`. The window asks for
-//! the first when it opens, unless that is turned off in Settings. Setup is
-//! downloaded and started only when the user says so, and only when it has the
-//! size and the checksum that `release.json` gives.
+//! The releases of WallKiln on GitHub carry its Setup and, once the maintainer
+//! signed it, `release.json`, which names that version, its size and checksum.
+//! The window looks there when it opens and then once an hour, and so does the
+//! tray, which tells of a new version with a notification of Windows (`win.rs`),
+//! unless that is turned off in Settings. A release without `release.json` is not offered.
+//! Setup is downloaded and started only when the user says so, and only when it
+//! has the size and the checksum that `release.json` gives.
 //!
 //! `release.json` is signed (Ed25519). The secret key is on the maintainer's
-//! computer only, never on the server, so who breaks into the server still
-//! cannot make anybody install something. `update-key.pub` has the public
-//! keys this build trusts: several while one takes the place of another.
+//! computer only, never on GitHub or a server, so who gets into the repository
+//! or its builds still cannot make anybody install something. `update-key.pub`
+//! has the public keys this build trusts: several while one takes the place of
+//! another. WallKiln 0.10.2 and older look for `release.json` beside the
+//! catalogue (`catalogue.rs`) instead.
 
 use anyhow::{Context, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -22,6 +26,10 @@ use std::path::Path;
 const MAX_SETUP: u64 = 1 << 30;
 const TRUSTED: &str = include_str!("../update-key.pub");
 const SECRET_START: &str = "wallkiln-secret-key:";
+/// Where the releases are, `owner/name` on GitHub.
+const REPOSITORY: &str = "NickelFace/wallkiln";
+/// The list of releases GitHub gives; it has the notes of each.
+const MAX_LIST: u64 = 4 << 20;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Release {
@@ -31,6 +39,60 @@ pub struct Release {
     /// Over all of the above, in hexadecimal.
     #[serde(default)]
     pub signature: String,
+    /// Where its Setup is downloaded from. Not signed: the checksum is.
+    #[serde(skip)]
+    pub setup_url: String,
+}
+
+/// A release as GitHub lists it.
+#[derive(Deserialize)]
+struct Listed {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    size: u64,
+    browser_download_url: String,
+}
+
+/// Of the releases in `list` (GitHub's answer), the one with the highest
+/// version that has a Setup and `release.json`: its version, the address of
+/// its `release.json`, and its Setup.
+fn pick(list: &str) -> Result<Option<(String, String, Asset)>> {
+    let listed: Vec<Listed> = serde_json::from_str(list).context("GitHub's list of releases is damaged")?;
+    let ours = format!("https://github.com/{REPOSITORY}/releases/download/");
+    let mut best: Option<(String, String, Asset)> = None;
+    for release in listed.into_iter().filter(|r| !r.draft) {
+        let version = release.tag_name.trim_start_matches('v').to_owned();
+        if parts(&version).is_none() || best.as_ref().is_some_and(|(v, ..)| !is_newer(&version, v)) {
+            continue;
+        }
+        let (mut signed, mut setup) = (None, None);
+        for asset in release.assets.into_iter().filter(|a| a.browser_download_url.starts_with(&ours)) {
+            if asset.name == "release.json" {
+                signed = Some(asset.browser_download_url);
+            } else if asset.name == setup_name(&version) {
+                setup = Some(asset);
+            }
+        }
+        if let (Some(signed), Some(setup)) = (signed, setup) {
+            best = Some((version, signed, setup));
+        }
+    }
+    Ok(best)
+}
+
+/// `release.json` of a release must be about that release and its Setup.
+fn matches(release: &Release, version: &str, setup: &Asset) -> Result<()> {
+    anyhow::ensure!(release.version == version, "release.json of {version} names version {}", release.version);
+    anyhow::ensure!(release.bytes == setup.size, "the Setup of {version} is not the one release.json names");
+    Ok(())
 }
 
 impl Release {
@@ -88,23 +150,45 @@ fn read(text: &str, trusted: &str) -> Result<Release> {
     Ok(release)
 }
 
-/// The newest release when it is newer than this program.
+/// Take away the Setups that have done their work. Only the window, which
+/// downloads them, does this.
 #[cfg(windows)]
-pub fn newer() -> Result<Option<Release>> {
-    use std::sync::atomic::{AtomicBool, AtomicU64};
-    let cache = crate::catalogue::cache()?;
-    // A Setup that has done its work.
+pub fn clear_setups() {
+    let Ok(cache) = crate::catalogue::cache() else { return };
     for entry in std::fs::read_dir(&cache).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with("WallKiln-Setup-") {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    let file = cache.join("release.json");
-    if !crate::catalogue::get("release.json", &file, 64 << 10, &AtomicU64::new(0), &AtomicBool::new(false))? {
-        return Ok(None);
-    }
-    let release = read(&std::fs::read_to_string(&file)?, TRUSTED)?;
-    Ok(is_newer(&release.version, env!("CARGO_PKG_VERSION")).then_some(release))
+}
+
+/// The newest release when it is newer than this program. The window and the
+/// tray may ask at once: each keeps its files apart.
+#[cfg(windows)]
+pub fn newer() -> Result<Option<Release>> {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    let folder = crate::catalogue::cache()?.join(format!("update-{}", std::process::id()));
+    let found = (|| {
+        let get = |url: &str, to: &Path, most| crate::catalogue::fetch(url, to, most, &AtomicU64::new(0), &AtomicBool::new(false), true);
+        let list = folder.join("releases.json");
+        // Pre-releases too: which one is offered, the signature decides.
+        anyhow::ensure!(
+            get(&format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"), &list, MAX_LIST)?,
+            "GitHub does not know {REPOSITORY}"
+        );
+        let Some((version, signed, setup)) = pick(&std::fs::read_to_string(&list)?)? else { return Ok(None) };
+        if !is_newer(&version, env!("CARGO_PKG_VERSION")) {
+            return Ok(None);
+        }
+        let file = folder.join("release.json");
+        anyhow::ensure!(get(&signed, &file, 64 << 10)?, "release.json of {version} is not there");
+        let mut release = read(&std::fs::read_to_string(&file)?, TRUSTED)?;
+        matches(&release, &version, &setup)?;
+        release.setup_url = setup.browser_download_url;
+        Ok(Some(release))
+    })();
+    let _ = std::fs::remove_dir_all(&folder);
+    found
 }
 
 /// Download Setup, check it, and start it. Setup ends this program and starts
@@ -114,7 +198,7 @@ pub fn install(release: &Release, got: &std::sync::atomic::AtomicU64, stop: &std
     let name = setup_name(&release.version);
     let setup = crate::catalogue::cache()?.join(&name);
     anyhow::ensure!(
-        crate::catalogue::get(&format!("releases/{name}"), &setup, release.bytes, got, stop)?,
+        crate::catalogue::fetch(&release.setup_url, &setup, release.bytes, got, stop, true)?,
         "The new version is not there yet."
     );
     let (bytes, sum) = crate::catalogue::checksum(&setup)?;
@@ -122,8 +206,124 @@ pub fn install(release: &Release, got: &std::sync::atomic::AtomicU64, stop: &std
         let _ = std::fs::remove_file(&setup);
         anyhow::bail!("The download is damaged or was changed, so it was not started. Try again later.");
     }
-    std::process::Command::new(&setup).args(["/SILENT", "/NORESTART", "/update=1"]).spawn().context("Setup could not be started")?;
+    start(&setup, Then::Window)
+}
+
+/// What Setup starts when it has installed the new version.
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Then {
+    /// The window, quietly but with Setup's progress shown: the user asked for it.
+    Window,
+    /// Only the tray, with no window of Setup at all: at login.
+    Tray,
+}
+
+/// Start a checked Setup. It ends WallKiln, installs and starts it again.
+#[cfg(windows)]
+pub fn start(setup: &Path, then: Then) -> Result<()> {
+    let (quiet, update) = match then {
+        Then::Window => ("/SILENT", "/update=1"),
+        Then::Tray => ("/VERYSILENT", "/update=tray"),
+    };
+    std::process::Command::new(setup)
+        .args([quiet, "/SUPPRESSMSGBOXES", "/NORESTART", update])
+        .spawn()
+        .context("Setup could not be started")?;
     Ok(())
+}
+
+/// Where the tray keeps a newer version it downloaded by itself.
+#[cfg(windows)]
+fn ready_folder() -> Result<std::path::PathBuf> {
+    Ok(crate::catalogue::cache()?.join("ready"))
+}
+
+/// A newer version downloaded before and ready to install: its release and its
+/// Setup. Its signature, version, size and checksum are checked each time; what
+/// fails, or is not newer than this program any more, is taken away.
+#[cfg(windows)]
+pub fn ready() -> Option<(Release, std::path::PathBuf)> {
+    ready_in(&ready_folder().ok()?, TRUSTED, env!("CARGO_PKG_VERSION"))
+}
+
+#[cfg(any(windows, test))]
+fn ready_in(folder: &Path, trusted: &str, running: &str) -> Option<(Release, std::path::PathBuf)> {
+    let found = (|| -> Result<Option<(Release, std::path::PathBuf)>> {
+        // Written last, once the Setup beside it was checked.
+        let Ok(text) = std::fs::read_to_string(folder.join("release.json")) else { return Ok(None) };
+        let release = read(&text, trusted)?;
+        anyhow::ensure!(is_newer(&release.version, running), "WallKiln {} is installed", release.version);
+        let setup = folder.join(setup_name(&release.version));
+        let (bytes, sum) = crate::catalogue::checksum(&setup)?;
+        anyhow::ensure!(
+            bytes == release.bytes && sum.eq_ignore_ascii_case(&release.sha256),
+            "the Setup of {} was changed",
+            release.version
+        );
+        Ok(Some((release, setup)))
+    })();
+    found.unwrap_or_else(|e| {
+        log::info!("the version downloaded before is not used: {e:#}");
+        let _ = std::fs::remove_dir_all(folder);
+        None
+    })
+}
+
+/// Download the Setup of `release` in the background and keep it, checked, for
+/// `ready`. Only the tray does this, one download at a time.
+#[cfg(windows)]
+pub fn download(release: &Release) -> Result<std::path::PathBuf> {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    if let Some((_, setup)) = ready().filter(|(r, _)| r.version == release.version) {
+        return Ok(setup);
+    }
+    let folder = ready_folder()?;
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder)?;
+    let setup = folder.join(setup_name(&release.version));
+    let got = crate::catalogue::fetch(&release.setup_url, &setup, release.bytes, &AtomicU64::new(0), &AtomicBool::new(false), true);
+    let checked = got.and_then(|there| {
+        anyhow::ensure!(there, "the Setup of {} is not there yet", release.version);
+        let (bytes, sum) = crate::catalogue::checksum(&setup)?;
+        anyhow::ensure!(
+            bytes == release.bytes && sum.eq_ignore_ascii_case(&release.sha256),
+            "the download of {} is damaged",
+            release.version
+        );
+        std::fs::write(folder.join("release.json"), serde_json::to_string_pretty(release)?)?;
+        Ok(())
+    });
+    if let Err(e) = checked {
+        let _ = std::fs::remove_dir_all(&folder);
+        return Err(e);
+    }
+    Ok(setup)
+}
+
+/// Install a version that is ready when the tray starts at login, before any
+/// wallpaper is shown, as Claude does. Once for each version: if its Setup
+/// failed, the tray starts as usual and the Update button stays. True when
+/// Setup was started and the tray should end.
+#[cfg(windows)]
+pub fn install_ready_at_start() -> bool {
+    let Some((release, setup)) = ready() else { return false };
+    let Ok(folder) = ready_folder() else { return false };
+    let tried = folder.join("tried");
+    if std::fs::read_to_string(&tried).is_ok_and(|v| v.trim() == release.version) {
+        return false;
+    }
+    let _ = std::fs::write(&tried, &release.version);
+    match start(&setup, Then::Tray) {
+        Ok(()) => {
+            log::info!("installing WallKiln {}, downloaded before", release.version);
+            true
+        }
+        Err(e) => {
+            log::warn!("WallKiln {} was not installed: {e:#}", release.version);
+            false
+        }
+    }
 }
 
 /// Make a key for signing releases: the secret one into the new file `secret`,
@@ -179,7 +379,7 @@ fn prepare_for(setup: &Path, catalogue: &Path, key: &Path, trusted: &str) -> Res
     }
     std::fs::create_dir_all(top.join("releases"))?;
     std::fs::copy(setup, &to)?;
-    let mut release = Release { version, bytes, sha256, signature: String::new() };
+    let mut release = Release { version, bytes, sha256, signature: String::new(), setup_url: String::new() };
     release.signature = hex(&key.sign(&release.message()).to_bytes());
     anyhow::ensure!(
         is_signed(&release, trusted),
@@ -250,5 +450,96 @@ mod tests {
         assert!(prepare_for(&tmp.join("setup.exe"), &tmp, &secret, &trusted).is_err());
         assert!(read(r#"{"version": "../x", "bytes": 5, "sha256": ""}"#, &trusted).is_err());
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    fn listed(tag: &str, draft: bool, assets: &[(&str, u64)]) -> serde_json::Value {
+        let assets: Vec<_> = assets
+            .iter()
+            .map(|(name, size)| {
+                let url = if name.starts_with("elsewhere/") {
+                    format!("https://example.com/{name}")
+                } else {
+                    format!("https://github.com/{REPOSITORY}/releases/download/{tag}/{name}")
+                };
+                serde_json::json!({"name": name.trim_start_matches("elsewhere/"), "size": size, "browser_download_url": url})
+            })
+            .collect();
+        serde_json::json!({"tag_name": tag, "draft": draft, "prerelease": true, "assets": assets})
+    }
+
+    #[test]
+    fn a_version_downloaded_before_is_checked_again() {
+        let tmp = std::env::temp_dir().join(format!("wallkiln-ready-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ready = tmp.join("ready");
+        std::fs::create_dir_all(&ready).unwrap();
+        let setup = ready.join("WallKiln-Setup-0.11.0.exe");
+        std::fs::write(&setup, "abc").unwrap();
+        let (secret, public) = (tmp.join("keys/update.key"), tmp.join("update-key.pub"));
+        make_key(&secret, &public).unwrap();
+        let trusted = std::fs::read_to_string(&public).unwrap();
+        // As download leaves it: the Setup, and release.json beside it.
+        let release = prepare_for(&setup, &tmp.join("catalogue"), &secret, &trusted).unwrap();
+        let put = || std::fs::write(ready.join("release.json"), serde_json::to_string_pretty(&release).unwrap()).unwrap();
+        put();
+        assert_eq!(ready_in(&ready, &trusted, "0.10.3").map(|(r, s)| (r.version, s)), Some(("0.11.0".into(), setup.clone())));
+
+        // Installed already: it goes.
+        assert!(ready_in(&ready, &trusted, "0.11.0").is_none());
+        assert!(!ready.exists());
+        // Changed after it was checked: it goes.
+        std::fs::create_dir_all(&ready).unwrap();
+        std::fs::write(&setup, "abd").unwrap();
+        put();
+        assert!(ready_in(&ready, &trusted, "0.10.3").is_none());
+        assert!(!ready.exists());
+        // Signed by another key: it goes.
+        std::fs::create_dir_all(&ready).unwrap();
+        std::fs::write(&setup, "abc").unwrap();
+        put();
+        assert!(ready_in(&ready, "", "0.10.3").is_none());
+        assert!(!ready.exists());
+        // Still downloading, release.json not there yet: it stays.
+        std::fs::create_dir_all(&ready).unwrap();
+        std::fs::write(ready.join("WallKiln-Setup-0.11.0.part"), "a").unwrap();
+        assert!(ready_in(&ready, &trusted, "0.10.3").is_none());
+        assert!(ready.join("WallKiln-Setup-0.11.0.part").exists());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn the_highest_signed_release_on_github_is_picked() {
+        let list = serde_json::json!([
+            // Newer, but nobody signed it yet.
+            listed("v0.11.0", false, &[("WallKiln-Setup-0.11.0.exe", 9), ("SHA256SUMS", 1)]),
+            // Signed, but a draft.
+            listed("v0.10.9", true, &[("WallKiln-Setup-0.10.9.exe", 9), ("release.json", 1)]),
+            // Its files are not on GitHub.
+            listed("v0.10.8", false, &[("elsewhere/WallKiln-Setup-0.10.8.exe", 9), ("elsewhere/release.json", 1)]),
+            // A Setup of another version.
+            listed("v0.10.7", false, &[("WallKiln-Setup-0.10.6.exe", 9), ("release.json", 1)]),
+            listed("v0.10.3", false, &[("WallKiln-Setup-0.10.3.exe", 7), ("release.json", 1)]),
+            listed("v0.10.10", false, &[("WallKiln-Setup-0.10.10.exe", 8), ("release.json", 1)]),
+            listed("latest", false, &[("release.json", 1)]),
+        ])
+        .to_string();
+        let (version, signed, setup) = pick(&list).unwrap().unwrap();
+        assert_eq!(version, "0.10.10");
+        assert_eq!(signed, format!("https://github.com/{REPOSITORY}/releases/download/v0.10.10/release.json"));
+        assert_eq!((setup.name.as_str(), setup.size), ("WallKiln-Setup-0.10.10.exe", 8));
+
+        let mut release =
+            Release { version: "0.10.10".into(), bytes: 8, sha256: String::new(), signature: String::new(), setup_url: String::new() };
+        assert!(matches(&release, &version, &setup).is_ok());
+        release.bytes = 9;
+        assert!(matches(&release, &version, &setup).is_err(), "another Setup");
+        release.bytes = 8;
+        // A signed release.json of an older version put into a newer release.
+        release.version = "0.10.3".into();
+        assert!(matches(&release, &version, &setup).is_err());
+
+        assert!(pick("[]").unwrap().is_none());
+        assert!(pick(&serde_json::json!([listed("v0.11.0", false, &[("WallKiln-Setup-0.11.0.exe", 9)])]).to_string()).unwrap().is_none());
+        assert!(pick("{\"message\": \"API rate limit exceeded\"}").is_err());
     }
 }

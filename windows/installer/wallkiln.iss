@@ -54,16 +54,20 @@ Name: "{userdesktop}\WallKiln"; Filename: "{app}\wallkiln.exe"; Parameters: "gui
 [Registry]
 ; WallKiln writes this value when "Start at login" is on. Setup only removes it on uninstall.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "WallKiln"; ValueType: none; Flags: dontcreatekey uninsdeletevalue
+; WallKiln writes this for its notifications of a newer version. Setup only removes it on uninstall.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\WallKiln.WallKiln"; ValueType: none; Flags: dontcreatekey uninsdeletekey
 
 [Run]
 Filename: "{app}\wallkiln.exe"; Parameters: "gui"; Description: "{cm:LaunchProgram,WallKiln}"; Flags: nowait postinstall skipifsilent
-; The Update button of WallKiln runs Setup silently and wants it to start again.
-Filename: "{app}\wallkiln.exe"; Parameters: "gui"; Flags: nowait skipifnotsilent; Check: IsUpdate
+; WallKiln runs Setup silently to update itself and wants it to start again:
+; /update=1 the window (the user asked), /update=tray only the tray (at login).
+Filename: "{app}\wallkiln.exe"; Parameters: "gui"; Flags: nowait skipifnotsilent; Check: UpdateStarts('1')
+Filename: "{app}\wallkiln.exe"; Parameters: "tray"; Flags: nowait skipifnotsilent; Check: UpdateStarts('tray')
 
 [Code]
-function IsUpdate: Boolean;
+function UpdateStarts(What: String): Boolean;
 begin
-  Result := ExpandConstant('{param:update|0}') = '1';
+  Result := ExpandConstant('{param:update|0}') = What;
 end;
 
 // Closes only the WallKiln of this install folder. Its mpv ends with it (job object).

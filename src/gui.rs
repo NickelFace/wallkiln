@@ -472,6 +472,7 @@ impl WallkilnApp {
                     self.status_msg = tf!("{title} is saved in the library.", title = title);
                 }
                 Edited::Applied(folder) => {
+                    log::info!("the editor applied {}", folder.display());
                     self.state.last_applied = Some(folder);
                     save_gui_state(&self.state);
                     self.status_msg = t!("Wallpaper applied.").into();
@@ -955,15 +956,18 @@ impl WallkilnApp {
     }
 
     fn apply_wallpaper(&mut self, path: &Path) {
+        log::info!("apply {}{}", path.display(), self.target_screen.map(|n| format!(" on screen {n}")).unwrap_or_default());
         #[cfg(windows)]
         if let Some(program) = wallpaper_program(path) {
             if !crate::win::program_allowed(&program) {
+                log::info!("waiting for the user to allow the program {}", program.display());
                 self.confirm_program = Some((path.to_path_buf(), program));
                 return;
             }
         }
         // Replace whatever is running: one wallpaper process at a time.
         if send_socket_cmd("stop") {
+            log::info!("asked the running wallpaper process to stop");
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
 
@@ -978,6 +982,7 @@ impl WallkilnApp {
         command.arg("run").arg(path).args(self.target_screen.map(|n| format!("--screen={n}")));
         match progress::Progress::spawn(&mut command) {
             Ok((child, progress)) => {
+                log::info!("started the apply process {}", child.id());
                 self.daemon_process = Some(child);
                 self.applying = progress;
                 self.status_msg = t!("Applying…").into();
@@ -985,6 +990,7 @@ impl WallkilnApp {
                 save_gui_state(&self.state);
             }
             Err(e) => {
+                log::error!("cannot start the apply process: {e:#}");
                 self.status_msg = tf!("Failed to start: {e}", e = e);
             }
         }
@@ -992,6 +998,7 @@ impl WallkilnApp {
 
     fn stop_rendering(&mut self) {
         if let Some(mut child) = self.daemon_process.take() {
+            log::info!("stopping the apply process {} before it ended", child.id());
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -1025,6 +1032,7 @@ impl WallkilnApp {
         self.stop_rendering();
         match progress::Progress::spawn(std::process::Command::new(crate::desktop::executable()).arg("refresh").arg(&retune.folder)) {
             Ok((child, progress)) => {
+                log::info!("started the apply process {}", child.id());
                 self.daemon_process = Some(child);
                 self.applying = progress;
                 self.status_msg = t!("Rendering with the new settings…").into();
@@ -1622,7 +1630,7 @@ impl WallkilnApp {
                     #[cfg(windows)]
                     {
                         ui.label(t!("Look for updates:"))
-                            .on_hover_text(t!("Asks the server of Discover for a newer WallKiln when the window opens"));
+                            .on_hover_text(t!("Looks on GitHub for a newer WallKiln when the window opens and then once an hour"));
                         ui.checkbox(&mut self.state.settings.look_for_updates, "");
                         ui.end_row();
                     }
@@ -1666,6 +1674,7 @@ impl eframe::App for WallkilnApp {
         // Report when the apply process is done (a video wallpaper needs no process afterwards).
         if let Some(status) = self.daemon_process.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
             self.daemon_process = None;
+            log::info!("the apply process ended: {status}");
             self.status_msg =
                 if status.success() { "Wallpaper applied.".into() } else { tf!("Failed to apply ({status}).", status = status) };
             self.plugin_updated = crate::plasma::plugin_waits_for_restart();
@@ -2307,6 +2316,12 @@ fn load_gui_state() -> GuiState {
     state
 }
 
+/// Whether *Settings → Look for updates* is on, for the tray.
+#[cfg(windows)]
+pub fn looks_for_updates() -> bool {
+    load_gui_state().settings.look_for_updates
+}
+
 fn save_gui_state(state: &GuiState) {
     if !storage::may_save() {
         return;
@@ -2466,7 +2481,7 @@ fn take_socket(socket: &Path) {
 // ── Public entry point ────────────────────────────────────────────────────────
 
 /// Launch the egui GUI window.
-pub fn run_gui(restore: bool, minimized: bool) -> anyhow::Result<()> {
+pub fn run_gui(restore: bool, minimized: bool, update: bool) -> anyhow::Result<()> {
     // Beside the user's own window, when a debug build is tried out.
     let trial = cfg!(debug_assertions) && std::env::var_os("WALLKILN_TEST_CONFIG").is_some();
     if !trial {
@@ -2500,7 +2515,15 @@ pub fn run_gui(restore: bool, minimized: bool) -> anyhow::Result<()> {
             if minimized {
                 cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
-            Ok(Box::new(WallkilnApp::new(cc, restore)))
+            #[allow(unused_mut)]
+            let mut app = WallkilnApp::new(cc, restore);
+            #[cfg(windows)]
+            if update {
+                app.update.install_when_found(&cc.egui_ctx);
+            }
+            #[cfg(not(windows))]
+            let _ = update;
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| anyhow::anyhow!("GUI error: {e}"))

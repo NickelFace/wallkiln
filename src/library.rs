@@ -36,9 +36,23 @@ pub fn root() -> Option<PathBuf> {
     let mut known = ROOT.lock().ok()?;
     if known.is_none() {
         let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
-        *known = config.library.or_else(default_root);
+        let written = config.library.or_else(default_root)?;
+        // Until the folder is there it has no spelling of its own: ask again next time.
+        let Some(spelt) = spelt(&written) else { return Some(written) };
+        *known = Some(spelt);
     }
     known.clone()
+}
+
+/// A folder spelt as the system spells it, if it is there. A library named in
+/// the settings by a short name (`C:\PROGRA~1\...`), through a link or with
+/// `..` would else be one folder under two names: wallpapers in it are found
+/// by their full names and compared with it.
+fn spelt(folder: &Path) -> Option<PathBuf> {
+    let real = folder.canonicalize().ok()?;
+    #[cfg(windows)]
+    let real = crate::plasma::plain(&real);
+    Some(real)
 }
 
 /// The library has moved: read its place again.
@@ -313,6 +327,10 @@ pub fn in_library(path: &Path, root: &Path) -> bool {
 /// takes the place of the copy and the editor still changes it.
 fn adopt(path: &Path, root: &Path) -> Result<PathBuf> {
     if in_library(path, root) {
+        // Without Windows' `\\?\`, so that it is the same folder as the library lists.
+        #[cfg(windows)]
+        return Ok(crate::plasma::plain(path));
+        #[cfg(not(windows))]
         return Ok(path.to_path_buf());
     }
     let mut project = read_project(path)?;
@@ -759,7 +777,29 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("wallkiln-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("in")).unwrap();
+        // Spelt as the system spells it: Windows may give the temporary folder a short name (RUNNER~1).
+        let tmp = tmp.canonicalize().unwrap();
+        #[cfg(windows)]
+        let tmp = crate::plasma::plain(&tmp);
         tmp
+    }
+
+    #[test]
+    fn a_library_named_in_a_roundabout_way_gets_one_spelling() {
+        let tmp = temp("spelt");
+        let real = spelt(&tmp).unwrap();
+        assert_eq!(spelt(&tmp.join("in").join("..")).unwrap(), real);
+        assert_eq!(spelt(&tmp.join("in/../in")).unwrap(), real.join("in"));
+        assert!(!real.to_string_lossy().starts_with(r"\\?\"), "a plain path, as the library lists them");
+        assert_eq!(spelt(&tmp.join("not there")), None, "asked again once it is there");
+        // Windows' short names, where this disk has them.
+        #[cfg(windows)]
+        if let (Ok(long), true) = (std::env::var("ProgramFiles"), Path::new(r"C:\PROGRA~1").is_dir()) {
+            if long.eq_ignore_ascii_case(r"C:\Program Files") {
+                assert_eq!(spelt(Path::new(r"C:\PROGRA~1")).unwrap(), PathBuf::from(r"C:\Program Files"));
+            }
+        }
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     #[test]
