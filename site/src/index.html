@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WallKiln: live wallpapers for KDE Plasma and Windows</title>
+<meta name="description" content="Free, open source live wallpapers for KDE Plasma 6 and Windows. Plays videos, animated scenes and web pages behind your icons, without Steam.">
+<meta name="theme-color" content="#15161f">
+<link rel="canonical" href="https://wallkiln.maks.top/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://wallkiln.maks.top/">
+<meta property="og:title" content="WallKiln: live wallpapers, without Steam">
+<meta property="og:description" content="Videos, animated scenes and web pages behind your icons on KDE Plasma 6 and Windows. Free and open source.">
+<meta property="og:image" content="https://wallkiln.maks.top/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/img/wallkiln.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/ubuntu-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/css/site.css">
+<script src="/js/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="bar">
+  <a class="brand" href="/"><img src="/img/wallkiln.svg" alt="" width="32" height="32">WallKiln</a>
+  <nav aria-label="Main">
+    <a href="#wallpapers">Wallpapers</a>
+    <a href="#editor">Editor</a>
+    <a href="https://github.com/NickelFace/wallkiln/blob/main/docs/README.md">Docs</a>
+    <a href="https://github.com/NickelFace/wallkiln">GitHub</a>
+    <a class="small button" href="#download">Download</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero">
+  <img class="fill" src="/img/vesper.webp" alt="" fetchpriority="high">
+  <iframe class="fill" id="sky" title="Vesper, a WallKiln wallpaper, running" tabindex="-1" aria-hidden="true"></iframe>
+  <div class="hero-in wrap">
+    <div>
+      <h1>Live wallpapers, without Steam</h1>
+      <p class="lead">WallKiln plays videos, animated scenes and web pages behind your desktop icons on KDE Plasma 6 and Windows. It is free, open source and written in Rust.</p>
+      <p class="actions"><a class="button" id="get" href="#download">Download</a> <a class="button plain" href="#wallpapers">See the wallpapers</a></p>
+    </div>
+    <div id="hours" hidden>
+      <p>This background is Vesper, one of the wallpapers. Its sky follows your clock, and you can move it.</p>
+      <div class="hours" role="group" aria-label="Time of day in the background">
+        <button type="button" data-time="auto" aria-pressed="true">Now</button>
+        <button type="button" data-time="dawn" aria-pressed="false">Sunrise</button>
+        <button type="button" data-time="day" aria-pressed="false">Day</button>
+        <button type="button" data-time="sunset" aria-pressed="false">Sunset</button>
+        <button type="button" data-time="dusk" aria-pressed="false">Blue hour</button>
+        <button type="button" data-time="night" aria-pressed="false">Night</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="wallpapers" class="wrap">
+  <div class="head">
+    <h2>{{COUNT}} wallpapers to start with</h2>
+    <p>They were made for WallKiln and are free for any use (CC0). Pick one and it runs right here, in the page. In the app you find them under Discover.</p>
+  </div>
+  <div id="stage">
+    <div class="screen">
+      <img src="/img/w/{{FIRST_ID}}.jpg" alt="" width="1280" height="720">
+      <iframe title="{{FIRST_TITLE}}, running" hidden></iframe>
+      <button type="button" class="button" id="run" hidden>Run it here</button>
+    </div>
+    <div class="about" aria-live="polite">
+      <h3 id="w-title">{{FIRST_TITLE}}</h3>
+      <p id="w-text">{{FIRST_TEXT}}</p>
+      <p id="still-note" hidden>This one is a video, so the page shows a still picture of it.</p>
+      <p class="actions">
+        <a class="button plain" id="w-get" href="{{FIRST_ZIP}}">Download ZIP, {{FIRST_SIZE}}</a>
+        <button type="button" class="button plain" id="beat" aria-pressed="false" hidden>Sample beat</button>
+      </p>
+    </div>
+  </div>
+  <ul id="tiles">
+{{TILES}}
+  </ul>
+</section>
+
+<section class="wrap split">
+  <div>
+    <h2>Bring your own</h2>
+    <p>Import a file or a folder and WallKiln keeps a copy in its library. Each monitor can have its own wallpaper, and the panel on the right shows whatever settings that wallpaper has.</p>
+    <dl class="kinds">
+      <div><dt>Video, picture, GIF</dt><dd>MP4, WebM, MKV, MOV, AVI and the usual picture formats, with sound if you want it.</dd></div>
+      <div><dt>Web page</dt><dd>An HTML file or a folder with one. It gets your mouse and can follow the music.</dd></div>
+      <div><dt>Wallpaper Engine scene</dt><dd>Reads the <code>scene.pkg</code> files you already have. Some shaders and particle steps are still missing, and <code>wallkiln check</code> tells you which.</dd></div>
+      <div><dt>Program</dt><dd>A Windows program as wallpaper, on Linux through Wine. WallKiln asks before it starts one.</dd></div>
+    </dl>
+  </div>
+  <img class="shot" src="/img/library.webp" width="1024" height="600" loading="lazy" alt="The WallKiln window: a library of wallpapers on the left, the settings of Vesper on the right">
+</section>
+
+<section id="editor" class="wrap split flip">
+  <div>
+    <h2>Or make one</h2>
+    <p>The editor builds a wallpaper from layers: pictures, videos, text, clocks, shapes, particles and bars that move with the sound. A timeline animates them, and you can start from a sample.</p>
+    <p>When layers are not enough, a layer takes a few lines of JavaScript. This one turns, and changes colour when you click it:</p>
+<pre><code>function update() {
+  thisLayer.rot += 30 * engine.frametime;
+}
+function cursorClick() {
+  thisLayer.color = '#ffc24b';
+}</code></pre>
+    <p><a href="https://github.com/NickelFace/wallkiln/blob/main/docs/editor.md">How the editor works</a> and <a href="https://github.com/NickelFace/wallkiln/blob/main/docs/scripting.md">what code can do</a></p>
+  </div>
+  <img class="shot" src="/img/editor.webp" width="1280" height="559" loading="lazy" alt="The WallKiln editor with a sample wallpaper: two eyes that follow the mouse, the layer list and the timeline">
+</section>
+
+<section class="wrap manners">
+  <h2>It keeps out of the way</h2>
+  <div class="cols">
+    <div><h3>Stops when nobody is looking</h3><p>A maximized or full-screen window pauses the wallpaper on that monitor. Battery power and the lock screen can pause it too.</p></div>
+    <div><h3>Web pages stay in their folder</h3><p>A web wallpaper sees only its own files. On Windows it has no internet until you allow it for that page.</p></div>
+    <div><h3>Updates are signed</h3><p>On Windows the app installs an update only when its signature fits the key built into it. Even someone who takes over this server cannot send you a fake one.</p></div>
+    <div><h3>Assistants are off by default</h3><p>Switch on MCP in the settings and an AI assistant can choose or build wallpapers. It cannot delete yours or start programs.</p></div>
+  </div>
+</section>
+
+<section id="download">
+  <div class="wrap">
+    <div class="head">
+      <h2>Download WallKiln {{VERSION}}</h2>
+      <p>This is a pre-release of a young project, in use on two computers so far. Expect rough edges, and please <a href="https://github.com/NickelFace/wallkiln/issues">report them</a>.</p>
+    </div>
+    <div class="get">
+      <article>
+        <h3>Windows 10 and 11</h3>
+        <p><a class="button" id="get-exe" href="{{EXE}}">Installer, {{EXE_SIZE}}</a></p>
+        <p>The video player and encoder it needs come with it. Windows does not know the publisher yet, so SmartScreen may warn you. You can compare the file with <a href="{{SUMS}}">SHA256SUMS</a>.</p>
+      </article>
+      <article>
+        <h3>Kubuntu with Plasma 6</h3>
+        <p><a class="button" id="get-deb" href="{{DEB}}">Package, {{DEB_SIZE}}</a></p>
+        <p>Install it from the folder you saved it in. <code>wallkiln setup</code> then lists what is missing and asks before it installs anything.</p>
+        <div class="cmd"><pre><code>sudo apt install ./{{DEB_NAME}}
+wallkiln setup
+wallkiln gui</code></pre><button type="button" data-copy hidden>Copy</button></div>
+      </article>
+    </div>
+    <p class="more">On Linux WallKiln needs KDE Plasma 6. Other desktops are not supported. For Arch there is a <a href="https://github.com/NickelFace/wallkiln/blob/main/packaging/arch/PKGBUILD">PKGBUILD</a> that has not been tried on Arch yet, and you can always <a href="https://github.com/NickelFace/wallkiln#from-source">build from source</a>.</p>
+    <p><a href="{{NOTES}}">What changed in {{VERSION}}</a></p>
+  </div>
+</section>
+</main>
+
+<footer class="wrap">
+  <p><a class="brand" href="/"><img src="/img/wallkiln.svg" alt="" width="28" height="28">WallKiln</a></p>
+  <p>Free software under the <a href="https://github.com/NickelFace/wallkiln/blob/main/LICENSE">GPL-3.0 or later</a>. Not affiliated with Wallpaper Engine, Valve or Steam. This page sets no cookies and counts no visitors.</p>
+  <p><a href="https://github.com/NickelFace/wallkiln/releases">All releases</a> <a href="https://github.com/NickelFace/wallkiln/issues">Issues</a> <a href="https://maks.top">maks.top</a></p>
+</footer>
+</body>
+</html>

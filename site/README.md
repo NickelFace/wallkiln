@@ -1,0 +1,15 @@
+# wallkiln.maks.top
+
+Landing page of WallKiln. Plain HTML, CSS and JavaScript, no framework.
+
+```bash
+python3 build.py                 # reads the live catalogue and the newest release, writes public/
+npx wrangler dev                 # look at it on http://localhost:8787
+npx wrangler deploy              # publish
+```
+
+Text is in `src/index.html`, everything else in `static/`. Build and deploy again after a release or a new wallpaper in Discover.
+
+The hostname also serves the Discover catalogue and the update feed (`/v1/`, R2 bucket `wallkiln-catalogue`). The Worker
+passes `/v1/` through. After each deploy check that `/v1/catalogue.json` and `/v1/release.json` still answer 200.
+To take the site down, delete the Worker route; the bucket is not touched.
