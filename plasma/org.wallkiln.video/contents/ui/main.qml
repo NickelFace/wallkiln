@@ -14,6 +14,12 @@ WallpaperItem {
         const v = parseFloat(root.configuration.Volume)
         return isNaN(v) ? 1 : Math.max(0, Math.min(1, v))
     }
+    // Where this wallpaper is. Plasma 6.6 can leave a desktop without a screen
+    // number (seen after login): then its screenGeometry is empty, and the
+    // window this item is shown in still knows its monitor.
+    readonly property rect screenRect: root.parent && root.parent.screenGeometry.width > 0
+        ? root.parent.screenGeometry
+        : Qt.rect(Screen.virtualX, Screen.virtualY, Screen.width, Screen.height)
     // New on every Apply, so choosing a wallpaper again gives it another try.
     readonly property string attempt: page + " " + root.configuration.WebStamp
 
@@ -56,7 +62,7 @@ WallpaperItem {
     function playGame() {
         rulesShown = false
         const program = root.configuration.LiveProgram || "wallkiln"
-        const g = root.parent.screenGeometry
+        const g = root.screenRect
         const at = Math.round(g.x + g.width / 2) + "," + Math.round(g.y + g.height / 2)
         launcher.connectSource("'" + program.replace(/'/g, "'\\''") + "' play --at " + at)
     }
@@ -209,7 +215,7 @@ WallpaperItem {
     WindowWatcher {
         id: watcher
 
-        screenGeometry: root.parent.screenGeometry
+        screenGeometry: root.screenRect
     }
 
     // On battery: no AC adapter plugged in (a desktop has none, so never).
@@ -319,7 +325,7 @@ WallpaperItem {
         source: "WebView.qml"
 
         onLoaded: {
-            const screen = root.parent.screenGeometry
+            const screen = root.screenRect
             item.store = "wallkiln-" + screen.x + "-" + screen.y
             item.source = Qt.binding(() => root.page)
             item.properties = Qt.binding(() => root.configuration.WebProperties)
