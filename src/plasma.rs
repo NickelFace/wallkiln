@@ -105,9 +105,21 @@ pub fn is_plasma() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().contains("KDE")
 }
 
+/// Plasma 6.6 can report `screen == -1` for every desktop (seen right after
+/// login), although `desktopForScreen()` still knows which desktop is on which
+/// monitor. Scripts say `d.screen`; this looks the screen up that way instead.
+const SCREEN_OF: &str = "function screenOf(d) { if (d.screen >= 0) return d.screen; \
+    for (let i = 0; i < screenCount; i++) { const x = desktopForScreen(i); if (x && x.id == d.id) return i; } \
+    return -1; } ";
+
+fn with_screen_lookup(script: &str) -> String {
+    if script.contains("d.screen") { format!("{SCREEN_OF}{}", script.replace("d.screen", "screenOf(d)")) } else { script.to_owned() }
+}
+
 fn evaluate(script: &str) -> Result<String> {
+    let script = with_screen_lookup(script);
     let out = Command::new("qdbus6")
-        .args(["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", script])
+        .args(["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", &script])
         .output()
         .context("running qdbus6")?;
     anyhow::ensure!(out.status.success(), "Plasma refused the request: {}", String::from_utf8_lossy(&out.stderr).trim());
@@ -708,6 +720,14 @@ mod tests {
         assert_eq!(serde_json::from_str::<serde_json::Value>(&words_in("en-AU")).unwrap(), serde_json::json!({}));
         let widget: serde_json::Value = serde_json::from_str(&widget_words_in("uk")).unwrap();
         assert_eq!(widget.as_object().map(|o| o.len()), Some(13));
+    }
+
+    #[test]
+    fn screens_are_looked_up_when_plasma_does_not_say() {
+        let s = with_screen_lookup("for (const d of desktops()) { if (d.screen != 1) continue; }");
+        assert!(s.starts_with("function screenOf(d)"));
+        assert!(s.contains("screenOf(d) != 1") && s.contains("desktopForScreen(i)"));
+        assert_eq!(with_screen_lookup("print(1)"), "print(1)");
     }
 
     #[test]
