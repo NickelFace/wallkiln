@@ -113,7 +113,11 @@ const SCREEN_OF: &str = "function screenOf(d) { if (d.screen >= 0) return d.scre
     return -1; } ";
 
 fn with_screen_lookup(script: &str) -> String {
-    if script.contains("d.screen") { format!("{SCREEN_OF}{}", script.replace("d.screen", "screenOf(d)")) } else { script.to_owned() }
+    if script.contains("d.screen") {
+        format!("{SCREEN_OF}{}", script.replace("d.screen", "screenOf(d)"))
+    } else {
+        script.to_owned()
+    }
 }
 
 fn evaluate(script: &str) -> Result<String> {
