@@ -21,6 +21,7 @@
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLExtraFunctions>
+#include <QPointer>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -82,6 +83,7 @@ void waitForStore(const QString &folder)
 // Draws the window's scene into a texture and hands it over.
 class Painter : public QObject
 {
+    Q_OBJECT
 public:
     Painter(QQuickWindow *window, QQuickRenderControl *control, QOpenGLContext *gl, QOffscreenSurface *surface, uchar *map, int socket, QSize pixels, qreal scale)
         : m_window(window)
@@ -126,6 +128,13 @@ public:
         connect(control, &QQuickRenderControl::sceneChanged, this, &Painter::ask);
         m_since.start();
         m_age.start();
+    }
+
+    // The page; what changed while it was `still` is not told again.
+    void setHost(QObject *host)
+    {
+        m_host = host;
+        connect(host, SIGNAL(stillChanged()), this, SLOT(ask()));
     }
 
 private:
@@ -197,7 +206,7 @@ private:
         return 0;
     }
 
-    void ask()
+    Q_SLOT void ask()
     {
         if (!m_tick.isActive())
             m_tick.start(qMax<qint64>(0, FrameMs - m_since.elapsed()));
@@ -210,6 +219,8 @@ private:
             m_again = true;
             return;
         }
+        if (m_host && m_host->property("still").toBool())
+            return;
         m_since.start();
         m_gl->makeCurrent(m_surface);
         m_control->polishItems();
@@ -283,6 +294,7 @@ private:
         }
     }
 
+    QPointer<QObject> m_host;
     QQuickWindow *m_window;
     QQuickRenderControl *m_control;
     QOpenGLContext *m_gl;
@@ -401,6 +413,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "WallKiln web: %s\n", qPrintable(component.errorString()));
         return 6;
     }
+    painter.setHost(host);
     host->setParentItem(window->contentItem());
     host->setSize(size);
 

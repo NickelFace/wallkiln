@@ -367,6 +367,9 @@ Item {
 
     onPausedChanged: pause()
 
+    // Hidden by a pause: nothing but black is left to draw.
+    readonly property bool hidden: !view.visible
+
     Timer {
         id: freeze
 

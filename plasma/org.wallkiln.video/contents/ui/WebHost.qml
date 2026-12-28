@@ -10,6 +10,9 @@ Item {
     // A line for Plasma.
     signal asked(string line)
 
+    // Nothing is drawn meanwhile, so that Plasma keeps the last frame.
+    readonly property bool still: page.hidden
+
     function order(line) {
         let what
         try {
