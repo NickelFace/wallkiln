@@ -578,7 +578,7 @@ mod tests {
         // Without it the rest is as it was: what a WallKiln before this one reads.
         let plain = Release { deb: None, ..release.clone() };
         assert_eq!(prepare_for(&setup, None, &tmp, &secret, &trusted).unwrap(), plain);
-        assert!(!std::fs::read_to_string(tmp.join("v1/release.json")).unwrap().contains("deb"));
+        assert!(!std::fs::read_to_string(tmp.join("v1/release.json")).unwrap().contains("\"deb\""));
 
         for bad in
             ["wallkiln_0.15.1_amd64.deb", "wallkiln_0.15.01_amd64.deb", "wallkiln_0.15.0_../a.deb", "wallkiln_0.15.0.deb", "0.15.0.deb"]
