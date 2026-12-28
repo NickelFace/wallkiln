@@ -16,6 +16,7 @@ addEventListener('keydown', e => {
             KeyA: () => select(design.layers.filter(l => !l.locked && l.visible !== false).map(l => l.id)) }[e.code];
         if (act) does(act);
     } else if (e.code === 'Delete' || e.code === 'Backspace') does(() => removeKey() || remove());
+    else if (TOOLS.some(t => t[3] === e.code) && !e.altKey) does(() => pickTool(TOOLS.find(t => t[3] === e.code)[0]));
     else if (e.code === 'Escape') { if (brush) stopBrush(); else if (trying) tryOut(false); else if (pickedKey) { pickedKey = null; drawTimeline(); } else select([]); }
     // On a button the space bar presses it.
     else if (e.code === 'Space' && document.activeElement.tagName !== 'BUTTON') does(() => play(!player.playing));
@@ -64,7 +65,7 @@ function begin(d) {
 function words() {
     document.documentElement.lang = LANGUAGE;
     document.title = T('WallKiln editor', 'Редактор WallKiln');
-    for (const [id, text] of [['save', T('Save', 'Сохранить')], ['apply', T('Put on desktop', 'На рабочий стол')], ['about', T('Description…', 'Описание…')], ['add-head', T('Add', 'Добавить')],
+    for (const [id, text] of [['save', T('Save', 'Сохранить')], ['apply', T('Put on desktop', 'На рабочий стол')], ['about', T('Description…', 'Описание…')], ['add-open', T('＋ Add a layer', '＋ Добавить слой')], ['tab-layers', T('Layers', 'Слои')], ['tab-scene', T('Scene options', 'Сцена')],
         ['layers-head', T('Layers, front first', 'Слои, верхний — первый')], ['info-ok', T('Done', 'Готово')]]) $(id).textContent = text;
     for (const [id, text] of [['undo', T('Undo (Ctrl+Z)', 'Отменить (Ctrl+Z)')], ['redo', T('Redo (Ctrl+Y)', 'Вернуть (Ctrl+Y)')], ['zoom-out', T('Smaller (Ctrl+−)', 'Мельче (Ctrl+−)')],
         ['zoom-in', T('Larger (Ctrl++)', 'Крупнее (Ctrl++)')], ['zoom-value', T('Show all (Ctrl+0)', 'Всё целиком (Ctrl+0)')]]) $(id).title = $(id).ariaLabel = text;
@@ -75,6 +76,10 @@ function words() {
 }
 function actions() {
     for (const [type, t] of Object.entries(TYPES)) $('add').append(el('button', { textContent: t.sign + '  ' + t.name, onclick: () => t.pick ? browse(t.pick, names => { for (const n of names) add(type, { asset: n }); }) : add(type) }));
+    for (const b of $('add').children) b.addEventListener('click', () => { $('add').hidden = true; });
+    $('add-open').onclick = () => { $('add').hidden = !$('add').hidden; $('add-open').ariaExpanded = !$('add').hidden; };
+    const tab = name => { for (const n of ['layers', 'scene']) { $('pane-' + n).hidden = n !== name; $('tab-' + n).classList.toggle('on', n === name); $('tab-' + n).ariaSelected = n === name; } };
+    $('tab-layers').onclick = () => tab('layers'); $('tab-scene').onclick = () => tab('scene'); tab('layers');
     $('undo').onclick = undo; $('redo').onclick = redo;
     $('zoom-out').onclick = () => zoomBy(0.8); $('zoom-in').onclick = () => zoomBy(1.25); $('zoom-value').onclick = zoomAll;
     $('save').onclick = () => save();
@@ -84,7 +89,7 @@ function actions() {
     $('title').oninput = () => { title = $('title').value; dirty = true; };
 }
 async function main() {
-    words(); actions(); startTimeline(); startCoding();
+    words(); actions(); startView(); startTimeline(); startCoding();
     addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
     addEventListener('pagehide', () => navigator.sendBeacon('bye'));
     const ping = () => fetch('ping', { method: 'POST' });

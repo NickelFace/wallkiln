@@ -584,5 +584,22 @@
  "⚙ Settings": "⚙ Настройки",
  "⟳ Prepare video": "⟳ Подготовить видео",
  "🔍 Search (Ctrl+F)": "🔍 Поиск (Ctrl+F)",
- "🔍 Search by name (Ctrl+F)": "🔍 Поиск по названию (Ctrl+F)"
+ "🔍 Search by name (Ctrl+F)": "🔍 Поиск по названию (Ctrl+F)",
+ "Frame: move, resize, turn (Q)": "Рамка: двигать, менять размер, поворачивать (Q)",
+ "Move along a line (W)": "Двигать вдоль оси (W)",
+ "Turn (E)": "Поворачивать (E)",
+ "Stretch (R)": "Растягивать (R)",
+ "Grid; moved layers stick to it": "Сетка; слои прилипают к ней",
+ "Edges of all layers": "Границы всех слоёв",
+ "Whole wallpaper": "Обои целиком",
+ "Phone, 9:16": "Телефон, 9:16",
+ "What a screen of another shape shows": "Что видно на экране другой формы",
+ "{n} frames a second, {ms} ms each": "{n} к/с, по {ms} мс",
+ "Still": "Неподвижно",
+ "Own size": "Свой размер",
+ "Code keeps the numbers written in it: look through it after a change of size.": "Код сохраняет записанные в нём числа: просмотрите его после смены размера.",
+ "Nothing is picked": "Ничего не выбрано",
+ "＋ Add a layer": "＋ Добавить слой",
+ "Layers": "Слои",
+ "Scene options": "Сцена"
 }

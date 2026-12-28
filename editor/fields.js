@@ -90,13 +90,47 @@ function alignRow() {
 // ── What is shown for what is picked ──
 function drawFields() {
     const box = $('fields'), l = only();
-    box.replaceChildren(...(l ? layerFields(l) : picked.length ? severalFields(picks()) : wallpaperFields()));
+    box.replaceChildren(...(l ? layerFields(l) : picked.length ? severalFields(picks()) : nothingFields()));
+    $('scene').replaceChildren(...wallpaperFields());
 }
 
 function wallpaperFields() {
     const d = [design];
-    return [head(T('Wallpaper', 'Обои')), color(d, 'background', T('Background', 'Фон')),
-        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) ? [hourField()] : []), ...codeFields(design), ...soundFields(),
+    return [head(T('Wallpaper', 'Обои')), ...sizeFields(), color(d, 'background', T('Background', 'Фон')),
+        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) ? [hourField()] : []), ...codeFields(design), ...soundFields()];
+}
+// How large the wallpaper is. Everything in it grows or shrinks with it and keeps its place.
+const SIZES = [[1920, 1080], [2560, 1440], [3840, 2160], [1920, 1200], [2560, 1080], [3440, 1440], [1080, 1920]];
+function resize(w, h) {
+    w = clamp(Math.round(w) || design.width, 16, 16384); h = clamp(Math.round(h) || design.height, 16, 16384);
+    const was = { w: design.width, h: design.height }, sx = w / was.w, sy = h / was.h, k = Math.min(sx, sy);
+    if (sx === 1 && sy === 1) return;
+    const grow = (o, whole) => {
+        if (o.x != null) o.x = round(o.x * sx); if (o.y != null) o.y = round(o.y * sy);
+        if (o.w != null) o.w = Math.max(4, round(o.w * (whole ? sx : k))); if (o.h != null) o.h = Math.max(4, round(o.h * (whole ? sy : k)));
+        if (o.size != null) o.size = Math.max(6, round(o.size * k));
+    };
+    for (const l of design.layers) {
+        // What covered the whole wallpaper covers it still.
+        const whole = l.w === was.w && l.h === was.h && !(l.keys && l.keys.size);
+        grow(l, whole);
+        for (const keys of Object.values(l.keys || {})) for (const key of keys) grow(key, false);
+        for (const n of ['radius', 'stroke', 'spacing', 'blur', 'glow', 'clipSoft', 'warpAmount', 'warpSize']) if (l[n]) l[n] = round(l[n] * k, 1);
+    }
+    design.width = w; design.height = h;
+    change(true); fit(); refresh();
+}
+function sizeFields() {
+    const here = design.width + ' × ' + design.height, all = SIZES.map(([w, h]) => w + ' × ' + h);
+    const s = el('select', { ariaLabel: T('Size', 'Размер') }, ...[...new Set([here, ...all])].map(t => el('option', { value: t, textContent: t })));
+    s.value = here; s.onchange = () => resize(...s.value.split(' × ').map(Number));
+    const w = el('input', { type: 'number', min: 16, max: 16384, value: design.width, ariaLabel: T('Width', 'Ширина') }), h = el('input', { type: 'number', min: 16, max: 16384, value: design.height, ariaLabel: T('Height', 'Высота') });
+    w.onchange = h.onchange = () => resize(+w.value, +h.value);
+    return [field(T('Size', 'Размер'), s), field(T('Own size', 'Свой размер'), el('span', { className: 'pair' }, w, el('span', { textContent: '×' }), h)),
+        ...(WallKilnScripts.of(design).length ? [note(T('Code keeps the numbers written in it: look through it after a change of size.', 'Код сохраняет записанные в нём числа: просмотрите его после смены размера.'))] : [])];
+}
+function nothingFields() {
+    return [head(T('Nothing is picked', 'Ничего не выбрано')),
         note(T('Pick a layer to change it. Drag to move, pull a corner to resize, the round handle to turn. Shift and a click picks several, Shift and a drag draws a frame around them.',
             'Выберите слой, чтобы изменить его. Тяните, чтобы двигать; за угол — менять размер; за круглую ручку — поворачивать. Shift и щелчок выбирают несколько слоёв, Shift и протягивание — рамкой.')),
         note(T('Ctrl+C, Ctrl+V copy and paste, Ctrl+D doubles, Ctrl+G groups, Delete removes, arrows move by a pixel. Space plays the timeline. Ctrl and the wheel zoom, the wheel moves the view, Ctrl+0 shows all.',
@@ -226,7 +260,10 @@ function sheetFields(l, a) {
 }
 
 function layerFields(l) {
-    const a = [l], f = [head(TYPES[l.type].name)];
+    const a = [l], off = l.visible === false, set = (key, v) => { if (v) l[key] = v; else delete l[key]; change(true); refresh(); };
+    const f = [el('div', { className: 'top' }, head(TYPES[l.type].name),
+        small(off ? '○' : '●', off ? T('Show', 'Показать') : T('Hide', 'Скрыть'), () => { l.visible = off; change(true); refresh(); }),
+        small(l.locked ? '🔒' : '🔓', l.locked ? T('Unlock', 'Открепить') : T('Lock', 'Закрепить'), () => set('locked', !l.locked), { className: l.locked ? 'tiny' : 'tiny faint' }))];
     if (l.type !== 'text') f.push(line(l, 'name', T('Name', 'Название')));
     f.push(...OWN_FIELDS[l.type](l, a));
     f.push(head(T('Place', 'Положение')), alignRow(), slide(a, 'x', T('Across', 'По горизонтали'), 0, design.width), slide(a, 'y', T('Down', 'По вертикали'), 0, design.height));

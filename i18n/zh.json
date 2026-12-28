@@ -584,5 +584,22 @@
  "⚙ Settings": "⚙ 设置",
  "⟳ Prepare video": "⟳ 准备视频",
  "🔍 Search (Ctrl+F)": "🔍 搜索 (Ctrl+F)",
- "🔍 Search by name (Ctrl+F)": "🔍 按名称搜索 (Ctrl+F)"
+ "🔍 Search by name (Ctrl+F)": "🔍 按名称搜索 (Ctrl+F)",
+ "Frame: move, resize, turn (Q)": "边框：移动、缩放、旋转 (Q)",
+ "Move along a line (W)": "沿轴移动 (W)",
+ "Turn (E)": "旋转 (E)",
+ "Stretch (R)": "拉伸 (R)",
+ "Grid; moved layers stick to it": "网格；移动的图层会吸附",
+ "Edges of all layers": "所有图层的边界",
+ "Whole wallpaper": "整张壁纸",
+ "Phone, 9:16": "手机，9:16",
+ "What a screen of another shape shows": "其他形状的屏幕显示的部分",
+ "{n} frames a second, {ms} ms each": "每秒 {n} 帧，每帧 {ms} 毫秒",
+ "Still": "静止",
+ "Own size": "自定义尺寸",
+ "Code keeps the numbers written in it: look through it after a change of size.": "代码保留其中写的数字：更改尺寸后请检查代码。",
+ "Nothing is picked": "未选择任何内容",
+ "＋ Add a layer": "＋ 添加图层",
+ "Layers": "图层",
+ "Scene options": "场景选项"
 }

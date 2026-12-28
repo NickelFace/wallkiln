@@ -16,6 +16,7 @@ function listRow(ids, name, sign, more) {
         el('button', { className: 'name', textContent: sign + '  ' + name, title: name, onclick: e => e.shiftKey || e.ctrlKey || e.metaKey ? toggle(ids) : select(ids), ondblclick: more.rename || null }),
         small(locked ? '🔒' : '🔓', hint(locked ? T('Unlock', 'Открепить') : T('Lock', 'Закрепить')), () => { for (const l of all) if (locked) delete l.locked; else l.locked = true; change(true); refresh(); }, { className: locked ? 'tiny' : 'tiny faint' }),
         small(off ? '○' : '●', hint(off ? T('Show', 'Показать') : T('Hide', 'Скрыть')), () => { for (const l of all) l.visible = off; change(true); refresh(); }),
+        small('✕', hint(T('Delete', 'Удалить')), () => { select(ids); remove(); }, { className: 'tiny only-on' }),
         small('▲', hint(T('Forward', 'Выше')), () => step(ids, 1)),
         small('▼', hint(T('Back', 'Ниже')), () => step(ids, -1)));
     const upper = e => { const r = li.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; };

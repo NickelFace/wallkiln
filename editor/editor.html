@@ -15,9 +15,14 @@
   <button id="apply" class="main"></button>
 </header>
 <main>
-  <aside id="left"><h2 id="add-head"></h2><div id="add"></div><h2 id="layers-head"></h2><ol id="layers"></ol></aside>
+  <aside id="left">
+    <div id="tabs" role="tablist"><button id="tab-layers" role="tab"></button><button id="tab-scene" role="tab"></button></div>
+    <div id="pane-layers"><button id="add-open" class="main" aria-controls="add"></button><div id="add" hidden></div><h2 id="layers-head"></h2><ol id="layers"></ol></div>
+    <div id="pane-scene" hidden><div id="scene"></div></div>
+  </aside>
   <div id="middle">
     <section id="stage"><canvas id="view"></canvas><canvas id="over" tabindex="0"></canvas>
+      <div id="tools"><span id="hands"></span><span id="looks"></span><select id="screen"></select></div><output id="frames" hidden></output>
       <div id="zoom"><button id="zoom-out" class="icon">−</button><button id="zoom-value"></button><button id="zoom-in" class="icon">＋</button></div></section>
     <section id="timeline">
       <div id="time-tools"><button id="rewind" class="icon">⏮</button><button id="play" class="icon">▶</button><button id="try" class="icon">☝</button><output id="now">00.00</output><span id="key-tools"></span><span class="gap"></span>
@@ -32,5 +37,5 @@
 <dialog id="code"><h1 id="code-title"></h1><textarea id="code-text" rows="16" spellcheck="false" wrap="off"></textarea><p class="note said" id="code-said" data-code=""></p>
   <div class="row"><select id="code-examples"></select><span class="gap"></span><button id="code-try"></button><button class="main" id="code-ok"></button></div><dl id="code-help"></dl></dialog>
 <input type="file" id="file" hidden multiple>
-<script src="player.js"></script><script src="words.js"></script><script src="ui.js"></script><script src="kinds.js"></script><script src="state.js"></script><script src="layers.js"></script><script src="fields.js"></script><script src="brush.js"></script><script src="coding.js"></script><script src="stage.js"></script><script src="timeline.js"></script><script src="files.js"></script><script src="main.js"></script>
+<script src="player.js"></script><script src="words.js"></script><script src="ui.js"></script><script src="kinds.js"></script><script src="state.js"></script><script src="layers.js"></script><script src="fields.js"></script><script src="brush.js"></script><script src="coding.js"></script><script src="stage.js"></script><script src="view.js"></script><script src="timeline.js"></script><script src="files.js"></script><script src="main.js"></script>
 </body></html>

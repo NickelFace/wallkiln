@@ -70,7 +70,9 @@ async function previewPicture() {
     const was = { ...look }, still = player.options.still; stopBrush();
     Object.assign(look, { zoom: 1, x: 0, y: 0 }); player.options.still = null; player.draw(performance.now());
     const c = el('canvas', { width: 640, height: 360 });
-    c.getContext('2d').drawImage(view, player.left, player.top, design.width * player.scale, design.height * player.scale, 0, 0, 640, 360);
+    // A wallpaper of another shape fills the picture; its edges are cut.
+    const k = player.scale, w = Math.min(design.width, design.height * 16 / 9) * k, h = Math.min(design.height, design.width * 9 / 16) * k;
+    c.getContext('2d').drawImage(view, player.left + (design.width * k - w) / 2, player.top + (design.height * k - h) / 2, w, h, 0, 0, 640, 360);
     Object.assign(look, was); player.options.still = still; looked();
     return new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
 }

@@ -584,5 +584,22 @@
  "⚙ Settings": "⚙ Ajustes",
  "⟳ Prepare video": "⟳ Preparar vídeo",
  "🔍 Search (Ctrl+F)": "🔍 Buscar (Ctrl+F)",
- "🔍 Search by name (Ctrl+F)": "🔍 Buscar por nombre (Ctrl+F)"
+ "🔍 Search by name (Ctrl+F)": "🔍 Buscar por nombre (Ctrl+F)",
+ "Frame: move, resize, turn (Q)": "Marco: mover, cambiar tamaño, girar (Q)",
+ "Move along a line (W)": "Mover a lo largo de un eje (W)",
+ "Turn (E)": "Girar (E)",
+ "Stretch (R)": "Estirar (R)",
+ "Grid; moved layers stick to it": "Cuadrícula; las capas se ajustan a ella",
+ "Edges of all layers": "Bordes de todas las capas",
+ "Whole wallpaper": "Fondo completo",
+ "Phone, 9:16": "Teléfono, 9:16",
+ "What a screen of another shape shows": "Lo que muestra una pantalla de otra forma",
+ "{n} frames a second, {ms} ms each": "{n} fps, {ms} ms cada uno",
+ "Still": "Quieto",
+ "Own size": "Tamaño propio",
+ "Code keeps the numbers written in it: look through it after a change of size.": "El código conserva los números escritos en él: revísalo tras cambiar el tamaño.",
+ "Nothing is picked": "Nada seleccionado",
+ "＋ Add a layer": "＋ Añadir capa",
+ "Layers": "Capas",
+ "Scene options": "Escena"
 }

@@ -65,3 +65,10 @@ dialog h1 { font-size: 19px; margin: 0 0 4px; } dialog p { color: var(--muted); 
 .said { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.4em; } .said.bad { color: #ff9184; }
 #code { width: min(900px, 94vw); max-height: 94vh; } #code-text { font: 13px/1.45 Consolas, "Cascadia Mono", "Noto Sans Mono", monospace; tab-size: 4; resize: vertical; }
 #code-help { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin: 12px 0 0; font-size: 12px; } #code-help dt, #code-help dd { margin: 0; } #code-help dt { max-width: 440px; overflow-wrap: anywhere; } #code-help dd { color: var(--muted); } #code-help code { font-family: Consolas, monospace; }
+#tabs { display: flex; gap: 4px; margin-bottom: 10px; } #tabs button { flex: 1; overflow: hidden; text-overflow: ellipsis; background: none; color: var(--muted); } #tabs button.on { background: var(--navy); color: var(--text); border-color: var(--ember); }
+#add-open { width: 100%; } #add { margin-top: 6px; } [hidden] { display: none !important; }
+#layers li:not(.on) .only-on { display: none; }
+#tools { position: absolute; left: 10px; top: 10px; display: flex; flex-wrap: wrap; gap: 4px 10px; opacity: .9; } #tools span { display: flex; gap: 4px; } #tools button { padding: 3px 8px; font-size: 15px; line-height: 1.2; } #tools button.on { background: #3a2c2e; border-color: var(--ember); } #screen { max-width: 170px; padding: 3px 5px; }
+#frames { position: absolute; right: 10px; top: 10px; padding: 3px 8px; border-radius: 6px; background: rgba(28, 30, 44, .85); color: var(--muted); font-variant-numeric: tabular-nums; pointer-events: none; }
+.top { display: flex; align-items: center; gap: 4px; margin: 0 0 6px; } .top h2 { flex: 1; margin: 0; font-size: 14px; color: var(--text); } .top .tiny { padding: 2px 7px; } .top .tiny.faint { opacity: .45; }
+.pair { display: flex; gap: 6px; align-items: center; } .pair input { width: 100%; min-width: 0; padding: 3px 5px; appearance: textfield; -moz-appearance: textfield; } #scene .field { grid-template-columns: 78px 1fr; } .pair span { color: var(--muted); }

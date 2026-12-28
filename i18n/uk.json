@@ -584,5 +584,22 @@
  "⚙ Settings": "⚙ Налаштування",
  "⟳ Prepare video": "⟳ Підготувати відео",
  "🔍 Search (Ctrl+F)": "🔍 Пошук (Ctrl+F)",
- "🔍 Search by name (Ctrl+F)": "🔍 Пошук за назвою (Ctrl+F)"
+ "🔍 Search by name (Ctrl+F)": "🔍 Пошук за назвою (Ctrl+F)",
+ "Frame: move, resize, turn (Q)": "Рамка: рухати, змінювати розмір, повертати (Q)",
+ "Move along a line (W)": "Рухати вздовж осі (W)",
+ "Turn (E)": "Повертати (E)",
+ "Stretch (R)": "Розтягувати (R)",
+ "Grid; moved layers stick to it": "Сітка; шари прилипають до неї",
+ "Edges of all layers": "Межі всіх шарів",
+ "Whole wallpaper": "Шпалери цілком",
+ "Phone, 9:16": "Телефон, 9:16",
+ "What a screen of another shape shows": "Що видно на екрані іншої форми",
+ "{n} frames a second, {ms} ms each": "{n} к/с, по {ms} мс",
+ "Still": "Нерухомо",
+ "Own size": "Свій розмір",
+ "Code keeps the numbers written in it: look through it after a change of size.": "Код зберігає записані в ньому числа: перегляньте його після зміни розміру.",
+ "Nothing is picked": "Нічого не вибрано",
+ "＋ Add a layer": "＋ Додати шар",
+ "Layers": "Шари",
+ "Scene options": "Сцена"
 }

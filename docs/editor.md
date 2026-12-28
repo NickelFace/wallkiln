@@ -19,7 +19,7 @@ The editor speaks the language chosen in *Settings → Language*.
 
 ## Layers
 
-The buttons at the top left add a layer. You can also drop files onto the picture or paste them.
+**＋ Add a layer** at the top left opens the kinds of layers. You can also drop files onto the picture or paste them.
 
 | Layer | What it is |
 | --- | --- |
@@ -33,11 +33,38 @@ The buttons at the top left add a layer. You can also drop files onto the pictur
 | Sound | Bars, a ring or a wave that follow the music |
 
 The list at the left shows the front layer first. Drag a layer to another place, or use ▲ and ▼. The lock keeps it from
-being moved by accident, the dot hides it.
+being moved by accident, the dot hides it, and ✕ on the picked layer removes it. The lock and the dot are also at the top
+of the panel on the right.
+
+## Scene options
+
+The second tab at the left has what belongs to the whole wallpaper: its size, background, smoothness, code and sounds.
+
+A new wallpaper is 1920 × 1080. Pick another size from the list or type your own, from 16 to 16384 pixels each way. All
+layers grow or shrink with the wallpaper and keep their places, and a layer that covered all of it covers it still. Code
+keeps the numbers written in it, so look through it after a change of size.
 
 ## Moving things
 
 Drag a layer to move it, pull a corner to resize it, pull the round handle to turn it. Shift and a click picks several.
+
+The buttons at the top left of the picture change what the handles do:
+
+| Tool | Key | What it does |
+| --- | --- | --- |
+| Frame | Q | Corners resize, the round handle turns |
+| Move | W | The red arrow moves only across, the green one only up and down, the square both ways |
+| Turn | E | A ring around the middle; with Shift in steps of 15 degrees |
+| Stretch | R | The red bar changes only the width, the green one only the height, the square both |
+
+Beside them are helpers for looking. They are not saved with the wallpaper.
+
+| Button | What it shows |
+| --- | --- |
+| Grid | Lines that moved layers stick to; they get finer when you look closer. Alt lets a layer go freely |
+| Edges | The outline of every layer, also of those that are clear or behind others |
+| Frames a second | How often the picture is drawn and how long one frame takes |
+| Screen | The part of the wallpaper a screen of another shape shows, from 4:3 to 32:9 and an upright phone. A wallpaper fills every screen, and what does not fit is cut at its edges |
 
 | Keys | What they do |
 | --- | --- |
@@ -51,6 +78,7 @@ Drag a layer to move it, pull a corner to resize it, pull the round handle to tu
 | Space | Play or stop the timeline |
 | Ctrl and the wheel, Ctrl+0 | Zoom, show all |
 | Ctrl+S | Save |
+| Q, W, E, R | Frame, move, turn, stretch |
 | Esc | Let go of what is picked |
 
 ## What a layer can do
