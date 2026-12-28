@@ -31,6 +31,7 @@ The editor speaks the language chosen in *Settings → Language*.
 | Shape | Rectangle or ellipse, filled, outlined or with a gradient |
 | Particles | Snow, rain, stars, fireflies, dust, bubbles, or your own picture |
 | Sound | Bars, a ring or a wave that follow the music |
+| 3D model | A GLB or glTF file, or a ready-made knot, ring, ball or cube |
 
 The list at the left shows the front layer first. Drag a layer to another place, or use ▲ and ▼. The lock keeps it from
 being moved by accident, the dot hides it, and ✕ on the picked layer removes it. The lock and the dot are also at the top
@@ -112,6 +113,27 @@ A picture can be a sheet of frames: cells of one size, a row for each motion, as
 Code can change the row, the frame, the speed and the mirroring while the wallpaper runs, see
 [Code in a wallpaper](scripting.md).
 
+### 3D models
+
+A 3D model starts as a ready-made form. **Open GLB, glTF…** puts a file in its place; you can also drop the file onto the
+picture. A `.gltf` that comes with other files (`.bin`, textures) is picked together with all of them, and WallKiln packs
+them into one GLB. A model is always scaled to fit its layer, however large it is in its file.
+
+| Part | What it has |
+| --- | --- |
+| In depth | Nearer or farther (Z), tilt (X) and turn (Y), turning by itself, and how strong the perspective is |
+| Material | As in the file, with a tint, or your own colour, metal and roughness. Either can shine by itself |
+| Lighting | One lamp with its colour and direction, light from all around, and light on the edge |
+| Its motion | Which animation of the file plays, and how fast |
+
+The tools have more handles for a model: with **Move** a blue arrow for nearer and farther, with **Turn** a red and a green
+ring for tilt and turn, and the middle for both at once. Turn in depth and Z can have keyframes.
+
+Read are glTF 2.0 files with metal and rough materials, their textures, see-through and unlit parts, and skeletons. Models
+compressed with Draco or Meshopt, KTX2 textures and morph targets are not; export the model again without compression. Every
+model is a layer of its own: two of them do not pass through each other and cast no shadows. A file is at most 256 MB. The
+desktop draws a turning model all the time, so a light one is kinder to the graphics card.
+
 ### Sounds
 
 **Sounds**, in the settings of the wallpaper when no layer is picked, holds OGG, MP3 and WAV files. A sound file dropped
@@ -158,5 +180,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Colours, forms, bending, brush, mouse, hours, own particles | 0.8.0 |
 | Code | 0.9.0 |
 | Sheets of frames, sharp pixels, mirroring, lower is in front, sounds, the button going down and up in code | 0.10.1 |
+| 3D models | 0.11.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

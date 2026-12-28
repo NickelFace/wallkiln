@@ -109,6 +109,7 @@ function resize(w, h) {
         if (o.x != null) o.x = round(o.x * sx); if (o.y != null) o.y = round(o.y * sy);
         if (o.w != null) o.w = Math.max(4, round(o.w * (whole ? sx : k))); if (o.h != null) o.h = Math.max(4, round(o.h * (whole ? sy : k)));
         if (o.size != null) o.size = Math.max(6, round(o.size * k));
+        if (o.z) o.z = round(o.z * k);
     };
     for (const l of design.layers) {
         // What covered the whole wallpaper covers it still.
@@ -212,8 +213,35 @@ const OWN_FIELDS = {
     sound: (l, a) => [
         choose(a, 'kind', T('Kind', 'Вид'), [['bars', T('Bars', 'Столбики')], ['mirror', T('Both ways', 'В обе стороны')], ['ring', T('Ring', 'Кольцо')], ['wave', T('Wave', 'Волна')]]),
         slide(a, 'count', T('Bars', 'Столбиков'), 8, 200), slide(a, 'thickness', T('Thickness, %', 'Толщина, %'), 5, 100), slide(a, 'gain', T('Height, %', 'Высота, %'), 10, 300), color(a, 'color', T('Colour', 'Цвет')), ...gradientFields(l, a)],
+    model: (l, a) => modelFields(l, a),
     analog: (l, a) => [check(a, 'seconds', T('Second hand', 'Секундная стрелка')), check(a, 'ticks', T('Minute marks', 'Деления минут')), color(a, 'color', T('Colour', 'Цвет')), color(a, 'color2', T('Second hand', 'Секундная'))],
 };
+const MODELS = '.glb,.gltf,.bin,image/png,image/jpeg,image/webp';
+function modelFields(l, a) {
+    const m = player.model(l), own = l.material === 'own';
+    // What the file has is known once it is read.
+    if (l.asset && m && !m.ok && !m.failed) m.done.then(() => { if (only() === l || (only() && only().id === l.id)) drawFields(); });
+    const open = () => browse(MODELS, names => {
+        const name = names.find(n => /\.glb$/i.test(n)); if (!name) { status(T('Pick a .glb, or a .gltf together with its files.', 'Выберите .glb или .gltf вместе с его файлами.'), true); return; }
+        if (!l.asset) { Object.assign(l, { material: 'file', color: '#ffffff' }); if (l.keys) delete l.keys.color; }
+        l.asset = name; l.act = 1; change(true); refresh();
+    });
+    const f = [row(el('button', { textContent: l.asset ? T('Replace file…', 'Заменить файл…') : T('Open GLB, glTF…', 'Открыть GLB, glTF…'), onclick: open }),
+        ...(l.asset ? [el('button', { textContent: T('Ready-made form', 'Готовая форма'), onclick: () => { delete l.asset; l.material = 'own'; change(true); refresh(); } })] : []))];
+    if (!l.asset) f.push(choose(a, 'form', T('Ready-made form', 'Готовая форма'), FORMS));
+    if (m && m.failed) f.push(el('p', { className: 'note said bad', textContent: T('The model cannot be shown: ', 'Модель не показать: ') + m.error }));
+    if (m && m.ok && !WallKilnModel.engine()) f.push(el('p', { className: 'note said bad', textContent: T('This browser has no WebGL 2, which 3D needs.', 'В этом браузере нет WebGL 2, без него 3D не работает.') }));
+    if (m && m.ok && m.motions.length) f.push(choose(a, 'act', T('Its motion', 'Анимация'), [[0, T('None', 'Нет')], ...m.motions.map((x, i) => [i + 1, x.name])]), slide(a, 'actSpeed', T('Speed, %', 'Скорость, %'), 0, 400));
+    f.push(head(T('In depth', 'Объём')), slide(a, 'z', T('Nearer (Z)', 'Ближе (Z)'), -2000, 1000), slide(a, 'rotX', T('Tilt (X)', 'Наклон (X)'), -180, 180), slide(a, 'rotY', T('Turn (Y)', 'Поворот (Y)'), -180, 180),
+        slide(a, 'spinX', T('Tilts, °/s', 'Наклон, °/с'), -180, 180), slide(a, 'spinY', T('Turns, °/s', 'Вращение, °/с'), -180, 180), slide(a, 'lens', T('Perspective', 'Перспектива'), 5, 60));
+    if (l.spinX || l.spinY) f.push(note(T('A picked layer keeps still. Click beside it to see the motion.', 'Выбранный слой стоит на месте. Щёлкните мимо него, чтобы увидеть движение.')));
+    f.push(head(T('Material', 'Материал')), ...(l.asset ? [choose(a, 'material', T('Material', 'Материал'), MATERIALS)] : []), color(a, 'color', own ? T('Colour', 'Цвет') : T('Tint', 'Оттенить')));
+    if (own) f.push(slide(a, 'metal', T('Metal, %', 'Металл, %'), 0, 100), slide(a, 'rough', T('Roughness, %', 'Матовость, %'), 0, 100));
+    f.push(slide(a, 'emit', T('Shines itself, %', 'Светится, %'), 0, 300));
+    f.push(head(T('Lighting', 'Свет')), slide(a, 'light', T('Strength, %', 'Сила, %'), 0, 400), color(a, 'lightColor', T('Colour', 'Цвет')), slide(a, 'lightDir', T('From the side', 'Сбоку'), -180, 180), slide(a, 'lightHigh', T('From above', 'Сверху'), -90, 90),
+        slide(a, 'ambient', T('From around, %', 'Вокруг, %'), 0, 300), slide(a, 'rim', T('On the edge, %', 'По краю, %'), 0, 300), ...(l.rim ? [color(a, 'rimColor', T('Edge colour', 'Цвет края'))] : []));
+    return f;
+}
 function ownParticleFields(l, a) {
     return [row(el('button', { textContent: l.asset ? T('Replace picture…', 'Заменить картинку…') : T('Picture…', 'Картинка…'), onclick: () => browse(TYPES.image.pick, names => { l.asset = names[0]; change(true); drawFields(); }) }),
         ...(l.asset ? [el('button', { textContent: T('Dots', 'Точки'), onclick: () => { delete l.asset; change(true); drawFields(); } })] : [])),

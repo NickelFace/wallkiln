@@ -22,7 +22,11 @@ const TYPES = {
     },
     particles: { name: T('Particles', 'Частицы'), sign: '✦', make: { kind: 'snow', count: 180, grain: 50, flow: 50, color: '#ffffff', pull: 0 } },
     sound: { name: T('Sound', 'Эквалайзер'), sign: '▥', make: { w: 1100, h: 260, kind: 'bars', count: 64, thickness: 60, gain: 100, color: '#ffc24b', color2: '#d9713c', gradient: 'none', angle: 180 } },
+    model: { name: T('3D model', '3D-модель'), sign: '⬢', make: { w: 600, h: 600, form: 'knot', z: 0, rotX: 20, rotY: -30, spinX: 0, spinY: 20, lens: 30, act: 1, actSpeed: 100, material: 'own', color: '#d9713c', metal: 30, rough: 35, emit: 0,
+        light: 100, lightColor: '#ffffff', lightDir: -40, lightHigh: 40, ambient: 60, rim: 0, rimColor: '#8ab4ff' } },
 };
+// What a model from a file starts with: as its maker painted it, facing the viewer.
+const FROM_FILE = { material: 'file', color: '#ffffff', rotX: 0, rotY: 0, spinY: 0 };
 const FULL = ['image', 'video', 'particles']; // as large as the wallpaper at first
 
 const ANIMS = [['none', T('None', 'Нет')], ['float', T('Float', 'Парит')], ['sway', T('Sway', 'Плывёт')], ['swing', T('Swing', 'Качается')], ['pulse', T('Pulse', 'Пульсирует')],
@@ -40,18 +44,21 @@ const FONTS = ['Segoe UI', 'Bahnschrift', 'Arial', 'Georgia', 'Times New Roman',
 const FORMATS = [['HH:mm', '23:59'], ['HH:mm:ss', '23:59:59'], ['h:mm A', '11:59 PM'], ['dddd', 'Thursday'],
     ['D MMMM YYYY', '31 December 2026'], ['dddd, D MMMM YYYY', 'Thursday, 31 December 2026'], ['D MMMM', '31 December'],
     ['DD.MM.YYYY', '31.12.2026'], ['DD/MM/YYYY', '31/12/2026'], ['MMMM D, YYYY', 'December 31, 2026'], ['YYYY-MM-DD', '2026-12-31']];
+const FORMS = [['knot', T('Knot', 'Узел')], ['ring', T('Ring', 'Кольцо')], ['ball', T('Ball', 'Шар')], ['cube', T('Cube', 'Куб')]];
+const MATERIALS = [['file', T('From the file', 'Из файла')], ['own', T('My own', 'Свои')]];
 const EASES = [['linear', T('Even', 'Ровно')], ['in', T('Slow start', 'Плавное начало')], ['out', T('Slow end', 'Плавный конец')], ['in-out', T('Slow start and end', 'Плавно с обеих сторон')]];
 
 // An earlier WallKiln says that it cannot open what it does not know: keyframes
 // and groups came with 0.4.0, effects and reactions with 0.8.0, code with 0.9.0,
 // sheets of frames, sharp pixels, mirroring, the order by height, the button going down
-// and up and sounds played by code with 0.10.1.
+// and up and sounds played by code with 0.10.1, 3D models with 0.11.0.
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
     const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');
     const sheets = l => l.pixel || l.flip || l.sortY || l.cols > 1 || l.rows > 1;
     const scripts = WallKilnScripts.of(design);
     const pressesOrSounds = s => /\b(cursorDown|cursorUp|playSound)\b/.test(s.code);
+    if (all.some(l => l.type === 'model')) return 7;
     if ((design.sounds || []).length || all.some(sheets) || scripts.some(s => /\.\s*(row|frame|fps|flip)\s*=[^=]/.test(s.code) || pressesOrSounds(s))) return 6;
     return scripts.length ? 5 : all.some(acts) ? 4 : all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;
 }
@@ -167,5 +174,11 @@ const TEMPLATES = [
             layer(black, 'shape', { name: T('Pupil', 'Зрачок'), shape: 'ellipse', x, y: 480, w: 150, h: 150, color: '#16222b', code: PUPIL })]),
         layer('l6', 'text', { text: T('Click an eye', 'Щёлкните по глазу'), y: 860, size: 70, weight: 300, code: GREET }),
     ], { format: 5 })],
+    [T('Metal in space (3D)', 'Металл в космосе (3D)'), () => blank([
+        sky('#0b1026', '#2b1f4a', 160),
+        layer('l2', 'particles', { name: T('Stars', 'Звёзды'), kind: 'stars', count: 220 }),
+        layer('l3', 'model', { name: T('Ring', 'Кольцо'), form: 'ring', w: 980, h: 980, z: -200, rotX: 68, rotY: 0, spinY: 0, spinX: 6, color: '#6f86d6', metal: 90, rough: 25, rim: 60, parallax: 12 }),
+        layer('l4', 'model', { name: T('Knot', 'Узел'), w: 560, h: 560, spinY: 24, color: '#ffb46a', metal: 85, rough: 22, rim: 40, rimColor: '#ff8a5c', parallax: 30, expose: true }),
+    ], { format: 7 })],
     [T('From my file…', 'Из моего файла…'), null],
 ];

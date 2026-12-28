@@ -88,6 +88,9 @@ fn start(url: &str, profile: &Path) -> Result<Child> {
         command
             .args(["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync"])
             .args(["--disable-background-networking", "--disable-component-update", "--mute-audio", "--window-size=1280,720"])
+            // WebGL for 3D models and bending: without a window there is often no graphics card, and only
+            // with this the browser then computes it itself. The page is WallKiln's own.
+            .arg("--enable-unsafe-swiftshader")
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg(url);
         quiet(&mut command)
@@ -142,5 +145,28 @@ fn answer(job: &Job, mut stream: TcpStream) -> Result<()> {
             Ok(())
         }
         _ => refuse(&mut stream, "405 Method Not Allowed", "no"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs a browser: `cargo test -- --ignored a_model_is_drawn`.
+    #[test]
+    #[ignore = "starts a browser"]
+    fn a_model_is_drawn_without_a_window() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-frame-{}", std::process::id()));
+        // A folder inside of it: `begin` clears old folders beside the one it gets.
+        let work = crate::editor::begin(None, &dir.join("work")).unwrap();
+        let design = |layers: Value| json!({"format": 7, "width": 640, "height": 360, "background": "#000000", "layers": layers});
+        let ball = json!([{"id": "l1", "type": "model", "form": "ball", "material": "own", "color": "#ff8800", "x": 320, "y": 180, "w": 300, "h": 300}]);
+        let (empty, _) = picture(&work, &design(json!([])), 1.0, None, 640).unwrap();
+        let (drawn, _) = picture(&work, &design(ball), 1.0, None, 640).unwrap();
+        if let Ok(to) = std::env::var("WALLKILN_KEEP_PICTURE") {
+            std::fs::write(to, &drawn).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(drawn.len() > empty.len() + 2000, "the ball is not there: {} and {} bytes", empty.len(), drawn.len());
     }
 }

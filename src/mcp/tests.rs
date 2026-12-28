@@ -278,6 +278,38 @@ fn an_assistant_makes_pixel_art_of_a_sheet_of_frames() {
 }
 
 #[test]
+fn an_assistant_adds_a_model_and_turns_it_in_depth() {
+    let tmp = temp("model");
+    let (mut s, allowed) = (server(&tmp), yes(&[tmp.join("in")]));
+    std::fs::write(tmp.join("in/chair.glb"), b"x").unwrap();
+    std::fs::write(tmp.join("in/photo.png"), b"x").unwrap();
+    let mut ask = |name: &str, args: Value| ask(&mut s, &allowed, name, args);
+
+    let model = ask("layer_reference", json!({"type": "model"})).unwrap();
+    assert_eq!(model["fields"]["form"]["one_of"], json!(["knot", "ring", "ball", "cube"]));
+    assert_eq!(model["keyframe_tracks"]["tilt"], json!(["rotX", "rotY"]));
+    ask("start_design", json!({})).unwrap();
+    for file in ["chair.glb", "photo.png"] {
+        ask("add_file", json!({"design": "d1", "path": tmp.join("in").join(file).to_string_lossy()})).unwrap();
+    }
+    ask("add_layer", json!({"design": "d1", "type": "model", "fields": {"form": "ball", "metal": 90}})).unwrap();
+    let file = json!({"asset": "chair.glb", "material": "file", "color": "#ffffff", "z": -300});
+    ask("add_layer", json!({"design": "d1", "type": "model", "fields": file})).unwrap();
+    for (fields, why) in
+        [(json!({"asset": "photo.png"}), "model/"), (json!({"form": "teapot"}), "form is one of"), (json!({"lens": 170}), "5 to 60")]
+    {
+        let said = ask("change_layer", json!({"design": "d1", "layer": "l2", "fields": fields})).unwrap_err();
+        assert!(said.contains(why), "{fields}: {said}");
+    }
+    let keys = json!([{"t": 0, "rotX": 0, "rotY": 0}, {"t": 5, "rotY": 180}]);
+    ask("set_keyframes", json!({"design": "d1", "layer": "l2", "track": "tilt", "keys": keys})).unwrap();
+    ask("set_keyframes", json!({"design": "d1", "layer": "l2", "track": "depth", "keys": [{"t": 0, "z": 10}]})).unwrap();
+    assert!(ask("set_keyframes", json!({"design": "d1", "layer": "l1", "track": "depth", "keys": [{"t": 0, "x": 1}]})).is_err());
+    assert_eq!(ask("get_design", json!({"design": "d1"})).unwrap()["design"]["format"], 7);
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
 fn an_assistant_gives_a_wallpaper_sounds_for_its_code() {
     let tmp = temp("sounds");
     let (mut s, allowed) = (server(&tmp), yes(&[tmp.join("in")]));

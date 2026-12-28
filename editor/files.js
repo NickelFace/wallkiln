@@ -13,21 +13,29 @@ async function send(path, body) {
 }
 async function upload(files) {
     const names = [];
+    files = await packed([...files]);
     for (const f of files) { status(T('Adding ', 'Добавляю ') + f.name + '…'); names.push((await send('upload?name=' + encodeURIComponent(f.name), f)).name); }
     status('');
     return names;
+}
+// A .gltf and the files it names become one GLB; only that is kept with the wallpaper.
+async function packed(files) {
+    if (!files.some(f => /\.gltf$/i.test(f.name))) return files;
+    if (files.filter(f => /\.gltf$/i.test(f.name)).length > 1) throw new Error(T('One .gltf at a time, please.', 'Пожалуйста, по одному .gltf за раз.'));
+    const main = files.find(f => /\.gltf$/i.test(f.name)), all = await Promise.all(files.map(async f => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })));
+    return [new File([WallKilnModel.pack(all)], main.name.replace(/\.gltf$/i, '.glb'))];
 }
 function browse(accept, then) {
     const i = $('file'); i.accept = accept; i.value = '';
     i.onchange = async () => { try { if (i.files.length) then(await upload(i.files)); } catch (e) { status(e.message, true); } };
     i.click();
 }
-const kindOf = name => /\.(mp4|webm)$/i.test(name) ? 'video' : 'image';
+const kindOf = name => /\.(mp4|webm)$/i.test(name) ? 'video' : /\.glb$/i.test(name) ? 'model' : 'image';
 async function place(files) {
     try {
         for (const name of await upload(files)) {
             if (/\.(ogg|mp3|wav)$/i.test(name)) { addSounds([name]); continue; }
-            if (!/\.(ttf|otf|woff2?)$/i.test(name)) { add(kindOf(name), { asset: name }); continue; }
+            if (!/\.(ttf|otf|woff2?)$/i.test(name)) { add(kindOf(name), { asset: name, ...(kindOf(name) === 'model' ? FROM_FILE : {}) }); continue; }
             for (const l of picks()) if (l.size != null) l.fontAsset = name;
             change(true); refresh();
         }

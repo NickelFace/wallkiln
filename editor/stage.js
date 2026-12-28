@@ -41,15 +41,24 @@ function frame(all) {
 // a ring that turns, or bars that stretch one side.
 let tool = 'frame';
 const ARM = 78; // pixels of the screen from the middle to a handle
-const ACROSS = '#ff7a6b', DOWN = '#7bd88f';
+const ACROSS = '#ff7a6b', DOWN = '#7bd88f', DEEP = '#6aa8ff';
 function handles(f) {
-    const arm = near(ARM);
-    if (tool === 'move') return [{ kind: 'move', axis: 'x', x: f.x + arm, y: f.y }, { kind: 'move', axis: 'y', x: f.x, y: f.y - arm }, { kind: 'move', x: f.x, y: f.y }];
-    if (tool === 'turn') return [{ kind: 'turn', ring: true, x: f.x, y: f.y }];
+    const arm = near(ARM), solid = free().length === 1 && free()[0].type === 'model';
+    if (tool === 'move') return [{ kind: 'move', axis: 'x', x: f.x + arm, y: f.y }, { kind: 'move', axis: 'y', x: f.x, y: f.y - arm }, ...(solid ? [{ kind: 'depth', axis: 'z', x: f.x - arm * 0.7, y: f.y + arm * 0.7 }] : []), { kind: 'move', x: f.x, y: f.y }];
+    // A model turns around three lines: two narrow rings and the round one. The middle turns it both ways.
+    if (tool === 'turn') return [...(solid ? [{ kind: 'tilt', x: f.x, y: f.y }, { kind: 'tilt', axis: 'x', x: f.x, y: f.y, rx: 0.28, ry: 0.8, rot: f.rot }, { kind: 'tilt', axis: 'y', x: f.x, y: f.y, rx: 0.8, ry: 0.28, rot: f.rot }] : []), { kind: 'turn', ring: true, x: f.x, y: f.y }];
     if (tool === 'size') return [{ kind: 'stretch', axis: 'x', ...outward(f, arm, 0) }, { kind: 'stretch', axis: 'y', ...outward(f, 0, -arm) }, { kind: 'stretch', x: f.x, y: f.y }];
     return CORNERS.map(([sx, sy]) => ({ kind: 'size', sx, sy, ...outward(f, sx * f.w / 2, sy * f.h / 2) })).concat({ kind: 'turn', ...outward(f, 0, -f.h / 2 - near(34)) });
 }
-const handleAt = p => { const all = free(); return all.length ? handles(frame(all)).find(h => Math.abs(Math.hypot(h.x - p.x, h.y - p.y) - (h.ring ? near(ARM) : 0)) < near(11)) : null; };
+// How far a point is from a handle; from its line when it is a ring.
+function awayFrom(h, p) {
+    if (h.ring) return Math.abs(Math.hypot(h.x - p.x, h.y - p.y) - near(ARM));
+    if (!h.rx) return Math.hypot(h.x - p.x, h.y - p.y);
+    const q = inward(h, p); let best = Infinity;
+    for (let i = 0; i < 72; i++) { const a = i * Math.PI / 36; best = Math.min(best, Math.hypot(Math.cos(a) * h.rx * near(ARM) - q.x, Math.sin(a) * h.ry * near(ARM) - q.y)); }
+    return best;
+}
+const handleAt = p => { const all = free(); return all.length ? handles(frame(all)).map(h => ({ h, far: awayFrom(h, p) })).filter(x => x.far < near(11)).sort((a, b) => a.far - b.far).map(x => x.h)[0] || null : null; };
 const covers = (l, p) => { const f = frameOf(l), q = inward(f, p); return Math.abs(q.x) <= f.w / 2 && Math.abs(q.y) <= f.h / 2; };
 const under = p => [...design.layers].reverse().find(l => l.visible !== false && !l.locked && covers(l, p));
 
@@ -84,19 +93,20 @@ function drawOver() {
     g.fillStyle = '#fff';
     for (const h of hs) { const [x, y] = at(h); g.beginPath(); if (h.kind === 'turn') g.arc(x, y, 6 * d, 0, 7); else g.rect(x - 5 * d, y - 5 * d, 10 * d, 10 * d); g.fill(); g.stroke(); }
 }
-// The handles of the tools: red goes across, green goes down the layer.
+// The handles of the tools: red goes across, green goes down the layer, blue towards the viewer.
 function drawTool(g, at, f, hs) {
     const d = devicePixelRatio, [cx, cy] = at(f);
     g.lineWidth = 2.5 * d; g.lineCap = 'round';
     for (const h of hs) {
-        const [x, y] = at(h), colour = h.axis === 'x' ? ACROSS : h.axis === 'y' ? DOWN : '#fff';
+        const [x, y] = at(h), colour = h.axis === 'x' ? ACROSS : h.axis === 'y' ? DOWN : h.axis === 'z' ? DEEP : '#fff';
         g.strokeStyle = g.fillStyle = colour;
+        if (h.rx) { g.beginPath(); g.ellipse(x, y, h.rx * ARM * d, h.ry * ARM * d, h.rot * Math.PI / 180, 0, 7); g.stroke(); continue; }
         if (h.ring) { g.strokeStyle = '#ffc24b'; g.beginPath(); g.arc(x, y, ARM * d, 0, 7); g.stroke(); const [tx, ty] = at(outward(f, 0, -near(ARM))); g.fillStyle = '#fff'; g.beginPath(); g.arc(tx, ty, 5 * d, 0, 7); g.fill(); g.stroke(); continue; }
         if (!h.axis) { g.strokeStyle = '#1c1e2c'; g.lineWidth = d; g.beginPath(); g.rect(x - 6 * d, y - 6 * d, 12 * d, 12 * d); g.fill(); g.stroke(); g.lineWidth = 2.5 * d; continue; }
         g.beginPath(); g.moveTo(cx, cy); g.lineTo(x, y); g.stroke();
         const a = Math.atan2(y - cy, x - cx), s = 7 * d;
         g.save(); g.translate(x, y); g.rotate(a); g.beginPath();
-        if (h.kind === 'move') { g.moveTo(s * 1.4, 0); g.lineTo(-s * 0.6, -s); g.lineTo(-s * 0.6, s); g.closePath(); } else g.rect(-s * 0.8, -s * 0.8, s * 1.6, s * 1.6);
+        if (h.kind !== 'stretch') { g.moveTo(s * 1.4, 0); g.lineTo(-s * 0.6, -s); g.lineTo(-s * 0.6, s); g.closePath(); } else g.rect(-s * 0.8, -s * 0.8, s * 1.6, s * 1.6);
         g.fill(); g.restore();
     }
     g.lineCap = 'butt';
@@ -143,7 +153,7 @@ over.onpointermove = e => {
     pointAt(p);
     if (trying) { over.style.cursor = 'default'; return; }
     if (brush && (!drag || drag.kind === 'paint')) { brush.at = p; over.style.cursor = 'none'; if (drag) dab(p); else drawOver(); return; }
-    if (!drag) { const h = handleAt(p); over.style.cursor = h ? (h.kind === 'turn' ? 'grab' : h.kind === 'move' ? 'move' : h.kind === 'stretch' ? 'pointer' : h.sx === h.sy ? 'nwse-resize' : 'nesw-resize') : under(p) ? 'move' : 'default'; return; }
+    if (!drag) { const h = handleAt(p); over.style.cursor = h ? (h.kind === 'turn' || h.kind === 'tilt' ? 'grab' : h.kind === 'move' || h.kind === 'depth' ? 'move' : h.kind === 'stretch' ? 'pointer' : h.sx === h.sy ? 'nwse-resize' : 'nesw-resize') : under(p) ? 'move' : 'default'; return; }
     if (drag.kind === 'pan') { const c = inCanvas(e); look.x = drag.was.x + c.x - drag.from.x; look.y = drag.was.y + c.y - drag.from.y; looked(); return; }
     if (drag.kind === 'frame') {
         drag.to = p; if (Math.hypot(p.x - drag.from.x, p.y - drag.from.y) < near(4) && !drag.drawn) return;
@@ -155,7 +165,7 @@ over.onpointermove = e => {
     }
     if (!drag.was.size) return;
     if (!drag.changed && Math.hypot(p.x - drag.from.x, p.y - drag.from.y) < near(3)) return;
-    ({ move: moveTo, size: sizeTo, turn: turnTo, stretch: stretchTo })[drag.kind](p, e);
+    ({ move: moveTo, size: sizeTo, turn: turnTo, stretch: stretchTo, tilt: tiltTo, depth: depthTo })[drag.kind](p, e);
     drag.changed = true; change(); syncFields(); drawTimeline();
 };
 over.onpointerup = over.onpointercancel = e => {
@@ -202,6 +212,17 @@ function turnTo(p, e) {
         const q = spin(o.x - f.x, o.y - f.y, to), rot = wrap((o.rot || 0) + to);
         write(l, 'x', round(f.x + q.x)); write(l, 'y', round(f.y + q.y)); write(l, 'rot', round(rot, 1));
     }
+}
+// A model turned in depth: along the mouse, as if its front were taken by the hand.
+function tiltTo(p, e) {
+    const q = spin(p.x - drag.from.x, p.y - drag.from.y, -(drag.frame.rot || 0)), by = 90 / near(ARM), axis = drag.h.axis, wrap = a => ((a + 180) % 360 + 360) % 360 - 180;
+    const to = v => wrap(e.shiftKey ? Math.round(v / 15) * 15 : round(v, 1));
+    for (const [l, o] of drag.was) { if (axis !== 'x') write(l, 'rotY', to((o.rotY || 0) + q.x * by)); if (axis !== 'y') write(l, 'rotX', to((o.rotX || 0) + q.y * by)); }
+}
+// The blue arrow comes towards the viewer: down and to the left.
+function depthTo(p) {
+    const by = (drag.from.x - p.x + p.y - drag.from.y) / Math.SQRT2;
+    for (const [l, o] of drag.was) write(l, 'z', round(clamp((o.z || 0) + by * 2, -1e5, 1e5)));
 }
 // A bar makes the layers wider or taller around the middle; the square in the middle makes them larger.
 function stretchTo(p) {

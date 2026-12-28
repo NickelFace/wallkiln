@@ -8,7 +8,7 @@
 const pairs = (...names) => names.map(n => [n]);
 const CHOICES = {
     anim: ANIMS, blend: BLENDS, warp: WARPS, clip: CLIPS, hover: HOVERS, click: CLICKS, from: FROMS, weight: [[100], [300], [400], [600], [800]],
-    fit: pairs('cover', 'contain', 'stretch'), gradient: pairs('none', 'linear', 'radial'), shape: pairs('rect', 'ellipse'), align: pairs('left', 'center', 'right'),
+    fit: pairs('cover', 'contain', 'stretch'), gradient: pairs('none', 'linear', 'radial'), shape: pairs('rect', 'ellipse'), form: FORMS, material: MATERIALS, align: pairs('left', 'center', 'right'),
 };
 const KINDS = { particles: pairs('snow', 'rain', 'stars', 'fireflies', 'dust', 'bubbles', 'own'), sound: pairs('bars', 'mirror', 'ring', 'wave') };
 // What the sliders of the editor allow (fields.js). A huge count or blur would stop the computer.
@@ -18,6 +18,8 @@ const LIMITS = {
     dayFrom: [0, 24], dayTo: [0, 24], daySoft: [0, 240], radius: [0, 8192], volume: [0, 100], rate: [10, 300], size: [8, 2000], spacing: [-20, 100], stroke: [0, 60], angle: [0, 360],
     count: [5, 800], grain: [5, 200], flow: [0, 200], pull: [-100, 100], dir: [-180, 180], spread: [0, 360], life: [1, 30], fall: [-100, 100], turn: [0, 200], thickness: [5, 100], gain: [10, 300],
     cols: [1, 64], rows: [1, 64], row: [0, 63], frame: [0, 1e6], fps: [0, 60],
+    z: [-16384, 16384], rotX: [-36000, 36000], rotY: [-36000, 36000], spinX: [-720, 720], spinY: [-720, 720], lens: [5, 60], act: [0, 64], actSpeed: [0, 400], metal: [0, 100], rough: [0, 100], emit: [0, 300],
+    light: [0, 400], lightDir: [-180, 180], lightHigh: [-90, 90], ambient: [0, 300], rim: [0, 300],
 };
 const ABOUT = {
     x: 'middle of the layer, pixels from the left', y: 'middle of the layer, pixels from the top', w: 'width', h: 'height', rot: 'degrees', size: 'height of the letters in pixels',
@@ -33,13 +35,16 @@ const ABOUT = {
     flip: 'turns the picture left to right', cols: 'a sheet of frames: cells across; the layer shows one cell', rows: 'a sheet of frames: rows of cells, one for each motion',
     row: 'which row of the sheet plays', frame: 'which cell of the row is shown when fps is 0', fps: 'frames a second; the row plays in a loop',
     sortY: 'among neighbouring layers that have it, the one whose bottom is lower on the screen is drawn in front, as in a view from above',
+    form: 'a ready-made form, used when there is no asset (a GLB file added with add_file)', z: 'towards the viewer, pixels; farther away below 0', rotX: 'degrees: tilts the top towards the viewer', rotY: 'degrees: turns around the upright line', spinX: 'degrees a second', spinY: 'degrees a second',
+    lens: 'degrees the eye sees; more is a stronger perspective', act: 'which motion of the file plays, from 1; 0 for none', actSpeed: 'percent', material: '"file": as in the GLB, tinted with color (white leaves it as it is); "own": color, metal and rough of the layer', metal: 'percent', rough: 'percent; 0 is a mirror',
+    emit: 'percent: shines by itself', light: 'percent: strength of the light', lightDir: 'degrees: -90 from the left, 0 from the viewer, 90 from the right', lightHigh: 'degrees: 90 from above', ambient: 'percent: light from all around', rim: 'percent: light on the edge',
     volume: 'percent; heard only when the user turned sound on', rate: 'percent', gain: 'height of the bars', name: 'shown in the list of layers', visible: 'false: hidden until a click shows it', radius: 'of the corners',
 };
 
 // Every field of a type with its default.
 function fieldsOf(type) {
     const own = TYPES[type]; if (!own) throw Error('there is no layer type "' + type + '"; the types are ' + Object.keys(TYPES).join(', '));
-    const files = { image: { asset: '', ...SHEET, pixel: false, flip: false }, video: { asset: '' }, particles: { asset: '', ...OWN } }[type] || {}, letters = own.make.font ? { fontAsset: '' } : {};
+    const files = { image: { asset: '', ...SHEET, pixel: false, flip: false }, video: { asset: '' }, particles: { asset: '', ...OWN }, model: { asset: '' } }[type] || {}, letters = own.make.font ? { fontAsset: '' } : {};
     const box = own.make.font ? {} : { w: 1920, h: 1080 };
     return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, locked: false, sortY: false };
 }
@@ -53,12 +58,12 @@ function reference(type) {
         if (ABOUT[k]) f.about = ABOUT[k];
         return [k, f];
     }));
-    if (type) return { type, fields: one(type), keyframe_tracks: tracksOf({ ...fieldsOf(type) }) };
+    if (type) return { type, fields: one(type), keyframe_tracks: tracksOf({ type, ...fieldsOf(type) }) };
     // All of them: what they share only once.
     const shared = Object.keys(fieldsOf('shape')).filter(k => Object.keys(TYPES).every(t => k in fieldsOf(t) && k !== 'name' && JSON.stringify(one(t)[k]) === JSON.stringify(one('shape')[k])));
     const pick = (o, yes) => Object.fromEntries(Object.entries(o).filter(([k]) => shared.includes(k) === yes));
     return { every_layer: pick(one('shape'), true), types: Object.fromEntries(Object.keys(TYPES).map(t => [t, pick(one(t), false)])),
-        keyframe_tracks: { place: ['x', 'y'], size: 'size for text and clock, w and h for the others', rot: ['rot'], opacity: ['opacity'], color: ['color'] }, eases: EASES.map(e => e[0]), samples: samples() };
+        keyframe_tracks: { place: ['x', 'y'], size: 'size for text and clock, w and h for the others', rot: ['rot'], opacity: ['opacity'], color: ['color'], tilt: 'rotX and rotY, only of model', depth: 'z, only of model' }, eases: EASES.map(e => e[0]), samples: samples() };
 }
 const samples = () => TEMPLATES.filter(t => t[1]).map(t => t[0]);
 
@@ -83,7 +88,7 @@ function codeOf(v) {
     return v;
 }
 const layerOf = (d, id) => { const l = d.layers.find(l => l.id === id); if (!l) throw Error('there is no layer "' + id + '"; the layers are ' + (d.layers.map(l => l.id + ' (' + l.name + ')').join(', ') || 'none')); return l; };
-function tracksOf(l) { return { place: ['x', 'y'], size: l.size != null ? ['size'] : ['w', 'h'], rot: ['rot'], opacity: ['opacity'], ...(l.color != null ? { color: ['color'] } : {}) }; }
+function tracksOf(l) { return { place: ['x', 'y'], size: l.size != null ? ['size'] : ['w', 'h'], rot: ['rot'], opacity: ['opacity'], ...(l.type === 'model' ? { tilt: ['rotX', 'rotY'], depth: ['z'] } : {}), ...(l.color != null ? { color: ['color'] } : {}) }; }
 
 function fill(d, l, fields) {
     for (const [k, v] of Object.entries(fields || {})) {

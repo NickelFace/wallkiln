@@ -18,7 +18,9 @@
 //   particles of kind 'own' (asset, from, dir, spread, life, fall, turn, fade) and pull, to the mouse;
 //   hover and click (clickTarget): what a layer does under the mouse;
 //   dayOn, dayFrom, dayTo, daySoft: the hours it is seen in, and the minutes it takes to come and go.
-// Format 5 adds `code` to layers and to the design: see code.js.
+// Format 5 adds `code` to layers and to the design: see code.js. Format 7 adds the type 'model', drawn by model.js:
+//   asset (GLB) or form; z, rotX, rotY, spinX, spinY (degrees a second), lens; act (motion of the file, 0 for none), actSpeed;
+//   material ('file' or 'own'), color, metal, rough, emit; light, lightColor, lightDir, lightHigh, ambient, rim, rimColor.
 'use strict';
 class WallKilnPlayer {
     constructor(canvas, design, options) {
@@ -59,7 +61,7 @@ class WallKilnPlayer {
             if (l.fontAsset) this.loadFont(l.fontAsset);
         }
         for (const [name, m] of this.media) if (!used.has(name)) {
-            if (m.pause) { m.pause(); m.removeAttribute('src'); m.load(); }
+            if (m.pause) { m.pause(); m.removeAttribute('src'); m.load(); } else if (m.drop) m.drop();
             this.media.delete(name);
         }
         for (const id of this.sheets.keys()) if (!design.layers.some(l => l.id === id && this.special(l))) this.sheets.delete(id);
@@ -82,6 +84,7 @@ class WallKilnPlayer {
 
     load(l) {
         let m = this.media.get(l.asset);
+        if (!m && l.type === 'model') { this.media.set(l.asset, WallKilnModel.file(this.url(l.asset), () => this.wake())); return; }
         if (!m) {
             if (l.type === 'video') {
                 m = document.createElement('video');
@@ -142,7 +145,7 @@ class WallKilnPlayer {
         if (this.scripts && this.scripts.moves()) return true;
         const on = l => { const t = this.touch.get(l.id); return this.shown(l) !== !!(t && t.flipped) || this.reacting(l); };
         return this.design.layers.some(l => on(l) && (['video', 'particles', 'sound'].includes(l.type) ||
-            (l.anim && l.anim !== 'none') || (l.type === 'image' && l.fps > 0 && (l.cols > 1 || l.rows > 1)) || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.keys && this.playing))) ||
+            (l.anim && l.anim !== 'none') || (l.type === 'image' && l.fps > 0 && (l.cols > 1 || l.rows > 1)) || (l.type === 'model' && this.stirs(l)) || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.keys && this.playing))) ||
             (Math.abs(this.look.x - this.mouse.x) + Math.abs(this.look.y - this.mouse.y) > 0.002 && this.design.layers.some(l => l.parallax));
     }
     // Draw soon; goes on by itself while something moves.
@@ -376,6 +379,7 @@ class WallKilnPlayer {
             if (x < 1 && l.click === 'bounce') p.size *= 1 + Math.sin(x * Math.PI * 3) * 0.16 * (1 - x) ** 2;
             else if (x < 1 && l.click === 'spin') p.rot += WallKilnPlayer.ease('in-out', x) * Math.PI * 2;
         }
+        this.turned = p.rot;
         if (l.type === 'particles') this.pulled = l.pull && this.pointed ? { ...WallKilnPlayer.within(p, this.inDesign(this.look)), by: Math.max(-1, Math.min(1, l.pull / 100)) } : null;
         g.translate(this.left, this.top);
         g.scale(k, k);
@@ -419,7 +423,7 @@ class WallKilnPlayer {
         // What fills its box to the edge must not come loose from it; the rest gets room to bend.
         const full = ['image', 'video', 'particles'].includes(l.type) || (l.type === 'shape' && l.shape !== 'ellipse' && !l.radius && !l.stroke);
         const bent = this.bends(l) ? Math.min(400, Math.abs(l.warpAmount == null ? 12 : l.warpAmount)) * 2 : 0;
-        const rim = full ? 0 : (l.stroke || 0) * 2 + bent + (l.size || 0) * 0.3 + (l.mask ? (l.blur || 0) * 2 : 0) + 2;
+        const rim = full ? 0 : (l.stroke || 0) * 2 + bent + (l.size || 0) * 0.3 + (l.mask ? (l.blur || 0) * 2 : 0) + 2 + (l.type === 'model' ? Math.max(l.w, l.h) / 2 * (WallKilnModel.eye(l).reach - 1) : 0);
         const w = box.w + rim * 2, h = box.h + rim * 2, s = Math.max(0.01, Math.min(scale, 4096 / Math.max(w, h)));
         const pw = Math.max(1, Math.round(w * s)), ph = Math.max(1, Math.round(h * s));
         let a = this.sheet(l, 'plain', pw, ph);
@@ -643,6 +647,24 @@ class WallKilnPlayer {
         return out;
     }
     draw_video(g, l) { this.draw_image(g, l); }
+
+    // ── 3D models ──
+    model(l) { return l.asset ? this.media.get(l.asset) : WallKilnModel.form(l.form); }
+    // Whether a model turns or moves by itself.
+    stirs(l) { const m = this.model(l); return !!(l.spinX || l.spinY) || !!(m && m.ok && m.motions[(l.act == null ? 1 : l.act) - 1] && l.actSpeed !== 0); }
+    draw_model(g, l) {
+        const m = this.model(l), engine = m && m.ok && WallKilnModel.engine();
+        if (!engine) {
+            if (this.options.editing) { g.fillStyle = 'rgba(128,128,150,0.25)'; g.fillRect(-l.w / 2, -l.h / 2, l.w, l.h); }
+            return;
+        }
+        // In the editor a picked layer keeps still.
+        const t = this.still(l) ? 0 : this.time, o = { ...l, color: this.value(l, 'color'), rotX: (l.rotX || 0) + (l.spinX || 0) * t % 360, rotY: (l.rotY || 0) + (l.spinY || 0) * t % 360 };
+        // As many pixels as it takes on the screen.
+        const now = g.getTransform(), k = Math.hypot(now.a, now.b), reach = WallKilnModel.eye(l).reach, w = l.w * reach, h = l.h * reach;
+        const p = engine.draw(m, o, Math.max(w, h) * k, this.turned || 0, this.time);
+        g.drawImage(p.canvas, 0, p.top, p.size, p.size, -w / 2, -h / 2, w, h);
+    }
 
     font(g, l) {
         const own = l.fontAsset && this.fonts.get(l.fontAsset);

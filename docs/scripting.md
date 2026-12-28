@@ -84,6 +84,10 @@ thisLayer.visible = false;
 | `gain`, `thickness` | Sound bars: height and width in percent |
 | `row`, `frame`, `fps` | A picture that is a sheet of frames: which row, which cell when `fps` is 0, frames a second |
 | `flip` | `true` turns a picture left to right |
+| `z`, `rotX`, `rotY` | A 3D model: towards the viewer in pixels, tilt and turn in degrees |
+| `metal`, `rough`, `emit` | A 3D model: its material in percent |
+| `light`, `lightDir`, `lightHigh`, `ambient`, `rim`, `lightColor`, `rimColor` | A 3D model: its light |
+| `act`, `actSpeed` | A 3D model: which motion of its file plays (0 for none), and its speed in percent |
 
 `id`, `name` and `type` can be read only.
 
@@ -270,6 +274,7 @@ scripts in WallKiln as before. Only the editor is meant here.
 | `export function update(value)` returns the new value of one property | `update(seconds)` sets values on `thisLayer` |
 | `thisLayer.origin`, a `Vec3` counted from the bottom | `thisLayer.x`, `thisLayer.y`, counted from the top |
 | `thisLayer.angles.z` | `thisLayer.rot` |
+| `thisLayer.angles.x`, `thisLayer.angles.y` of a model | `thisLayer.rotX`, `thisLayer.rotY` |
 | `thisLayer.scale` | `thisLayer.w`, `thisLayer.h`, or `size` for text |
 | `thisLayer.alpha`, 0 to 1 | `thisLayer.opacity`, 0 to 100 |
 | `engine.registerAudioBuffers(64)` | `engine.audio` |

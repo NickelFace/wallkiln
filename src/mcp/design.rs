@@ -179,7 +179,7 @@ fn brief(design: &Value) -> Value {
 pub fn tools(wallpaper: &Value) -> Vec<Value> {
     let design = json!({"type": "string", "description": "id from start_design"});
     let layer = json!({"type": "string", "description": "id of the layer"});
-    let kinds = json!(["image", "video", "text", "clock", "analog", "shape", "particles", "sound"]);
+    let kinds = json!(["image", "video", "text", "clock", "analog", "shape", "particles", "sound", "model"]);
     let fields = json!({"type": "object", "description": "values by field name, see layer_reference; what is left out keeps its value"});
     let position = json!({"type": "integer", "minimum": 0, "description": "place from back (0) to front"});
     // What can be said about the whole design, and something more.
@@ -266,7 +266,7 @@ pub fn tools(wallpaper: &Value) -> Vec<Value> {
              Put the first one again at the end so that nothing jumps.",
             json!({
                 "design": design, "layer": layer,
-                "track": {"type": "string", "enum": ["place", "size", "rot", "opacity", "color"]},
+                "track": {"type": "string", "enum": ["place", "size", "rot", "opacity", "color", "tilt", "depth"]},
                 "keys": {"type": "array", "items": {"type": "object"}, "description":
                     "like [{\"t\": 0, \"x\": 100, \"y\": 500, \"ease\": \"in-out\"}, {\"t\": 5, \"x\": 900, \"y\": 500}]; \
                      t in seconds, ease (the way to the next): linear, in, out, in-out"},
@@ -277,7 +277,7 @@ pub fn tools(wallpaper: &Value) -> Vec<Value> {
             "add_file",
             "Add a file",
             "adds",
-            "Copy a picture (PNG, JPEG, WebP, GIF, BMP), video (MP4, WebM), font or sound (OGG, MP3, WAV) into the design, from a folder the user allowed.",
+            "Copy a picture (PNG, JPEG, WebP, GIF, BMP), video (MP4, WebM), font, sound (OGG, MP3, WAV) or 3D model (GLB) into the design, from a folder the user allowed.",
             json!({"design": design, "path": {"type": "string", "description": "whole path"}}),
             &["design", "path"],
         ),

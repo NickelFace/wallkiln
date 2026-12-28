@@ -27,7 +27,8 @@ mod frame;
 pub use frame::picture;
 
 /// What draws a wallpaper, in the editor and on the desktop.
-pub const PLAYER: &str = concat!(include_str!("../editor/code.js"), "\n", include_str!("../editor/player.js"));
+pub const PLAYER: &str =
+    concat!(include_str!("../editor/code.js"), "\n", include_str!("../editor/model.js"), "\n", include_str!("../editor/player.js"));
 const SANDBOX: &[u8] = include_bytes!("../editor/sandbox.html");
 /// The code of a wallpaper runs under this page. It may come from somebody
 /// else, so it gets no origin, no network and nothing of the editor.
@@ -55,7 +56,7 @@ const DESIGN_START: &str = "const WALLKILN_DESIGN = ";
 /// How `source` in project.json begins for a wallpaper made here.
 pub const SOURCE: &str = "wallkiln-editor:";
 /// What browsers show, with their types. Anything else is refused.
-const ASSETS: [(&str, &str); 15] = [
+const ASSETS: [(&str, &str); 16] = [
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
     ("jpeg", "image/jpeg"),
@@ -71,6 +72,7 @@ const ASSETS: [(&str, &str); 15] = [
     ("ogg", "audio/ogg"),
     ("mp3", "audio/mpeg"),
     ("wav", "audio/wav"),
+    ("glb", "model/gltf-binary"),
 ];
 const MAX_ASSET: u64 = 2 << 30;
 const MAX_JSON: u64 = 8 << 20;
@@ -165,7 +167,7 @@ pub fn begin(folder: Option<&Path>, dir: &Path) -> Result<Work> {
     Ok(work)
 }
 
-/// Copy a picture, video, font or sound into a design; the name it has there.
+/// Copy a picture, video, font, sound or 3D model into a design; the name it has there.
 pub fn add_asset(work: &Work, file: &Path) -> Result<String> {
     anyhow::ensure!(file.metadata()?.len() <= MAX_ASSET, "{} is larger than 2 GB", file.display());
     let dir = work.dir.join("assets");
@@ -181,6 +183,7 @@ pub fn check_files(work: &Work, design: &Value) -> Result<()> {
         let of = |key: &str| match key {
             "fontAsset" => "font/",
             "asset" if layer["type"] == "video" => "video/",
+            "asset" if layer["type"] == "model" => "model/",
             _ => "image/",
         };
         for key in ["asset", "fontAsset", "mask", "clipAsset"] {
@@ -278,8 +281,8 @@ fn read_design(folder: &Path) -> Result<Value> {
 fn check_design(design: &Value) -> Result<()> {
     // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, and 4 reactions,
     // hours and particles of one's own, since 0.8.0; 5 has code, since 0.9.0; 6 sheets of frames,
-    // sharp pixels, mirroring and the order by height, since 0.10.1.
-    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=6).contains(&f)), "made by a newer WallKiln");
+    // sharp pixels, mirroring and the order by height, since 0.10.1; 7 has 3D models, since 0.11.0.
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=7).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     let layers = design["layers"].as_array().context("the design has no layers")?;
@@ -327,7 +330,7 @@ fn asset_type(name: &str) -> Option<&'static str> {
 fn free_name(dir: &Path, name: &str) -> Result<String> {
     anyhow::ensure!(
         asset_type(name).is_some(),
-        "{name}: use PNG, JPEG, WebP, GIF or BMP pictures, MP4 or WebM videos, or TTF, OTF or WOFF fonts"
+        "{name}: use PNG, JPEG, WebP, GIF or BMP pictures, MP4 or WebM videos, OGG, MP3 or WAV sounds, GLB models, or TTF, OTF or WOFF fonts"
     );
     let path = Path::new(name);
     let extension = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
@@ -845,7 +848,7 @@ mod tests {
     fn designs_of_this_and_earlier_versions_are_opened() {
         let of = |format: Value| check_design(&json!({"format": format, "width": 1920, "height": 1080, "layers": []})).is_ok();
         assert!(of(json!(1)) && of(json!(2)) && of(json!(3)) && of(json!(4)));
-        assert!(of(json!(5)) && of(json!(6)) && !of(json!(0)) && !of(json!(7)) && !of(Value::Null));
+        assert!(of(json!(5)) && of(json!(6)) && of(json!(7)) && !of(json!(0)) && !of(json!(8)) && !of(Value::Null));
     }
 
     #[test]
@@ -950,7 +953,7 @@ mod tests {
     fn sheets_of_frames_make_format_six_and_code_may_pick_their_frames() {
         let mut design = json!({"format": 6, "width": 640, "height": 360, "layers": [{"id": "l1", "type": "image", "cols": 6, "rows": 8}]});
         check_design(&design).unwrap();
-        design["format"] = 7.into();
+        design["format"] = 8.into();
         assert!(check_design(&design).is_err());
         let picks = code_says(
             json!([{"id": "l1", "code": "function update() { thisLayer.row = 2; thisLayer.fps = 9; thisLayer.flip = true; }"}]),
