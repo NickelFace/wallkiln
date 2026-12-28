@@ -7,7 +7,7 @@ wallpapers you already have on disk, including ones made for Wallpaper Engine. O
 other desktops are not supported.
 
 This is a learning project and still early. It is used on two machines: KDE Plasma 6 on Wayland with two monitors, and
-Windows 10. The newest parts (the editor's timeline, Discover, the Update button) have only been tried on Windows.
+Windows 10. Not every new part has been tried on both.
 
 The [documentation](docs/README.md) has a guide, the editor, code in wallpapers, AI assistants and the command line.
 
