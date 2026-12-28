@@ -858,5 +858,14 @@
  "Choose a folder": "Scegli una cartella",
  "Choose folder": "Scegli cartella",
  "Lights follow the wallpaper:": "Le luci seguono lo sfondo:",
- "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again": "Gli sfondi web fatti apposta colorano le luci di tastiera, mouse e case. Serve il programma OpenRGB in esecuzione con il server SDK attivo. Vale da quando uno sfondo viene applicato di nuovo"
+ "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again": "Gli sfondi web fatti apposta colorano le luci di tastiera, mouse e case. Serve il programma OpenRGB in esecuzione con il server SDK attivo. Vale da quando uno sfondo viene applicato di nuovo",
+ "Bone of a puppet": "Osso di marionetta",
+ "Joint, across %": "Giunto, orizzontale %",
+ "Joint, down %": "Giunto, verticale %",
+ "Tip, across %": "Punta, orizzontale %",
+ "Tip, down %": "Punta, verticale %",
+ "Width of the part": "Larghezza della parte",
+ "Swings by": "Oscilla di",
+ "Starts at": "Parte da",
+ "Drag the joint and the tip on the picture. What lies along the bone, from the joint to the tip, turns about the joint, so a bone reaches to the end of its limb. A bone whose joint lies on a bone above it in the list goes along with that one: for an arm, add the bone of the upper arm first and the bone of the forearm after it. Place bones while Turn is 0. Paint with the brush what belongs to the bone when it takes too much.": "Trascina il giunto e la punta sull'immagine. Ciò che sta lungo l'osso, dal giunto alla punta, ruota attorno al giunto, quindi un osso arriva fino alla fine del suo arto. Un osso il cui giunto sta su un osso precedente nella lista si muove con quello: per un braccio, aggiungi prima l'osso del braccio e poi quello dell'avambraccio. Posiziona le ossa con la rotazione a 0. Se l'osso prende troppo, dipingi con il pennello ciò che gli appartiene."
 }

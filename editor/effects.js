@@ -70,6 +70,26 @@ class WallKilnEffects {
             code: 'vec4 paint(vec2 uv) { vec4 c = at(uv); if (has < 0.5) return c; vec4 b = texture2D(other, clamp((uv * size - rim) / (size - 2.0 * rim), 0.0, 1.0)); vec4 r = how == 0 ? b + c * (1.0 - b.a) : how == 1 ? vec4(c.rgb * (b.rgb + 1.0 - b.a), c.a) : how == 2 ? vec4(c.rgb + b.rgb * c.a - c.rgb * b.rgb, c.a) : vec4(min(c.rgb + b.rgb * c.a, c.a), c.a); return mix(c, r, amount / 100.0); }' },
         bloom: { of: { amount: [80, 0, 400], from: [60, 0, 100], size: [40, 2, 200, 'px'] }, reach: e => e.size * 2, wide: true,
             code: 'vec4 paint(vec2 uv) { vec4 c = at(uv), b = texture2D(other, uv) * amount / 100.0; return min(vec4(c.rgb + b.rgb, max(c.a, max(b.r, max(b.g, b.b)))), 1.0); }' },
+        // A bone of a puppet: what lies within its reach, from the joint to the tip, turns about the joint. The joint and the tip are in % of the layer.
+        bone: { of: { jx: [50, -100, 200], jy: [30, -100, 200], tx: [50, -100, 200], ty: [70, -100, 200], reach: [160, 1, 4000, 'px'], soft: [50, 0, 100], angle: [0, -180, 180], swing: [10, 0, 90], speed: [50, 0, 400], phase: [0, 0, 360] },
+            whole: true, moves: e => e.swing && e.speed,
+            // A bone whose joint lies on a bone before it in the list goes along with that one: the forearm with the upper arm.
+            calc: (e, o) => {
+                const turn = (p, b) => { const a = b.turn * WallKilnEffects.held(b, p), s = Math.sin(a), k = Math.cos(a), x = p.x - b.joint.x, y = p.y - b.joint.y; return { x: b.joint.x + x * k - y * s, y: b.joint.y + x * s + y * k }; };
+                let joint = { x: e.jx / 100 * o.w, y: e.jy / 100 * o.h }, tip = { x: e.tx / 100 * o.w, y: e.ty / 100 * o.h };
+                for (const b of o.before) if (b.kind === 'bone') { joint = turn(joint, b); tip = turn(tip, b); }
+                const angle = e.angle + e.swing * Math.sin(o.time * e.speed / 25 + e.phase * Math.PI / 180), long = Math.max(0.001, Math.hypot(tip.x - joint.x, tip.y - joint.y));
+                return { angle, jx: joint.x / o.w * 100, jy: joint.y / o.h * 100, tx: tip.x / o.w * 100, ty: tip.y / o.h * 100, joint, long, way: { x: (tip.x - joint.x) / long, y: (tip.y - joint.y) / long }, turn: angle * Math.PI / 180 };
+            },
+            // Each point of the new picture looks for the point that came to it: first as a part of what turned, which lies in front, then as a part of what stayed.
+            code: `vec2 joint, along_; float long_bone;
+                vec2 turned(vec2 v, float b) { return vec2(v.x * cos(b) - v.y * sin(b), v.x * sin(b) + v.y * cos(b)); }
+                float held(vec2 p) { vec2 v = p - joint; float t = dot(v, along_), edge = reach * (1.0 - soft / 100.0), far = smoothstep(-1.0, 1.0, t / max(1.0, long_bone * soft / 200.0)) * (1.0 - smoothstep(long_bone + edge, long_bone + reach + 0.001, t)), side = abs(v.x * along_.y - v.y * along_.x); return far * (1.0 - smoothstep(edge, reach + 0.001, side)) * where_(p / size); }
+                vec2 seek(vec2 q, vec2 p) { for (int i = 0; i < 6; i++) p = joint + turned(q - joint, -radians(angle) * held(p)); return p; }
+                float miss(vec2 p, vec2 q) { return length(joint + turned(p - joint, radians(angle) * held(p)) - q); }
+                vec4 paint(vec2 uv) { vec2 q = uv * size; joint = inside(vec2(jx, jy) / 100.0) * size; along_ = inside(vec2(tx, ty) / 100.0) * size - joint; long_bone = max(length(along_), 0.001); along_ /= long_bone;
+                    vec2 a = seek(q, joint + turned(q - joint, -radians(angle))), b = seek(q, q); float ma = miss(a, q), mb = miss(b, q);
+                    if (ma < 2.0 && only(a / size).a > 0.02) return only(a / size); if (mb < 2.0) return only(b / size); return ma < mb && ma < 6.0 ? only(a / size) : mb < 6.0 ? only(b / size) : vec4(0.0); }` },
         light: { of: { ambient: [35, 0, 200], relief: [50, 0, 200], gloss: [30, 0, 200] }, asset: true, lamps: true,
             code: `float high(vec2 p) { vec4 c = at(p); return dot(c.rgb, GREY); }
                 vec4 paint(vec2 uv) {
@@ -87,6 +107,12 @@ class WallKilnEffects {
                     return vec4(min(c.rgb * sum + shine * c.a, c.a), c.a);
                 }` },
     };
+    // How much of a bone's turn a point takes, from 0 to 1, as its code says it; `b` is a bone after its `calc`.
+    static held(b, p) {
+        const step = (a, z, v) => { const t = Math.max(0, Math.min(1, (v - a) / (z - a))); return t * t * (3 - 2 * t); };
+        const x = p.x - b.joint.x, y = p.y - b.joint.y, t = x * b.way.x + y * b.way.y, edge = b.reach * (1 - b.soft / 100);
+        return step(-1, 1, t / Math.max(1, b.long * b.soft / 200)) * (1 - step(b.long + edge, b.long + b.reach + 0.001, t)) * (1 - step(edge, b.reach + 0.001, Math.abs(x * b.way.y - y * b.way.x)));
+    }
     static has(kind) { return Object.prototype.hasOwnProperty.call(WallKilnEffects.KINDS, kind); }
     // A value of an effect as it can be used, or undefined.
     static good(kind, name, v) {
@@ -105,6 +131,10 @@ class WallKilnEffects {
             for (const k in o) { const v = WallKilnEffects.good(e.kind, k, e[k]); if (v !== undefined) o[k] = v; }
             return o;
         });
+    }
+    // The room bones need around a layer of the size `box`, so that what they turn is not cut off: as far as the tip of each can go.
+    static room(all, box) {
+        return Math.min(2000, all.reduce((sum, e) => e.kind !== 'bone' ? sum : sum + (Math.hypot((e.tx - e.jx) / 100 * box.w, (e.ty - e.jy) / 100 * box.h) + e.reach) * 2 * Math.sin(Math.min(180, Math.abs(e.angle) + e.swing) * Math.PI / 360), 0));
     }
     static reach(all) { return Math.min(1000, all.reduce((sum, e) => { const r = WallKilnEffects.KINDS[e.kind].reach; return sum + (r ? Math.abs(r(e)) : 0); }, 0)); }
 
@@ -174,7 +204,7 @@ class WallKilnEffects {
             run(o) {
                 if (canvas.width < o.pw) canvas.width = o.pw; if (canvas.height < o.ph) canvas.height = o.ph;
                 gl.disable(gl.BLEND); give(0, o.picture);
-                let from = given[0];
+                let from = given[0]; const before = [];
                 o.effects.forEach((e, i) => {
                     const k = WallKilnEffects.KINDS[e.kind], last = i === o.effects.length - 1, more = o.more[i] || {};
                     let other = more.other;
@@ -192,7 +222,7 @@ class WallKilnEffects {
                     bind(0, from); gl.uniform1i(p.u('picture'), 0); gl.uniform1i(p.u('mask'), 1); gl.uniform1i(p.u('other'), 2);
                     gl.uniform1f(p.u('up'), last ? 1 : 0); gl.uniform2f(p.u('size'), o.w, o.h); gl.uniform1f(p.u('rim'), o.rim); gl.uniform1f(p.u('time'), o.time % 3600); gl.uniform2f(p.u('look'), o.look.x, o.look.y);
                     gl.uniform1f(p.u('masked'), more.mask ? 1 : 0); gl.uniform1f(p.u('has'), other || k.wide ? 1 : 0);
-                    const values = k.calc ? { ...e, ...k.calc(e, { time: o.time, w: o.w - 2 * o.rim, h: o.h - 2 * o.rim }) } : e;
+                    const values = k.calc ? { ...e, ...k.calc(e, { time: o.time, w: o.w - 2 * o.rim, h: o.h - 2 * o.rim, before }) } : e; before.push(values);
                     for (const [n, s] of Object.entries(k.of)) { const u = p.u(WallKilnEffects.named(n)); if (typeof s === 'string') gl.uniform3f(u, ...rgb(values[n])); else if (typeof s[0] === 'string') gl.uniform1i(u, s.indexOf(values[n])); else gl.uniform1f(u, values[n]); }
                     if (k.mouse) gl.uniform4fv(p.u('drops'), more.drops);
                     if (k.lamps) { gl.uniform4fv(p.u('lampAt'), more.lamps.at); gl.uniform4fv(p.u('lampIs'), more.lamps.is); gl.uniform4fv(p.u('lampWay'), more.lamps.way); }

@@ -58,6 +58,29 @@ function awayFrom(h, p) {
     for (let i = 0; i < 72; i++) { const a = i * Math.PI / 36; best = Math.min(best, Math.hypot(Math.cos(a) * h.rx * near(ARM) - q.x, Math.sin(a) * h.ry * near(ARM) - q.y)); }
     return best;
 }
+// ── Bones of a puppet ── The joint and the tip of every bone of the one layer that is picked, where they are now.
+function boneEnds(l) {
+    const f = frameOf(l), now = player.now(l).effects || [];
+    return (l.effects || []).filter(e => e.kind === 'bone' && e.on !== false).flatMap(e => {
+        const o = { ...WallKilnEffects.first('bone'), ...e, ...(now.find(x => x.id === e.id) || {}) };
+        return [['j', o.jx, o.jy], ['t', o.tx, o.ty]].map(([end, x, y]) => ({ e, end, at: outward(f, (x / 100 - 0.5) * f.w, (y / 100 - 0.5) * f.h) }));
+    });
+}
+const boneAt = p => { const all = free(); return all.length === 1 && tool === 'frame' ? boneEnds(all[0]).map(b => ({ b, far: Math.hypot(b.at.x - p.x, b.at.y - p.y) })).filter(x => x.far < near(10)).sort((a, b) => a.far - b.far).map(x => x.b)[0] || null : null; };
+function boneTo(p) {
+    const l = drag.layer, f = frameOf(l), q = inward(f, p), names = drag.bone.end === 'j' ? ['jx', 'jy'] : ['tx', 'ty'];
+    [q.x / f.w, q.y / f.h].forEach((v, i) => writeEffect(l, drag.bone.e, names[i], round(clamp((v + 0.5) * 100, -100, 200), 1)));
+}
+function drawBones(g, at, l) {
+    const ends = boneEnds(l), d = devicePixelRatio;
+    for (let i = 0; i < ends.length; i += 2) {
+        const [jx, jy] = at(ends[i].at), [tx, ty] = at(ends[i + 1].at);
+        g.strokeStyle = '#12131c'; g.lineWidth = 5 * d; g.beginPath(); g.moveTo(jx, jy); g.lineTo(tx, ty); g.stroke();
+        g.strokeStyle = '#7bd88f'; g.lineWidth = 2.5 * d; g.beginPath(); g.moveTo(jx, jy); g.lineTo(tx, ty); g.stroke();
+        g.fillStyle = '#7bd88f'; g.strokeStyle = '#12131c'; g.lineWidth = 1.5 * d;
+        g.beginPath(); g.arc(jx, jy, 7 * d, 0, 7); g.fill(); g.stroke(); g.fillStyle = '#fff'; g.beginPath(); g.arc(tx, ty, 4.5 * d, 0, 7); g.fill(); g.stroke();
+    }
+}
 const handleAt = p => { const all = free(); return all.length ? handles(frame(all)).map(h => ({ h, far: awayFrom(h, p) })).filter(x => x.far < near(11)).sort((a, b) => a.far - b.far).map(x => x.h)[0] || null : null; };
 const covers = (l, p) => { const f = frameOf(l), q = inward(f, p); return Math.abs(q.x) <= f.w / 2 && Math.abs(q.y) <= f.h / 2; };
 const under = p => [...design.layers].reverse().find(l => l.visible !== false && !l.locked && covers(l, p));
@@ -155,6 +178,7 @@ function drawOver() {
     g.beginPath(); g.moveTo(...at(outward(f, 0, -f.h / 2))); g.lineTo(...at(hs[4])); g.stroke();
     g.fillStyle = '#fff';
     for (const h of hs) { const [x, y] = at(h); g.beginPath(); if (h.kind === 'turn') g.arc(x, y, 6 * d, 0, 7); else g.rect(x - 5 * d, y - 5 * d, 10 * d, 10 * d); g.fill(); g.stroke(); }
+    if (all.length === 1) drawBones(g, at, all[0]);
 }
 // The handles of the tools: red goes across, green goes down the layer, blue towards the viewer.
 function drawTool(g, at, f, hs) {
@@ -192,8 +216,9 @@ over.onpointerdown = e => {
     if (trying) { over.setPointerCapture(e.pointerId); pointAt(toDesign(e)); player.press(); return; }
     if (brush) { drag = { kind: 'paint' }; brush.last = null; over.setPointerCapture(e.pointerId); over.focus(); dab(toDesign(e)); return; }
     if (penned()) { over.setPointerCapture(e.pointerId); over.focus(); penDown(e, toDesign(e)); return; }
-    const p = toDesign(e), h = !e.shiftKey && handleAt(p), hit = under(p);
+    const p = toDesign(e), bone = !e.shiftKey && boneAt(p), h = !e.shiftKey && handleAt(p), hit = under(p);
     play(false);
+    if (bone) { drag = { kind: 'bone', bone, layer: free()[0] }; over.setPointerCapture(e.pointerId); over.focus(); return; }
     if (h) drag = { kind: h.kind, h, from: p };
     else if (e.shiftKey) drag = { kind: 'frame', from: p, to: p, hit, before: picked };
     else if (hit) {
@@ -219,6 +244,8 @@ over.onpointermove = e => {
     if (brush && (!drag || drag.kind === 'paint')) { brush.at = p; over.style.cursor = 'none'; if (drag) dab(p); else drawOver(); return; }
     if (penned() && drag && drag.kind === 'pen') { penMove(e, p); return; }
     if (penned() && !drag) { over.style.cursor = penAt(penned(), p) ? 'move' : 'crosshair'; return; }
+    if (!drag && boneAt(p)) { over.style.cursor = 'move'; return; }
+    if (drag && drag.kind === 'bone') { boneTo(p); drag.changed = true; change(); syncFields(); drawTimeline(); drawOver(); return; }
     if (!drag) { const h = handleAt(p); over.style.cursor = h ? (h.kind === 'turn' || h.kind === 'tilt' ? 'grab' : h.kind === 'move' || h.kind === 'depth' ? 'move' : h.kind === 'stretch' ? 'pointer' : h.sx === h.sy ? 'nwse-resize' : 'nesw-resize') : under(p) ? 'move' : 'default'; return; }
     if (drag.kind === 'pan') { const c = inCanvas(e); look.x = drag.was.x + c.x - drag.from.x; look.y = drag.was.y + c.y - drag.from.y; looked(); return; }
     if (drag.kind === 'frame') {

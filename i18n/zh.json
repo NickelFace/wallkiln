@@ -858,5 +858,14 @@
  "Choose a folder": "选择文件夹",
  "Choose folder": "选择文件夹",
  "Lights follow the wallpaper:": "灯光跟随壁纸：",
- "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again": "为此制作的网页壁纸会为键盘、鼠标和机箱的灯光上色。需要 OpenRGB 程序正在运行并开启其 SDK 服务器。重新应用壁纸后生效"
+ "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again": "为此制作的网页壁纸会为键盘、鼠标和机箱的灯光上色。需要 OpenRGB 程序正在运行并开启其 SDK 服务器。重新应用壁纸后生效",
+ "Bone of a puppet": "木偶骨骼",
+ "Joint, across %": "关节，横向 %",
+ "Joint, down %": "关节，纵向 %",
+ "Tip, across %": "末端，横向 %",
+ "Tip, down %": "末端，纵向 %",
+ "Width of the part": "部位宽度",
+ "Swings by": "摆动幅度",
+ "Starts at": "起始相位",
+ "Drag the joint and the tip on the picture. What lies along the bone, from the joint to the tip, turns about the joint, so a bone reaches to the end of its limb. A bone whose joint lies on a bone above it in the list goes along with that one: for an arm, add the bone of the upper arm first and the bone of the forearm after it. Place bones while Turn is 0. Paint with the brush what belongs to the bone when it takes too much.": "在图片上拖动关节和末端。沿骨骼从关节到末端的部分会绕关节转动，所以骨骼要伸到肢体的末端。关节位于列表中上方骨骼上的骨骼会随它一起运动：做手臂时，先添加上臂的骨骼，再添加前臂的骨骼。请在转动为 0 时放置骨骼。如果骨骼带动了多余的部分，用画笔涂出属于它的区域。"
 }

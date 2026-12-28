@@ -589,7 +589,7 @@ class WallKilnPlayer {
     // A layer with a list of effects: everything else it has is drawn on a sheet, and the effects make new pictures of that.
     drawStack(g, l, scale, stack, p) {
         const engine = WallKilnEffects.engine(), box = this.box(l), full = ['image', 'video', 'particles', 'adjust'].includes(l.type) || (l.type === 'shape' && l.shape !== 'ellipse' && !l.radius && !l.stroke);
-        const rim = (full ? 0 : (l.stroke || 0) * 2 + (l.size || 0) * 0.3 + 2 + WallKilnEffects.reach(stack) + (this.bends(l) ? Math.min(400, Math.abs(l.warpAmount == null ? 12 : l.warpAmount)) * 2 : 0) + (l.type === 'model' ? Math.max(l.w, l.h) / 2 * (this.modelReach(l, l.blur || 0) - 1) : 0)) + (l.glow || 0) * 2 + (l.blur || 0) * 3;
+        const rim = (full ? 0 : (l.stroke || 0) * 2 + (l.size || 0) * 0.3 + 2 + WallKilnEffects.reach(stack) + (this.bends(l) ? Math.min(400, Math.abs(l.warpAmount == null ? 12 : l.warpAmount)) * 2 : 0) + (l.type === 'model' ? Math.max(l.w, l.h) / 2 * (this.modelReach(l, l.blur || 0) - 1) : 0)) + (l.glow || 0) * 2 + (l.blur || 0) * 3 + WallKilnEffects.room(stack, box);
         const w = box.w + rim * 2, h = box.h + rim * 2, s = Math.max(0.01, Math.min(scale, engine.most / Math.max(w, h))), pw = Math.max(1, Math.round(w * s)), ph = Math.max(1, Math.round(h * s));
         const a = this.sheet(l, 'stack', pw, ph), was = this.scale;
         a.save(); a.translate(pw / 2, ph / 2); a.scale(pw / w, ph / h);

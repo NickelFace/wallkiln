@@ -115,7 +115,7 @@ Their numbers and colours can have keyframes, under **More to change over timeâ€
 | With the mouse | Waves from the mouse, Depth |
 | Colour | Tint, Split colours, Film grain, Old video tape, Remove a colour, Mix in a picture |
 | Light | Lit by lamps, Bloom, Rays of light, Shine, Glowing edges, Reflection |
-| Form | Blur from the middle, Blur along a line, Fisheye, Perspective |
+| Form | Blur from the middle, Blur along a line, Fisheye, Perspective, Bone of a puppet |
 
 - **Depth** moves near parts of a picture more than far ones when the mouse moves. It needs to know what is near: take a
   picture of the depth, where bright is near, or paint it. The brush has a strength, so that the middle can be half as near.
@@ -125,6 +125,24 @@ Their numbers and colours can have keyframes, under **More to change over timeâ€
   sun, can follow the mouse, and beats with the bass like any layer.
 - An **Effects layer** changes all that is under it, inside its frame. In a group, **Only its group** keeps it from what is
   behind the group. That is how several layers get one effect together.
+
+#### Puppets
+
+A figure drawn as one picture can move its arms, its tail or its hair: give the layer the effect **Bone of a puppet**, one for
+every part that turns. A bone has a joint (the larger dot on the picture) and a tip; drag both. What lies along the bone, from
+the joint to the tip and as wide as **Width of the part**, turns about the joint by **Turn**, and **Soft edge** says how gently
+it bends there. So the bone of an arm goes from the shoulder to the fingers.
+
+- A bone whose joint lies on a bone above it in the list goes along with that one. For an arm that bends, add the bone of the
+  whole arm first, then one from the elbow to the fingers, then one for the hand.
+- **Swings by** moves the part to and fro by itself; **Starts at** lets one part follow a little after another.
+- **Turn** takes keyframes, under **More to change over timeâ€¦**: that is how a figure waves or walks.
+- When a bone takes along what does not belong to it, such as the body beside the arm, **Only in one placeâ€¦** opens the
+  brush: paint what belongs to the bone.
+- Place the bones while **Turn** is 0. The part may leave the frame of the layer; room is made for it.
+
+This bends the picture itself; there is no mesh to edit, and where a part moves away the picture has nothing behind it. Cut
+a figure so that what is hidden is drawn too, or keep the turns small.
 
 Effects are drawn by the graphics card and cost time for every layer that has them. **Frames a second** shows how much.
 A wallpaper opened as a file in an ordinary browser shows its layers without them; on the desktop and in the editor they work.
@@ -311,5 +329,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Settings for others, other ways to play the timeline, keyframes of effects, plates and wrapped text, edges of the screen, music that is playing, storage and copies in code, effects, effects layers and lamps | 0.14.0 |
 | Paths, particles that come from paths, rings and pictures, and what is new about them: swirl, trails, bouncing, bursts, others that follow | 0.14.0 |
 | SVG pictures | 0.15.0 |
+| Bones of puppets | 0.16.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

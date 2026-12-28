@@ -858,5 +858,14 @@
  "Choose a folder": "Elija una carpeta",
  "Choose folder": "Elegir carpeta",
  "Lights follow the wallpaper:": "Las luces siguen al fondo:",
- "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again": "Los fondos web hechos para ello dan color a las luces del teclado, el ratón y la caja. Necesita el programa OpenRGB en marcha con su servidor SDK activado. Se aplica al volver a poner un fondo"
+ "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again": "Los fondos web hechos para ello dan color a las luces del teclado, el ratón y la caja. Necesita el programa OpenRGB en marcha con su servidor SDK activado. Se aplica al volver a poner un fondo",
+ "Bone of a puppet": "Hueso de marioneta",
+ "Joint, across %": "Articulación, horizontal %",
+ "Joint, down %": "Articulación, vertical %",
+ "Tip, across %": "Punta, horizontal %",
+ "Tip, down %": "Punta, vertical %",
+ "Width of the part": "Ancho de la parte",
+ "Swings by": "Se balancea",
+ "Starts at": "Empieza en",
+ "Drag the joint and the tip on the picture. What lies along the bone, from the joint to the tip, turns about the joint, so a bone reaches to the end of its limb. A bone whose joint lies on a bone above it in the list goes along with that one: for an arm, add the bone of the upper arm first and the bone of the forearm after it. Place bones while Turn is 0. Paint with the brush what belongs to the bone when it takes too much.": "Arrastre la articulación y la punta sobre la imagen. Lo que está a lo largo del hueso, de la articulación a la punta, gira alrededor de la articulación, así que un hueso llega hasta el final de su extremidad. Un hueso cuya articulación está sobre un hueso anterior de la lista se mueve con él: para un brazo, añada primero el hueso del brazo y después el del antebrazo. Coloque los huesos con el giro en 0. Si el hueso toma demasiado, pinte con el pincel lo que le pertenece."
 }

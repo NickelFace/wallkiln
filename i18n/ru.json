@@ -858,5 +858,14 @@
  "Choose a folder": "Выберите папку",
  "Choose folder": "Выбрать папку",
  "Lights follow the wallpaper:": "Подсветка за обоями:",
- "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again": "Веб-обои, сделанные для этого, окрашивают подсветку клавиатуры, мыши и корпуса. Нужна запущенная программа OpenRGB с включённым SDK-сервером. Действует после повторного применения обоев"
+ "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again": "Веб-обои, сделанные для этого, окрашивают подсветку клавиатуры, мыши и корпуса. Нужна запущенная программа OpenRGB с включённым SDK-сервером. Действует после повторного применения обоев",
+ "Bone of a puppet": "Кость марионетки",
+ "Joint, across %": "Сустав по гориз., %",
+ "Joint, down %": "Сустав по верт., %",
+ "Tip, across %": "Конец по гориз., %",
+ "Tip, down %": "Конец по верт., %",
+ "Width of the part": "Ширина части",
+ "Swings by": "Качается на",
+ "Starts at": "Начало с",
+ "Drag the joint and the tip on the picture. What lies along the bone, from the joint to the tip, turns about the joint, so a bone reaches to the end of its limb. A bone whose joint lies on a bone above it in the list goes along with that one: for an arm, add the bone of the upper arm first and the bone of the forearm after it. Place bones while Turn is 0. Paint with the brush what belongs to the bone when it takes too much.": "Перетащите сустав и конец кости на картинке. Всё, что лежит вдоль кости от сустава до конца, поворачивается вокруг сустава, поэтому кость тянется до конца конечности. Кость, сустав которой лежит на кости выше по списку, движется вместе с ней: для руки сначала добавьте кость плеча, а после неё кость предплечья. Расставляйте кости при повороте 0. Если кость захватывает лишнее, закрасьте кистью то, что к ней относится."
 }

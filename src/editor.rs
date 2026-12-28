@@ -321,7 +321,7 @@ fn check_design(design: &Value) -> Result<()> {
     // hours and particles of one's own, since 0.8.0; 5 has code, since 0.9.0; 6 sheets of frames,
     // sharp pixels, mirroring and the order by height, since 0.10.1; 7 has 3D models, since 0.11.0;
     // 8 has settings of its own and 9 lists of effects, since 0.14.0; 10 has paths, since 0.14.0; 11 SVG pictures, since 0.15.0.
-    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=11).contains(&f)), "made by a newer WallKiln");
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=12).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     let layers = design["layers"].as_array().context("the design has no layers")?;
@@ -1036,8 +1036,9 @@ mod tests {
                 && of(json!(8))
                 && of(json!(9))
                 && of(json!(11))
+                && of(json!(12))
                 && !of(json!(0))
-                && !of(json!(12))
+                && !of(json!(13))
                 && !of(Value::Null)
         );
     }
@@ -1191,7 +1192,7 @@ mod tests {
     fn sheets_of_frames_make_format_six_and_code_may_pick_their_frames() {
         let mut design = json!({"format": 6, "width": 640, "height": 360, "layers": [{"id": "l1", "type": "image", "cols": 6, "rows": 8}]});
         check_design(&design).unwrap();
-        design["format"] = 12.into();
+        design["format"] = 13.into();
         assert!(check_design(&design).is_err());
         let picks = code_says(
             json!([{"id": "l1", "code": "function update() { thisLayer.row = 2; thisLayer.fps = 9; thisLayer.flip = true; }"}]),
