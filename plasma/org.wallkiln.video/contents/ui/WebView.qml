@@ -87,6 +87,16 @@ Item {
         view.runJavaScript(tellInsets())
     }
 
+    // The language WallKiln is set to, as "en-AU" or "ru".
+    property string language: "en-AU"
+    function tellLanguage() {
+        return "if (window.wallkilnSpeak) window.wallkilnSpeak(" + JSON.stringify(language) + ");"
+    }
+    onLanguageChanged: {
+        prepare()
+        view.runJavaScript(tellLanguage())
+    }
+
     // Set only in a game's own window: what the page kept on the desktop, as
     // JSON. It is put back before the page starts.
     property string kept: ""
@@ -128,7 +138,7 @@ Item {
     function prepare() {
         view.userScripts.collection = [{
             name: "wallkiln",
-            sourceCode: web.shim + "\n" + web.tellInsets()
+            sourceCode: web.shim + "\n" + web.tellInsets() + web.tellLanguage()
                 + (kept === "" ? "" : "if (window === window.top) { window.wallkilnWindow = true; const kept = " + kept
                     + "; for (const k in kept) localStorage.setItem(k, kept[k]); }"),
             injectionPoint: WebEngineScript.DocumentCreation,
@@ -177,6 +187,12 @@ Item {
                 const say = { availTop: top, availLeft: left, availWidth: screen.width - left - right, availHeight: screen.height - top - bottom };
                 for (const name in say) Object.defineProperty(screen, name, { value: say[name], configurable: true });
                 window.dispatchEvent(new Event('wallkilnpanels'));
+            };
+
+            // The language of WallKiln: the engine only knows the system's.
+            window.wallkilnSpeak = function (language) {
+                window.wallkilnLanguage = language;
+                window.dispatchEvent(new Event('wallkilnlanguage'));
             };
 
             let levels = new Array(128).fill(0);

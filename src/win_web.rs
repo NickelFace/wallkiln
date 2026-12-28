@@ -422,7 +422,8 @@ impl Web {
                 })),
                 &mut token,
             )?;
-            let shim = HSTRING::from(SHIM);
+            // The language of WallKiln, a code from its own list.
+            let shim = HSTRING::from(format!("window.wallkilnLanguage = '{}';\n{SHIM}", crate::i18n::current()));
             let added = view.clone();
             AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
                 Box::new(move |handler| {

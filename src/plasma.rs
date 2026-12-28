@@ -249,6 +249,9 @@ pub fn words() -> String {
     words_in(crate::i18n::current())
 }
 
+/// Not a text but the code of the language, which web pages are told.
+const LANGUAGE: &str = "language";
+
 fn words_in(code: &str) -> String {
     const WORDS: [&str; 14] = [
         "Play",
@@ -266,7 +269,9 @@ fn words_in(code: &str) -> String {
         "The mouse plays: move it, click and drag.",
         "The Menu button pauses the game; Esc goes back to the desktop.",
     ];
-    words_of(&WORDS, code)
+    let mut words = words_of(&WORDS, code);
+    words.insert(LANGUAGE.into(), crate::i18n::known(code).into());
+    serde_json::Value::Object(words).to_string()
 }
 
 /// The words of the desktop widget (org.wallkiln.widgets), which asks for
@@ -291,18 +296,17 @@ fn widget_words_in(code: &str) -> String {
         "Timer",
         "Time is up",
     ];
-    words_of(&WORDS, code)
+    serde_json::Value::Object(words_of(&WORDS, code)).to_string()
 }
 
-/// A JSON object of the words that `code` has other than the English ones.
-fn words_of(words: &[&'static str], code: &str) -> String {
-    let map: serde_json::Map<String, serde_json::Value> = words
+/// The words that `code` has other than the English ones.
+fn words_of(words: &[&'static str], code: &str) -> serde_json::Map<String, serde_json::Value> {
+    words
         .iter()
         .map(|en| (*en, crate::i18n::t_in(code, en)))
         .filter(|(en, there)| en != there)
         .map(|(en, there)| (en.to_owned(), there.into()))
-        .collect();
-    serde_json::Value::Object(map).to_string()
+        .collect()
 }
 
 /// Give every screen's menu the words of the language chosen now.
@@ -731,7 +735,8 @@ mod tests {
         let russian: serde_json::Value = serde_json::from_str(&words_in("ru")).unwrap();
         assert_eq!(russian["Turn Off"], "Выключить");
         assert_eq!(russian["Back to Desktop"], "Вернуться на рабочий стол");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&words_in("en-AU")).unwrap(), serde_json::json!({}));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&words_in("en-AU")).unwrap(), serde_json::json!({"language": "en-AU"}));
+        assert_eq!(russian["language"], "ru");
         let widget: serde_json::Value = serde_json::from_str(&widget_words_in("uk")).unwrap();
         assert_eq!(widget.as_object().map(|o| o.len()), Some(13));
     }

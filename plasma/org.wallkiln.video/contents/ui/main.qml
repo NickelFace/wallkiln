@@ -354,6 +354,7 @@ WallpaperItem {
             const screen = root.screenRect
             item.store = "wallkiln-" + screen.x + "-" + screen.y
             item.insets = Qt.binding(() => root.insets)
+            item.language = Qt.binding(() => root.words["language"] || "en-AU")
             item.source = Qt.binding(() => root.page)
             item.properties = Qt.binding(() => root.configuration.WebProperties)
             item.program = Qt.binding(() => root.configuration.LiveProgram)

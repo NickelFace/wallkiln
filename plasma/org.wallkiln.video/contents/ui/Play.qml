@@ -112,6 +112,7 @@ Window {
             if (win.web) {
                 item.store = "wallkiln-play"
                 item.muted = false
+                item.language = words["language"] || "en-AU"
                 item.properties = play.properties
                 item.kept = win.kept
                 item.source = play.source + (play.open ? "?" + play.open : "")

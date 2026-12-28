@@ -81,6 +81,10 @@ window.wallpaperPropertyListener = {
 };
 ```
 
+`window.wallkilnLanguage` is the language WallKiln is set to: `en-AU`, `en-GB`, `en-US`, `es`, `it`, `zh`, `uk` or `ru`. Speak
+English where it is missing. On Linux the window gets a `wallkilnlanguage` event when it changes, on Windows a page learns it when
+it is set again.
+
 `window.wallpaperRegisterAudioListener(f)` calls `f` with 128 numbers of the sound that is playing: 64 for the left side, then
 64 for the right.
 
