@@ -69,6 +69,11 @@ pub struct Config {
     #[serde(default = "default_language")]
     pub language: String,
 
+    /// The lights of the keyboard and the case follow web wallpapers that
+    /// ask for it, through OpenRGB. Off until the user says so.
+    #[serde(default)]
+    pub lights: bool,
+
     /// The user paused every wallpaper (`wallkiln pause`, the tray).
     #[serde(default)]
     pub paused: bool,
@@ -126,6 +131,7 @@ impl Default for Config {
             pause_on_battery: true,
             pause_on_lock: true,
             language: default_language(),
+            lights: false,
             paused: false,
             playlist: Playlist::default(),
         }

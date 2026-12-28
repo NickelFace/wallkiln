@@ -27,6 +27,9 @@ public:
     QString program() const { return m_program; }
     void setProgram(const QString &program);
 
+    // A line for the program to read, for those that listen (`wallkiln led`).
+    Q_INVOKABLE void say(const QString &line);
+
 Q_SIGNALS:
     void programChanged();
     void commandChanged();

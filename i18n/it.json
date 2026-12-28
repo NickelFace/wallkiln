@@ -856,5 +856,7 @@
  "Shuffle": "Casuale",
  "{n} in the playlist": "{n} nella playlist",
  "Choose a folder": "Scegli una cartella",
- "Choose folder": "Scegli cartella"
+ "Choose folder": "Scegli cartella",
+ "Lights follow the wallpaper:": "Le luci seguono lo sfondo:",
+ "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again": "Gli sfondi web fatti apposta colorano le luci di tastiera, mouse e case. Serve il programma OpenRGB in esecuzione con il server SDK attivo. Vale da quando uno sfondo viene applicato di nuovo"
 }

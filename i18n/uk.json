@@ -856,5 +856,7 @@
  "Shuffle": "Упереміш",
  "{n} in the playlist": "у списку: {n}",
  "Choose a folder": "Виберіть теку",
- "Choose folder": "Вибрати теку"
+ "Choose folder": "Вибрати теку",
+ "Lights follow the wallpaper:": "Підсвітка за шпалерами:",
+ "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again": "Вебшпалери, зроблені для цього, забарвлюють підсвітку клавіатури, миші та корпусу. Потрібна запущена програма OpenRGB з увімкненим SDK-сервером. Діє після повторного застосування шпалер"
 }

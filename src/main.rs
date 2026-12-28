@@ -30,6 +30,7 @@ mod editor;
 mod fx;
 mod gui;
 mod journal;
+mod led;
 mod particles;
 mod pkg;
 mod playlist;
@@ -196,6 +197,10 @@ enum Command {
     /// every two seconds (the Plasma plugin starts this itself).
     #[command(hide = true)]
     System,
+
+    /// For the live module: show the pictures a web page sends on the lights of the devices, through OpenRGB.
+    #[command(hide = true)]
+    Led,
 
     /// Save a frame of a scene as PNG, then exit.
     Screenshot {
@@ -467,6 +472,7 @@ fn main() -> Result<()> {
         Command::Media => media::tell()?,
         #[cfg(not(target_os = "linux"))]
         Command::Media => anyhow::bail!("the media player is watched only in KDE Plasma"),
+        Command::Led => led::tell()?,
         #[cfg(target_os = "linux")]
         Command::System => system::tell()?,
         #[cfg(not(target_os = "linux"))]

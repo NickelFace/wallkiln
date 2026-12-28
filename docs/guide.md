@@ -86,6 +86,8 @@ signature fits the key built into WallKiln.
 | Scene smoothness, Scene size | How scenes are rendered: 30 or 60 fps, and the longer side in pixels |
 | Keep rendered scenes | How much disk space their videos may take |
 | Start at login | The wallpaper is back after a restart |
+| Change the wallpaper | How often the wallpapers of the [playlist](#playlist) take turns, and whether shuffled |
+| Lights follow the wallpaper | Linux: web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs [OpenRGB](https://openrgb.org) running with its SDK server on (in OpenRGB: **SDK Server → Start Server**). Off unless you turn it on |
 | Look for updates | Looks at WallKiln's releases on GitHub once an hour, from the tray and from the window. A newer one that is signed brings the **Update** button and, once for each version, a notification. See [Updates](#updates) |
 | Library folder | Move the library to another disk. Copies are checked before the old ones go to the trash |
 | Duplicates | Find wallpapers that are in the library and in Steam |

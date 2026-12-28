@@ -44,6 +44,14 @@ void MediaNews::listen()
     }
 }
 
+void MediaNews::say(const QString &line)
+{
+    // Not kept for a program that does not read: the lights show the newest picture or none.
+    if (!m_process || m_process->state() != QProcess::Running || m_process->bytesToWrite() > 1 << 16)
+        return;
+    m_process->write(line.toUtf8() + '\n');
+}
+
 void MediaNews::stop()
 {
     if (!m_process)

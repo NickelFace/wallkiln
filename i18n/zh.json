@@ -856,5 +856,7 @@
  "Shuffle": "随机",
  "{n} in the playlist": "播放列表中 {n} 张",
  "Choose a folder": "选择文件夹",
- "Choose folder": "选择文件夹"
+ "Choose folder": "选择文件夹",
+ "Lights follow the wallpaper:": "灯光跟随壁纸：",
+ "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again": "为此制作的网页壁纸会为键盘、鼠标和机箱的灯光上色。需要 OpenRGB 程序正在运行并开启其 SDK 服务器。重新应用壁纸后生效"
 }

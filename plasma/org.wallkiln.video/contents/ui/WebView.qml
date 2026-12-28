@@ -40,6 +40,7 @@ Item {
     property bool wantsAudio: false
     property bool wantsMedia: false
     property bool wantsSystem: false
+    property bool wantsLed: false
 
     // PageGuard, when its module is installed: then, and only then, the page
     // may reach the network (https and wss), and of the disk only its own copy
@@ -244,6 +245,26 @@ Item {
                 if (system) listener(system);
             };
             window.wallpaperMediaIntegration = { PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2, PLAYBACK_STOPPED: 0 };
+            // The lights of the keyboard and the case, as Wallpaper Engine's LED
+            // plugin: a small picture is spread over them. WallKiln hands it to
+            // OpenRGB, at most twenty times a second.
+            let ledAt = 0, ledLoaded = false;
+            window.wallkilnLed = function () {
+                if (ledLoaded) return;
+                ledLoaded = true;
+                const told = window.wallpaperPluginListener;
+                if (told && told.onPluginLoaded) told.onPluginLoaded('led', '1.0');
+            };
+            window.wpPlugins = { led: { setAllDevicesByImageData: function (data, width, height) {
+                const now = Date.now();
+                if (!ledLoaded || now - ledAt < 50 || window.wallkilnPaused) return;
+                if (!(width > 0 && height > 0 && width * height <= 16384) || data.length < width * height * 3) return;
+                ledAt = now;
+                let hex = '';
+                for (let i = 0; i < width * height * 3; i++) hex += (256 + (data.charCodeAt(i) & 255)).toString(16).slice(1);
+                console.info('wallkiln:led ' + width + ' ' + height + ' ' + hex);
+            } } };
+
             window.wallpaperGetUtilities = function () {
                 return { isScreensaver: function () { return false; }, isWallpaper: function () { return true; } };
             };
@@ -448,6 +469,7 @@ Item {
         view.runJavaScript("!!window.wallkilnWantsAudio", wants => web.wantsAudio = wants === true)
         view.runJavaScript("!!window.wallkilnWantsMedia", wants => web.wantsMedia = wants === true)
         view.runJavaScript("!!window.wallkilnWantsSystem", wants => web.wantsSystem = wants === true)
+        view.runJavaScript("!!window.wallpaperPluginListener", wants => web.wantsLed = wants === true)
     }
 
     // Started only for a page that listens, and only with the live module.
@@ -507,6 +529,23 @@ Item {
         }
     }
 
+    // And the lights. `wallkiln led` ends at once unless Settings turn them on.
+    Loader {
+        id: led
+
+        active: web.wantsLed && web.program !== "" && !web.paused
+        source: "WebLed.qml"
+        onLoaded: item.program = web.program
+    }
+
+    Connections {
+        target: led.item
+        // OpenRGB is there: the page may send its pictures.
+        function onNews(event, value) {
+            view.runJavaScript("if (window.wallkilnLed) window.wallkilnLed()")
+        }
+    }
+
     WebEngineView {
         id: view
 
@@ -541,6 +580,9 @@ Item {
         onJavaScriptConsoleMessage: (level, message, line, source) => {
             if (message === "wallkiln:quit") {
                 web.quitAsked()
+            } else if (message.startsWith("wallkiln:led ")) {
+                if (led.item !== null && typeof led.item.say === "function")
+                    led.item.say(message.substring(13))
             } else if (message.startsWith("wallkiln:play ")) {
                 // Only as the answer to a click, so no page opens windows by itself.
                 if (Date.now() - web.pressedAt > 2000)
@@ -567,6 +609,7 @@ Item {
                 web.wantsAudio = false
                 web.wantsMedia = false
                 web.wantsSystem = false
+                web.wantsLed = false
                 web.configure()
                 web.askWishes()
                 again.restart()

@@ -72,6 +72,8 @@ struct GuiSettings {
     /// Minutes a wallpaper of the playlist stays (0: until `wallkiln next`), and whether in any order.
     playlist_minutes: u32,
     playlist_shuffle: bool,
+    /// Web wallpapers may colour the lights of the keyboard and the case, through OpenRGB.
+    lights: bool,
 }
 
 impl Default for GuiSettings {
@@ -89,6 +91,7 @@ impl Default for GuiSettings {
             language: String::new(),
             playlist_minutes: 0,
             playlist_shuffle: false,
+            lights: false,
         }
     }
 }
@@ -1629,6 +1632,12 @@ impl WallkilnApp {
                     });
                     ui.end_row();
 
+                    ui.label(t!("Lights follow the wallpaper:")).on_hover_text(t!(
+                        "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again"
+                    ));
+                    ui.checkbox(&mut self.state.settings.lights, "");
+                    ui.end_row();
+
                     ui.label(t!("Scene smoothness:"));
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.state.settings.render_fps, 30, t!("30 fps"));
@@ -2358,6 +2367,7 @@ fn load_gui_state() -> GuiState {
         }
         state.settings.playlist_minutes = cfg.playlist.minutes;
         state.settings.playlist_shuffle = cfg.playlist.shuffle;
+        state.settings.lights = cfg.lights;
     }
     state
 }
@@ -2407,6 +2417,7 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.video_cache_gb = settings.video_cache_gb;
         cfg.playlist.minutes = settings.playlist_minutes;
         cfg.playlist.shuffle = settings.playlist_shuffle;
+        cfg.lights = settings.lights;
         let language = crate::i18n::known(&settings.language);
         if cfg.language != language {
             cfg.language = language.to_owned();

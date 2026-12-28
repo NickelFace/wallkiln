@@ -856,5 +856,7 @@
  "Shuffle": "Aleatorio",
  "{n} in the playlist": "{n} en la lista",
  "Choose a folder": "Elija una carpeta",
- "Choose folder": "Elegir carpeta"
+ "Choose folder": "Elegir carpeta",
+ "Lights follow the wallpaper:": "Las luces siguen al fondo:",
+ "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again": "Los fondos web hechos para ello dan color a las luces del teclado, el ratón y la caja. Necesita el programa OpenRGB en marcha con su servidor SDK activado. Se aplica al volver a poner un fondo"
 }

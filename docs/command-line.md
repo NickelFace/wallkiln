@@ -47,6 +47,7 @@ ai_folders = []                     # folders they may use
 pause_on_battery = true
 pause_on_lock = true
 language = "en-AU"                 # en-AU, en-GB, en-US, es, it, zh, uk or ru
+lights = false                      # web wallpapers may colour the lights of devices, through OpenRGB
 paused = false                      # what `wallkiln pause` and the tray set
 
 [playlist]
@@ -98,6 +99,12 @@ A setting of the type `directory` lets the user choose a folder of pictures (`"f
 then takes a file at a time with `window.wallpaperRequestRandomFileForProperty(name, (name, file) => ...)`, where every file comes
 once before any comes again; with `"mode": "fetchall"` it is told of all of them through `userDirectoryFilesAddedOrChanged` and
 `userDirectoryFilesRemoved` of its `wallpaperPropertyListener`, as in Wallpaper Engine. Put `file:///` before a file's name.
+
+On Linux a page can colour the lights of the keyboard, the mouse and the case, as with Wallpaper Engine's LED plugin: it sets
+`window.wallpaperPluginListener = { onPluginLoaded(name) { ... } }`, and once that is called with `"led"` it sends small pictures
+with `window.wpPlugins.led.setAllDevicesByImageData(text, width, height)`, where `text` has a character for the red, the green and
+the blue of every point, row after row. WallKiln spreads the picture over the lights through [OpenRGB](https://openrgb.org), which
+must be running with its SDK server on, and only when **Settings → Lights follow the wallpaper** is on (`lights = true`).
 
 The names of settings can come in several languages: `general.localization` of `project.json` maps a language (`en-us`, `ru-ru`,
 `zh-chs`) to the texts of keys such as `ui_speed`, and a setting's `text` or a choice's `label` then holds the key.
