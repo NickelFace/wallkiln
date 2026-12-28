@@ -31,16 +31,32 @@ function browse(accept, then) {
     i.onchange = async () => { try { if (i.files.length) then(await upload(i.files)); } catch (e) { status(e.message, true); } };
     i.click();
 }
-const kindOf = name => /\.(mp4|webm)$/i.test(name) ? 'video' : /\.glb$/i.test(name) ? 'model' : 'image';
+const HEARS = /\.(ogg|mp3|wav)$/i;
+const kindOf = name => HEARS.test(name) ? 'music' : /\.(mp4|webm)$/i.test(name) ? 'video' : /\.glb$/i.test(name) ? 'model' : 'image';
 async function place(files) {
     try {
-        for (const name of await upload(files)) {
-            if (/\.(ogg|mp3|wav)$/i.test(name)) { addSounds([name]); continue; }
+        const names = await upload(files), heard = names.filter(n => HEARS.test(n));
+        if (heard.length) askHeard(heard);
+        for (const name of names) {
+            if (HEARS.test(name)) continue;
             if (!/\.(ttf|otf|woff2?)$/i.test(name)) { add(kindOf(name), { asset: name, ...(kindOf(name) === 'model' ? FROM_FILE : {}) }); continue; }
             for (const l of picks()) if (l.size != null) l.fontAsset = name;
             change(true); refresh();
         }
     } catch (e) { status(e.message, true); }
+}
+// Files to hear: music of their own, or short sounds that code plays?
+function addMusic(names) {
+    const l = only();
+    if (l && l.type === 'music') { l.files = [...new Set([...l.files, ...names])].slice(0, WallKilnMusic.MOST); change(true); drawFields(); } else add('music', { files: names.slice(0, WallKilnMusic.MOST) });
+}
+function askHeard(names) {
+    const d = $('heard'), l = only(); if (l && l.type === 'music') { addMusic(names); return; }
+    d.querySelector('h1').textContent = names.length > 1 ? T('Files: ', 'Файлов: ') + names.length : names[0];
+    d.querySelector('p').textContent = T('Music plays by itself, one file after another. A sound is heard when the code of the wallpaper asks for it.', 'Музыка играет сама, файл за файлом. Звук слышен, когда его включает код обоев.');
+    $('heard-music').textContent = T('Music', 'Музыка'); $('heard-sound').textContent = T('Sound for code', 'Звук для кода'); $('heard-no').textContent = T('Cancel', 'Отмена');
+    $('heard-music').onclick = () => { d.close(); addMusic(names); }; $('heard-sound').onclick = () => { d.close(); addSounds(names); }; $('heard-no').onclick = () => d.close();
+    d.showModal();
 }
 const stageBox = $('stage');
 stageBox.ondragover = e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); stageBox.classList.add('drop'); } };
@@ -71,7 +87,7 @@ addEventListener('paste', e => {
         e.preventDefault();
         try {
             const clip = JSON.parse(text.slice(CLIP.length));
-            const layers = clip.layers.filter(l => TYPES[l.type] && (clip.from === HERE || !l.asset)).map(l => ({ ...clone(COMMON), ...clone(TYPES[l.type].make), ...l }));
+            const layers = clip.layers.filter(l => TYPES[l.type] && (clip.from === HERE || (!l.asset && !l.files))).map(l => ({ ...clone(commonOf(l.type)), ...clone(TYPES[l.type].make), ...l }));
             if (clip.from !== HERE) for (const l of layers) { for (const k of ['fontAsset', 'mask', 'clipAsset', 'fromAsset', 'bind', 'showWhen']) delete l[k]; if (l.clip === 'picture') l.clip = 'none'; for (const e of l.effects || []) { delete e.mask; delete e.asset; delete e.layer; } }
             if (layers.length) insert(layers, 40 * ++pasted);
         } catch { status(T('This cannot be pasted.', 'Это нельзя вставить.'), true); }

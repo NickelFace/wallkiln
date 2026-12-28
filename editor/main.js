@@ -85,7 +85,7 @@ function words() {
     $('info').querySelector('h1').textContent = T('Description', 'Описание'); [T('What others read about the wallpaper', 'Что прочитают об обоях другие'), T('Tags, with commas between them', 'Метки через запятую'), T('License, such as CC BY 4.0', 'Лицензия, например CC BY 4.0'), T('Also a moving preview, 3 seconds (GIF)', 'Ещё и движущееся превью, 3 секунды (GIF)')].forEach((t, i) => { $('info').querySelectorAll('label span')[i].textContent = t; });
 }
 function actions() {
-    for (const [type, t] of Object.entries(TYPES)) $('add').append(el('button', { textContent: t.sign + '  ' + t.name, onclick: () => t.pick ? browse(t.pick, names => { for (const n of names) add(type, { asset: n }); }) : add(type) }));
+    for (const [type, t] of Object.entries(TYPES)) $('add').append(el('button', { textContent: t.sign + '  ' + t.name, onclick: () => type === 'music' ? browse(t.pick, names => add(type, { files: names })) : t.pick ? browse(t.pick, names => { for (const n of names) add(type, { asset: n }); }) : add(type) }));
     $('add').append(el('button', { textContent: '♫  ' + T('Album cover', 'Обложка альбома'), onclick: () => add('image', { name: T('Album cover', 'Обложка альбома'), cover: true, w: 480, h: 480, radius: 24 }) }));
     for (const b of $('add').children) b.addEventListener('click', () => { $('add').hidden = true; });
     $('add-open').onclick = () => { $('add').hidden = !$('add').hidden; $('add-open').ariaExpanded = !$('add').hidden; };

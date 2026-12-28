@@ -208,6 +208,9 @@ fn a_wallpaper_is_designed() {
     for (name, args, why) in [
         ("add_layer", json!({"design": "d1", "type": "script"}), "no layer type"),
         ("add_layer", json!({"design": "d1", "type": "image"}), "needs \"asset\""),
+        ("add_layer", json!({"design": "d1", "type": "music"}), "needs \"files\""),
+        ("add_layer", json!({"design": "d1", "type": "music", "fields": {"files": ["none.ogg"]}}), "no file"),
+        ("add_layer", json!({"design": "d1", "type": "music", "fields": {"files": ["a.ogg"], "blur": 5}}), "no field \"blur\""),
         ("add_layer", json!({"design": "d1", "type": "image", "fields": {"asset": "other.png"}}), "no file"),
         ("add_layer", json!({"design": "d1", "type": "image", "fields": {"asset": "../../x.png"}}), "no file"),
         ("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"opacity": 200}}), "0 to 100"),

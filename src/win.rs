@@ -1134,6 +1134,8 @@ struct Host {
     failed: BTreeMap<usize, (Show, Instant)>,
     /// Wallpapers whose files are missing, said once in the journal.
     missing: Vec<(usize, Show)>,
+    /// Which screen plays the music of its page.
+    playing_music: Vec<bool>,
     settings: Settings,
     /// What is playing, while a page listens to it.
     spectrum: Option<crate::audio::Spectrum>,
@@ -1236,10 +1238,22 @@ impl Host {
         // For checking wallpapers behind windows: WALLKILN_KEEP_PLAYING=1 never pauses for a covering window.
         let keep_playing = std::env::var_os("WALLKILN_KEEP_PLAYING").is_some_and(|v| v == "1");
         let covering = if keep_playing { vec![false; monitors.len()] } else { covered(&monitors) };
+        let mut screens = Vec::new();
         for (slot, covered) in self.slots.iter_mut().zip(covering) {
+            let mut page = None;
             if let Some(slot) = slot {
                 slot.pause(everywhere || covered);
                 slot.mute(!config.sound);
+                if let (View::Web(_), Show::Page { page: file, .. }) = (&slot.view, &slot.show) {
+                    page = Some((file.clone(), !config.sound || everywhere || covered));
+                }
+            }
+            screens.push(page);
+        }
+        self.playing_music = heard(&screens, &self.playing_music);
+        for (slot, leads) in self.slots.iter_mut().zip(&self.playing_music) {
+            if let Some(View::Web(web)) = slot.as_mut().map(|s| &mut s.view) {
+                web.lead(*leads);
             }
         }
     }
@@ -1383,6 +1397,7 @@ pub fn run_host() -> Result<()> {
         stamp: None,
         failed: BTreeMap::new(),
         missing: Vec::new(),
+        playing_music: Vec::new(),
         settings: Settings { stamp: None, config: Default::default() },
         spectrum: None,
         heard: Instant::now(),
@@ -1770,9 +1785,33 @@ impl Quiet for std::process::Command {
     }
 }
 
+/// Of the screens with the same page one plays its music (Heard.js does the same
+/// on Plasma): the one that did `before` while it can, else the first that is
+/// neither silent nor paused. A screen is its page and whether it is silent.
+fn heard(screens: &[Option<(PathBuf, bool)>], before: &[bool]) -> Vec<bool> {
+    let chosen = |page: &PathBuf| {
+        let same = || screens.iter().enumerate().filter_map(|(i, s)| s.as_ref().filter(|(p, _)| p == page).map(|(_, silent)| (i, *silent)));
+        let mut able = same().filter(|(_, silent)| !silent).map(|(i, _)| i);
+        let first = able.next();
+        let still = first.into_iter().chain(able).find(|i| before.get(*i) == Some(&true));
+        still.or(first).or_else(|| same().next().map(|(i, _)| i))
+    };
+    screens.iter().enumerate().map(|(i, s)| s.as_ref().is_some_and(|(page, _)| chosen(page) == Some(i))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_screen_plays_the_music_of_a_page() {
+        let on = |page: &str, silent: bool| Some((PathBuf::from(page), silent));
+        assert_eq!(heard(&[on("a", false), on("a", false), on("b", false), None], &[]), [true, false, true, false]);
+        // Covered: the other one goes on, and keeps it when the first is seen again.
+        assert_eq!(heard(&[on("a", true), on("a", false)], &[true, false]), [false, true]);
+        assert_eq!(heard(&[on("a", false), on("a", false)], &[false, true]), [false, true]);
+        assert_eq!(heard(&[on("a", true), on("a", true)], &[false, true]), [true, false]);
+    }
 
     #[test]
     fn reads_what_earlier_versions_wrote() {

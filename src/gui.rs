@@ -215,6 +215,8 @@ pub struct WallkilnApp {
     export_total: usize,
     export_failed: usize,
     export_rights: usize,
+    /// How many of them have music in them.
+    export_music: usize,
     exported: progress::Progress,        // of the wallpaper being exported
     confirm_remove: Option<PathBuf>,     // a library copy waiting for "move to trash?"
     renaming: Option<(PathBuf, String)>, // a wallpaper and the name being typed for it
@@ -304,6 +306,7 @@ impl WallkilnApp {
             export_total: 0,
             export_failed: 0,
             export_rights: 0,
+            export_music: 0,
             exported: Default::default(),
             confirm_remove: None,
             renaming: None,
@@ -673,6 +676,7 @@ impl WallkilnApp {
         self.export_total = self.export_queue.len();
         self.export_failed = 0;
         self.export_rights = 0;
+        self.export_music = 0;
         self.next_export();
     }
 
@@ -736,12 +740,20 @@ impl WallkilnApp {
         if ok && crate::library::rights_note(folder).is_some() {
             self.export_rights += 1;
         }
+        if ok && crate::library::has_music(folder) {
+            self.export_music += 1;
+        }
         if !self.export_queue.is_empty() {
             self.next_export();
             return;
         }
-        let note =
-            if self.export_rights > 0 { t!(" Made with Wallpaper Engine content: pass on only with the author's permission.") } else { "" };
+        let mut note = String::new();
+        if self.export_rights > 0 {
+            note += t!(" Made with Wallpaper Engine content: pass on only with the author's permission.");
+        }
+        if self.export_music > 0 {
+            note += t!(" It has music in it: pass it on only if you may.");
+        }
         self.status_msg = if self.export_total == 1 {
             if ok {
                 tf!("Saved {file}.{note}", file = zip.display(), note = note)

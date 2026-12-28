@@ -36,6 +36,8 @@
 //   text: back, backColor, backOpacity, backPad, backRadius; wrap (pixels), maxLines, leading (percent);
 //   cover (a picture: the cover of the music that plays) and coverFade (ms); {title}, {artist} and {album} in a text; whenPlaying;
 //   anchor: the edge or corner of the screen a layer keeps its distance to.
+// Format 11 has SVG pictures. Format 12 adds the type music, which is heard and not seen (music.js): files, volume,
+//   order ('round', 'mixed' or 'once'), overlap (seconds of the change between two files), duck (silent while a media player plays).
 'use strict';
 class WallKilnPlayer {
     constructor(canvas, design, options) {
@@ -68,6 +70,10 @@ class WallKilnPlayer {
         this.playing = !this.options.editing;
         this.coded = !this.options.editing; // whether the code of the design runs; in the editor only while it is tried
         this.scripts = null;
+        this.music = new Map(); // layer → WallKilnMusic
+        this.beat = 0; // their timer
+        this.leads = true; // whether this screen is the one that is heard
+        this.listening = null; // the music layer that is tried in the editor
         this.set(design);
     }
 
@@ -86,11 +92,35 @@ class WallKilnPlayer {
         }
         for (const id of this.sheets.keys()) if (!design.layers.some(l => l.id === id && (this.special(l) || (l.effects || []).length))) this.sheets.delete(id);
         this.startCode();
+        this.tune();
         this.wake();
     }
 
+    // ── Music ──
+    tune() {
+        const all = this.design.layers.filter(l => l.type === 'music').map(l => l.id);
+        for (const [id, m] of this.music) if (!all.includes(id)) { m.end(); this.music.delete(id); }
+        for (const id of all) if (!this.music.has(id)) this.music.set(id, new WallKilnMusic(this, id));
+        if (!this.music.has(this.listening)) this.listening = null;
+        const on = !this.paused && this.music.size > 0 && (!this.options.editing || this.coded || !!this.listening);
+        if (on && !this.beat) { this.beatAt = performance.now(); this.beat = setInterval(() => this.stepMusic(), WallKilnMusic.STEP); }
+        if (!on && this.beat) { clearInterval(this.beat); this.beat = 0; for (const m of this.music.values()) m.still(); }
+    }
+    stepMusic() {
+        const now = performance.now(), passed = Math.min(2, (now - this.beatAt) / 1000); this.beatAt = now;
+        for (const l of this.layers) { const m = this.music.get(l.id); if (m) m.step(l, passed); }
+    }
+    // The editor plays one layer, from the beginning or from `name`.
+    listen(id, name) {
+        for (const m of this.music.values()) m.rest();
+        this.listening = id || null; this.tune();
+        const m = this.listening && this.music.get(id); if (m && name) m.ask('play', name);
+    }
+    // The host: the same wallpaper may be on several screens, and one of them is heard.
+    setLeads(on) { this.leads = !!on; }
+
     // Run the code of the design, or stop it. The same code goes on as it is.
-    run(on) { this.coded = on; this.startCode(); this.wake(); }
+    run(on) { this.coded = on; this.startCode(); if (!on) for (const m of this.music.values()) if (this.listening !== m.id) m.rest(); this.tune(); this.wake(); }
     startCode() {
         const all = this.coded ? WallKilnScripts.of(this.design) : [], text = JSON.stringify(all);
         if (this.scripts && this.scripts.text === text) return;
@@ -167,7 +197,7 @@ class WallKilnPlayer {
 
     // ── What the media player plays ──
     static usesMedia(d) {
-        return d.layers.some(l => l.cover || l.whenPlaying || (l.type === 'text' && /\{(title|artist|album)\}/.test(l.text || ''))) || WallKilnScripts.media(d);
+        return d.layers.some(l => l.cover || l.whenPlaying || (l.type === 'music' && l.duck) || (l.type === 'text' && /\{(title|artist|album)\}/.test(l.text || ''))) || WallKilnScripts.media(d);
     }
     playingNow() {
         const t = this.track, passed = t.playing ? (performance.now() - t.since) / 1000 : 0;
@@ -241,6 +271,7 @@ class WallKilnPlayer {
                 const c = WallKilnPlayer.hex(v); if (c) this.user[name] = c;
             } else if (name.endsWith('_visible')) this.user[name] = v === true || v === 'true' || v === 1;
             else if (name.endsWith('_text')) this.user[name] = String(v);
+            else if (name.endsWith('_volume') && isFinite(+v)) this.user[name] = Math.max(0, Math.min(100, +v));
         }
         for (const l of this.layers) if (l.type === 'video' && l.bind && l.asset) this.load(l);
         if (this.scripts) this.scripts.stale = true;
@@ -276,6 +307,7 @@ class WallKilnPlayer {
         this.paused = !!p;
         if (p) for (const all of this.voices.values()) for (const a of all) a.pause();
         for (const m of this.media.values()) if (m.pause) p ? m.pause() : m.play().catch(() => {});
+        this.tune();
         if (!p) this.wake();
     }
 
@@ -317,6 +349,7 @@ class WallKilnPlayer {
         let to = g, apart = null; this.board = this.canvas; this.lamps = layers.filter(l => l.type === 'lamp');
         const join = () => { if (!apart) return; g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(this.board, 0, 0); g.restore(); to = g; apart = null; this.board = this.canvas; };
         for (const l of layers) {
+            if (l.type === 'music') continue;
             if (apart && l.group !== apart) join();
             // A group with effects of its own is drawn on a canvas of its own.
             if (!apart && l.group && alone.has(l.group)) { apart = l.group; this.aside = this.aside || document.createElement('canvas'); if (this.aside.width !== W || this.aside.height !== H) { this.aside.width = W; this.aside.height = H; } to = this.aside.getContext('2d'); to.setTransform(1, 0, 0, 1, 0, 0); to.clearRect(0, 0, W, H); this.board = this.aside; }
@@ -465,7 +498,7 @@ class WallKilnPlayer {
         return { x: (x * c + y * s) / p.size, y: (y * c - x * s) / p.size };
     }
     under(l) {
-        if (!this.pointed || this.scale === undefined) return false;
+        if (!this.pointed || this.scale === undefined || l.type === 'music') return false;
         const o = this.now(l), b = this.box(o), q = WallKilnPlayer.within(this.place(o), this.inDesign(this.mouse));
         return Math.abs(q.x) <= b.w / 2 && Math.abs(q.y) <= b.h / 2;
     }
@@ -942,9 +975,11 @@ class WallKilnPlayer {
         }
         return out;
     }
+    // Whether code sets how loud a video is.
+    loud(l) { const set = this.scripts && this.scripts.values.get(l.id); return !!set && 'volume' in set; }
     draw_video(g, l) {
         const m = this.media.get(l.asset);
-        if (m && l.keys && l.keys.volume) m.volume = Math.max(0, Math.min(1, (l.volume || 0) / 100));
+        if (m && ((l.keys && l.keys.volume) || this.loud(l))) m.volume = Math.max(0, Math.min(1, (l.volume || 0) / 100));
         this.draw_image(g, l);
     }
 
@@ -1202,6 +1237,7 @@ if (typeof WALLKILN_DESIGN !== 'undefined') {
     window.wallpaperPropertyListener = {
         applyUserProperties: p => player.applyProperties(p),
         setPaused: p => player.setPaused(p),
+        setLeads: on => player.setLeads(on),
     };
     // Asked for only when it is used: WallKiln then listens to the sound.
     if (WALLKILN_DESIGN.layers.some(l => l.type === 'sound' || l.bass > 0 || (l.bind && l.bind.bass)) || WallKilnScripts.listens(WALLKILN_DESIGN)) {

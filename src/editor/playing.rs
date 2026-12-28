@@ -230,3 +230,60 @@ fn particles_live_as_they_are_told() {
     assert_eq!((&of[6], &of[7]), (&json!([300, 0]), &json!([38, 0])));
     assert_eq!((&of[8], &of[9], &of[10]), (&json!(1000), &json!(true), &json!(0)));
 }
+
+/// Runs a layer of music with stand-ins for the audio elements: `sounds` has them all.
+const MUSIC: &str = "
+    let clock = 1000; performance.now = () => clock; globalThis.setInterval = () => 7; globalThis.clearInterval = () => {};
+    const sounds = []; globalThis.Audio = class { constructor(url) { this.name = url.slice(7); this.duration = 20; this.currentTime = 0; this.paused = true; this.ended = false; this.volume = 1; sounds.push(this); }
+        play() { this.paused = false; return { catch() {} }; } pause() { this.paused = true; } removeAttribute() { this.gone = true; } load() {} };
+    const layer = more => ({ id: 'l1', type: 'music', name: 'M', visible: true, files: ['a.ogg', 'b.ogg', 'c.ogg'], volume: 50, order: 'round', overlap: 2, duck: false, ...more });
+    const go = (p, seconds) => { for (let i = 0; i < Math.round(seconds * 10); i++) { clock += 100; for (const s of sounds) if (!s.paused) { s.currentTime = Math.min(s.duration, s.currentTime + 0.1); if (s.currentTime >= s.duration - 1e-6) { s.ended = true; s.paused = true; } } p.stepMusic(); } };
+    const heard = () => sounds.filter(s => !s.paused && !s.gone).map(s => [s.name, Math.round(s.volume * 100)]);
+";
+
+#[test]
+fn music_goes_from_file_to_file() {
+    let of = said(&format!(
+        "{MUSIC} const p = play({{ layers: [layer()] }}, {{}}), out = []; go(p, 3); out.push(heard()); go(p, 16); out.push(heard()); go(p, 2); out.push(heard());
+         p.setPaused(true); out.push(heard()); const at = sounds[1].currentTime; p.setPaused(false); go(p, 3); out.push(heard(), sounds[1].currentTime > at);
+         p.setLeads(false); go(p, 0.1); out.push(sounds[1].muted, heard().length); p.set({{ ...p.design, layers: [] }}); out.push(sounds.every(s => s.gone), p.beat); return out;"
+    ));
+    assert_eq!(of[0], json!([["a.ogg", 50]]));
+    // Half way: both are heard, together as loud as one.
+    assert_eq!(of[1].as_array().unwrap().len(), 2, "{of}");
+    assert_eq!(of[2], json!([["b.ogg", 50]]));
+    assert_eq!(of[3], json!([]));
+    assert_eq!((&of[4], &of[5]), (&json!([["b.ogg", 50]]), &json!(true)));
+    assert_eq!((&of[6], &of[7], &of[8], &of[9]), (&json!(true), &json!(1), &json!(true), &json!(0)));
+}
+
+#[test]
+fn music_plays_once_or_mixed_and_skips_what_is_broken() {
+    let of = said(&format!(
+        "{MUSIC} const once = play({{ layers: [layer({{ order: 'once', files: ['a.ogg', 'b.ogg'] }})] }}, {{}}); go(once, 60); const played = sounds.map(s => s.name), after = heard();
+         sounds.length = 0; const mixed = play({{ layers: [layer({{ order: 'mixed' }})] }}, {{}}); go(mixed, 100); const row = sounds.map(s => s.name);
+         sounds.length = 0; const broken = play({{ layers: [layer()] }}, {{}}); go(broken, 1); sounds[0].onerror(); go(broken, 1); const next = heard()[0][0];
+         for (const s of [...sounds]) if (s.onerror) s.onerror(); go(broken, 1); for (const s of [...sounds]) if (s.onerror) s.onerror(); go(broken, 5);
+         return [played, after, row.slice(0, 3).sort(), row.some((n, i) => i && n === row[i - 1]), next, heard(), sounds.length];"
+    ));
+    assert_eq!((&of[0], &of[1]), (&json!(["a.ogg", "b.ogg"]), &json!([])));
+    assert_eq!((&of[2], &of[3]), (&json!(["a.ogg", "b.ogg", "c.ogg"]), &json!(false)));
+    assert_eq!((&of[4], &of[5], &of[6]), (&json!("b.ogg"), &json!([]), &json!(3)));
+}
+
+#[test]
+fn music_gives_way_and_is_silent_in_the_editor() {
+    let of = said(&format!(
+        "{MUSIC} const p = play({{ layers: [layer({{ duck: true }})] }}, {{}}), out = [WallKilnPlayer.usesMedia(p.design), formatOf(p.design), tracks(p.design.layers[0]).map(t => t[0])]; go(p, 3);
+         p.track.playing = true; go(p, 3); out.push(heard()); p.track.playing = false; go(p, 3); out.push(heard());
+         p.applyProperties({{ l1_volume: {{ value: 20 }} }}); go(p, 0.2); out.push(heard()); p.applyProperties({{ l1_visible: {{ value: false }} }}); go(p, 3); out.push(heard());
+         sounds.length = 0; const e = play({{ layers: [layer({{ duck: true }})] }}, {{ editing: true }}); out.push(e.beat, sounds.length); e.listen('l1', 'b.ogg'); go(e, 3); out.push(heard()); e.listen(null); out.push(heard(), e.beat);
+         const m = p.music.get('l1'); p.user = {{}}; m.ask('next'); go(p, 4); out.push(heard()); m.ask('stop'); go(p, 3); out.push(heard()); return out;"
+    ));
+    assert_eq!((&of[0], &of[1], &of[2]), (&json!(true), &json!(12), &json!(["volume"])));
+    assert_eq!((&of[3], &of[4]), (&json!([]), &json!([["a.ogg", 50]])));
+    assert_eq!((&of[5], &of[6]), (&json!([["a.ogg", 20]]), &json!([])));
+    assert_eq!((&of[7], &of[8], &of[9]), (&json!(0), &json!(0), &json!([["b.ogg", 50]])));
+    assert_eq!((&of[10], &of[11]), (&json!([]), &json!(0)));
+    assert_eq!((&of[12], &of[13]), (&json!([["b.ogg", 50]]), &json!([])));
+}

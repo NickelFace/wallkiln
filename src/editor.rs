@@ -39,6 +39,8 @@ pub const PLAYER: &str = concat!(
     "\n",
     include_str!("../editor/particles.js"),
     "\n",
+    include_str!("../editor/music.js"),
+    "\n",
     include_str!("../editor/player.js")
 );
 const SANDBOX: &[u8] = include_bytes!("../editor/sandbox.html");
@@ -226,6 +228,12 @@ pub fn check_files(work: &Work, design: &Value) -> Result<()> {
             anyhow::ensure!(asset_type(name).is_some_and(|k| k.starts_with("image/")), "{key} of an effect: {name} is no picture");
         }
     }
+    for name in design["layers"].as_array().into_iter().flatten().flat_map(|l| l["files"].as_array().into_iter().flatten()) {
+        let name = name.as_str().context("files: a list of file names")?;
+        let there = is_plain(name) && work.dir.join("assets").join(name).is_file();
+        anyhow::ensure!(there, "files: there is no file \"{name}\" in this design; add it with add_file");
+        anyhow::ensure!(asset_type(name).is_some_and(|k| k.starts_with("audio/")), "files: {name} is no music (OGG, MP3 or WAV)");
+    }
     for name in sounds(design) {
         let there = is_plain(name) && work.dir.join("assets").join(name).is_file();
         anyhow::ensure!(there, "sounds: there is no file \"{name}\" in this design; add it with add_file");
@@ -343,8 +351,9 @@ fn names(design: &Value) -> Result<Vec<String>> {
                 found.push(name.to_owned());
             }
         }
-        for (effect, key) in layer["effects"].as_array().into_iter().flatten().flat_map(|e| [(e, "mask"), (e, "asset")]) {
-            let Some(name) = effect[key].as_str() else { continue };
+        let effects = layer["effects"].as_array().into_iter().flatten().flat_map(|e| [&e["mask"], &e["asset"]]);
+        for name in effects.chain(layer["files"].as_array().into_iter().flatten()) {
+            let Some(name) = name.as_str() else { continue };
             anyhow::ensure!(is_plain(name), "bad file name: {name}");
             if !found.iter().any(|f| f == name) {
                 found.push(name.to_owned());
@@ -457,7 +466,10 @@ pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
     // As `WallKilnPlayer.usesMedia` in player.js.
     let plays = layers.iter().any(|l| {
         let text = l["text"].as_str().unwrap_or("");
-        l["cover"] == true || l["whenPlaying"] == true || ["{title}", "{artist}", "{album}"].iter().any(|p| text.contains(p))
+        l["cover"] == true
+            || l["whenPlaying"] == true
+            || (l["type"] == "music" && l["duck"] == true)
+            || ["{title}", "{artist}", "{album}"].iter().any(|p| text.contains(p))
     }) || layers.iter().chain([design]).any(|l| {
         let code: String = l["code"].as_str().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
         code.contains("engine.media") || code.contains("mediaChanged")
@@ -1186,6 +1198,30 @@ mod tests {
         design["layers"][0]["code"] = json!({"x": 1});
         assert!(check_design(&design).is_err());
         assert!(include_str!("../editor/code.js").contains(&format!("static LONGEST = {LONGEST_CODE};")));
+    }
+
+    #[test]
+    fn music_goes_along_with_the_wallpaper() {
+        let tmp = temp("music");
+        let mut work = open(None, &tmp.join("work")).unwrap();
+        for name in ["a.ogg", "b.mp3", "unused.wav", "p.png"] {
+            std::fs::write(work.dir.join("assets").join(name), b"1").unwrap();
+        }
+        let design = |files: Value, duck: bool| json!({"format": 12, "width": 640, "height": 360, "layers": [{"id": "l1", "type": "music", "files": files, "duck": duck}]});
+        assert!(check_files(&work, &design(json!(["a.ogg", "b.mp3"]), false)).is_ok());
+        for bad in [json!(["none.ogg"]), json!(["p.png"]), json!([5]), json!(["../a.ogg"])] {
+            assert!(check_files(&work, &design(bad.clone(), false)).is_err(), "{bad}");
+        }
+        let lib = tmp.join("lib");
+        let folder = save(&mut work, &lib, &json!({"title": "M", "design": design(json!(["a.ogg", "b.mp3"]), true)})).unwrap();
+        let there = |name: &str| folder.join("assets").join(name).is_file();
+        assert!(there("a.ogg") && there("b.mp3") && !there("unused.wav"));
+        assert!(crate::library::has_music(&folder) && crate::library::rights_note(&folder).is_none());
+        let page =
+            std::fs::read_to_string(crate::library::read_project(&folder).map(|p| folder.join(p["file"].as_str().unwrap())).unwrap())
+                .unwrap();
+        assert!(page.contains("wallpaperRegisterMediaPropertiesListener"), "it gives way to a media player");
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]

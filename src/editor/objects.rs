@@ -98,6 +98,7 @@ fn kind(name: &str) -> &'static str {
         Some("image") => "image",
         Some("video") => "video",
         Some("model") => "model",
+        Some("audio") => "music",
         _ => "",
     }
 }
@@ -575,13 +576,17 @@ mod tests {
         let (shown, found) = list(&[a, b, c]);
         let names: Vec<_> =
             shown["mine"].as_array().unwrap().iter().map(|o| (o["name"].as_str().unwrap(), o["from"].as_str().unwrap())).collect();
-        assert_eq!(names, [("cat.png", "A"), ("ship.glb", "B")], "no masks, no sounds, nothing twice, nothing of pages made elsewhere");
+        assert_eq!(
+            names,
+            [("cat.png", "A"), ("song.ogg", "A"), ("ship.glb", "B")],
+            "no masks, nothing twice, nothing of pages made elsewhere"
+        );
         assert_eq!((shown["mine"][0]["license"].as_str(), shown["ready"].as_array().unwrap().len()), (Some("CC0"), READY.len()));
 
         let mut work = super::super::open(None, &tmp).unwrap();
         assert_eq!(take(&mut work, &found[0]).unwrap(), "cat.png");
         assert!(!work.from_workshop);
-        take(&mut work, &found[1]).unwrap();
+        take(&mut work, &found[2]).unwrap();
         assert!(work.from_workshop, "what is made with content of the Workshop says so");
         assert_eq!((take_ready(&work, "gem.glb").unwrap(), take_ready(&work, "gem.glb").unwrap()), ("gem.glb".into(), "gem-2.glb".into()));
         assert!(take_ready(&work, "../gem.glb").is_err());

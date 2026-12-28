@@ -13,6 +13,7 @@ Item {
     property string properties
     property bool paused: false
     property bool muted: true
+    property bool leads: true
     property string store: ""
     property string program: ""
     property var insets: [0, 0, 0, 0]
@@ -70,6 +71,7 @@ Item {
             language: remote.language,
             insets: remote.insets,
             muted: remote.muted,
+            leads: remote.leads,
             paused: remote.paused
         })
         onPlayAsked: (query, data) => remote.playAsked(query, data)

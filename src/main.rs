@@ -534,6 +534,9 @@ fn main() -> Result<()> {
             if let Some(note) = library::rights_note(&path) {
                 eprintln!("warning: {note}");
             }
+            if library::has_music(&path) {
+                eprintln!("It has music in it: pass it on only if you may.");
+            }
             println!("{}{}", out.display(), if baked { " (scene as video)" } else { "" });
         }
 

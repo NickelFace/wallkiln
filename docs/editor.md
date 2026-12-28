@@ -31,6 +31,7 @@ The editor speaks the language chosen in *Settings → Language*.
 | Shape | Rectangle or ellipse, filled, outlined or with a gradient |
 | Particles | Snow, rain, stars, fireflies, dust, bubbles, or your own picture |
 | Sound | Bars, a ring or a wave that follow the music |
+| Music | Files that play by themselves; nothing of it is seen |
 | 3D model | A file (GLB, glTF, OBJ, FBX, .blend), or a ready-made knot, ring, ball or cube |
 | Album cover | A picture that shows the cover of the music that is playing |
 | Effects layer | Nothing of its own: its effects, blur and colours act on everything under it |
@@ -246,10 +247,30 @@ compressed with Draco or Meshopt, KTX2 textures and morph targets are not; expor
 model is a layer of its own: two of them do not pass through each other and cast no shadows. A file is at most 256 MB. The
 desktop draws a turning model all the time, so a light one is kinder to the graphics card.
 
+### Music of your own
+
+A layer **Music** plays OGG, MP3 or WAV files one after another. Its panel has the list of files: ▲ and ▼ change their order,
+▶ listens to one, and ✕ takes one out.
+
+| | |
+| --- | --- |
+| Order | Over again, mixed, or once |
+| Soft change | How many seconds one file goes while the next one comes |
+| Give way to my music | It is silent while a media player plays |
+| Time of day | Heard only at certain hours |
+
+On the desktop the music plays by itself when sound is on in WallKiln. When the wallpaper is paused the music stops, and goes on
+from the same place. With the same wallpaper on several screens only one of them is heard. In the editor it is silent until
+you press **▶ Listen**.
+
+The volume can have keyframes or follow a setting, and **In settings** lets other people turn the music off and change its
+volume. A sound file dropped onto the picture asks whether it is music or a sound for code. Before you pass a wallpaper on,
+make sure that you may pass on the music in it.
+
 ### Sounds
 
 **Sounds**, in the settings of the wallpaper when no layer is picked, holds OGG, MP3 and WAV files. A sound file dropped
-onto the picture goes there too. ▶ listens to one. Code plays them with `engine.playSound('name.ogg')`, for example
+onto the picture can go there too. ▶ listens to one. Code plays them with `engine.playSound('name.ogg')`, for example
 when an animal is clicked. On the desktop they are heard only when sound is on in WallKiln.
 
 ## Settings for others
@@ -329,6 +350,7 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Settings for others, other ways to play the timeline, keyframes of effects, plates and wrapped text, edges of the screen, music that is playing, storage and copies in code, effects, effects layers and lamps | 0.14.0 |
 | Paths, particles that come from paths, rings and pictures, and what is new about them: swirl, trails, bouncing, bursts, others that follow | 0.14.0 |
 | SVG pictures | 0.15.0 |
+| Music, volume in code | 0.16.0 |
 | Bones of puppets | 0.16.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

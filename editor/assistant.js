@@ -7,7 +7,7 @@
 'use strict';
 const pairs = (...names) => names.map(n => [n]);
 const CHOICES = {
-    anim: ANIMS, blend: BLENDS, warp: WARPS, clip: CLIPS, hover: HOVERS, click: CLICKS, from: FROMS, floor: FLOORS, cells: CELLS, tints: TINTS, weight: [[100], [300], [400], [600], [800]],
+    anim: ANIMS, blend: BLENDS, warp: WARPS, clip: CLIPS, hover: HOVERS, click: CLICKS, order: ORDERS, from: FROMS, floor: FLOORS, cells: CELLS, tints: TINTS, weight: [[100], [300], [400], [600], [800]],
     fit: pairs('cover', 'contain', 'stretch'), gradient: pairs('none', 'linear', 'radial'), shape: pairs('rect', 'ellipse'), form: FORMS, material: MATERIALS, align: pairs('left', 'center', 'right'), anchor: ANCHORS,
 };
 const KINDS = { particles: pairs('snow', 'rain', 'stars', 'fireflies', 'dust', 'bubbles', 'own'), sound: pairs('bars', 'mirror', 'ring', 'wave'), lamp: LAMPS };
@@ -15,7 +15,7 @@ const KINDS = { particles: pairs('snow', 'rain', 'stars', 'fireflies', 'dust', '
 const LIMITS = {
     x: [-16384, 16384], y: [-16384, 16384], w: [1, 16384], h: [1, 16384], rot: [-36000, 36000], opacity: [0, 100], speed: [0, 1000], amount: [0, 1000], parallax: [-100, 100], bass: [0, 200],
     blur: [0, 80], glow: [0, 120], bright: [0, 200], contrast: [0, 200], saturate: [0, 200], hue: [-180, 180], clipSoft: [0, 200], warpAmount: [0, 120], warpSize: [10, 1000], warpSpeed: [0, 200],
-    dayFrom: [0, 24], dayTo: [0, 24], daySoft: [0, 240], radius: [0, 8192], volume: [0, 100], rate: [10, 300], size: [8, 2000], spacing: [-20, 100], stroke: [0, 60], angle: [0, 360],
+    dayFrom: [0, 24], dayTo: [0, 24], daySoft: [0, 240], radius: [0, 8192], volume: [0, 100], overlap: [0, 30], rate: [10, 300], size: [8, 2000], spacing: [-20, 100], stroke: [0, 60], angle: [0, 360],
     count: [5, 800], grain: [5, 200], flow: [0, 200], pull: [-100, 100], dir: [-180, 180], spread: [0, 360], life: [1, 30], fall: [-100, 100], turn: [0, 200], thickness: [5, 100], gain: [10, 300],
     wrap: [0, 16384], maxLines: [0, 100], leading: [50, 300], backOpacity: [0, 100], backPad: [0, 400], backRadius: [0, 400],
     wayAt: [0, 100], waySpeed: [-5000, 5000], curveAt: [0, 100], curveSpeed: [-5000, 5000], dash: [0, 400], vary: [0, 100], slow: [0, 100], swirl: [0, 400], sizeEnd: [0, 500], trail: [0, 3000], wait: [0, 60], onBass: [0, 100], deathCount: [1, 40],
@@ -50,12 +50,14 @@ const ABOUT = {
     form: 'a ready-made form, used when there is no asset (a GLB file added with add_file)', z: 'towards the viewer, pixels; farther away below 0', rotX: 'degrees: tilts the top towards the viewer', rotY: 'degrees: turns around the upright line', spinX: 'degrees a second', spinY: 'degrees a second',
     lens: 'degrees the eye sees; more is a stronger perspective', act: 'which motion of the file plays, from 1; 0 for none', actSpeed: 'percent', material: '"file": as in the GLB, tinted with color (white leaves it as it is); "own": color, metal and rough of the layer', metal: 'percent', rough: 'percent; 0 is a mirror',
     emit: 'percent: shines by itself', light: 'percent: strength of the light', lightDir: 'degrees: -90 from the left, 0 from the viewer, 90 from the right', lightHigh: 'degrees: 90 from above', ambient: 'percent: light from all around', rim: 'percent: light on the edge',
+    files: 'the music, one file after another: OGG, MP3 or WAV file names that add_file returned; only music that may be passed on, if the wallpaper is', order: '"round": over again, "mixed": in a chance order, "once"', overlap: 'seconds in which one file goes and the next one comes', duck: 'silent while a media player of the user plays',
     volume: 'percent; heard only when the user turned sound on', rate: 'percent', gain: 'height of the bars', name: 'shown in the list of layers', visible: 'false: hidden until a click shows it', radius: 'of the corners',
 };
 
 // Every field of a type with its default.
 function fieldsOf(type) {
-    const { anchor, cover, coverFade, whenPlaying, ...plate } = PLAIN, own = TYPES[type]; if (!own) throw Error('there is no layer type "' + type + '"; the types are ' + Object.keys(TYPES).join(', '));
+    const { anchor, cover, coverFade, whenPlaying, ...plate } = PLAIN, own = TYPES[type]; if (own && !hasPlace({ type })) return { name: own.name, ...own.make, ...commonOf(type), code: '', expose: false, bind: {}, showWhen: null, locked: false };
+    if (!own) throw Error('there is no layer type "' + type + '"; the types are ' + Object.keys(TYPES).join(', '));
     const files = { image: { asset: '', ...SHEET, pixel: false, flip: false, cover, coverFade }, video: { asset: '' }, particles: { asset: '', ...OWN, cols: 1, rows: 1 }, model: { asset: '' } }[type] || {}, letters = own.make.font ? { fontAsset: '', ...plate, ...CURVE } : {}, along = type === 'path' ? {} : ALONG;
     const box = own.make.font ? {} : { w: 1920, h: 1080 };
     return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...along, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, effects: [], bind: {}, showWhen: null, anchor, whenPlaying, locked: false, sortY: false };
@@ -71,12 +73,12 @@ function reference(type) {
         return [k, f];
     }));
     if (type) return { type, fields: one(type), effects: effectsHelp(), keyframe_tracks: tracksOf({ type, ...fieldsOf(type) }) };
-    // All of them: what they share only once.
-    const shared = Object.keys(fieldsOf('shape')).filter(k => Object.keys(TYPES).every(t => k in fieldsOf(t) && k !== 'name' && JSON.stringify(one(t)[k]) === JSON.stringify(one('shape')[k])));
+    // All of them: what they share only once. Music is heard and not seen, and has little of it.
+    const seenTypes = Object.keys(TYPES).filter(t => hasPlace({ type: t })), shared = Object.keys(fieldsOf('shape')).filter(k => seenTypes.every(t => k in fieldsOf(t) && k !== 'name' && JSON.stringify(one(t)[k]) === JSON.stringify(one('shape')[k])));
     const pick = (o, yes) => Object.fromEntries(Object.entries(o).filter(([k]) => shared.includes(k) === yes));
-    return { every_layer: pick(one('shape'), true), types: Object.fromEntries(Object.keys(TYPES).map(t => [t, pick(one(t), false)])),
+    return { every_layer: pick(one('shape'), true), types: { ...Object.fromEntries(seenTypes.map(t => [t, pick(one(t), false)])), music: { only: one('music') } },
         keyframe_tracks: { place: ['x', 'y'], size: 'size for text and clock, w and h for the others', rot: ['rot'], opacity: ['opacity'], color: ['color'], tilt: 'rotX and rotY, only of model', depth: 'z, only of model',
-            'fx e1': 'the numbers and colours of the effect with the id e1', blur: ['blur'], glow: ['glow'], tone: ['bright', 'contrast', 'saturate', 'hue'], warp: ['warpAmount'], radius: 'radius, of image, video and shape', count: 'count, only of particles', volume: 'volume, only of video' }, eases: EASES.map(e => e[0]), effects: effectsHelp(), samples: samples() };
+            'fx e1': 'the numbers and colours of the effect with the id e1', blur: ['blur'], glow: ['glow'], tone: ['bright', 'contrast', 'saturate', 'hue'], warp: ['warpAmount'], radius: 'radius, of image, video and shape', count: 'count, only of particles', volume: 'volume, only of video and music' }, eases: EASES.map(e => e[0]), effects: effectsHelp(), samples: samples() };
 }
 const samples = () => TEMPLATES.filter(t => t[1]).map(t => t[0]);
 
@@ -93,6 +95,10 @@ function checked(type, key, v) {
     if (typeof was === 'boolean') { if (typeof v !== 'boolean') throw Error(key + ' is true or false'); return v; }
     if (key === 'code') return codeOf(v);
     if (key === 'effects') return ownEffects(v);
+    if (key === 'files') {
+        if (!Array.isArray(v) || !v.length || v.length > WallKilnMusic.MOST || !v.every(s => typeof s === 'string' && /\.(ogg|mp3|wav)$/i.test(s))) throw Error('files is a list of 1 to ' + WallKilnMusic.MOST + ' music files (OGG, MP3 or WAV) added with add_file');
+        return [...new Set(v)];
+    }
     if (key === 'points') {
         if (!Array.isArray(v) || v.length < 2 || v.length > WallKilnWay.MOST) throw Error('points is a list of 2 to ' + WallKilnWay.MOST + ' like {"x": -0.5, "y": 0, "ix": 0, "iy": 0, "ox": 0.2, "oy": 0}');
         return v.map(p => Object.fromEntries(['x', 'y', 'ix', 'iy', 'ox', 'oy'].map(n => { const x = p && p[n] === undefined && n.length === 2 ? 0 : p && p[n]; if (typeof x !== 'number' || !isFinite(x) || Math.abs(x) > 100) throw Error(n + ' of a point is a number: a part of the width or height of the layer, 0 is its middle'); return [n, x]; })));
@@ -134,6 +140,7 @@ function fill(d, l, fields) {
     if (l.onDeath) { const o = layerOf(d, l.onDeath); if (o === l || o.type !== 'particles' || o.kind !== 'own') throw Error('onDeath is the id of another particles layer of the kind own'); }
     for (const [key, all] of [['way', ALONG], ['curve', CURVE]]) { if (l[key]) for (const n in all) { if (l[n] == null) l[n] = all[n]; } else for (const n in all) delete l[n]; }
     if ((l.type === 'image' || l.type === 'video') && !l.asset && !l.cover) throw Error('a layer of type ' + l.type + ' needs "asset": add the file with add_file first');
+    if (l.type === 'music' && !l.files.length) throw Error('a layer of type music needs "files": add them with add_file first');
     if (l.clip === 'picture' && !l.clipAsset) throw Error('clip "picture" needs "clipAsset"');
 }
 // The effects of a layer as an assistant wrote them.
@@ -217,7 +224,7 @@ const ASK = {
         fieldsOf(a.type);
         let n = 1; while (d.layers.some(l => l.id === 'l' + n)) n++;
         const size = FULL.includes(a.type) ? { w: d.width, h: d.height } : {};
-        const l = { id: 'l' + n, type: a.type, name: TYPES[a.type].name, x: d.width / 2, y: d.height / 2, ...size, ...COMMON, ...TYPES[a.type].make };
+        const l = { id: 'l' + n, type: a.type, name: TYPES[a.type].name, x: d.width / 2, y: d.height / 2, ...size, ...commonOf(a.type), ...TYPES[a.type].make };
         d.layers.push(l); fill(d, l, a.fields); move(d, l, a.position);
         return { design: d, layer: l.id };
     },
