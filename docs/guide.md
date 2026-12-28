@@ -73,7 +73,7 @@ only when its signature fits the key built into WallKiln.
 | Scene smoothness, Scene size | How scenes are rendered: 30 or 60 fps, and the longer side in pixels |
 | Keep rendered scenes | How much disk space their videos may take |
 | Start at login | The wallpaper is back after a restart |
-| Look for updates | Windows only. Looks at WallKiln's releases on GitHub once an hour, from the tray and from the window. A newer one that is signed brings the **Update** button and, once for each version, a notification of Windows; clicking it opens the window, which asks whether to install it |
+| Look for updates | Looks at WallKiln's releases on GitHub once an hour, from the tray and from the window. A newer one that is signed brings the **Update** button and, once for each version, a notification. On Windows it is downloaded, and a click restarts WallKiln into it; without one it goes in at the next login. On Linux both open the page of the release, where the package is |
 | Library folder | Move the library to another disk. Copies are checked before the old ones go to the trash |
 | Duplicates | Find wallpapers that are in the library and in Steam |
 | AI assistants | See [AI assistants](ai-assistants.md) |

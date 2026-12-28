@@ -497,6 +497,7 @@
  "WallKiln {version} is out": "Вийшов WallKiln {version}",
  "WallKiln {version} is ready": "WallKiln {version} готовий",
  "Click to restart WallKiln and update it.": "Натисніть, щоб перезапустити WallKiln і оновити його.",
+ "Click to open its page and download it.": "Натисніть, щоб відкрити сторінку версії й завантажити її.",
  "Restart to update": "Перезапустити й оновити",
  "WallKiln's Plasma plugin was updated. Plasma shows the new one after a restart.": "Модуль WallKiln для Plasma оновлено. Plasma покаже новий після перезапуску.",
  "Wallpaper": "Шпалери",

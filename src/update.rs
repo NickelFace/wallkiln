@@ -8,6 +8,8 @@
 //! The window looks there when it opens and then once an hour, and so does the
 //! tray, which tells of a new version with a notification of Windows (`win.rs`),
 //! unless that is turned off in Settings. A release without `release.json` is not offered.
+//! On Linux both only tell of it and open its page (`desktop.rs`): installing
+//! is up to the package manager.
 //! Setup is downloaded and started only when the user says so, and only when it
 //! has the size and the checksum that `release.json` gives.
 //!
@@ -23,15 +25,12 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[cfg(any(windows, test))]
 const MAX_SETUP: u64 = 1 << 30;
 const TRUSTED: &str = include_str!("../update-key.pub");
 const SECRET_START: &str = "wallkiln-secret-key:";
 /// Where the releases are, `owner/name` on GitHub.
-#[cfg(any(windows, test))]
 const REPOSITORY: &str = "NickelFace/wallkiln";
 /// The list of releases GitHub gives; it has the notes of each.
-#[cfg(windows)]
 const MAX_LIST: u64 = 4 << 20;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,7 +47,6 @@ pub struct Release {
 }
 
 /// A release as GitHub lists it.
-#[cfg(any(windows, test))]
 #[derive(Deserialize)]
 struct Listed {
     tag_name: String,
@@ -58,7 +56,6 @@ struct Listed {
     assets: Vec<Asset>,
 }
 
-#[cfg(any(windows, test))]
 #[derive(Deserialize)]
 struct Asset {
     name: String,
@@ -69,7 +66,6 @@ struct Asset {
 /// Of the releases in `list` (GitHub's answer), the one with the highest
 /// version that has a Setup and `release.json`: its version, the address of
 /// its `release.json`, and its Setup.
-#[cfg(any(windows, test))]
 fn pick(list: &str) -> Result<Option<(String, String, Asset)>> {
     let listed: Vec<Listed> = serde_json::from_str(list).context("GitHub's list of releases is damaged")?;
     let ours = format!("https://github.com/{REPOSITORY}/releases/download/");
@@ -95,7 +91,6 @@ fn pick(list: &str) -> Result<Option<(String, String, Asset)>> {
 }
 
 /// `release.json` of a release must be about that release and its Setup.
-#[cfg(any(windows, test))]
 fn matches(release: &Release, version: &str, setup: &Asset) -> Result<()> {
     anyhow::ensure!(release.version == version, "release.json of {version} names version {}", release.version);
     anyhow::ensure!(release.bytes == setup.size, "the Setup of {version} is not the one release.json names");
@@ -140,7 +135,6 @@ fn parts(version: &str) -> Option<[u32; 3]> {
     numbers.next().is_none().then_some(found)
 }
 
-#[cfg(any(windows, test))]
 fn is_newer(version: &str, than: &str) -> bool {
     parts(version).zip(parts(than)).is_some_and(|(a, b)| a > b)
 }
@@ -149,7 +143,6 @@ fn setup_name(version: &str) -> String {
     format!("WallKiln-Setup-{version}.exe")
 }
 
-#[cfg(any(windows, test))]
 fn read(text: &str, trusted: &str) -> Result<Release> {
     let release: Release = serde_json::from_str(text.trim_start_matches('\u{feff}')).context("release.json is damaged")?;
     anyhow::ensure!(parts(&release.version).is_some(), "release.json names no version");
@@ -173,7 +166,6 @@ pub fn clear_setups() {
 
 /// The newest release when it is newer than this program. The window and the
 /// tray may ask at once: each keeps its files apart.
-#[cfg(windows)]
 pub fn newer() -> Result<Option<Release>> {
     use std::sync::atomic::{AtomicBool, AtomicU64};
     let folder = crate::catalogue::cache()?.join(format!("update-{}", std::process::id()));
@@ -198,6 +190,15 @@ pub fn newer() -> Result<Option<Release>> {
     })();
     let _ = std::fs::remove_dir_all(&folder);
     found
+}
+
+/// Open the page of a release on GitHub, with its notes and its packages.
+#[cfg(target_os = "linux")]
+pub fn open_page(version: &str) -> Result<()> {
+    let page = format!("https://github.com/{REPOSITORY}/releases/tag/v{version}");
+    let mut child = std::process::Command::new("xdg-open").arg(page).spawn().context("opening the browser")?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Download Setup, check it, and start it. Setup ends this program and starts

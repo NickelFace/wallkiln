@@ -209,7 +209,73 @@ pub fn run_tray() -> Result<()> {
     install_launcher()?;
     // At login the panel may not be ready yet; wait for it.
     let _handle = Tray.assume_sni_available(true).spawn().context("creating the tray icon")?;
+    std::thread::spawn(watch_for_updates);
     loop {
         std::thread::park();
     }
+}
+
+/// While the tray runs: look for a newer WallKiln a minute after it starts and
+/// then once an hour, and tell of each version once. *Settings → Look for
+/// updates* turns this off.
+#[cfg(target_os = "linux")]
+fn watch_for_updates() {
+    use std::time::Duration;
+    // Not among everything that starts at login.
+    std::thread::sleep(Duration::from_secs(60));
+    loop {
+        if crate::gui::looks_for_updates() {
+            match crate::update::newer() {
+                Ok(Some(release)) => {
+                    if let Err(e) = tell_once(&release.version) {
+                        log::warn!("no notification of WallKiln {}: {e:#}", release.version);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => log::info!("no news of a newer version: {e:#}"),
+            }
+        }
+        std::thread::sleep(Duration::from_secs(60 * 60));
+    }
+}
+
+/// A notification that `version` is out, unless one was shown for it before.
+#[cfg(target_os = "linux")]
+fn tell_once(version: &str) -> Result<()> {
+    let told = crate::catalogue::cache()?.join("told-of-version.txt");
+    if std::fs::read_to_string(&told).is_ok_and(|v| v.trim() == version) {
+        return Ok(());
+    }
+    notify(version)?;
+    std::fs::create_dir_all(told.parent().context("bad path")?)?;
+    Ok(std::fs::write(&told, version)?)
+}
+
+/// Show the notification; a click on it opens the page of that version.
+#[cfg(target_os = "linux")]
+fn notify(version: &str) -> Result<()> {
+    use std::collections::HashMap;
+    use zbus::zvariant::Value;
+    const SERVICE: &str = "org.freedesktop.Notifications";
+    let bus = zbus::blocking::Connection::session()?;
+    let service = zbus::blocking::Proxy::new(&bus, SERVICE, "/org/freedesktop/Notifications", SERVICE)?;
+    // Listening first, so that no click is missed.
+    let clicks = service.receive_signal("ActionInvoked")?;
+    let actions = ["default", t!("Update")];
+    let hints = HashMap::from([("desktop-entry", Value::from(APP_ID))]);
+    let title = tf!("WallKiln {version} is out", version = version);
+    let text = t!("Click to open its page and download it.");
+    let id: u32 = service.call("Notify", &("WallKiln", 0u32, APP_ID, title.as_str(), text, &actions[..], hints, -1i32))?;
+    let version = version.to_owned();
+    // It stays in the list of notifications, where it can be clicked much later.
+    std::thread::spawn(move || {
+        for click in clicks {
+            if click.body().deserialize::<(u32, String)>().is_ok_and(|(clicked, _)| clicked == id) {
+                if let Err(e) = crate::update::open_page(&version) {
+                    log::warn!("{e:#}");
+                }
+            }
+        }
+    });
+    Ok(())
 }

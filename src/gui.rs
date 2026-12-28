@@ -25,7 +25,7 @@ mod progress;
 pub mod properties;
 mod storage;
 mod theme;
-#[cfg(windows)]
+#[cfg_attr(target_os = "linux", path = "gui/update_linux.rs")]
 mod update;
 mod words;
 
@@ -212,7 +212,6 @@ pub struct WallkilnApp {
     storage: storage::Storage,
     assistants: assistants::Assistants,
     discover: discover::Discover,
-    #[cfg(windows)]
     update: update::Update,
     confirm_program: Option<(PathBuf, PathBuf)>, // a wallpaper that is a program, and the program, waiting for "allow?"
     previews: Previews,                          // pictures decoded off the drawing thread
@@ -301,7 +300,6 @@ impl WallkilnApp {
             storage: Default::default(),
             assistants: Default::default(),
             discover: Default::default(),
-            #[cfg(windows)]
             update: Default::default(),
             confirm_program: None,
             previews: Previews::start(cc.egui_ctx.clone()),
@@ -329,7 +327,6 @@ impl WallkilnApp {
         }
 
         app.load_library();
-        #[cfg(windows)]
         if state.settings.look_for_updates {
             app.update.ask(&cc.egui_ctx);
         }
@@ -1172,7 +1169,6 @@ impl WallkilnApp {
                 }
             }
 
-            #[cfg(windows)]
             self.draw_update(ui);
         });
     }
@@ -1629,13 +1625,10 @@ impl WallkilnApp {
                     }
                     ui.end_row();
 
-                    #[cfg(windows)]
-                    {
-                        ui.label(t!("Look for updates:"))
-                            .on_hover_text(t!("Looks on GitHub for a newer WallKiln when the window opens and then once an hour"));
-                        ui.checkbox(&mut self.state.settings.look_for_updates, "");
-                        ui.end_row();
-                    }
+                    ui.label(t!("Look for updates:"))
+                        .on_hover_text(t!("Looks on GitHub for a newer WallKiln when the window opens and then once an hour"));
+                    ui.checkbox(&mut self.state.settings.look_for_updates, "");
+                    ui.end_row();
 
                     ui.label(t!("Version:"));
                     ui.label(egui::RichText::new(concat!("WallKiln ", env!("WALLKILN_VERSION"))).weak())
@@ -2319,7 +2312,6 @@ fn load_gui_state() -> GuiState {
 }
 
 /// Whether *Settings → Look for updates* is on, for the tray.
-#[cfg(windows)]
 pub fn looks_for_updates() -> bool {
     load_gui_state().settings.look_for_updates
 }
