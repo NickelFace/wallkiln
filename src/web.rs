@@ -118,7 +118,9 @@ fn files_of(folder: &Path, video: bool) -> Vec<String> {
             let path = entry.path();
             if kind.is_dir() && depth < 4 {
                 folders.push((path, depth + 1));
-            } else if kind.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| wanted.iter().any(|w| e.eq_ignore_ascii_case(w))) {
+            } else if kind.is_file()
+                && path.extension().and_then(|e| e.to_str()).is_some_and(|e| wanted.iter().any(|w| e.eq_ignore_ascii_case(w)))
+            {
                 found.push(path.to_string_lossy().into_owned());
             }
         }

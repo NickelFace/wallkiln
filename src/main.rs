@@ -33,9 +33,9 @@ mod journal;
 mod led;
 mod particles;
 mod pkg;
-mod playlist;
 #[cfg(target_os = "linux")]
 mod plasma;
+mod playlist;
 #[cfg(target_os = "linux")]
 mod program;
 #[cfg(target_os = "linux")]

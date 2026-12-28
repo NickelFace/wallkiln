@@ -190,14 +190,14 @@ pub struct WallkilnApp {
     sound_outputs: Vec<(String, String)>, // read when Settings opens
     /// The wallpapers of the playlist, as the settings file has them.
     playlist: Vec<PathBuf>,
-    add_folder_buf: String,               // text field for Add Folder
-    daemon_process: Option<Child>,        // child `wallkiln run` process
-    applying: progress::Progress,         // of the scene that process renders, if it does
+    add_folder_buf: String,        // text field for Add Folder
+    daemon_process: Option<Child>, // child `wallkiln run` process
+    applying: progress::Progress,  // of the scene that process renders, if it does
     #[cfg(windows)]
     retune: Option<Retune>, // a scene whose settings have just changed
-    preparing: Option<(Child, String)>,   // child `wallkiln convert` and its title
-    prepared: progress::Progress,         // of the scene being prepared
-    status_msg: String,                   // status bar message
+    preparing: Option<(Child, String)>, // child `wallkiln convert` and its title
+    prepared: progress::Progress,  // of the scene being prepared
+    status_msg: String,            // status bar message
     screens: Vec<crate::plasma::Screen>,
     target_screen: Option<u32>, // None = every monitor
     filter: &'static str,       // wallpaper type shown, "all" for every one
@@ -1496,7 +1496,9 @@ impl WallkilnApp {
                         if card_response.secondary_clicked() {
                             new_selected = Some(idx);
                         }
-                        if let Some(picked) = entry_menu(&card_response, self.library[idx].editable, self.playlist.contains(&self.library[idx].path)) {
+                        if let Some(picked) =
+                            entry_menu(&card_response, self.library[idx].editable, self.playlist.contains(&self.library[idx].path))
+                        {
                             picked_in_menu = Some((idx, picked));
                         }
                         if card_response.double_clicked() {

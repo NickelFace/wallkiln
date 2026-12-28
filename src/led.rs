@@ -234,7 +234,8 @@ impl Lights {
 
     fn connect(port: u16) -> Result<Lights> {
         let address = SocketAddr::from(([127, 0, 0, 1], port));
-        let mut server = TcpStream::connect_timeout(&address, Duration::from_millis(500)).context("OpenRGB is not running, or its SDK server is off")?;
+        let mut server =
+            TcpStream::connect_timeout(&address, Duration::from_millis(500)).context("OpenRGB is not running, or its SDK server is off")?;
         server.set_read_timeout(Some(Duration::from_secs(3)))?;
         server.set_write_timeout(Some(Duration::from_secs(3)))?;
         server.set_nodelay(true)?;
