@@ -57,10 +57,13 @@ impl Panel {
         let project = crate::library::read_project(&base).ok()?;
         let none = Map::new();
         let props = project["general"]["properties"].as_object().unwrap_or(&none);
+        let words = localization(&project["general"]["localization"], crate::i18n::current());
         let mut defs: Vec<(i64, Def)> = props
             .iter()
             .filter(|(name, p)| *name != "schemecolor" || named_by_author(p))
             .map(|(name, p)| {
+                let mut p = p.clone();
+                localize(&mut p, &words);
                 let def = Def {
                     name: name.clone(),
                     kind: p["type"].as_str().unwrap_or("").to_lowercase(),
@@ -262,7 +265,7 @@ impl Panel {
                         continue;
                     }
                 }
-                if matches!(d.kind.as_str(), "usershortcut" | "scenetexture" | "file") {
+                if matches!(d.kind.as_str(), "usershortcut" | "scenetexture" | "file" | "directory") {
                     if d.kind == "usershortcut" && self.openable.is_empty() {
                         self.openable = openable();
                     }
@@ -304,7 +307,9 @@ fn openable() -> Vec<(String, String)> {
 /// Ask for a file without stopping the window.
 fn ask(d: &Def) -> std::sync::mpsc::Receiver<Result<String, ()>> {
     let (send, answer) = std::sync::mpsc::channel();
-    let (title, pick) = if d.kind == "usershortcut" || d.def["fileType"].as_str().is_some_and(|t| t != "image") {
+    let (title, pick) = if d.kind == "directory" {
+        (t!("Choose a folder"), super::Pick::Folder)
+    } else if d.kind == "usershortcut" || d.def["fileType"].as_str().is_some_and(|t| t != "image") {
         (t!("Choose a file"), super::Pick::OpenFile)
     } else {
         (t!("Choose a picture"), super::Pick::OpenPicture)
@@ -341,7 +346,7 @@ fn draw_choice(ui: &mut egui::Ui, d: &Def, value: &str, openable: &[(String, Str
                 new = Some(String::new());
             }
         }
-        browse = ui.button(t!("Choose file")).clicked();
+        browse = ui.button(if d.kind == "directory" { t!("Choose folder") } else { t!("Choose file") }).clicked();
     });
     ui.add_space(4.0);
     (new, browse)
@@ -451,6 +456,42 @@ fn color(text: &str) -> Option<[f32; 3]> {
     }
     let parts: Vec<f32> = text.split_whitespace().map(|p| p.parse().ok().filter(|v| (0.0..=1.0).contains(v))).collect::<Option<_>>()?;
     parts.try_into().ok()
+}
+
+/// The words a wallpaper brings for its settings (`general.localization` of
+/// project.json: language → key → text) in the language `code`: that
+/// language, else another of the same tongue, else American English, which
+/// Wallpaper Engine asks every translated wallpaper to have.
+fn localization(all: &Value, code: &str) -> Map<String, Value> {
+    let Some(all) = all.as_object() else { return Map::new() };
+    let code = code.to_lowercase();
+    let tongue = code.split('-').next().unwrap_or("en");
+    let of = |wanted: &dyn Fn(&str) -> bool| all.iter().find(|(k, _)| wanted(&k.to_lowercase())).and_then(|(_, v)| v.as_object());
+    let found = of(&|k| k == code)
+        .or_else(|| of(&|k| k == "zh-chs" && tongue == "zh"))
+        .or_else(|| of(&|k| k.split('-').next() == Some(tongue)))
+        .or_else(|| of(&|k| k == "en-us"));
+    found.cloned().unwrap_or_default()
+}
+
+/// Put the wallpaper's own words in place of the keys in a setting's text and choices.
+fn localize(property: &mut Value, words: &Map<String, Value>) {
+    if words.is_empty() {
+        return;
+    }
+    let say = |text: &mut Value| {
+        if let Some(there) = text.as_str().and_then(|key| words.get(key)).filter(|w| w.is_string()) {
+            *text = there.clone();
+        }
+    };
+    if let Some(text) = property.get_mut("text") {
+        say(text);
+    }
+    for option in property.get_mut("options").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(label) = option.get_mut("label") {
+            say(label);
+        }
+    }
 }
 
 /// The label of a setting without Chinese: what else it says, or else the name
@@ -665,6 +706,26 @@ mod tests {
         assert!(condition_holds("count.value >= 12", &v));
         assert!(!condition_holds("missing.value", &v));
         assert!(condition_holds("someFunction(a)", &v));
+    }
+
+    #[test]
+    fn a_wallpaper_brings_the_words_of_its_settings() {
+        let all = json!({
+            "en-us": {"ui_speed": "Speed", "ui_fast": "Fast"},
+            "ru-ru": {"ui_speed": "Скорость"},
+            "zh-cht": {"ui_speed": "速度 (繁)"}, "zh-chs": {"ui_speed": "速度"}
+        });
+        let said = |code: &str| {
+            let mut p = json!({"text": "ui_speed", "options": [{"label": "ui_fast", "value": 1}, {"label": "Slow", "value": 0}]});
+            localize(&mut p, &localization(&all, code));
+            (p["text"].as_str().unwrap().to_owned(), p["options"][0]["label"].as_str().unwrap().to_owned())
+        };
+        // A language without a word of its own keeps the key, which is made readable later.
+        assert_eq!(said("ru"), ("Скорость".to_owned(), "ui_fast".to_owned()));
+        assert_eq!(said("en-AU"), ("Speed".to_owned(), "Fast".to_owned()));
+        assert_eq!(said("zh").0, "速度");
+        assert_eq!(said("it").0, "Speed");
+        assert_eq!(localization(&Value::Null, "ru").len(), 0);
     }
 
     #[test]

@@ -54,6 +54,7 @@ All keys are strings (`contents/config/main.xml`).
 | `SoundOutput` | Description of the sound output to play on. Empty means the default output. |
 | `PauseOnBattery` | `1` pauses everything while the computer runs on battery. |
 | `PauseOnLock` | `1` pauses everything while the screen is locked. |
+| `Paused` | `1` pauses everything: the user's own pause (`wallkiln pause`, the tray). |
 
 Playback pauses on its own while a maximized or full-screen window covers the screen.
 

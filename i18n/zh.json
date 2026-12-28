@@ -854,5 +854,7 @@
  "every {n} min": "每 {n} 分钟",
  "every {n} h": "每 {n} 小时",
  "Shuffle": "随机",
- "{n} in the playlist": "播放列表中 {n} 张"
+ "{n} in the playlist": "播放列表中 {n} 张",
+ "Choose a folder": "选择文件夹",
+ "Choose folder": "选择文件夹"
 }

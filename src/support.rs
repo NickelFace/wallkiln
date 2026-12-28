@@ -150,6 +150,8 @@ fn page_requests(dir: &Path, depth: u32, asked: &mut BTreeSet<&'static str>) {
         for (word, gap) in [
             ("wallpaperRegisterAudioListener", PAGE_SOUND),
             ("wallpaperRegisterMedia", PAGE_MEDIA),
+            // In Plasma the page gets the files of the folder the user chose.
+            #[cfg(windows)]
             ("wallpaperRequestRandomFileForProperty", "web page: cannot take random files from a folder"),
         ] {
             if text.contains(word) {

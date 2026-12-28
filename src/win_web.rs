@@ -68,6 +68,9 @@ const SHIM: &str = r#"
     };
     window.wallpaperMediaIntegration = { PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2, PLAYBACK_STOPPED: 0 };
     window.wallpaperRequestRandomFileForProperty = function () {};
+    window.wallpaperGetUtilities = function () {
+        return { isScreensaver: function () { return false; }, isWallpaper: function () { return true; } };
+    };
 
     // Desktop icons take the real mouse, so WallKiln replays it here.
     let over = null, pressed = null;

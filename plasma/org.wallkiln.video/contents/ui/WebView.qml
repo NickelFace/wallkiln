@@ -74,6 +74,9 @@ Item {
                 const p = all[name]
                 if (p && p.type === "file" && typeof p.value === "string" && p.value !== "")
                     places.push("/" + decodeURIComponent(p.value))
+                // A chosen folder, with what lies in it.
+                if (p && p.type === "directory" && typeof p.value === "string" && p.value.startsWith("/"))
+                    places.push(p.value.replace(/\/+$/, ""))
             }
         } catch (e) {}
         guard.allowed = places
@@ -241,7 +244,40 @@ Item {
                 if (system) listener(system);
             };
             window.wallpaperMediaIntegration = { PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2, PLAYBACK_STOPPED: 0 };
-            window.wallpaperRequestRandomFileForProperty = function () {};
+            window.wallpaperGetUtilities = function () {
+                return { isScreensaver: function () { return false; }, isWallpaper: function () { return true; } };
+            };
+
+            // Folders the user chose for settings of the kind "directory". A page
+            // either asks for one file at a time, or ("fetchall") is told of all.
+            const folders = {};
+            const address = function (path) { return path.replace(/^[/]/, ''); };
+            const encoded = function (path) { return address(path).split('/').map(encodeURIComponent).join('/'); };
+            window.wallkilnDirectories = function (all) {
+                const told = window.wallpaperPropertyListener || {};
+                for (const name in all) {
+                    const before = folders[name] ? folders[name].files : [];
+                    const files = all[name].files;
+                    folders[name] = { files: files, left: [], last: null };
+                    if (!all[name].all) continue;
+                    const gone = before.filter(function (f) { return !files.includes(f); }).map(encoded);
+                    const come = files.filter(function (f) { return !before.includes(f); }).map(encoded);
+                    for (let i = 0; i < gone.length && told.userDirectoryFilesRemoved; i += 200)
+                        told.userDirectoryFilesRemoved(name, gone.slice(i, i + 200));
+                    for (let i = 0; i < come.length && told.userDirectoryFilesAddedOrChanged; i += 200)
+                        told.userDirectoryFilesAddedOrChanged(name, come.slice(i, i + 200));
+                }
+            };
+            // Every file once before any comes again, and never the same twice in a row.
+            window.wallpaperRequestRandomFileForProperty = function (name, answer) {
+                const folder = folders[name];
+                if (!folder || !folder.files.length || typeof answer !== 'function') return;
+                if (!folder.left.length) folder.left = folder.files.slice();
+                let at = Math.floor(Math.random() * folder.left.length);
+                if (folder.left[at] === folder.last && folder.left.length > 1) at = (at + 1) % folder.left.length;
+                folder.last = folder.left.splice(at, 1)[0];
+                answer(name, address(folder.last));
+            };
 
             // Desktop icons take the real mouse, so WallKiln replays it here.
             let over = null, pressed = null;
@@ -299,6 +335,12 @@ Item {
         view.runJavaScript("if (window.wallpaperPropertyListener) { " + expression + " }")
     }
 
+    // The language as Wallpaper Engine names it to pages ("en-us", "zh-chs").
+    function theirLanguage() {
+        const known = { en: "en-us", es: "es-es", it: "it-it", zh: "zh-chs", uk: "uk-ua", ru: "ru-ru" }
+        return known[language.split("-")[0]] || "en-us"
+    }
+
     function configure() {
         let user = {}
         try {
@@ -306,9 +348,20 @@ Item {
         } catch (e) {
             console.warn("WallKiln web:", e)
         }
+        // The files of chosen folders go to the shim, not to the page.
+        const folders = {}
+        for (const name in user) {
+            const p = user[name]
+            if (!p || p.type !== "directory")
+                continue
+            folders[name] = { files: p.wallkilnFiles || [], all: p.mode === "fetchall" }
+            delete p.wallkilnFiles
+        }
         call("const l = window.wallpaperPropertyListener;"
-             + "if (l.applyGeneralProperties) l.applyGeneralProperties({fps: 30});"
+             + "if (l.applyGeneralProperties) l.applyGeneralProperties({fps: 30, language: "
+             + JSON.stringify(theirLanguage()) + "});"
              + "if (l.applyUserProperties) l.applyUserProperties(" + JSON.stringify(user) + ");")
+        view.runJavaScript("if (window.wallkilnDirectories) window.wallkilnDirectories(" + JSON.stringify(folders) + ")")
     }
 
     property point pointer

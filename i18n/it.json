@@ -854,5 +854,7 @@
  "every {n} min": "ogni {n} min",
  "every {n} h": "ogni {n} h",
  "Shuffle": "Casuale",
- "{n} in the playlist": "{n} nella playlist"
+ "{n} in the playlist": "{n} nella playlist",
+ "Choose a folder": "Scegli una cartella",
+ "Choose folder": "Scegli cartella"
 }

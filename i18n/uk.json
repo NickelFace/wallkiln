@@ -854,5 +854,7 @@
  "every {n} min": "кожні {n} хв",
  "every {n} h": "кожні {n} год",
  "Shuffle": "Упереміш",
- "{n} in the playlist": "у списку: {n}"
+ "{n} in the playlist": "у списку: {n}",
+ "Choose a folder": "Виберіть теку",
+ "Choose folder": "Вибрати теку"
 }

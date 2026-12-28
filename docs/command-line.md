@@ -94,6 +94,14 @@ window.wallpaperPropertyListener = {
 English where it is missing. On Linux the window gets a `wallkilnlanguage` event when it changes, on Windows a page learns it when
 it is set again.
 
+A setting of the type `directory` lets the user choose a folder of pictures (`"fileType": "video"`: of videos). On Linux the page
+then takes a file at a time with `window.wallpaperRequestRandomFileForProperty(name, (name, file) => ...)`, where every file comes
+once before any comes again; with `"mode": "fetchall"` it is told of all of them through `userDirectoryFilesAddedOrChanged` and
+`userDirectoryFilesRemoved` of its `wallpaperPropertyListener`, as in Wallpaper Engine. Put `file:///` before a file's name.
+
+The names of settings can come in several languages: `general.localization` of `project.json` maps a language (`en-us`, `ru-ru`,
+`zh-chs`) to the texts of keys such as `ui_speed`, and a setting's `text` or a choice's `label` then holds the key.
+
 `window.wallpaperRegisterAudioListener(f)` calls `f` with 128 numbers of the sound that is playing: 64 for the left side, then
 64 for the right.
 

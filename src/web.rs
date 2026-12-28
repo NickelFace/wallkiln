@@ -85,6 +85,12 @@ pub fn properties(original: &Path) -> anyhow::Result<String> {
         with_overrides(&mut properties, &file);
     }
     for property in properties.as_object_mut().into_iter().flat_map(|all| all.values_mut()) {
+        if property["type"] == "directory" {
+            let video = property["fileType"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("video"));
+            let files = property["value"].as_str().filter(|v| !v.is_empty()).map(|folder| files_of(Path::new(folder), video));
+            property[FILES] = files.unwrap_or_default().into();
+            continue;
+        }
         let path = property["value"].as_str().filter(|_| property["type"] == "file").and_then(file_value);
         if let Some(path) = path {
             property["value"] = path.into();
@@ -93,6 +99,33 @@ pub fn properties(original: &Path) -> anyhow::Result<String> {
         }
     }
     Ok(properties.to_string())
+}
+
+/// Under this name a folder setting carries its files to the page's shim.
+const FILES: &str = "wallkilnFiles";
+/// No page gets more files than this, however large the folder.
+const MOST_FILES: usize = 2000;
+
+/// The pictures (or videos) of a folder the user chose and of its folders,
+/// sorted, as whole paths. Links are not followed: they could lead anywhere.
+fn files_of(folder: &Path, video: bool) -> Vec<String> {
+    let wanted: &[&str] = if video { &["webm", "ogv", "ogg"] } else { &["png", "apng", "jpg", "jpeg", "bmp", "gif", "svg", "webp"] };
+    let mut found = Vec::new();
+    let mut folders = vec![(folder.to_path_buf(), 0)];
+    while let Some((folder, depth)) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_dir() && depth < 4 {
+                folders.push((path, depth + 1));
+            } else if kind.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| wanted.iter().any(|w| e.eq_ignore_ascii_case(w))) {
+                found.push(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    found.sort();
+    found.truncate(MOST_FILES);
+    found
 }
 
 /// A file the user chose as pages expect it: they put `file:///` before it.
@@ -211,6 +244,20 @@ pub fn with_overrides(properties: &mut serde_json::Value, overrides: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_folder_gives_its_pictures_and_not_other_files() {
+        let root = std::env::temp_dir().join(format!("wallkiln-folder-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("more")).unwrap();
+        for name in ["b.PNG", "a.jpg", "notes.txt", "clip.webm", "more/c.webp"] {
+            std::fs::write(root.join(name), b"").unwrap();
+        }
+        let names = |video| files_of(&root, video).iter().map(|f| f[root.to_string_lossy().len() + 1..].to_owned()).collect::<Vec<_>>();
+        assert_eq!(names(false), ["a.jpg", "b.PNG", "more/c.webp"]);
+        assert_eq!(names(true), ["clip.webm"]);
+        assert!(files_of(&root.join("missing"), false).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     // Windows pages do not get these paths.
     #[cfg(not(windows))]
