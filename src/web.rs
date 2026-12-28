@@ -254,7 +254,8 @@ mod tests {
         for name in ["b.PNG", "a.jpg", "notes.txt", "clip.webm", "more/c.webp"] {
             std::fs::write(root.join(name), b"").unwrap();
         }
-        let names = |video| files_of(&root, video).iter().map(|f| f[root.to_string_lossy().len() + 1..].replace('\\', "/")).collect::<Vec<_>>();
+        let names =
+            |video| files_of(&root, video).iter().map(|f| f[root.to_string_lossy().len() + 1..].replace('\\', "/")).collect::<Vec<_>>();
         assert_eq!(names(false), ["a.jpg", "b.PNG", "more/c.webp"]);
         assert_eq!(names(true), ["clip.webm"]);
         assert!(files_of(&root.join("missing"), false).is_empty());
