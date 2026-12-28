@@ -57,11 +57,18 @@ const show = tile => {
   run.hidden = !d.src;
   play();
 };
-$$('#tiles button').forEach(b => b.addEventListener('click', () => {
+const choose = b => {
   show(b);
   const top = stage.getBoundingClientRect().top;
   if (top < 0 || top > innerHeight * .6) stage.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
-}));
+};
+$$('#tiles button').forEach(b => b.addEventListener('click', () => choose(b)));
+// Buttons elsewhere on the page that put a wallpaper on the stage.
+$$('[data-show]').forEach(b => {
+  const tile = $(`#tiles [data-src="/live/${b.dataset.show}/"]`);
+  b.hidden = !tile;
+  b.addEventListener('click', () => choose(tile));
+});
 run.hidden = false;
 whenSeen(stage, frame);
 
