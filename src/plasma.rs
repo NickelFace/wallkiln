@@ -252,10 +252,24 @@ fn sound_settings() -> (&'static str, String) {
 }
 
 /// Whether to pause on battery and while the screen is locked, as the plugin reads them.
-fn pause_settings() -> (&'static str, &'static str) {
+/// The third says whether the user paused the wallpapers.
+fn pause_settings() -> (&'static str, &'static str, &'static str) {
     let cfg = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
     let flag = |on: bool| if on { "1" } else { "0" };
-    (flag(cfg.pause_on_battery), flag(cfg.pause_on_lock))
+    (flag(cfg.pause_on_battery), flag(cfg.pause_on_lock), flag(cfg.paused))
+}
+
+/// Pause or play every desktop that shows our plugin, at once.
+pub fn set_paused(paused: bool) -> Result<()> {
+    if !is_plasma() {
+        return Ok(());
+    }
+    evaluate(&format!(
+        "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; d.writeConfig('Paused', '{}'); }}",
+        if paused { "1" } else { "0" }
+    ))?;
+    Ok(())
 }
 
 /// Change the pauses on every desktop that shows our plugin, at once.
@@ -457,7 +471,7 @@ pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, liv
     let video = video.canonicalize().with_context(|| format!("no video at {}", video.display()))?;
     install()?;
     let (volume, output) = sound_settings();
-    let (battery, lock) = pause_settings();
+    let (battery, lock, paused) = pause_settings();
     let live_scene = live.map(|f| f.canonicalize()).transpose()?.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let program = if live.is_some() { std::env::current_exe()?.to_string_lossy().into_owned() } else { String::new() };
     let rules = live.map(crate::rules::for_folder).unwrap_or_default();
@@ -473,6 +487,7 @@ pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, liv
         ("SoundOutput", &output),
         ("PauseOnBattery", battery),
         ("PauseOnLock", lock),
+        ("Paused", paused),
         ("Rules", &rules),
         ("Game", game),
         ("LiveOff", "0"),
@@ -587,7 +602,7 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
     let page = page.canonicalize().with_context(|| format!("no page at {}", page.display()))?;
     install()?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis().to_string();
-    let (battery, lock) = pause_settings();
+    let (battery, lock, paused) = pause_settings();
     // With the live module a page that asks for the sound spectrum gets it.
     let program = if live_ready() {
         if let Ok(true) = use_live_module() {
@@ -607,6 +622,7 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
         ("WebStamp", &stamp),
         ("PauseOnBattery", battery),
         ("PauseOnLock", lock),
+        ("Paused", paused),
         ("Rules", ""),
         ("Game", "0"),
         ("LiveOff", "0"),

@@ -840,5 +840,19 @@
  "Opening Blender…": "Открываю Blender…",
  "Save in Blender (Ctrl+S), and the model changes here.": "Сохраняйте в Blender (Ctrl+S), и модель обновится здесь.",
  "The model is as it was saved in Blender.": "Модель обновлена из Blender.",
- "Blender reads the model…": "Blender читает модель…"
+ "Blender reads the model…": "Blender читает модель…",
+ "Next wallpaper": "Следующие обои",
+ "In the playlist. Settings say how often the wallpaper changes.": "В плейлисте. Как часто менять обои, задаётся в настройках.",
+ "In the playlist.": "В плейлисте.",
+ "Not in the playlist any more.": "Больше не в плейлисте.",
+ "Failed: {e}": "Ошибка: {e}",
+ "Remove from playlist": "Убрать из плейлиста",
+ "Add to playlist": "Добавить в плейлист",
+ "Change the wallpaper:": "Менять обои:",
+ "The wallpapers of the playlist take turns while the tray icon runs. Right click a wallpaper to add it": "Обои из плейлиста сменяют друг друга, пока работает значок в трее. Щёлкните обои правой кнопкой, чтобы добавить",
+ "Never": "Никогда",
+ "every {n} min": "каждые {n} мин",
+ "every {n} h": "каждые {n} ч",
+ "Shuffle": "Вперемешку",
+ "{n} in the playlist": "в плейлисте: {n}"
 }

@@ -1,0 +1,234 @@
+// SPDX-FileCopyrightText: WallKiln Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! playlist.rs — wallpapers that take turns, and the commands `pause`,
+//! `mute` and `next`.
+//!
+//! The list and the minutes are in the settings file (`[playlist]`). The tray
+//! keeps the time: `watch` runs in it and calls `next` when a wallpaper has
+//! stayed long enough. What was shown last and when is in
+//! `<data>/wallkiln/playlist.json`, so the turn survives a restart.
+
+use crate::config::Config;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// What the screens were given last, and when (seconds of the Unix clock).
+#[derive(Default, Serialize, Deserialize)]
+struct Turn {
+    #[serde(default)]
+    shown: Vec<PathBuf>,
+    #[serde(default)]
+    changed: u64,
+}
+
+fn turn_path() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("wallkiln/playlist.json"))
+}
+
+fn read_turn() -> Turn {
+    turn_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn write_turn(turn: &Turn) {
+    let Some(path) = turn_path() else { return };
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    let _ = std::fs::write(path, serde_json::to_string(turn).unwrap_or_default());
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The next `count` wallpapers of `list`, one for each screen.
+///
+/// In order they follow the one shown last and go round. Shuffled, they are
+/// drawn with `seed` from those not shown now, while there are enough.
+fn pick(list: &[PathBuf], shown: &[PathBuf], count: usize, shuffle: bool, mut seed: u64) -> Vec<PathBuf> {
+    if list.is_empty() {
+        return Vec::new();
+    }
+    if !shuffle {
+        let after = shown.last().and_then(|last| list.iter().position(|p| p == last)).map_or(0, |i| i + 1);
+        return (0..count).map(|i| list[(after + i) % list.len()].clone()).collect();
+    }
+    let mut fresh: Vec<&PathBuf> = list.iter().filter(|p| !shown.contains(p)).collect();
+    let mut picked = Vec::new();
+    for _ in 0..count {
+        if fresh.is_empty() {
+            fresh = list.iter().filter(|p| !picked.contains(*p)).collect();
+        }
+        if fresh.is_empty() {
+            fresh = list.iter().collect();
+        }
+        // SplitMix64: enough for the order of wallpapers.
+        seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        picked.push(fresh.swap_remove((z % fresh.len() as u64) as usize).clone());
+    }
+    picked
+}
+
+/// Put the wallpaper in the playlist, or take it out. Says whether it is in now.
+pub fn toggle(wallpaper: &Path) -> Result<bool> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    let list = &mut config.playlist.wallpapers;
+    let was = list.len();
+    list.retain(|p| p != wallpaper);
+    let added = list.len() == was;
+    if added {
+        list.push(wallpaper.to_path_buf());
+    }
+    config.save(&path)?;
+    Ok(added)
+}
+
+/// Show the next wallpapers of the playlist: on one screen, or a different one
+/// on every screen. Returns what was shown.
+pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
+    let config = Config::load(&Config::system_path())?;
+    // A wallpaper removed from the library is passed over.
+    let list: Vec<PathBuf> = config.playlist.wallpapers.iter().filter(|p| p.exists()).cloned().collect();
+    anyhow::ensure!(!list.is_empty(), "the playlist is empty: add wallpapers to it in the window (right click, Add to playlist)");
+    let screens: Vec<Option<u32>> = match screen {
+        Some(n) => vec![Some(n)],
+        None => {
+            let all = crate::plasma::screens();
+            if all.len() > 1 {
+                all.iter().map(|s| Some(s.index)).collect()
+            } else {
+                vec![None]
+            }
+        }
+    };
+    let mut turn = read_turn();
+    let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let picked = pick(&list, &turn.shown, screens.len(), config.playlist.shuffle, seed);
+    // Written first: a wallpaper that fails is not tried again every minute.
+    turn.changed = now();
+    turn.shown.clone_from(&picked);
+    write_turn(&turn);
+    // One wallpaper process at a time, as in the window.
+    crate::gui::send_socket_cmd("stop");
+    for (wallpaper, screen) in picked.iter().zip(&screens) {
+        let mut command = std::process::Command::new(crate::desktop::executable());
+        command.arg("run").arg(wallpaper).args(screen.map(|n| format!("--screen={n}")));
+        let status = command.status().context("starting wallkiln run")?;
+        anyhow::ensure!(status.success(), "{} could not be shown", wallpaper.display());
+    }
+    Ok(picked)
+}
+
+/// Pause the wallpapers or let them play; `None` changes it over. Says whether
+/// they are paused now.
+pub fn set_paused(paused: Option<bool>) -> Result<bool> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    config.paused = paused.unwrap_or(!config.paused);
+    config.save(&path)?;
+    crate::plasma::set_paused(config.paused)?;
+    Ok(config.paused)
+}
+
+/// Whether the user paused the wallpapers.
+pub fn paused() -> bool {
+    Config::load(&Config::system_path()).is_ok_and(|c| c.paused)
+}
+
+/// Turn the sound of wallpapers off or on; `None` changes it over. Says
+/// whether they are silent now.
+pub fn set_muted(muted: Option<bool>) -> Result<bool> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    config.sound = !muted.unwrap_or(config.sound);
+    config.save(&path)?;
+    crate::plasma::set_sound(config.sound, &config.sound_output)?;
+    Ok(!config.sound)
+}
+
+/// In the tray: change the wallpaper when its minutes are over. Paused
+/// wallpapers stay, and so does the time they were shown.
+pub fn watch() {
+    loop {
+        std::thread::sleep(Duration::from_secs(15));
+        let Ok(config) = Config::load(&Config::system_path()) else { continue };
+        let playlist = &config.playlist;
+        if playlist.minutes == 0 || config.paused || playlist.wallpapers.is_empty() {
+            continue;
+        }
+        let mut turn = read_turn();
+        if turn.changed == 0 || turn.changed > now() {
+            // Turned on just now: the first change comes after the minutes.
+            turn.changed = now();
+            write_turn(&turn);
+            continue;
+        }
+        if now() - turn.changed >= u64::from(playlist.minutes) * 60 {
+            match next(None) {
+                Ok(shown) => log::info!("playlist: {}", shown.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")),
+                Err(e) => log::warn!("playlist: {e:#}"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn wallpapers_follow_in_order_and_go_round() {
+        let list = paths(&["a", "b", "c"]);
+        assert_eq!(pick(&list, &[], 1, false, 0), paths(&["a"]));
+        assert_eq!(pick(&list, &paths(&["a"]), 1, false, 0), paths(&["b"]));
+        assert_eq!(pick(&list, &paths(&["c"]), 1, false, 0), paths(&["a"]));
+        // One taken out of the list meanwhile: the turn starts again.
+        assert_eq!(pick(&list, &paths(&["gone"]), 1, false, 0), paths(&["a"]));
+    }
+
+    #[test]
+    fn every_screen_gets_the_following_wallpaper() {
+        let list = paths(&["a", "b", "c"]);
+        assert_eq!(pick(&list, &[], 2, false, 0), paths(&["a", "b"]));
+        assert_eq!(pick(&list, &paths(&["a", "b"]), 2, false, 0), paths(&["c", "a"]));
+        // Fewer wallpapers than screens: they repeat.
+        assert_eq!(pick(&paths(&["a"]), &[], 2, false, 0), paths(&["a", "a"]));
+    }
+
+    #[test]
+    fn a_shuffled_turn_is_never_what_is_shown_now() {
+        let list = paths(&["a", "b", "c", "d"]);
+        for seed in 0..200 {
+            let shown = paths(&["b", "c"]);
+            let picked = pick(&list, &shown, 2, true, seed);
+            assert_eq!(picked.len(), 2);
+            assert_ne!(picked[0], picked[1]);
+            assert!(picked.iter().all(|p| !shown.contains(p)), "{picked:?}");
+        }
+        // Nothing else to show: the one wallpaper stays.
+        assert_eq!(pick(&paths(&["a"]), &paths(&["a"]), 1, true, 7), paths(&["a"]));
+        assert!(pick(&[], &[], 2, true, 7).is_empty());
+    }
+
+    #[test]
+    fn an_old_settings_file_has_no_playlist_and_is_not_paused() {
+        let config: Config = toml::from_str("sound = true\n").unwrap();
+        assert!(!config.paused && config.playlist.minutes == 0 && config.playlist.wallpapers.is_empty());
+        let mut config = config;
+        config.playlist.minutes = 30;
+        config.playlist.wallpapers = paths(&["/library/a"]);
+        let again: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
+        assert_eq!(again.playlist.minutes, 30);
+        assert_eq!(again.playlist.wallpapers, paths(&["/library/a"]));
+    }
+}

@@ -1363,9 +1363,10 @@ pub fn run_host() -> Result<()> {
 
     let open = MenuItem::new(t!("Open WallKiln"), true, None);
     let pause = MenuItem::new(t!("Pause wallpapers"), true, None);
+    let following = MenuItem::new(t!("Next wallpaper"), true, None);
     let quit = MenuItem::new(t!("Quit (stop wallpapers)"), true, None);
     let menu = Menu::new();
-    menu.append_items(&[&open, &pause, &PredefinedMenuItem::separator(), &quit])?;
+    menu.append_items(&[&open, &pause, &following, &PredefinedMenuItem::separator(), &quit])?;
     let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("WallKiln");
     if let Some(icon) = icon() {
         builder = builder.with_icon(icon);
@@ -1405,9 +1406,18 @@ pub fn run_host() -> Result<()> {
             if event.id == open.id() {
                 crate::desktop::open_window();
             } else if event.id == pause.id() {
-                paused_by_user = !paused_by_user;
-                pause.set_text(if paused_by_user { t!("Resume wallpapers") } else { t!("Pause wallpapers") });
+                // Written to the settings, which `wallkiln pause` changes too.
+                if let Err(e) = crate::playlist::set_paused(None) {
+                    log::warn!("the pause was not changed: {e:#}");
+                }
                 next = Instant::now();
+            } else if event.id == following.id() {
+                // Not in this loop: a scene may take a while to render.
+                std::thread::spawn(|| {
+                    if let Err(e) = crate::playlist::next(None) {
+                        log::warn!("playlist: {e:#}");
+                    }
+                });
             } else if event.id == quit.id() {
                 break 'run;
             }
@@ -1418,6 +1428,11 @@ pub fn run_host() -> Result<()> {
             }
         }
         if Instant::now() >= next {
+            host.settings.refresh();
+            if host.settings.config.paused != paused_by_user {
+                paused_by_user = host.settings.config.paused;
+                pause.set_text(if paused_by_user { t!("Resume wallpapers") } else { t!("Pause wallpapers") });
+            }
             host.update(paused_by_user);
             next = Instant::now() + Duration::from_millis(700);
         }

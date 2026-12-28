@@ -68,6 +68,30 @@ pub struct Config {
     /// Language of the window, the tray and the editor (`i18n::LANGUAGES`).
     #[serde(default = "default_language")]
     pub language: String,
+
+    /// The user paused every wallpaper (`wallkiln pause`, the tray).
+    #[serde(default)]
+    pub paused: bool,
+
+    /// Wallpapers that follow each other by the clock. Last: it is a table.
+    #[serde(default)]
+    pub playlist: Playlist,
+}
+
+/// The wallpapers that take turns, and how often.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Playlist {
+    /// Minutes one wallpaper stays; 0 changes them only on `wallkiln next`.
+    #[serde(default)]
+    pub minutes: u32,
+
+    /// In any order instead of the order of the list.
+    #[serde(default)]
+    pub shuffle: bool,
+
+    /// Folders of wallpapers, or videos.
+    #[serde(default)]
+    pub wallpapers: Vec<PathBuf>,
 }
 
 fn default_language() -> String {
@@ -102,6 +126,8 @@ impl Default for Config {
             pause_on_battery: true,
             pause_on_lock: true,
             language: default_language(),
+            paused: false,
+            playlist: Playlist::default(),
         }
     }
 }

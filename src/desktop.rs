@@ -180,6 +180,29 @@ impl ksni::Tray for Tray {
         use ksni::menu::{MenuItem, StandardItem};
         vec![
             StandardItem { label: t!("Open WallKiln").into(), activate: Box::new(|_| open_window()), ..Default::default() }.into(),
+            StandardItem {
+                label: if crate::playlist::paused() { t!("Resume wallpapers") } else { t!("Pause wallpapers") }.into(),
+                activate: Box::new(|_| {
+                    if let Err(e) = crate::playlist::set_paused(None) {
+                        log::warn!("the pause was not changed: {e:#}");
+                    }
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: t!("Next wallpaper").into(),
+                // Not in the menu's thread: a scene may take a while to render.
+                activate: Box::new(|_| {
+                    std::thread::spawn(|| {
+                        if let Err(e) = crate::playlist::next(None) {
+                            log::warn!("playlist: {e:#}");
+                        }
+                    });
+                }),
+                ..Default::default()
+            }
+            .into(),
             MenuItem::Separator,
             StandardItem {
                 label: t!("Quit tray icon").into(),
@@ -203,6 +226,7 @@ pub fn run_tray() -> Result<()> {
     if let Err(e) = install_launcher() {
         log::warn!("no Start menu shortcut: {e:#}");
     }
+    std::thread::spawn(crate::playlist::watch);
     crate::win::run_host()
 }
 
@@ -214,6 +238,7 @@ pub fn run_tray() -> Result<()> {
     // At login the panel may not be ready yet; wait for it.
     let _handle = Tray.assume_sni_available(true).spawn().context("creating the tray icon")?;
     std::thread::spawn(watch_for_updates);
+    std::thread::spawn(crate::playlist::watch);
     loop {
         std::thread::park();
     }

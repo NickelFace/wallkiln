@@ -32,6 +32,7 @@ mod gui;
 mod journal;
 mod particles;
 mod pkg;
+mod playlist;
 #[cfg(target_os = "linux")]
 mod plasma;
 #[cfg(target_os = "linux")]
@@ -310,6 +311,33 @@ enum Command {
         move_to: Option<PathBuf>,
     },
 
+    /// Pause every wallpaper until `wallkiln resume`.
+    Pause {
+        /// Pause when they play, play when they are paused: for a keyboard shortcut.
+        #[arg(long)]
+        toggle: bool,
+    },
+
+    /// Let the wallpapers play again after `wallkiln pause`.
+    Resume,
+
+    /// Turn the sound of wallpapers off.
+    Mute {
+        /// On when it is off, off when it is on: for a keyboard shortcut.
+        #[arg(long)]
+        toggle: bool,
+    },
+
+    /// Turn the sound of wallpapers on.
+    Unmute,
+
+    /// Show the next wallpaper of the playlist.
+    Next {
+        /// Only on this screen, counted from 0; otherwise every screen gets the following one.
+        #[arg(long)]
+        screen: Option<u32>,
+    },
+
     /// Show the tray icon.
     Tray,
 
@@ -544,6 +572,28 @@ fn main() -> Result<()> {
                 println!("{}", journal::tail(lines));
             }
             println!("{}", journal::file().display());
+        }
+
+        Command::Pause { toggle } => {
+            let paused = playlist::set_paused((!toggle).then_some(true))?;
+            println!("{}", if paused { "paused" } else { "playing" });
+        }
+        Command::Resume => {
+            playlist::set_paused(Some(false))?;
+            println!("playing");
+        }
+        Command::Mute { toggle } => {
+            let muted = playlist::set_muted((!toggle).then_some(true))?;
+            println!("{}", if muted { "sound off" } else { "sound on" });
+        }
+        Command::Unmute => {
+            playlist::set_muted(Some(false))?;
+            println!("sound on");
+        }
+        Command::Next { screen } => {
+            for wallpaper in playlist::next(screen)? {
+                println!("{}", wallpaper.display());
+            }
         }
 
         Command::Tray => desktop::run_tray()?,

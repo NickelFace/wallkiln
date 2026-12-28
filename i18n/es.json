@@ -840,5 +840,19 @@
  "Opening Blender…": "Abriendo Blender…",
  "Save in Blender (Ctrl+S), and the model changes here.": "Guarda en Blender (Ctrl+S) y el modelo cambia aquí.",
  "The model is as it was saved in Blender.": "El modelo está como se guardó en Blender.",
- "Blender reads the model…": "Blender lee el modelo…"
+ "Blender reads the model…": "Blender lee el modelo…",
+ "Next wallpaper": "Siguiente fondo",
+ "In the playlist. Settings say how often the wallpaper changes.": "En la lista. En Ajustes se elige cada cuánto cambia el fondo.",
+ "In the playlist.": "En la lista.",
+ "Not in the playlist any more.": "Ya no está en la lista.",
+ "Failed: {e}": "Error: {e}",
+ "Remove from playlist": "Quitar de la lista",
+ "Add to playlist": "Añadir a la lista",
+ "Change the wallpaper:": "Cambiar el fondo:",
+ "The wallpapers of the playlist take turns while the tray icon runs. Right click a wallpaper to add it": "Los fondos de la lista se turnan mientras el icono de la bandeja está activo. Clic derecho en un fondo para añadirlo",
+ "Never": "Nunca",
+ "every {n} min": "cada {n} min",
+ "every {n} h": "cada {n} h",
+ "Shuffle": "Aleatorio",
+ "{n} in the playlist": "{n} en la lista"
 }

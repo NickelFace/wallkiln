@@ -85,6 +85,11 @@ pub fn set_pauses(_battery: bool, _lock: bool) -> Result<()> {
     Ok(())
 }
 
+/// The tray process reads the user's pause from the settings itself.
+pub fn set_paused(_paused: bool) -> Result<()> {
+    Ok(())
+}
+
 /// Give the web wallpaper shown now new settings.
 pub fn set_web_properties(folder: &Path, properties: &str) -> Result<()> {
     crate::win::set_page_properties(folder, properties)

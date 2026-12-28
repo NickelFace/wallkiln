@@ -840,5 +840,19 @@
  "Opening Blender…": "正在打开 Blender…",
  "Save in Blender (Ctrl+S), and the model changes here.": "在 Blender 中保存（Ctrl+S），模型会在此更新。",
  "The model is as it was saved in Blender.": "模型已更新为 Blender 中保存的样子。",
- "Blender reads the model…": "Blender 正在读取模型…"
+ "Blender reads the model…": "Blender 正在读取模型…",
+ "Next wallpaper": "下一张壁纸",
+ "In the playlist. Settings say how often the wallpaper changes.": "已加入播放列表。在“设置”中选择壁纸更换的间隔。",
+ "In the playlist.": "已加入播放列表。",
+ "Not in the playlist any more.": "已从播放列表移除。",
+ "Failed: {e}": "失败：{e}",
+ "Remove from playlist": "从播放列表移除",
+ "Add to playlist": "加入播放列表",
+ "Change the wallpaper:": "更换壁纸：",
+ "The wallpapers of the playlist take turns while the tray icon runs. Right click a wallpaper to add it": "托盘图标运行时，播放列表中的壁纸轮流显示。右键单击壁纸即可加入",
+ "Never": "从不",
+ "every {n} min": "每 {n} 分钟",
+ "every {n} h": "每 {n} 小时",
+ "Shuffle": "随机",
+ "{n} in the playlist": "播放列表中 {n} 张"
 }

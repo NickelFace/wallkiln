@@ -47,6 +47,19 @@ on the desktop at once, except in rendered scenes, which are rendered again. **R
 
 Choose the screen before you apply a wallpaper, or leave it at every screen. Each one can have its own.
 
+## Playlist
+
+Wallpapers can take turns. Right click a wallpaper and choose **Add to playlist**; do so for each one you want. Then
+**Settings → Change the wallpaper** says how often: from every minute to once a day, in the order you added them or shuffled.
+With several monitors every screen gets the following wallpaper of the list, so they differ.
+
+The tray icon keeps the time, so the playlist works while it runs, with the window closed too. The time does not run while the
+wallpapers are paused. **Next wallpaper** in the tray's menu, or `wallkiln next`, changes them at once, also when the playlist
+is set to **Never**.
+
+The tray's menu also has **Pause wallpapers**. The same from a terminal or a keyboard shortcut of your desktop:
+`wallkiln pause --toggle`, `wallkiln mute --toggle` and `wallkiln next` ([all commands](command-line.md)).
+
 ## Exporting
 
 **Export** packs a wallpaper into a ZIP that WallKiln imports again. Ctrl+click or Ctrl+A picks several. Your own paths are left

@@ -69,6 +69,9 @@ struct GuiSettings {
     video_cache_gb: u32,
     /// Code of the language (`i18n::LANGUAGES`); empty takes the settings file's.
     language: String,
+    /// Minutes a wallpaper of the playlist stays (0: until `wallkiln next`), and whether in any order.
+    playlist_minutes: u32,
+    playlist_shuffle: bool,
 }
 
 impl Default for GuiSettings {
@@ -84,6 +87,8 @@ impl Default for GuiSettings {
             render_size: 1920,
             video_cache_gb: 2,
             language: String::new(),
+            playlist_minutes: 0,
+            playlist_shuffle: false,
         }
     }
 }
@@ -180,6 +185,8 @@ pub struct WallkilnApp {
     selected: Option<usize>,
     settings_open: bool,
     sound_outputs: Vec<(String, String)>, // read when Settings opens
+    /// The wallpapers of the playlist, as the settings file has them.
+    playlist: Vec<PathBuf>,
     add_folder_buf: String,               // text field for Add Folder
     daemon_process: Option<Child>,        // child `wallkiln run` process
     applying: progress::Progress,         // of the scene that process renders, if it does
@@ -268,6 +275,7 @@ impl WallkilnApp {
             selected: None,
             settings_open: false,
             sound_outputs: Vec::new(),
+            playlist: crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().playlist.wallpapers,
             add_folder_buf: String::new(),
             daemon_process: None,
             applying: Default::default(),
@@ -786,6 +794,21 @@ impl WallkilnApp {
             Picked::Apply => self.apply_wallpaper(&path),
             Picked::Edit => self.open_editor(ctx, Some(&path)),
             Picked::Rename => self.renaming = Some((path, entry.title.clone())),
+            Picked::Playlist => match crate::playlist::toggle(&path) {
+                Ok(true) => {
+                    self.playlist.push(path);
+                    self.status_msg = if self.state.settings.playlist_minutes == 0 {
+                        t!("In the playlist. Settings say how often the wallpaper changes.").into()
+                    } else {
+                        t!("In the playlist.").into()
+                    };
+                }
+                Ok(false) => {
+                    self.playlist.retain(|p| *p != path);
+                    self.status_msg = t!("Not in the playlist any more.").into();
+                }
+                Err(e) => self.status_msg = tf!("Failed: {e}", e = format!("{e:#}")),
+            },
             Picked::Remove => self.remove_selected(),
         }
     }
@@ -1266,7 +1289,7 @@ impl WallkilnApp {
                 if response.secondary_clicked() {
                     self.selected = Some(idx);
                 }
-                if let Some(picked) = entry_menu(&response, self.library[idx].editable) {
+                if let Some(picked) = entry_menu(&response, self.library[idx].editable, self.playlist.contains(&self.library[idx].path)) {
                     picked_in_menu = Some((idx, picked));
                 }
                 if response.double_clicked() {
@@ -1458,7 +1481,7 @@ impl WallkilnApp {
                         if card_response.secondary_clicked() {
                             new_selected = Some(idx);
                         }
-                        if let Some(picked) = entry_menu(&card_response, self.library[idx].editable) {
+                        if let Some(picked) = entry_menu(&card_response, self.library[idx].editable, self.playlist.contains(&self.library[idx].path)) {
                             picked_in_menu = Some((idx, picked));
                         }
                         if card_response.double_clicked() {
@@ -1582,6 +1605,28 @@ impl WallkilnApp {
 
                     ui.label(t!("Pause when locked:"));
                     ui.checkbox(&mut self.state.settings.pause_on_lock, "");
+                    ui.end_row();
+
+                    ui.label(t!("Change the wallpaper:")).on_hover_text(t!(
+                        "The wallpapers of the playlist take turns while the tray icon runs. Right click a wallpaper to add it"
+                    ));
+                    ui.horizontal(|ui| {
+                        let every = |minutes: u32| match minutes {
+                            0 => t!("Never").to_owned(),
+                            m if m < 60 => tf!("every {n} min", n = m),
+                            m => tf!("every {n} h", n = m / 60),
+                        };
+                        egui::ComboBox::from_id_salt("playlist_cb").selected_text(every(self.state.settings.playlist_minutes)).show_ui(
+                            ui,
+                            |ui| {
+                                for minutes in [0, 1, 5, 10, 15, 30, 60, 120, 360, 720, 1440] {
+                                    ui.selectable_value(&mut self.state.settings.playlist_minutes, minutes, every(minutes));
+                                }
+                            },
+                        );
+                        ui.checkbox(&mut self.state.settings.playlist_shuffle, t!("Shuffle"));
+                        ui.label(egui::RichText::new(tf!("{n} in the playlist", n = self.playlist.len())).weak());
+                    });
                     ui.end_row();
 
                     ui.label(t!("Scene smoothness:"));
@@ -2218,7 +2263,7 @@ fn kind_color(kind: &str) -> Color32 {
 // ── Socket communication ──────────────────────────────────────────────────────
 
 #[cfg(windows)]
-fn send_socket_cmd(_cmd: &str) -> bool {
+pub(crate) fn send_socket_cmd(_cmd: &str) -> bool {
     // On Windows `run` hands the wallpaper to the tray process and ends.
     false
 }
@@ -2227,7 +2272,7 @@ fn send_socket_cmd(_cmd: &str) -> bool {
 pub fn start_daemon_socket() {}
 
 #[cfg(target_os = "linux")]
-fn send_socket_cmd(cmd: &str) -> bool {
+pub(crate) fn send_socket_cmd(cmd: &str) -> bool {
     let xdg = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
     let sock = format!("{xdg}/wallkiln.sock");
     let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&sock) else { return false };
@@ -2306,6 +2351,14 @@ fn load_gui_state() -> GuiState {
     let mut state: GuiState = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     // The language lives in the settings file, which the editor and the tray read too.
     state.settings.language = crate::i18n::current().to_owned();
+    // So do the sound and the playlist, which `wallkiln mute` and the tray change.
+    if let Ok(cfg) = crate::config::Config::load(&crate::config::Config::system_path()) {
+        if crate::config::Config::system_path().exists() {
+            state.settings.sound = cfg.sound;
+        }
+        state.settings.playlist_minutes = cfg.playlist.minutes;
+        state.settings.playlist_shuffle = cfg.playlist.shuffle;
+    }
     state
 }
 
@@ -2352,6 +2405,8 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.render_fps = settings.render_fps;
         cfg.render_size = settings.render_size;
         cfg.video_cache_gb = settings.video_cache_gb;
+        cfg.playlist.minutes = settings.playlist_minutes;
+        cfg.playlist.shuffle = settings.playlist_shuffle;
         let language = crate::i18n::known(&settings.language);
         if cfg.language != language {
             cfg.language = language.to_owned();
@@ -2550,14 +2605,22 @@ enum Picked {
     Apply,
     Edit,
     Rename,
+    /// Into the playlist, or out of it.
+    Playlist,
     Remove,
 }
 
 /// The menu the right button opens on a wallpaper, and what was picked in it.
-fn entry_menu(response: &egui::Response, editable: bool) -> Option<Picked> {
+fn entry_menu(response: &egui::Response, editable: bool, in_playlist: bool) -> Option<Picked> {
     let mut picked = None;
     response.context_menu(|ui| {
-        let lines = [(Picked::Apply, t!("Apply"), true), (Picked::Edit, t!("Edit"), editable), (Picked::Rename, t!("Rename"), true)];
+        let playlist = if in_playlist { t!("Remove from playlist") } else { t!("Add to playlist") };
+        let lines = [
+            (Picked::Apply, t!("Apply"), true),
+            (Picked::Edit, t!("Edit"), editable),
+            (Picked::Rename, t!("Rename"), true),
+            (Picked::Playlist, playlist, true),
+        ];
         for (line, text, shown) in lines {
             if shown && ui.button(text).clicked() {
                 picked = Some(line);

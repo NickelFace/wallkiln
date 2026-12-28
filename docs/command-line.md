@@ -11,6 +11,9 @@
 | `wallkiln run <folder or video>` | Applies a wallpaper. `--screen <n>` for one screen, counted from 0 |
 | `wallkiln run <folder> --allow-program` | Windows: lets this program run from now on |
 | `wallkiln run <folder> --allow-internet` | Windows: lets this page use the internet from now on |
+| `wallkiln pause`, `wallkiln resume` | Pauses every wallpaper, and lets them play again. `pause --toggle` does the one or the other, for a keyboard shortcut |
+| `wallkiln mute`, `wallkiln unmute` | Turns the sound of wallpapers off and on. `mute --toggle` for a keyboard shortcut |
+| `wallkiln next` | Shows the next wallpaper of the [playlist](guide.md#playlist). `--screen <n>` for one screen |
 | `wallkiln add <file or folder>` | Imports into the library. A wallpaper folder is copied there; added again, the copy is replaced |
 | `wallkiln import-wallpaper-engine` | Copies what the library does not have yet |
 | `wallkiln export <folder> [out.zip]` | Packs a wallpaper. `--as-video` for a scene as its video |
@@ -44,6 +47,12 @@ ai_folders = []                     # folders they may use
 pause_on_battery = true
 pause_on_lock = true
 language = "en-AU"                 # en-AU, en-GB, en-US, es, it, zh, uk or ru
+paused = false                      # what `wallkiln pause` and the tray set
+
+[playlist]
+minutes = 30                        # a wallpaper stays this long; 0: until `wallkiln next`
+shuffle = false                     # in any order
+wallpapers = ["/home/me/.local/share/wallkiln/library/Lagoon"]
 ```
 
 ## Folders

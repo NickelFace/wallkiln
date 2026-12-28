@@ -283,6 +283,7 @@ WallpaperItem {
 
     // Everything that plays stops together.
     readonly property bool paused: watcher.covered
+        || root.configuration.Paused === "1"
         || (root.configuration.PauseOnBattery !== "0" && root.onBattery)
         || (root.configuration.PauseOnLock !== "0" && root.locked)
 
