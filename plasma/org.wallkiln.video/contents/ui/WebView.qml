@@ -18,9 +18,13 @@ Item {
     // One store per monitor: two engine profiles must not share one. Set it
     // before the source, so that the page starts with what it saved.
     property string store: ""
+    // The folder of that store, when it is not the program's own. Set before it.
+    property string keptIn: ""
 
     onStoreChanged: {
         saved.storageName = store
+        if (keptIn !== "")
+            saved.persistentStoragePath = keptIn
         saved.offTheRecord = false
     }
 
@@ -105,6 +109,8 @@ Item {
     // what it keeps; or, in that window, says that it is done.
     signal playAsked(string query, string data)
     signal quitAsked()
+    // The process of the page itself crashed, and the view stays empty.
+    signal died()
     property double pressedAt: 0
 
     // Everything the page keeps, for the one who opened its window.
@@ -489,6 +495,10 @@ Item {
             } else {
                 console.warn("js:", message, source.split("/").pop() + ":" + line)
             }
+        }
+        onRenderProcessTerminated: (status, code) => {
+            console.warn("WallKiln web: the page crashed", status, code)
+            web.died()
         }
         onContextMenuRequested: request => request.accepted = true
         onPermissionRequested: permission => permission.deny()

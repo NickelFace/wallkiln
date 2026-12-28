@@ -13,13 +13,15 @@ use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 15] = [
+const FILES: [(&str, &str); 17] = [
     ("contents/ui/Play.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Play.qml")),
     ("contents/ui/LiveView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/LiveView.qml")),
     ("contents/ui/SoundDevice.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundDevice.qml")),
     ("contents/ui/SoundPlayer.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundPlayer.qml")),
     ("contents/ui/CrashGuard.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/CrashGuard.qml")),
     ("contents/ui/WebView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebView.qml")),
+    ("contents/ui/WebHost.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebHost.qml")),
+    ("contents/ui/WebRemote.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebRemote.qml")),
     ("contents/ui/WebAudio.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebAudio.qml")),
     ("contents/ui/WebMedia.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebMedia.qml")),
     ("contents/ui/WebSystem.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebSystem.qml")),
@@ -784,5 +786,26 @@ mod web_safety {
         // And `guarded` comes from the guard alone.
         let guarded: Vec<&str> = view.lines().map(str::trim).filter(|l| l.contains("bool guarded")).collect();
         assert_eq!(guarded, ["readonly property bool guarded: guard !== null"]);
+    }
+
+    /// A file of the plugin left out of the program would be missing on every
+    /// desktop but the maker's.
+    #[test]
+    fn every_file_of_the_plugin_is_carried() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plasma/org.wallkiln.video/contents/ui");
+        for file in std::fs::read_dir(folder).unwrap() {
+            let name = format!("contents/ui/{}", file.unwrap().file_name().to_string_lossy());
+            assert!(super::FILES.iter().any(|(n, _)| *n == name), "{name} is not in FILES");
+        }
+    }
+
+    /// The web engine is loaded into Plasma only where wallkiln-web is missing.
+    #[test]
+    fn plasma_shows_pages_of_another_process() {
+        let text = |file: &str| super::FILES.iter().find(|(name, _)| name.ends_with(file)).unwrap().1;
+        assert!(text("/main.qml").contains("source: root.webInside ? \"WebView.qml\" : \"WebRemote.qml\""));
+        for file in ["/main.qml", "/WebRemote.qml"] {
+            assert!(!text(file).contains("import QtWebEngine"), "{file}");
+        }
     }
 }

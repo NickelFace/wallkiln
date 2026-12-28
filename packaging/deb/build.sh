@@ -4,7 +4,8 @@
 #
 # Build a .deb for Kubuntu (and other Debian-based systems with Plasma 6):
 # the program, the org.wallkiln.live module, a menu entry and the icon.
-# Needs cargo, cmake, qt6-base-dev, qt6-declarative-dev and dpkg-deb.
+# Needs cargo, cmake, qt6-base-dev, qt6-declarative-dev, qt6-webengine-dev
+# (without it web pages are drawn inside Plasma) and dpkg-deb.
 # Result: target/deb/wallkiln_<version>_<arch>.deb
 set -eu
 here=$(cd "$(dirname "$0")/../.." && pwd)
@@ -27,6 +28,10 @@ qml="$root/usr/lib/$multiarch/qt6/qml/org/wallkiln/live"
 for f in qmldir wallkiln_live.qmltypes libwallkiln_live.so; do
     install -Dm644 "$target/live-release/qml/org/wallkiln/live/$f" "$qml/$f"
 done
+# Draws web pages outside Plasma; built only with qt6-webengine-dev.
+if [ -f "$target/live-release/qml/org/wallkiln/live/wallkiln-web" ]; then
+    install -Dm755 "$target/live-release/qml/org/wallkiln/live/wallkiln-web" "$qml/wallkiln-web"
+fi
 install -Dm644 assets/wallkiln.svg "$root/usr/share/icons/hicolor/scalable/apps/wallkiln.svg"
 install -Dm644 packaging/wallkiln.desktop "$root/usr/share/applications/wallkiln.desktop"
 install -Dm644 LICENSE "$root/usr/share/doc/wallkiln/copyright"

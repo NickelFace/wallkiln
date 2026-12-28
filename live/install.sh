@@ -10,7 +10,7 @@
 # Rebuild it after updating WallKiln: the frame file changes between versions.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-build="$here/../target/live"
+build="${CARGO_TARGET_DIR:-$here/../target}/live"
 dest="$HOME/.local/lib/qt6/qml/org/wallkiln/live"
 cmake -S "$here" -B "$build" -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build "$build" -j"$(nproc)"
@@ -20,6 +20,11 @@ for f in qmldir wallkiln_live.qmltypes libwallkiln_live.so wallkiln-play; do
     cp "$build/qml/org/wallkiln/live/$f" "$dest/$f.new"
     mv "$dest/$f.new" "$dest/$f"
 done
+# What draws web pages outside Plasma, when it could be built.
+if [ -f "$build/qml/org/wallkiln/live/wallkiln-web" ]; then
+    cp "$build/qml/org/wallkiln/live/wallkiln-web" "$dest/wallkiln-web.new"
+    mv "$dest/wallkiln-web.new" "$dest/wallkiln-web"
+fi
 echo "installed in $dest"
 # The guard that lets web pages reach the network, when it could be built.
 web="$build/qml/org/wallkiln/web"
@@ -32,5 +37,5 @@ if [ -f "$web/qmldir" ]; then
     done
     echo "installed in $wdest"
 else
-    echo "web pages stay off the network: install qt6-webengine-dev and run this again"
+    echo "web pages stay off the network and are drawn inside Plasma: install qt6-webengine-dev and run this again"
 fi

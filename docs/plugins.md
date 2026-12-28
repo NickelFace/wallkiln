@@ -59,7 +59,12 @@ Playback pauses on its own while a maximized or full-screen window covers the sc
 
 ### Web pages
 
-A web wallpaper runs in QtWebEngine and gets the parts of Wallpaper Engine's page API that make sense
+A web wallpaper runs in QtWebEngine, in a process of its own: `wallkiln-web`, one for each screen. A crash of the
+engine or of the page leaves Plasma alone, and the page is started again, up to three times in a minute. `WebRemote.qml`
+shows its frames (see WebScene below), and `WebHost.qml` holds the page over there. Where `wallkiln-web` is not installed,
+the page runs inside Plasma, as it did before.
+
+The page gets the parts of Wallpaper Engine's page API that make sense
 on a desktop: `wallpaperPropertyListener`, `wallpaperRegisterAudioListener` and the media listeners
 (`wallpaperRegisterMediaPropertiesListener` and the rest). Because desktop icons sit above the page and take the real mouse, the plugin replays the
 cursor and the left button into the page.
@@ -113,6 +118,17 @@ output as a line of JSON, `{"sound": <layer id>, "do": "play"}`, and `LiveScene`
 Scripts run in QuickJS without files or network, with limits on time and memory. The renderer opens a
 program or a file for them only when the user chose it in the wallpaper's settings. What a script keeps
 in `localStorage` goes to `~/.local/share/wallkiln/storage/<wallpaper>.json`.
+
+### WebScene
+
+`WebScene` starts `wallkiln-web`, which lies beside the module and is built when `qt6-webengine-dev` is installed.
+Orders go to its standard input as lines of JSON: `{"set": {...}}` changes properties of the page,
+`{"call": "move", "with": [x, y]}` moves the mouse. The end of that input ends the process, so it never outlives Plasma.
+
+Frames come as four textures that both processes hold (dma-buf), without copying. Graphics that cannot share textures get
+every frame through a file under `/dev/shm`. The layout is in `live/webframe.h`. The file also gets a frame every ten
+seconds or less, which Plasma shows after a crash. The page's records stay where they were while pages ran in Plasma:
+`~/.local/share/plasmashell/QtWebEngine/wallkiln-<x>-<y>`.
 
 ### MediaNews
 

@@ -29,7 +29,7 @@ jobs:
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             ca-certificates curl git build-essential cmake pkg-config dpkg-dev \
-            qt6-base-dev qt6-declarative-dev
+            qt6-base-dev qt6-declarative-dev qt6-webengine-dev libegl-dev
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
       - uses: actions/checkout@v5
       - name: Build the package

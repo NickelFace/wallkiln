@@ -135,11 +135,18 @@ WallpaperItem {
         return words[english] || english
     }
 
+    // Drawn by wallkiln-web, in a process of its own; without it, here.
+    property bool webInside: false
+
     function load() {
         web.active = false
         alive.stop()
         if (page === "")
             return
+        if (!webInside) {
+            Qt.callLater(() => web.active = true)
+            return
+        }
         let allowed = true
         try {
             allowed = guard.start(attempt)
@@ -338,7 +345,7 @@ WallpaperItem {
     }
 
     // A new engine view for every page: moving a running one from page to page
-    // has crashed the engine, which here would take the panel with it.
+    // has crashed the engine, which inside Plasma takes the panel with it.
     onAttemptChanged: load()
     Component.onCompleted: load()
 
@@ -348,10 +355,26 @@ WallpaperItem {
 
         anchors.fill: parent
         active: false
-        source: "WebView.qml"
+        source: root.webInside ? "WebView.qml" : "WebRemote.qml"
+
+        function inside(why) {
+            console.warn("WallKiln web:", why, "- the page runs inside Plasma")
+            active = false
+            root.webInside = true
+            Qt.callLater(root.load)
+        }
+
+        onStatusChanged: if (status === Loader.Error && !root.webInside) inside("the org.wallkiln.live module is missing or old")
 
         onLoaded: {
             const screen = root.screenRect
+            if (!root.webInside) {
+                if (!item.available) {
+                    inside("wallkiln-web is not installed")
+                    return
+                }
+                item.corner = Qt.point(screen.x, screen.y)
+            }
             item.store = "wallkiln-" + screen.x + "-" + screen.y
             item.insets = Qt.binding(() => root.insets)
             item.language = Qt.binding(() => root.words["language"] || "en-AU")

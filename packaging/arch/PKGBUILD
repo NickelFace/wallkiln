@@ -20,7 +20,7 @@ optdepends=('qt6-webengine: web wallpapers'
             'glib2: Remove sends library copies to the trash'
             'wine: wallpapers that are Windows programs'
             'xorg-server-xvfb: wallpapers that are Windows programs')
-makedepends=('git' 'cargo' 'cmake')
+makedepends=('git' 'cargo' 'cmake' 'qt6-webengine')
 provides=('wallkiln')
 conflicts=('wallkiln')
 source=("$pkgname::git+$url.git")
@@ -56,6 +56,8 @@ package() {
     for f in qmldir wallkiln_live.qmltypes libwallkiln_live.so; do
         install -Dm644 "build-live/qml/org/wallkiln/live/$f" "$pkgdir/usr/lib/qt6/qml/org/wallkiln/live/$f"
     done
+    # Draws web pages outside Plasma.
+    install -Dm755 build-live/qml/org/wallkiln/live/wallkiln-web "$pkgdir/usr/lib/qt6/qml/org/wallkiln/live/wallkiln-web"
     install -Dm644 assets/wallkiln.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/wallkiln.svg"
     install -Dm644 packaging/wallkiln.desktop "$pkgdir/usr/share/applications/wallkiln.desktop"
 }
