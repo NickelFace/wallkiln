@@ -389,16 +389,31 @@ class WallKilnPlayer {
         g.globalAlpha = Math.max(0, Math.min(1, p.alpha));
         g.globalCompositeOperation = l.blend || 'source-over';
         // With a mask these act inside the layer, where the mask says.
-        const filter = light + (l.mask ? '' : WallKilnPlayer.tones(l) + (l.blur && l.type !== 'model' ? 'blur(' + (l.blur * k).toFixed(1) + 'px)' : '')); // a model blurs itself
-        if (filter) g.filter = filter;
+        const filter = light + (l.mask ? '' : WallKilnPlayer.tones(l)), special = this.special(l);
+        if (filter && !this.blurs(l)) g.filter = filter; // else it acts before the blur
         if (l.glow) { g.shadowColor = l.glowColor || '#000000'; g.shadowBlur = l.glow * k; }
-        if (this.special(l)) this.drawSpecial(g, l, k * p.size); else this['draw_' + l.type]?.(g, l);
+        if (special) this.drawSpecial(g, l, k * p.size, filter); else this['draw_' + l.type]?.(g, l);
     }
 
     // ── Effects ──
     // Such a layer is drawn on a sheet of its own first, then bent and cut.
-    special(l) { return this.bends(l) || !!l.mask || (!!l.clip && l.clip !== 'none'); }
+    special(l) { return this.blurs(l) || this.bends(l) || !!l.mask || (!!l.clip && l.clip !== 'none'); }
     bends(l) { return !!l.warp && l.warp !== 'none' && l.warpAmount !== 0; }
+    // Whether the finished layer is blurred. With a mask that is done inside of it, and a model blurs itself.
+    blurs(l) { return l.blur > 0 && !l.mask && l.type !== 'model'; }
+    // A picture of w x h pixels, blurred `far` pixels, with room for it at each side. Not by the filter of the
+    // canvas: in browsers that draw through Vulkan that now and then leaves stripes. `filter` acts before.
+    softened(l, name, from, top, w, h, far, filter) {
+        const engine = WallKilnModel.engine(), room = Math.ceil(far * 3), W = w + room * 2, H = h + room * 2;
+        // What is blurred needs fewer pixels.
+        const s = Math.min(1, WallKilnModel.SOFT / far, (engine ? engine.most : 4096) / Math.max(W, H)), sw = Math.max(1, Math.ceil(W * s)), sh = Math.max(1, Math.ceil(H * s));
+        const g = this.sheet(l, name, sw, sh);
+        g.filter = (filter || '') + (engine ? '' : 'blur(' + (far * s).toFixed(1) + 'px)') || 'none'; g.imageSmoothingQuality = 'medium';
+        g.drawImage(from, 0, top, w, h, room * sw / W, room * sh / H, w * sw / W, h * sh / H);
+        g.filter = 'none';
+        const p = engine ? engine.soften(g.canvas, far * s) : { canvas: g.canvas, top: 0 };
+        return { room, draw: (to, x, y, width, height) => to.drawImage(p.canvas, 0, p.top, sw, sh, x, y, width, height) };
+    }
     static tone(l) { return [l.bright, l.contrast, l.saturate].map(v => (v == null ? 100 : v) / 100).concat((l.hue || 0) * Math.PI / 180); }
     static tones(l) {
         const [b, c, s, h] = WallKilnPlayer.tone(l);
@@ -418,13 +433,15 @@ class WallKilnPlayer {
         const m = name && this.media.get(name);
         return m && (m.getContext ? m.width : m.complete && m.naturalWidth) ? m : null;
     }
-    drawSpecial(g, l, scale) {
+    drawSpecial(g, l, scale, filter) {
         const box = this.box(l);
         // What fills its box to the edge must not come loose from it; the rest gets room to bend.
         const full = ['image', 'video', 'particles'].includes(l.type) || (l.type === 'shape' && l.shape !== 'ellipse' && !l.radius && !l.stroke);
         const bent = this.bends(l) ? Math.min(400, Math.abs(l.warpAmount == null ? 12 : l.warpAmount)) * 2 : 0;
         const rim = full ? 0 : (l.stroke || 0) * 2 + bent + (l.size || 0) * 0.3 + (l.mask ? (l.blur || 0) * 2 : 0) + 2 + (l.type === 'model' ? Math.max(l.w, l.h) / 2 * (this.modelReach(l, l.blur || 0) - 1) : 0);
-        const w = box.w + rim * 2, h = box.h + rim * 2, s = Math.max(0.01, Math.min(scale, 4096 / Math.max(w, h)));
+        const w = box.w + rim * 2, h = box.h + rim * 2, far = this.blurs(l) ? l.blur * this.scale / scale : 0, whole = Math.max(0.01, Math.min(scale, 4096 / Math.max(w, h)));
+        // Only blurred: it is drawn small at once.
+        const s = far && !this.bends(l) && (!l.clip || l.clip === 'none') ? Math.min(whole, Math.max(0.01, WallKilnModel.SOFT / far)) : whole;
         const pw = Math.max(1, Math.round(w * s)), ph = Math.max(1, Math.round(h * s));
         let a = this.sheet(l, 'plain', pw, ph);
         a.save(); a.translate(pw / 2, ph / 2); a.scale(pw / w, ph / h);
@@ -436,7 +453,7 @@ class WallKilnPlayer {
         if (this.bends(l) || mask) {
             let soft = null;
             if (mask && l.blur && l.type === 'model') { soft = this.sheet(l, 'soft', pw, ph); soft.save(); soft.translate(pw / 2, ph / 2); soft.scale(pw / w, ph / h); this.draw_model(soft, l, l.blur); soft.restore(); soft = soft.canvas; }
-            else if (mask && l.blur) { soft = this.sheet(l, 'soft', pw, ph); soft.filter = 'blur(' + (l.blur * s).toFixed(1) + 'px)'; soft.drawImage(a.canvas, 0, 0); soft.filter = 'none'; soft = soft.canvas; }
+            else if (mask && l.blur) { const b = this.softened(l, 'small', a.canvas, 0, pw, ph, l.blur * s); soft = this.sheet(l, 'soft', pw, ph); b.draw(soft, -b.room, -b.room, pw + b.room * 2, ph + b.room * 2); soft = soft.canvas; }
             const bend = WallKilnPlayer.bender();
             if (bend) {
                 from = bend.draw({ picture: a.canvas, soft, mask, w, h, rim, pw, ph, time: this.time * (l.warpSpeed == null ? 50 : l.warpSpeed) / 50,
@@ -455,18 +472,29 @@ class WallKilnPlayer {
                 from = c.canvas; top = 0;
             }
         }
+        if (far) {
+            const b = this.softened(l, 'small', from, top, pw, ph, far * s, filter), rx = b.room * w / pw, ry = b.room * h / ph;
+            b.draw(g, -w / 2 - rx, -h / 2 - ry, w + rx * 2, h + ry * 2);
+            return;
+        }
         g.drawImage(from, 0, top, pw, ph, -w / 2, -h / 2, w, h);
     }
     // The form a layer is cut to, opaque where it stays.
     cutter(l, box, pw, ph, sx, sy) {
         const c = this.sheet(l, 'form', pw, ph), w = box.w, h = box.h;
-        if (l.clipSoft) c.filter = 'blur(' + (l.clipSoft * sx).toFixed(1) + 'px)';
+        // Its soft edge: the form is made, blurred, and put on a sheet of the same size.
+        const soft = () => {
+            if (!l.clipSoft) return c.canvas;
+            const b = this.softened(l, 'small', c.canvas, 0, pw, ph, l.clipSoft * sx), to = this.sheet(l, 'edge', pw, ph);
+            b.draw(to, -b.room, -b.room, pw + b.room * 2, ph + b.room * 2);
+            return to.canvas;
+        };
         c.translate(pw / 2, ph / 2); c.scale(sx, sy); c.fillStyle = '#fff';
         if (l.clip === 'picture') {
             const m = this.ready(l.clipAsset); if (!m) return null;
             const mw = m.naturalWidth || m.width, mh = m.naturalHeight || m.height, s = Math.min(w / mw, h / mh);
             c.drawImage(l.clipLight ? this.lightOf(l.clipAsset, m) : m, -mw * s / 2, -mh * s / 2, mw * s, mh * s);
-            return c.canvas;
+            return soft();
         }
         const r = Math.min(w, h) / 2;
         c.beginPath();
@@ -484,7 +512,7 @@ class WallKilnPlayer {
             default: c.rect(-w / 2, -h / 2, w, h);
         }
         c.fill();
-        return c.canvas;
+        return soft();
     }
     // The brightness of a picture as its alpha; made once.
     lightOf(name, m) {

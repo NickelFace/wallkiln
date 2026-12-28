@@ -15,6 +15,7 @@
 class WallKilnModel {
     static FORMS = ['knot', 'ring', 'ball', 'cube'];
     static MOST = 256 << 20; // bytes of a file
+    static SOFT = 4; // pixels a blur has at most: a wider one is made on a smaller picture
 
     // `woke` is called when there is something new to draw.
     constructor(woke) {
@@ -398,33 +399,40 @@ class WallKilnModel {
         gl.attachShader(soften, part(gl.VERTEX_SHADER, 'void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }'));
         gl.attachShader(soften, part(gl.FRAGMENT_SHADER, `
             precision highp float; precision highp int;
-            uniform sampler2D from; uniform ivec2 way; uniform float wide; uniform int size; out vec4 seen;
+            uniform sampler2D from; uniform ivec2 way; uniform float wide; uniform ivec2 size; out vec4 seen;
             void main() {
                 ivec2 at = ivec2(gl_FragCoord.xy); int far = min(32, int(ceil(wide * 3.0))); vec4 sum = vec4(0.0); float all = 0.0;
                 for (int i = -far; i <= far; i++) {
                     float w = exp(-float(i * i) / (2.0 * wide * wide)); ivec2 p = at + way * i; all += w;
-                    if (p.x >= 0 && p.y >= 0 && p.x < size && p.y < size) sum += texelFetch(from, p, 0) * w;
+                    if (p.x >= 0 && p.y >= 0 && p.x < size.x && p.y < size.y) sum += texelFetch(from, p, 0) * w;
                 }
                 seen = sum / all;
             }`));
         gl.linkProgram(soften);
         if (!gl.getProgramParameter(soften, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(soften));
         const s = {}; for (const n of ['from', 'way', 'wide', 'size']) s[n] = gl.getUniformLocation(soften, n);
-        const sheets = [gl.createTexture(), gl.createTexture()], frame = gl.createFramebuffer(); let sheetSize = 0;
-        const blurred = (S, x, y) => {
-            gl.activeTexture(gl.TEXTURE0); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
-            if (sheetSize !== S) {
+        const sheets = [gl.createTexture(), gl.createTexture()], frame = gl.createFramebuffer(), room = { w: 0, h: 0 };
+        // The lower left W x H pixels of the canvas, or the 2D canvas `from` of that size, blurred into the same place.
+        const blurred = (W, H, x, y, from) => {
+            gl.activeTexture(gl.TEXTURE0); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.viewport(0, 0, W, H);
+            if (room.w < W || room.h < H) {
+                room.w = Math.max(room.w, Math.ceil(W / 128) * 128); room.h = Math.max(room.h, Math.ceil(H / 128) * 128);
                 for (const t of sheets) {
-                    gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, S, S, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+                    gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, room.w, room.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
                     for (const what of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, what, gl.NEAREST);
                 }
-                sheetSize = S;
             }
-            gl.bindTexture(gl.TEXTURE_2D, sheets[0]); gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, S, S);
-            gl.useProgram(soften); gl.uniform1i(s.from, 0); gl.uniform1i(s.size, S);
+            gl.bindTexture(gl.TEXTURE_2D, sheets[0]);
+            if (from) {
+                gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, from);
+            } else gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, W, H);
+            gl.bindVertexArray(null); gl.useProgram(soften); gl.uniform1i(s.from, 0); gl.uniform2i(s.size, W, H);
             gl.bindFramebuffer(gl.FRAMEBUFFER, frame); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sheets[1], 0);
             gl.uniform2i(s.way, 1, 0); gl.uniform1f(s.wide, Math.max(0.1, x)); gl.drawArrays(gl.TRIANGLES, 0, 3);
             gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindTexture(gl.TEXTURE_2D, sheets[1]);
+            // Nothing of an earlier picture beside this one: the browser smooths over the edge.
+            gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
             gl.uniform2i(s.way, 0, 1); gl.uniform1f(s.wide, Math.max(0.1, y)); gl.drawArrays(gl.TRIANGLES, 0, 3);
             gl.useProgram(program); gl.enable(gl.DEPTH_TEST);
         };
@@ -458,7 +466,14 @@ class WallKilnModel {
         const linear = c => (/^#[0-9a-f]{6}$/i.test(c) ? [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255) : [1, 1, 1]).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
         const most = Math.min(4096, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
         return {
-            canvas,
+            canvas, most,
+            // A 2D canvas blurred; `far` in its pixels, at most 10.
+            soften(from, far) {
+                const W = from.width, H = from.height;
+                if (canvas.width < W) canvas.width = W; if (canvas.height < H) canvas.height = H;
+                blurred(W, H, far, far, from);
+                return { canvas, top: canvas.height - H };
+            },
             forget(m) {
                 const has = kept.get(m); if (!has) return;
                 for (const a of has.arrays) gl.deleteVertexArray(a); for (const b of has.buffers) gl.deleteBuffer(b); for (const t of has.textures.values()) gl.deleteTexture(t);
@@ -470,7 +485,7 @@ class WallKilnModel {
             // across and down, as parts of the picture.
             draw(m, l, size, turned, time, reach, soft) {
                 // What is blurred needs fewer pixels.
-                const most8 = soft ? Math.max(soft.x, soft.y) * size : 0; if (most8 > 8) size *= 8 / most8;
+                const far = soft ? Math.max(soft.x, soft.y) * size : 0; if (far > WallKilnModel.SOFT) size *= WallKilnModel.SOFT / far;
                 const S = Math.max(8, Math.min(most, Math.round(size))), or = (v, other) => v == null || !isFinite(v) ? other : +v;
                 // It only grows, so that layers of several sizes do not make it anew each time.
                 if (canvas.width < S) canvas.width = S; if (canvas.height < S) canvas.height = S;
@@ -514,7 +529,7 @@ class WallKilnModel {
                 m.parts.forEach((p, i) => { if (!own && p.material.mode === 2) clear.push([p, i]); else one(p, i); });
                 clear.sort((a, b) => depth(a[0]) - depth(b[0])); for (const [p, i] of clear) one(p, i);
                 gl.bindVertexArray(null); gl.depthMask(true);
-                if (soft) blurred(S, soft.x * S, soft.y * S);
+                if (soft) blurred(S, S, soft.x * S, soft.y * S);
                 return { canvas, size: S, top: canvas.height - S }; // WebGL counts from below
             },
         };
