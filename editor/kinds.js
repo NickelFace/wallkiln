@@ -11,7 +11,7 @@ const SHEET = { cols: 1, rows: 1, row: 0, frame: 0, fps: 0 };
 const OWN = { from: 'all', dir: 0, spread: 40, life: 6, fall: 0, turn: 0, fade: true, pull: 0 }; // of particles
 const LETTERS = { size: 90, font: 'Segoe UI', weight: 400, italic: false, color: '#ffffff', align: 'center', spacing: 0, stroke: 0, strokeColor: '#000000' };
 // Of letters and of every layer; only what differs is kept with a layer.
-const PLAIN = { back: false, backColor: '#000000', backOpacity: 60, backPad: 24, backRadius: 16, wrap: 0, maxLines: 0, leading: 100, anchor: 'none' };
+const PLAIN = { back: false, backColor: '#000000', backOpacity: 60, backPad: 24, backRadius: 16, wrap: 0, maxLines: 0, leading: 100, anchor: 'none', cover: false, coverFade: 600, whenPlaying: false };
 const TYPES = {
     image: { name: T('Picture', 'Картинка'), sign: '▣', pick: 'image/png,image/jpeg,image/webp,image/gif,image/bmp', make: { fit: 'cover', radius: 0 } },
     video: { name: T('Video', 'Видео'), sign: '▶', pick: 'video/mp4,video/webm', make: { fit: 'cover', radius: 0, volume: 0, rate: 100 } },
@@ -52,6 +52,8 @@ const EASES = [['linear', T('Even', 'Ровно')], ['in', T('Slow start', 'Пл
 const LOOPS = [['loop', T('Over again', 'По кругу')], ['mirror', T('There and back', 'Туда и обратно')], ['once', T('Once', 'Один раз')], ['day', T('Over the day', 'За сутки')]];
 const ANCHORS = [['none', T('None', 'Нет')], ['left', T('Left', 'Слева')], ['right', T('Right', 'Справа')], ['top', T('Top', 'Сверху')], ['bottom', T('Bottom', 'Снизу')], ['top-left', T('Top left', 'Сверху слева')], ['top-right', T('Top right', 'Сверху справа')], ['bottom-left', T('Bottom left', 'Снизу слева')], ['bottom-right', T('Bottom right', 'Снизу справа')]];
 
+// What code keeps needs a name that no other wallpaper has.
+function named(design) { if (!design.uid && WallKilnScripts.stores(design)) design.uid = Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 7)).join(''); }
 // The parts of a layer that can have keyframes, with the values each holds.
 function tracks(l) {
     const t = [['place', T('Place', 'Положение'), ['x', 'y']], ['size', T('Size', 'Размер'), l.size != null ? ['size'] : ['w', 'h']],
@@ -80,6 +82,7 @@ function formatOf(design) {
     const scripts = WallKilnScripts.of(design);
     const pressesOrSounds = s => /\b(cursorDown|cursorUp|playSound)\b/.test(s.code);
     const eighth = l => Object.keys(PLAIN).some(n => l[n] != null && l[n] !== PLAIN[n]) || Object.entries(l.keys || {}).some(([t, keys]) => moreTracks(l).some(m => m[0] === t) || keys.some(key => key.e === 'step'));
+    if (/\b(settingsChanged|mediaChanged|copyLayer|removeLayer|storage\s*\.|settings\s*\.|engine\s*\.\s*media)\b/.test(scripts.map(s => s.code).join('\n')) || WallKilnPlayer.usesMedia(design)) return 8;
     if ((design.settings || []).length || (design.loop && design.loop !== 'loop') || all.some(eighth)) return 8;
     if (all.some(l => l.type === 'model')) return 7;
     if ((design.sounds || []).length || all.some(sheets) || scripts.some(s => /\.\s*(row|frame|fps|flip)\s*=[^=]/.test(s.code) || pressesOrSounds(s))) return 6;

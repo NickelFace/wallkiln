@@ -32,6 +32,7 @@ The editor speaks the language chosen in *Settings → Language*.
 | Particles | Snow, rain, stars, fireflies, dust, bubbles, or your own picture |
 | Sound | Bars, a ring or a wave that follow the music |
 | 3D model | A GLB or glTF file, or a ready-made knot, ring, ball or cube |
+| Album cover | A picture that shows the cover of the music that is playing |
 
 The list at the left shows the front layer first. Drag a layer to another place, or use ▲ and ▼. The lock keeps it from
 being moved by accident, the dot hides it, and ✕ on the picked layer removes it. The lock and the dot are also at the top
@@ -97,6 +98,26 @@ The panel on the right has these parts:
 - **For others**: with **In settings**, people can hide the layer and change its colour and text in WallKiln.
 
 A picked layer keeps still so that you can move it. Click beside it to see its motion.
+
+### Text
+
+- **Line width** breaks lines that are wider, 0 breaks them only where you did. **Most lines** cuts off the rest with "…".
+- **Line height** is the space between lines, in percent.
+- **Plate behind it** puts a box behind the letters, with its own colour, opacity, room around and round corners.
+
+### Screens of another shape
+
+A wallpaper fills every screen, and what does not fit is cut at its edges. **Edge of screen**, under Place, lets a layer keep
+its distance to an edge or a corner, so that a clock in the corner stays in the corner. Pick a screen above the picture to see
+where it goes; a picked layer stays where it is in the design.
+
+### Music that is playing
+
+- An **Album cover** shows the cover from the media player. Without music it shows its own file, if you gave it one.
+- `{title}`, `{artist}` and `{album}` in a text are filled in.
+- **While music plays**, under Time of day, shows any layer only then.
+
+**Sample sound** at the top plays a made-up track, so that you see all of it in the editor.
 
 ### Pixel art and frames
 
@@ -164,7 +185,8 @@ A setting wins over keyframes, and code wins over a setting. A layer that a sett
 
 ## The timeline
 
-Place, size, turn, opacity and colour can change over time.
+Place, size, turn, opacity and colour can change over time. **More to change over time…** under them has blur, glow, colours,
+bending, round corners, the number of particles and the volume of a video.
 
 1. Pick a layer and go to the second where it starts.
 2. Press ◇ beside what should change.
@@ -172,8 +194,17 @@ Place, size, turn, opacity and colour can change over time.
 4. Press ▶ to look at it.
 
 With a keyframe picked, the list above the timeline says how the value gets to the next one: evenly, or with a slow start or
-end. **Join the ends** repeats the first keyframe at the end, so that nothing jumps when the timeline starts over.
-**Repeats after** is its length, from 1 to 600 seconds.
+end, or by staying and then jumping. **Join the ends** repeats the first keyframe at the end, so that nothing jumps when the
+timeline starts over. **Length** is 1 to 600 seconds. Ctrl+C and Ctrl+V copy the picked keyframe to another moment.
+
+The list beside the length says how the timeline plays:
+
+| | |
+| --- | --- |
+| Over again | From the end back to the start |
+| There and back | To the end, then backwards |
+| Once | It stays at the end; good for an opening |
+| Over the day | Its length is stretched over 24 hours and follows the clock of the computer |
 
 ## Trying it
 
@@ -203,6 +234,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Code | 0.9.0 |
 | Sheets of frames, sharp pixels, mirroring, lower is in front, sounds, the button going down and up in code | 0.10.1 |
 | 3D models | 0.11.0 |
-| Settings for others | 0.13.0 |
+| Settings for others, other ways to play the timeline, keyframes of effects, plates and wrapped text, edges of the screen, music that is playing, storage and copies in code | 0.13.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

@@ -386,6 +386,14 @@ pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
     };
     let sound = layers.iter().any(|l| l["type"] == "sound" || l["bass"].as_f64().is_some_and(|b| b > 0.0) || l["bind"]["bass"].is_string())
         || layers.iter().chain([design]).any(|l| hears(&l["code"]));
+    // As `WallKilnPlayer.usesMedia` in player.js.
+    let plays = layers.iter().any(|l| {
+        let text = l["text"].as_str().unwrap_or("");
+        l["cover"] == true || l["whenPlaying"] == true || ["{title}", "{artist}", "{album}"].iter().any(|p| text.contains(p))
+    }) || layers.iter().chain([design]).any(|l| {
+        let code: String = l["code"].as_str().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
+        code.contains("engine.media") || code.contains("mediaChanged")
+    });
     let mut project = json!({
         "title": title,
         "description": request["description"].as_str().unwrap_or(""),
@@ -403,6 +411,7 @@ pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
     let assets = work.dir.join("assets");
     // The check for what a page needs (support.rs) reads the files for this name.
     let listens = if sound { "<!-- uses wallpaperRegisterAudioListener -->\n" } else { "" };
+    let listens = format!("{listens}{}", if plays { "<!-- uses wallpaperRegisterMediaPropertiesListener -->\n" } else { "" });
     let page = format!(
         "<!DOCTYPE html>\n<!-- Made with WallKiln's editor: open this folder in WallKiln to change it. -->\n{listens}<html><head><meta charset=\"utf-8\"><title>WallKiln</title>\n\
          <style>html, body {{ margin: 0; height: 100%; overflow: hidden; background: #000; }} canvas {{ display: block; width: 100%; height: 100%; }}</style></head>\n\
@@ -811,6 +820,7 @@ mod tests {
         assert!(page().0.contains("wallpaperRegisterAudioListener"));
         // Another page, so that the one on the desktop is replaced.
         assert_ne!(page().1, before.1);
+        assert!(!page().0.contains("RegisterMedia"));
         assert!(!folder.join(before.1).exists());
 
         let dir2 = tmp.join("work2");
@@ -869,6 +879,7 @@ mod tests {
         context.with(|ctx| {
             let start = json!({"start": {"scripts": scripts, "width": 1920, "height": 1080, "sounds": ["bleat-1.ogg"],
                 "layers": [{"id": "l1", "name": "Moon", "type": "shape"}, {"id": "l2", "name": "Word", "type": "text"}],
+                "settings": {"s1": 5}, "storage": {"n": "7"}, "keeps": 200, "copies": 3,
                 "values": {"l1": {"x": 100, "y": 50, "visible": true, "color": "#ffffff"}, "l2": {"x": 5, "text": "Hi"}}}});
             let all: Vec<Value> = std::iter::once(start).chain(messages.iter().cloned()).collect();
             let source = format!(
@@ -885,6 +896,52 @@ mod tests {
 
     fn moment(time: f64, over: &[&str], clicks: &[&str]) -> Value {
         json!({"frame": {"time": time, "passed": 0.5, "day": 0.5, "mouse": {"x": 7, "y": 8}, "over": over, "clicks": clicks, "values": {}}})
+    }
+
+    fn code(text: &str, messages: &[Value]) -> Vec<Value> {
+        code_says(json!([{"id": "l1", "code": text}]), messages)
+    }
+
+    #[test]
+    fn code_reads_settings_and_keeps_values() {
+        let mut later = moment(1.0, &[], &[]);
+        later["frame"]["settings"] = json!({"s1": 9});
+        let text = "let settingsSeen = 0; const shown = storage.get('n', 0);\n\
+            function init() { thisLayer.x = settings.s1 + shown; storage.set('n', shown + 1); storage.set('gone', undefined); }\n\
+            function settingsChanged() { thisLayer.y = settings.s1; }\n\
+            function cursorClick() { storage.set('much', 'x'.repeat(300)); }";
+        let said = code(text, &[later, moment(2.0, &[], &[]), moment(3.0, &[], &["l1"])]);
+        assert_eq!((&said[0]["set"], &said[0]["store"]), (&json!({"l1": {"x": 12}}), &json!({"n": "8"})));
+        assert_eq!((&said[1]["set"], &said[2]["set"]), (&json!({"l1": {"y": 9}}), &json!({})), "told once");
+        assert!(said[3]["notes"][0]["text"].as_str().unwrap().contains("storage is full"), "{}", said[3]);
+        // Names that are new do not break code that had them already.
+        let old = code("const settings = 1; let storage = 2; function init() { thisLayer.x = settings + storage; }", &[]);
+        assert_eq!((&old[0]["set"], &old[0]["notes"]), (&json!({"l1": {"x": 3}}), &json!([])));
+    }
+
+    #[test]
+    fn code_makes_copies_of_layers_and_removes_only_those() {
+        let text = "const all = []; function init() { thisLayer.y = 60; const c = thisScene.copyLayer(thisLayer); c.x = 1; all.push(c, thisScene.copyLayer(c)); }\n\
+            function update() { thisScene.removeLayer(all.shift()); }\n\
+            function cursorClick() { for (let i = 0; i < 9; i++) thisScene.copyLayer(thisLayer); }";
+        let said = code(text, &[moment(1.0, &[], &[]), moment(2.0, &[], &["l1"])]);
+        assert_eq!(said[0]["copies"], json!([{"id": "copy-1", "of": "l1"}, {"id": "copy-2", "of": "l1"}]));
+        assert_eq!((&said[0]["set"]["copy-1"], &said[0]["set"]["copy-2"]), (&json!({"y": 60, "x": 1}), &json!({"x": 1, "y": 60})));
+        assert_eq!(said[1]["copies"], json!([{"gone": "copy-1"}]));
+        assert!(said[2]["notes"][0]["text"].as_str().unwrap().contains("3 copies already"), "{}", said[2]);
+        let wrong = code("function init() { thisScene.removeLayer(thisScene.getLayer('Word')); }", &[]);
+        assert!(wrong[0]["notes"][0]["text"].as_str().unwrap().contains("only copies can be removed"));
+    }
+
+    #[test]
+    fn code_hears_of_the_music() {
+        let mut song = moment(1.0, &[], &[]);
+        song["frame"]["media"] = json!({"title": "Song", "playing": true, "position": 3});
+        let mut on = song.clone();
+        on["frame"]["media"]["position"] = 4.into();
+        let text = "function mediaChanged() { thisLayer.x = engine.media.title.length; }\nfunction update() { thisLayer.y = engine.media.position; }";
+        let said = code(text, &[song, on]);
+        assert_eq!((&said[1]["set"], &said[2]["set"]), (&json!({"l1": {"x": 4, "y": 3}}), &json!({"l1": {"y": 4}})));
     }
 
     fn pressing(down: bool) -> Value {

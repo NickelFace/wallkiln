@@ -254,13 +254,14 @@ function letterFields(l, a) {
 
 // What only layers of one type have.
 const OWN_FIELDS = {
-    text: (l, a) => [line(l, 'text', T('Text', 'Текст'), true), ...letterFields(l, a)],
+    text: (l, a) => [line(l, 'text', T('Text', 'Текст'), true), note(T('{title}, {artist} and {album} are the music that is playing.', '{title}, {artist} и {album} — музыка, которая играет.')), ...letterFields(l, a)],
     clock: (l, a) => {
         const pattern = line(l, 'format', T('Pattern', 'Шаблон'));
         pattern.title = 'HH H hh h mm ss A · dddd ddd D DD · MMMM MMM MM M · YYYY YY · [' + T('plain text', 'обычный текст') + ']';
         return [choose(a, 'format', T('Shows', 'Показывает'), FORMATS), pattern, ...letterFields(l, a)];
     },
     image: (l, a) => [
+        ...(l.type === 'image' ? [check(a, 'cover', T('Album cover', 'Обложка альбома'), T('Shows the cover of the music that is playing. Without one it shows its own file, if there is one.', 'Показывает обложку музыки, которая играет. Без неё — свой файл, если он есть.')), ...(seen(l, 'cover') ? [slide(a, 'coverFade', T('Change, ms', 'Смена, мс'), 0, 5000, 100)] : [])] : []),
         row(el('button', { textContent: T('Replace file…', 'Заменить файл…'), onclick: () => browse(TYPES[l.type].pick, names => { l.asset = names[0]; change(true); }) }),
             el('button', { textContent: T('Fill the screen', 'На весь экран'), onclick: () => { for (const [k, v] of Object.entries({ x: design.width / 2, y: design.height / 2, w: design.width, h: design.height, rot: 0 })) write(l, k, v); change(true); drawFields(); drawTimeline(); } })),
         choose(a, 'fit', T('Fit', 'Вписать'), [['cover', T('Fill, cut edges', 'Заполнить, обрезав края')], ['contain', T('Whole picture', 'Целиком')], ['stretch', T('Stretch', 'Растянуть')]]),
@@ -382,6 +383,7 @@ function layerFields(l) {
     if (seen(l, 'hover') !== 'none' || seen(l, 'click') !== 'none') f.push(note(T('Press ☝ above the timeline to try it.', 'Чтобы попробовать, нажмите ☝ над шкалой времени.')));
     f.push(head(T('Time of day', 'Время суток')), check(a, 'dayOn', T('Only at some hours', 'Только в часы')));
     if (seen(l, 'dayOn')) f.push(slide(a, 'dayFrom', T('From, h', 'С, ч'), 0, 24, 0.25), slide(a, 'dayTo', T('To, h', 'До, ч'), 0, 24, 0.25), slide(a, 'daySoft', T('Comes and goes, min', 'Переход, мин'), 0, 240), hourField());
+    f.push(check(a, 'whenPlaying', T('While music plays', 'Пока играет музыка'), T('The layer is seen only while a media player plays', 'Слой виден, только пока медиаплеер играет')));
     f.push(...codeFields(l));
     f.push(head(T('For others', 'Для других')), check(a, 'expose', T('In settings', 'В настройках'), T('People can show or hide this layer and change its colour and text in WallKiln', 'В WallKiln можно будет скрыть слой, сменить его цвет и текст')), ...bindFields(l));
     f.push(row(el('button', { textContent: T('Duplicate', 'Копировать'), onclick: duplicate }), el('button', { textContent: T('Delete', 'Удалить'), onclick: remove }),

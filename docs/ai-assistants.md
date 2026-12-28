@@ -49,6 +49,8 @@ The fields of a layer are those of the [editor](editor.md). With the field `code
 
 Pixel art works too: a picture can be a sheet of frames (`cols`, `rows`, `row`, `frame`, `fps`) with sharp pixels
 (`pixel`) and mirroring (`flip`), and `sortY` draws what stands lower in front, as in a view from above.
+`change_design` also takes `settings`, what other people may change without the editor; `bind` and `showWhen` of a layer connect
+it to them. `loop` says how the keyframes play.
 Sound files added with `add_file` and listed in `sounds` of `change_design` can be played by code with
 `engine.playSound`.
 

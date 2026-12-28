@@ -58,6 +58,28 @@ function update() {
     thisLayer.glow = heat * 100;
 }
 `],
+    [T('Remembers clicks', 'Помнит щелчки'), `// ${T('For a text layer. The number is still there after a restart.', 'Для слоя с текстом. Число сохраняется после перезапуска.')}
+let clicks = storage.get('clicks', 0);
+
+function init() { thisLayer.text = '${T('Clicks: ', 'Щелчков: ')}' + clicks; }
+function cursorClick() {
+    storage.set('clicks', ++clicks);
+    thisLayer.text = '${T('Clicks: ', 'Щелчков: ')}' + clicks;
+}
+`],
+    [T('Leaves a trail of copies', 'Оставляет след из копий'), `let last = 0;
+const trail = [];
+
+function update() {
+    for (const t of trail) t.opacity -= 60 * engine.frametime;
+    while (trail.length && trail[0].opacity <= 0) thisScene.removeLayer(trail.shift());
+    if (engine.runtime - last < 0.1) return;
+    last = engine.runtime;
+    const copy = thisScene.copyLayer(thisLayer);
+    copy.opacity = 60;
+    trail.push(copy);
+}
+`],
 ];
 const CODE_HELP = () => [
     ['function init()', T('once, when the wallpaper starts', 'один раз, когда обои запускаются')],
@@ -68,6 +90,10 @@ const CODE_HELP = () => [
     ['engine.runtime, frametime, timeOfDay', T('seconds since the start and since the last picture; the day from 0 to 1', 'секунды с запуска и с прошлого кадра; сутки от 0 до 1')],
     ['engine.bass, engine.audio[0…63]', T('the sound that is playing, 0 to 1, low tones first', 'звук, который играет, от 0 до 1, сначала низкие')],
     ['input.cursorWorldPosition', T('where the mouse is, in pixels of the design', 'где курсор, в точках проекта')],
+    ['settings.s1, function settingsChanged()', T('what people chose under Settings for others', 'что выбрано в «Настройках для других»')],
+    ['storage.get(name, other), storage.set(name, value)', T('kept until the next start', 'сохраняется до следующего запуска')],
+    ['thisScene.copyLayer(layer), removeLayer(copy)', T('up to 200 copies while the wallpaper runs', 'до 200 копий, пока обои работают')],
+    ['engine.media.title, artist, album, playing, position, duration, color; function mediaChanged()', T('what the media player plays', 'что играет медиаплеер')],
     ['shared.' + T('anything', 'что_угодно'), T('what the code of all layers can see', 'то, что видит код всех слоёв')],
     ['console.log(…)', T('shows here while you try', 'выводится здесь во время пробы')],
 ];
@@ -87,7 +113,8 @@ function codeFields(o) {
     const id = o === design ? '' : o.id, e = el('p', { className: 'note said' }); e.dataset.code = id; showSaid(e);
     return [head(T('Code', 'Код')), row(el('button', { textContent: o.code ? T('Change the code…', 'Изменить код…') : T('Write code…', 'Написать код…'), onclick: () => openCode(o) }),
         ...(o.code ? [el('button', { textContent: T('Remove', 'Убрать'), onclick: () => { delete o.code; said.delete(id); change(true); drawFields(); } })] : [])), e,
-        ...(o.code ? [note(T('It runs while you try the wallpaper (☝ above the timeline) and on the desktop.', 'Работает, когда вы пробуете обои (☝ над шкалой времени), и на рабочем столе.'))] : [])];
+        ...(o.code ? [note(T('It runs while you try the wallpaper (☝ above the timeline) and on the desktop.', 'Работает, когда вы пробуете обои (☝ над шкалой времени), и на рабочем столе.'))] : []),
+        ...(Object.keys(player.memory).length ? [row(el('button', { textContent: T('Forget what the code kept here', 'Стереть память кода'), onclick: () => { player.memory = {}; drawFields(); } }))] : [])];
 }
 
 let coding = null, checker = null, checking = 0;

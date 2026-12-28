@@ -104,7 +104,7 @@ async function save(quiet) {
     if (saving) return false;
     saving = true; for (const b of ['save', 'apply']) $(b).disabled = true;
     try {
-        await strokes; useFormat(); if (held) keep();
+        await strokes; named(design); useFormat(); if (held) keep();
         status(T('Saving…', 'Сохраняю…'));
         await send('preview', await previewPicture());
         const state = () => JSON.stringify([design, title, describe]), before = state();

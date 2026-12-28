@@ -43,6 +43,8 @@ Write a function with one of these names and WallKiln calls it. All of them are 
 | `cursorEnter(p)` | The mouse came onto this layer |
 | `cursorLeave(p)` | The mouse left this layer |
 | `cursorMove(p)` | The mouse moved, anywhere on the screen |
+| `settingsChanged()` | Somebody changed a setting of the wallpaper |
+| `mediaChanged()` | Another track, or the music began or stopped |
 
 `p.x` and `p.y` are the place of the mouse in pixels of the design.
 
@@ -115,6 +117,23 @@ thisScene.width; thisScene.height;         // size of the design
 What `getLayer` returns has the same values as `thisLayer`, and code may set them. When two scripts set the same value,
 the last one counts.
 
+`thisScene.copyLayer(layer)` makes a layer like `layer`, with its values as they are now, and gives it back. It is drawn in
+front of the one it is a copy of. `thisScene.removeLayer(copy)` takes it away. A wallpaper can have 200 copies at a time; they
+have no code of their own, and only copies can be removed.
+
+```js
+const drops = [];
+function cursorClick(p) {
+    const drop = thisScene.copyLayer(thisLayer);
+    drop.x = p.x; drop.y = p.y;
+    drops.push(drop);
+}
+function update() {
+    for (const d of drops) d.y += 400 * engine.frametime;
+    while (drops.length && drops[0].y > thisScene.height) thisScene.removeLayer(drops.shift());
+}
+```
+
 `shared` is an empty object that the code of all layers sees:
 
 ```js
@@ -149,6 +168,25 @@ In the editor, **Sample sound** plays the part of the music, and **Look at** (sh
 `engine.timeOfDay`.
 
 `Math`, `Date`, `JSON`, `Intl` and the rest of plain JavaScript are there too.
+
+`engine.media` is what the media player plays: `title`, `artist`, `album`, `playing`, `position` and `duration` in seconds, and
+`color`, the main colour of the cover.
+
+## Settings and storage
+
+What people chose under [Settings for others](editor.md#settings-for-others) is in `settings`, by the name shown under each
+setting: `settings.s1` is a number, `true` or `false`, a text or a colour like `'#ff8800'`. A list gives the value of the choice:
+`'1'` for the first one, `'2'` for the second.
+
+`storage` keeps values until the wallpaper is started again:
+
+```js
+let clicks = storage.get('clicks', 0);   // 0 when nothing is kept yet
+function cursorClick() { storage.set('clicks', ++clicks); }
+```
+
+Numbers, texts, lists and plain objects can be kept, 65,536 letters in all for one wallpaper. `storage.set(name, undefined)`
+forgets a value. The editor has a storage of its own, which is gone when it is closed.
 
 ## Examples
 
@@ -254,11 +292,8 @@ programs. `fetch`, `WebSocket`, `import` and the like do not work. This also hol
 
 Some things are not possible yet:
 
-- making new layers while the wallpaper runs,
 - drawing freely or using shaders,
-- keeping values after a restart,
-- keyboard input,
-- settings of your own for the user.
+- keyboard input.
 
 One script has at most 20,000 letters.
 
@@ -278,6 +313,10 @@ scripts in WallKiln as before. Only the editor is meant here.
 | `thisLayer.scale` | `thisLayer.w`, `thisLayer.h`, or `size` for text |
 | `thisLayer.alpha`, 0 to 1 | `thisLayer.opacity`, 0 to 100 |
 | `engine.registerAudioBuffers(64)` | `engine.audio` |
+| `thisScene.createLayer(…)`, `destroyLayer` | `thisScene.copyLayer(layer)`, `removeLayer` |
+| `localStorage.get`, `localStorage.set` | `storage.get`, `storage.set` |
+| `createScriptProperties()` | Settings for others and `settings.s1` |
+| `mediaPropertiesChanged(event)` and the other media events | `mediaChanged()` and `engine.media` |
 | `thisScene.getLayer`, `engine.frametime`, `engine.runtime`, `engine.timeOfDay`, `shared`, `input.cursorWorldPosition` | the same names |
 
 `export` in front of a function is allowed and does nothing.

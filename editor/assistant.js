@@ -18,7 +18,7 @@ const LIMITS = {
     dayFrom: [0, 24], dayTo: [0, 24], daySoft: [0, 240], radius: [0, 8192], volume: [0, 100], rate: [10, 300], size: [8, 2000], spacing: [-20, 100], stroke: [0, 60], angle: [0, 360],
     count: [5, 800], grain: [5, 200], flow: [0, 200], pull: [-100, 100], dir: [-180, 180], spread: [0, 360], life: [1, 30], fall: [-100, 100], turn: [0, 200], thickness: [5, 100], gain: [10, 300],
     wrap: [0, 16384], maxLines: [0, 100], leading: [50, 300], backOpacity: [0, 100], backPad: [0, 400], backRadius: [0, 400],
-    cols: [1, 64], rows: [1, 64], row: [0, 63], frame: [0, 1e6], fps: [0, 60],
+    coverFade: [0, 10000], cols: [1, 64], rows: [1, 64], row: [0, 63], frame: [0, 1e6], fps: [0, 60],
     z: [-16384, 16384], rotX: [-36000, 36000], rotY: [-36000, 36000], spinX: [-720, 720], spinY: [-720, 720], lens: [5, 60], act: [0, 64], actSpeed: [0, 400], metal: [0, 100], rough: [0, 100], emit: [0, 300],
     light: [0, 400], lightDir: [-180, 180], lightHigh: [-90, 90], ambient: [0, 300], rim: [0, 300],
 };
@@ -28,12 +28,14 @@ const ABOUT = {
     anim: 'ready-made motion', speed: 'of anim', amount: 'strength of anim', parallax: 'moves with the mouse', bass: 'grows with the bass of the music that is playing', bright: 'percent', contrast: 'percent', saturate: 'percent', hue: 'degrees',
     clip: 'cut the layer to a form', clipSoft: 'soft edge', clipOut: 'cut the form out instead', clipLight: 'bright parts of clipAsset stay instead of opaque ones', warp: 'bends the layer, moving', glow: 'light or shadow around it', glowColor: 'of glow',
     hover: 'when the mouse is over the layer', click: 'when it is clicked', clickTarget: 'for click "toggle": id of the layer to show or hide; empty for itself', dayOn: 'seen only between dayFrom and dayTo (hours)', daySoft: 'minutes it takes to come and go',
-    code: 'JavaScript of this layer, without network or files. Events: init(), update(seconds), cursorClick(p), cursorDown(p), cursorUp(p) (the button went down on the layer, and up again wherever the mouse is: for dragging), cursorEnter(p), cursorLeave(p), cursorMove(p). It has thisLayer (read and set ' + Object.keys(WallKilnScripts.FIELDS).join(', ') + '; null gives the value of the design back), thisScene.getLayer(name or id), thisScene.width, thisScene.height, engine.runtime, engine.frametime, engine.timeOfDay (0 to 1), engine.bass, engine.audio (64 values), engine.playSound(file, volume 0 to 100) for a file listed in sounds of the design, input.cursorWorldPosition, shared, console.log. design_picture shows its errors',
+    code: 'JavaScript of this layer, without network or files. Events: init(), update(seconds), cursorClick(p), cursorDown(p), cursorUp(p) (the button went down on the layer, and up again wherever the mouse is: for dragging), cursorEnter(p), cursorLeave(p), cursorMove(p). It has thisLayer (read and set ' + Object.keys(WallKilnScripts.FIELDS).join(', ') + '; null gives the value of the design back), thisScene.copyLayer(layer) and removeLayer(copy) (at most 200 copies), settings.s1 (and settingsChanged()), storage.get(name, other) and storage.set(name, value) (kept until the next start), engine.media (title, artist, album, playing, position, duration, color; and mediaChanged()), thisScene.getLayer(name or id), thisScene.width, thisScene.height, engine.runtime, engine.frametime, engine.timeOfDay (0 to 1), engine.bass, engine.audio (64 values), engine.playSound(file, volume 0 to 100) for a file listed in sounds of the design, input.cursorWorldPosition, shared, console.log. design_picture shows its errors',
     bind: 'values that settings of the wallpaper give, such as {"opacity": "s1"}; see settings of change_design', showWhen: 'seen only while a setting of the kind choice says so: {"setting": "s2", "is": "night"}',
     expose: 'people can hide it and change its colour and text in the settings of the wallpaper', locked: 'cannot be moved by hand in the editor', color2: 'second colour, of gradient or the second hand', clear: 'the gradient fades to nothing', fill: 'false: only the outline (stroke)',
     format: 'HH H hh h mm ss A, dddd ddd D DD, MMMM MMM MM M, YYYY YY, [plain text]; dates day, month, year unless asked otherwise, such as D MMMM YYYY', count: 'how many', grain: 'size of a particle', flow: 'speed of the particles',
     kind: 'what it looks like', pull: 'particles go to the mouse, or away when below 0', from: 'kind "own": where they start', dir: 'kind "own": direction, 0 is up', spread: 'kind "own": degrees', life: 'kind "own": seconds', fall: 'kind "own": gravity', turn: 'kind "own"', fade: 'kind "own"',
     wrap: 'width in pixels at which lines are broken; 0 breaks them only where the text does', maxLines: 'more lines are cut off with …; 0 for all', leading: 'height of a line, percent', back: 'a plate behind the text',
+    cover: 'a picture that shows the cover of the music that is playing; asset is shown without one', coverFade: 'ms until a new cover has come', whenPlaying: 'seen only while a media player plays',
+    text: 'the text; {title}, {artist} and {album} in it are those of the music that is playing',
     anchor: 'on a screen of another shape the layer keeps its distance to this edge or corner', pixel: 'sharp pixels: pixel art grows without blurring; best when the wallpaper grows by a whole number, such as 640 x 360 on 1920 x 1080',
     flip: 'turns the picture left to right', cols: 'a sheet of frames: cells across; the layer shows one cell', rows: 'a sheet of frames: rows of cells, one for each motion',
     row: 'which row of the sheet plays', frame: 'which cell of the row is shown when fps is 0', fps: 'frames a second; the row plays in a loop',
@@ -46,10 +48,10 @@ const ABOUT = {
 
 // Every field of a type with its default.
 function fieldsOf(type) {
-    const own = TYPES[type]; if (!own) throw Error('there is no layer type "' + type + '"; the types are ' + Object.keys(TYPES).join(', '));
-    const files = { image: { asset: '', ...SHEET, pixel: false, flip: false }, video: { asset: '' }, particles: { asset: '', ...OWN }, model: { asset: '' } }[type] || {}, { anchor, ...plate } = PLAIN, letters = own.make.font ? { fontAsset: '', ...plate } : {};
+    const { anchor, cover, coverFade, whenPlaying, ...plate } = PLAIN, own = TYPES[type]; if (!own) throw Error('there is no layer type "' + type + '"; the types are ' + Object.keys(TYPES).join(', '));
+    const files = { image: { asset: '', ...SHEET, pixel: false, flip: false, cover, coverFade }, video: { asset: '' }, particles: { asset: '', ...OWN }, model: { asset: '' } }[type] || {}, letters = own.make.font ? { fontAsset: '', ...plate } : {};
     const box = own.make.font ? {} : { w: 1920, h: 1080 };
-    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, bind: {}, showWhen: null, anchor, locked: false, sortY: false };
+    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, bind: {}, showWhen: null, anchor, whenPlaying, locked: false, sortY: false };
 }
 const choicesOf = (type, key) => key === 'kind' ? KINDS[type] : key === 'shape' && type !== 'shape' ? null : CHOICES[key];
 const FILES = ['asset', 'fontAsset', 'clipAsset', 'mask'];
@@ -113,7 +115,7 @@ function fill(d, l, fields) {
     if (l.showWhen && !(d.settings || []).some(s => s.id === l.showWhen.setting && s.kind === 'choice' && s.options.some(o => o.value === l.showWhen.is))) throw Error('showWhen needs a setting of the kind choice and one of its values');
     if (l.bind && !Object.keys(l.bind).length) delete l.bind;
     if (l.clickTarget) layerOf(d, l.clickTarget);
-    if ((l.type === 'image' || l.type === 'video') && !l.asset) throw Error('a layer of type ' + l.type + ' needs "asset": add the file with add_file first');
+    if ((l.type === 'image' || l.type === 'video') && !l.asset && !l.cover) throw Error('a layer of type ' + l.type + ' needs "asset": add the file with add_file first');
     if (l.clip === 'picture' && !l.clipAsset) throw Error('clip "picture" needs "clipAsset"');
 }
 // The settings of a wallpaper as an assistant wrote them.
@@ -206,6 +208,7 @@ const ASK = {
 function assistant(what, design, args) {
     try {
         const done = ASK[what](JSON.parse(design), JSON.parse(args));
+        if (done.design) named(done.design);
         if (done.design) done.design.format = formatOf(done.design);
         return JSON.stringify({ ok: done });
     } catch (e) { return JSON.stringify({ error: e.message }); }

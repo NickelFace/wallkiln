@@ -22,6 +22,7 @@
         }
         await until(Promise.all([...player.fonts].map(([name, family]) => new FontFace(family, 'url("' + player.url(name) + '")').load().then(f => document.fonts.add(f)).catch(() => {}))), 10000);
         // As while music plays.
+        Object.assign(player.track, { title: 'Sample track', artist: 'Nobody', album: 'WallKiln', playing: true, position: job.second, duration: 210, color: '#d9713c' });
         player.heard = Array.from({ length: 128 }, (_, i) => Math.exp(-(i % 64) / 24) * (0.4 + 0.5 * Math.abs(Math.sin(i % 64 * 1.3))));
         player.playing = false; player.at = moment(job.second);
         // More than once: the equaliser and the bass rise step by step.

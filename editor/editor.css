@@ -74,3 +74,4 @@ dialog h1 { font-size: 19px; margin: 0 0 4px; } dialog p { color: var(--muted); 
 .pair { display: flex; gap: 6px; align-items: center; } .pair input { width: 100%; min-width: 0; padding: 3px 5px; appearance: textfield; -moz-appearance: textfield; } #scene .field { grid-template-columns: 78px 1fr; } .pair span { color: var(--muted); }
 .card { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin: 6px 0; } .card .top input { flex: 1; min-width: 0; padding: 3px 5px; } .top .said { flex: 1; min-width: 0; } .row select { max-width: 100%; min-width: 0; } .slide output { min-width: 30px; text-align: right; }
 #loop { max-width: 150px; padding: 3px 5px; } .track.more select { padding: 1px 5px; font-size: 12px; color: var(--muted); background: none; }
+#tabs button { padding: 4px 5px; }

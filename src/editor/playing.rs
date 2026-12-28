@@ -126,3 +126,29 @@ fn a_layer_keeps_its_distance_to_the_edge_of_any_screen() {
     );
     assert_eq!(of, json!([[120, 100], [120, 100], [120, 100]]));
 }
+
+#[test]
+fn what_the_media_player_plays_is_shown() {
+    let of = said(
+        "const text = { id: 'l1', type: 'text', name: 'A', size: 10, text: '{title} by {artist} {other}' }, disc = { id: 'l2', type: 'shape', name: 'B', w: 5, h: 5, whenPlaying: true };
+         const d = { layers: [text, disc] }, p = play(d), before = [p.lines(text), p.shown(disc)];
+         p.hearMedia('Properties', { title: 'Song', artist: 'Somebody', albumTitle: 'Disc' }); p.hearMedia('Playback', { state: 1 }); p.hearMedia('Timeline', { position: 12, duration: 200 });
+         return [before, [p.lines(text), p.shown(disc)], p.playingNow(), [d, { layers: [{ id: 'l1', type: 'text', text: 'plain' }] }, { layers: [], code: 'function mediaChanged() {}' }].map(d => [WallKilnPlayer.usesMedia(d), formatOf(d)])];",
+    );
+    assert_eq!(of[0], json!([[" by  {other}"], false]));
+    assert_eq!(of[1], json!([["Song by Somebody {other}"], true]));
+    assert_eq!((&of[2]["album"], &of[2]["position"], &of[2]["playing"]), (&json!("Disc"), &json!(12), &json!(true)));
+    assert_eq!(of[3], json!([[true, 8], [false, 1], [true, 8]]));
+}
+
+#[test]
+fn copies_of_code_are_drawn_in_front_of_their_layer() {
+    let of = said(
+        "const d = { layers: [{ id: 'l1', type: 'shape', name: 'A', w: 5, h: 5, x: 1 }, { id: 'l2', type: 'shape', name: 'B', w: 5, h: 5 }] }, p = play(d);
+         p.scripts = Object.assign(Object.create(WallKilnScripts.prototype), { player: p, values: new Map(), copies: [], say() {} });
+         p.scripts.heard({ copies: [{ id: 'copy-1', of: 'l1' }, { id: 'copy-2', of: 'none' }, { id: '__proto__', of: 'l1' }], set: { 'copy-1': { x: 50 } } });
+         const first = p.layers.map(l => [l.id, p.now(l).x ?? 0]); p.user.l1_visible = false; const hidden = p.layers.map(l => p.shown(l));
+         p.scripts.heard({ copies: [{ gone: 'copy-1' }] }); return [first, hidden, p.layers.length];",
+    );
+    assert_eq!(of, json!([[["l1", 1], ["copy-1", 50], ["l2", 0]], [false, false, true], 2]));
+}

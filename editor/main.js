@@ -34,6 +34,16 @@ function demoSound(t) {
         return Math.max(0, Math.exp(-x / 24) * (0.35 + 0.6 * Math.abs(Math.sin(x * 1.3 + t * 2.1) * Math.cos(x * 0.5 - t * 1.4))) * (0.7 + 0.3 * Math.sin(t * 7)));
     });
 }
+// A track that does not exist, with a cover drawn here.
+function demoTrack(on) {
+    const t = player.track;
+    if (!on) { Object.assign(t, { title: '', artist: '', album: '', playing: false, cover: null, before: null }); player.wake(); return; }
+    if (t.playing) return;
+    const c = el('canvas', { width: 300, height: 300 }), g = c.getContext('2d'), f = g.createLinearGradient(0, 0, 300, 300); f.addColorStop(0, '#d9713c'); f.addColorStop(1, '#2b2f45'); g.fillStyle = f; g.fillRect(0, 0, 300, 300);
+    g.strokeStyle = '#ffc24b'; g.lineWidth = 6; for (let r = 30; r < 150; r += 24) { g.beginPath(); g.arc(150, 150, r, r / 20, r / 20 + 4.4); g.stroke(); }
+    const m = new Image(); m.onload = () => { t.cover = m; player.wake(); }; m.src = c.toDataURL();
+    Object.assign(t, { title: T('Sample track', 'Пример трека'), artist: T('Nobody', 'Никто'), album: 'WallKiln', playing: true, position: 42, duration: 210, color: '#d9713c', since: performance.now() }); player.wake();
+}
 function sample(make) {
     const c = el('canvas', { width: 400, height: 225 });
     if (!make) { const g = c.getContext('2d'); g.fillStyle = '#a3a6bb'; g.font = '300 96px Segoe UI'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('＋', 200, 112); return c; }
@@ -71,11 +81,12 @@ function words() {
         ['zoom-in', T('Larger (Ctrl++)', 'Крупнее (Ctrl++)')], ['zoom-value', T('Show all (Ctrl+0)', 'Всё целиком (Ctrl+0)')]]) $(id).title = $(id).ariaLabel = text;
     $('title').ariaLabel = T('Name of the wallpaper', 'Название обоев'); $('title').placeholder = T('My wallpaper', 'Мои обои');
     $('demo-label').lastElementChild.textContent = T('Sample sound', 'Пример звука');
-    $('demo-label').title = T('Let sound layers move in the editor. On the desktop they follow the sound that is playing.', 'Чтобы слои со звуком двигались в редакторе. На рабочем столе они следуют за настоящим звуком.');
+    $('demo-label').title = T('Let layers with sound and music move in the editor. On the desktop they follow what is playing.', 'Чтобы слои со звуком и музыкой жили в редакторе. На рабочем столе они следуют за тем, что играет.');
     $('info').querySelector('h1').textContent = T('Description', 'Описание'); $('info').querySelector('label span').textContent = T('What others read about the wallpaper', 'Что прочитают об обоях другие');
 }
 function actions() {
     for (const [type, t] of Object.entries(TYPES)) $('add').append(el('button', { textContent: t.sign + '  ' + t.name, onclick: () => t.pick ? browse(t.pick, names => { for (const n of names) add(type, { asset: n }); }) : add(type) }));
+    $('add').append(el('button', { textContent: '♫  ' + T('Album cover', 'Обложка альбома'), onclick: () => add('image', { name: T('Album cover', 'Обложка альбома'), cover: true, w: 480, h: 480, radius: 24 }) }));
     for (const b of $('add').children) b.addEventListener('click', () => { $('add').hidden = true; });
     $('add-open').onclick = () => { $('add').hidden = !$('add').hidden; $('add-open').ariaExpanded = !$('add').hidden; };
     const tab = name => { for (const n of ['layers', 'scene']) { $('pane-' + n).hidden = n !== name; $('tab-' + n).classList.toggle('on', n === name); $('tab-' + n).ariaSelected = n === name; } };
@@ -100,6 +111,7 @@ async function main() {
     title = got.title || ''; describe = got.description || ''; $('title').value = title;
     begin(got.design || blank([]));
     new ResizeObserver(fit).observe(stage);
+    demoTrack($('demo').checked); $('demo').addEventListener('change', () => demoTrack($('demo').checked));
     setInterval(() => { if ($('demo').checked && (design.layers.some(l => l.type === 'sound' || l.bass > 0) || (trying && WallKilnScripts.listens(design)))) { player.heard = demoSound(performance.now() / 1000); player.wake(); } else player.heard.fill(0); }, 40);
     // The box of a clock changes with the time.
     setInterval(() => { if (!drag) drawOver(); }, 1000);

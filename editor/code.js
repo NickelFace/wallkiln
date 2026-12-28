@@ -28,6 +28,11 @@ class WallKilnScripts {
     static BINDS = { ...WallKilnScripts.FIELDS, parallax: [-100, 100], bass: [0, 200], speed: [0, 1000], amount: [0, 1000], warpSpeed: [0, 200], volume: [0, 100], rate: [10, 300] };
     static LONGEST = 20000; // letters of one script
     static PATIENCE = 2000; // ms until code that does not answer is stopped
+    static KEEPS = 65536; // letters a wallpaper may keep between two starts
+    static COPIES = 200; // layers code may make
+    static uses(design, what) { return WallKilnScripts.of(design).some(s => what.test(s.code)); }
+    static stores(design) { return WallKilnScripts.uses(design, /\bstorage\s*\.\s*(get|set)\b/); }
+    static media(design) { return WallKilnScripts.uses(design, /\bengine\s*\.\s*media\b|\bmediaChanged\b/); }
 
     static of(design) {
         const all = design.layers.filter(l => l.code && l.code.trim()).map(l => ({ id: l.id, code: String(l.code) }));
@@ -56,7 +61,9 @@ class WallKilnScripts {
         this.clicks = []; this.presses = []; this.over = []; this.passed = 0; this.asked = 0; this.draws = 0; this.waiting = false; this.ready = false; this.stale = true; this.ended = false;
         this.hears = scripts.some(s => /\bengine\s*\.\s*(bass|audio)\b/.test(s.code));
         const d = player.design;
-        this.first = { start: { check: !!check, scripts, fields: WallKilnScripts.FIELDS, sounds: WallKilnScripts.soundsOf(d), width: d.width, height: d.height, layers: d.layers.map(l => ({ id: l.id, name: l.name || '', type: l.type })), values: this.base(true) } };
+        this.copies = []; // layers the code made: { id, of }
+        this.tells = WallKilnScripts.media(d);
+        this.first = { start: { check: !!check, scripts, fields: WallKilnScripts.FIELDS, sounds: WallKilnScripts.soundsOf(d), width: d.width, height: d.height, layers: d.layers.map(l => ({ id: l.id, name: l.name || '', type: l.type })), values: this.base(true), settings: player.settings(), storage: check ? {} : player.kept(), keeps: WallKilnScripts.KEEPS, copies: WallKilnScripts.COPIES, media: player.playingNow() } };
         this.open();
     }
     static source() { return '({' + WallKilnScripts.worker.toString() + '}).worker();'; }
@@ -127,6 +134,8 @@ class WallKilnScripts {
         const when = new Date(), hour = p.options.hour != null ? p.options.hour : when.getHours() + when.getMinutes() / 60 + when.getSeconds() / 3600;
         const m = { time: p.time, passed: this.passed / 1000, day: hour / 24, mouse: at, over, clicks: this.clicks, presses: this.presses, values: this.base(this.stale) };
         if (this.hears) { m.bass = Math.max(0, Math.min(1, p.bass)); m.audio = Array.from({ length: 64 }, (_, i) => Math.min(1, (p.levels[i] + p.levels[i + 64]) / 2)); }
+        if (this.stale) m.settings = p.settings();
+        if (this.tells) m.media = p.playingNow();
         this.clicks = []; this.presses = []; this.passed = 0; this.stale = false; this.waiting = true; this.asked = now; this.draws = 0; this.sent = p.mouse;
         this.send({ frame: m });
     }
@@ -139,8 +148,13 @@ class WallKilnScripts {
         } else if (m.frame) this.waiting = false;
         for (const s of Array.isArray(m.sounds) ? m.sounds.slice(0, 8) : []) if (s && typeof s.name === 'string') this.player.playSound(s.name, +s.volume);
         let changed = false;
+        for (const x of Array.isArray(m.copies) ? m.copies : []) {
+            if (x && x.gone) { if (this.copies.some(o => o.id === x.gone)) { this.copies = this.copies.filter(o => o.id !== x.gone); this.values.delete(x.gone); this.player.sheets.delete(x.gone); this.player.touch.delete(x.gone); changed = true; } }
+            else if (x && /^copy-\d+$/.test(x.id) && this.copies.length < WallKilnScripts.COPIES && !this.copies.some(o => o.id === x.id) && this.player.design.layers.some(l => l.id === x.of)) { this.copies.push({ id: x.id, of: x.of }); changed = true; }
+        }
+        if (m.store && typeof m.store === 'object') this.player.keep(m.store);
         for (const [id, set] of Object.entries(m.set || {})) {
-            if (!set || !this.player.design.layers.some(l => l.id === id)) continue;
+            if (!set || !(this.player.design.layers.some(l => l.id === id) || this.copies.some(o => o.id === id))) continue;
             const mine = this.values.get(id) || {};
             for (const [name, v] of Object.entries(set)) {
                 // null gives the value of the design back.
@@ -160,7 +174,8 @@ class WallKilnScripts {
     static worker() {
         'use strict';
         const post = self.postMessage.bind(self), layers = new Map(), scripts = [];
-        const EVENTS = ['init', 'update', 'cursorClick', 'cursorDown', 'cursorUp', 'cursorEnter', 'cursorLeave', 'cursorMove'];
+        const EVENTS = ['init', 'update', 'cursorClick', 'cursorDown', 'cursorUp', 'cursorEnter', 'cursorLeave', 'cursorMove', 'settingsChanged', 'mediaChanged'];
+        let made = 0, there = 0, copies = [], store = {}, stored = null, chosen = {}, media = null, limits = {};
         let fields = {}, set = {}, notes = [], sounds = [], known = [], state = { time: 0, passed: 0, day: 0, mouse: null, bass: 0, audio: new Array(64).fill(0) }, lost = 0;
         for (const name of ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'importScripts', 'Worker', 'SharedWorker', 'BroadcastChannel', 'indexedDB', 'caches', 'WebTransport'])
             try { Object.defineProperty(self, name, { value: undefined }); } catch { /* it is not there */ }
@@ -187,24 +202,49 @@ class WallKilnScripts {
             for (const k of ['id', 'name', 'type']) Object.defineProperty(face, k, { value: from[k], enumerable: true });
             for (const name of Object.keys(fields)) Object.defineProperty(face, name, { enumerable: true, get: () => name in l.set ? l.set[name] : l.base[name], set: v => take(l, name, v) });
             // A misspelt name is an error, not silence.
-            l.face = Object.freeze(face); layers.set(from.id, l);
+            l.face = Object.freeze(face); layers.set(from.id, l); return l;
         };
         const based = values => { for (const id of Object.keys(values || {})) if (layers.has(id)) Object.assign(layers.get(id).base, values[id]); };
         const run = (s, event, ...args) => {
             if (!s.on[event] || s.off) return;
             try { s.on[event](...args); } catch (e) { s.off = true; note('error', s.id, why(e)); }
         };
-        const answer = more => { post({ ...more, set, notes, sounds }); set = {}; notes = []; sounds = []; };
+        const answer = more => { post({ ...more, set, notes, sounds, ...(copies.length ? { copies } : {}), ...(stored ? { store: stored } : {}) }); set = {}; notes = []; sounds = []; copies = []; stored = null; };
+        // A layer like another one, with its values as they are now. It has no code of its own.
+        const copyLayer = face => {
+            const from = face && layers.get(face.id); if (!from || from.face !== face) throw new TypeError('copyLayer needs a layer, such as thisLayer');
+            if (there >= limits.copies) throw new RangeError('there are ' + limits.copies + ' copies already; take some away with thisScene.removeLayer');
+            const of = from.of || face.id, l = make({ id: 'copy-' + ++made, name: face.name, type: face.type }); l.of = of; there++;
+            Object.assign(l.base, layers.get(of).base); copies.push({ id: l.face.id, of });
+            for (const name of Object.keys(fields)) { const v = face[name]; if (v !== undefined && v !== l.base[name]) take(l, name, v); }
+            return l.face;
+        };
+        const removeLayer = face => {
+            const l = face && layers.get(face.id); if (!l || l.face !== face) return;
+            if (!l.of) throw new TypeError('only copies can be removed, not ' + face.name + '; set visible to false instead');
+            layers.delete(face.id); delete set[face.id]; there--; copies.push({ gone: face.id });
+        };
+        const storage = Object.freeze({
+            get: (name, other = null) => Object.prototype.hasOwnProperty.call(store, name) ? JSON.parse(store[name]) : other,
+            set: (name, v) => {
+                name = String(name); const text = v === undefined ? undefined : JSON.stringify(v), next = { ...store };
+                if (text === undefined) delete next[name]; else next[name] = text;
+                if (JSON.stringify(next).length > limits.keeps) throw new RangeError('the storage is full: at most ' + limits.keeps + ' letters for the whole wallpaper');
+                if (store[name] === text) return;
+                store = next; (stored = stored || {})[name] = text === undefined ? null : text;
+            },
+        });
         const playSound = (name, volume = 100) => {
             if (!known.includes(name)) throw new TypeError('there is no sound ' + show(name) + (known.length ? '; the sounds are ' + known.join(', ') : '; add sound files to the wallpaper first'));
             if (typeof volume !== 'number' || !isFinite(volume)) throw new TypeError('the volume must be a number from 0 to 100, not ' + show(volume));
             if (sounds.length < 8) sounds.push({ name, volume: Math.max(0, Math.min(100, volume)) });
         };
         const start = o => {
-            fields = o.fields; known = Array.isArray(o.sounds) ? o.sounds : []; o.layers.forEach(make); based(o.values);
+            fields = o.fields; known = Array.isArray(o.sounds) ? o.sounds : []; store = { ...o.storage }; chosen = o.settings || {}; media = o.media || null; limits = { keeps: o.keeps || 65536, copies: o.copies || 200 }; o.layers.forEach(make); based(o.values);
             const getLayer = which => { const l = layers.get(which) || [...layers.values()].find(l => l.face.name === which); return l ? l.face : null; };
-            const scene = Object.freeze({ width: o.width, height: o.height, getLayer, layers: Object.freeze([...layers.values()].map(l => l.face)) });
-            const engine = Object.freeze({ get runtime() { return state.time; }, get frametime() { return state.passed; }, get timeOfDay() { return state.day; }, get bass() { return state.bass; }, get audio() { return state.audio; }, playSound });
+            const settings = Object.freeze(Object.defineProperties({}, Object.fromEntries(Object.keys(chosen).map(id => [id, { enumerable: true, get: () => chosen[id] }]))));
+            const scene = Object.freeze({ width: o.width, height: o.height, getLayer, copyLayer, removeLayer, layers: Object.freeze([...layers.values()].map(l => l.face)) });
+            const engine = Object.freeze({ get runtime() { return state.time; }, get frametime() { return state.passed; }, get timeOfDay() { return state.day; }, get bass() { return state.bass; }, get audio() { return state.audio; }, get media() { return Object.freeze({ title: '', artist: '', album: '', playing: false, position: 0, duration: 0, color: '#ffffff', ...media }); }, playSound });
             const input = Object.freeze({ get cursorWorldPosition() { return state.mouse ? { x: state.mouse.x, y: state.mouse.y } : { x: o.width / 2, y: o.height / 2 }; }, get cursorSeen() { return !!state.mouse; } });
             const shared = {}, ready = {};
             for (const from of o.scripts) {
@@ -214,8 +254,8 @@ class WallKilnScripts {
                     if (/^\s*import\b/m.test(from.code)) throw new SyntaxError('import is not possible: the code has only what WallKiln gives it');
                     const code = from.code.replace(/^(\s*)export\s+(default\s+)?(?=(async\s+)?function|const|let|var|class)/gm, '$1');
                     const found = EVENTS.map(n => n + ': typeof ' + n + ' === "function" ? ' + n + ' : null').join(', ');
-                    s.on = new Function('thisLayer', 'thisScene', 'engine', 'input', 'shared', 'console', '"use strict"; ' + code + '\n;return { ' + found + ' };\n//# sourceURL=wallkiln-code.js')(
-                        s.id ? layers.get(s.id).face : null, scene, engine, input, shared, console);
+                    s.on = new Function('thisLayer', 'thisScene', 'engine', 'input', 'shared', 'console', 'settings', 'storage', '"use strict"; { ' + code + '\n;return { ' + found + ' }; }\n//# sourceURL=wallkiln-code.js')(
+                        s.id ? layers.get(s.id).face : null, scene, engine, input, shared, console, settings, storage);
                 } catch (e) { s.off = true; note('error', s.id, why(e)); }
                 ready[s.id] = EVENTS.filter(n => s.on[n]);
             }
@@ -224,6 +264,9 @@ class WallKilnScripts {
         };
         const frame = m => {
             const before = state.mouse; state = { ...state, ...m }; based(m.values);
+            const other = m.settings && JSON.stringify(m.settings) !== JSON.stringify(chosen), news = m.media && (!media || ['title', 'artist', 'album', 'playing', 'color'].some(k => m.media[k] !== media[k]));
+            if (m.settings) chosen = m.settings; if (m.media) media = m.media;
+            for (const s of scripts) { if (other) run(s, 'settingsChanged'); if (news) run(s, 'mediaChanged'); }
             const at = input => input ? { x: input.x, y: input.y } : null, moved = m.mouse && (!before || before.x !== m.mouse.x || before.y !== m.mouse.y);
             for (const s of scripts) {
                 const over = m.over.includes(s.id);

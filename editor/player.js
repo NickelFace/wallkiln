@@ -29,6 +29,7 @@
 // Also `loop` of the design: 'loop' (as before), 'mirror' (there and back), 'once', or 'day' (the length is the whole day);
 // the ease 'step', which stays and then jumps; keys of blur, glow, tone, warp, radius, count and volume;
 //   text: back, backColor, backOpacity, backPad, backRadius; wrap (pixels), maxLines, leading (percent);
+//   cover (a picture: the cover of the music that plays) and coverFade (ms); {title}, {artist} and {album} in a text; whenPlaying;
 //   anchor: the edge or corner of the screen a layer keeps its distance to.
 'use strict';
 class WallKilnPlayer {
@@ -55,6 +56,8 @@ class WallKilnPlayer {
         this.held = null; // the layer whose code got the button going down
         this.user = {}; // values from the wallpaper's settings
         this.chosen = {}; // those of the design's own settings, by id
+        this.memory = {}; // what code keeps, while the wallpaper is edited
+        this.track = { title: '', artist: '', album: '', playing: false, position: 0, duration: 0, color: '#ffffff', since: 0, cover: null, before: null, changed: -1e9 }; // what the media player plays
         this.at = 0; // seconds into the keyframes
         this.playing = !this.options.editing;
         this.coded = !this.options.editing; // whether the code of the design runs; in the editor only while it is tried
@@ -129,13 +132,63 @@ class WallKilnPlayer {
     value(l, name, plain) {
         const set = !plain && this.scripts && this.scripts.values.get(l.id);
         // What the user hid stays hidden.
-        if (set && name in set && !(name === 'visible' && (l.hidden || (this.user[l.id + '_visible'] === false && l.visible !== false)))) return set[name];
+        if (set && name in set && !(name === 'visible' && (l.hidden || (this.user[(l.of || l.id) + '_visible'] === false && l.visible !== false)))) return set[name];
         if (name === 'visible' && l.hidden) return false;
-        const v = this.user[l.id + '_' + name];
+        const v = this.user[(l.of || l.id) + '_' + name];
         return v === undefined ? l[name] : v;
     }
     // The layers with what the settings of the design give them.
-    get layers() { return this.design.layers.map(l => this.bound(l)); }
+    get layers() {
+        const made = this.scripts ? this.scripts.copies : [];
+        if (!made || !made.length) return this.design.layers.map(l => this.bound(l));
+        // Copies that code made are in front of the layer they are of.
+        return this.design.layers.flatMap(l => { const o = this.bound(l); return [o, ...made.filter(c => c.of === l.id).map(c => ({ ...o, id: c.id, of: l.id, code: undefined }))]; });
+    }
+    settings() { return Object.fromEntries((this.design.settings || []).filter(s => s.kind !== 'title').map(s => [s.id, this.setting(s.id)])); }
+    // What code keeps: in the storage of the page, under the name of the wallpaper.
+    memoryName() { return 'wallkiln:' + (this.design.uid || ''); }
+    kept() {
+        if (this.options.editing) return this.memory;
+        try { const all = JSON.parse(localStorage.getItem(this.memoryName())); return all && typeof all === 'object' ? all : {}; } catch { return {}; }
+    }
+    keep(news) {
+        const all = { ...this.kept() };
+        for (const [k, v] of Object.entries(news)) if (v === null) delete all[k]; else if (typeof v === 'string') all[k] = v;
+        const text = JSON.stringify(all); if (text.length > WallKilnScripts.KEEPS) return;
+        if (this.options.editing) this.memory = all; else try { localStorage.setItem(this.memoryName(), text); } catch { /* it is only not kept */ }
+    }
+
+    // ── What the media player plays ──
+    static usesMedia(d) {
+        return d.layers.some(l => l.cover || l.whenPlaying || (l.type === 'text' && /\{(title|artist|album)\}/.test(l.text || ''))) || WallKilnScripts.media(d);
+    }
+    playingNow() {
+        const t = this.track, passed = t.playing ? (performance.now() - t.since) / 1000 : 0;
+        return { title: t.title, artist: t.artist, album: t.album, playing: t.playing, position: Math.max(0, Math.min(t.duration || 1e9, t.position + passed)), duration: t.duration, color: t.color };
+    }
+    // The events of a media player, as Wallpaper Engine names them.
+    hearMedia(kind, e) {
+        const t = this.track, text = v => typeof v === 'string' ? v.slice(0, 500) : '';
+        if (!e) return;
+        if (kind === 'Properties') { t.title = text(e.title); t.artist = text(e.artist); t.album = text(e.albumTitle); }
+        else if (kind === 'Playback') { if (t.playing) t.position = this.playingNow().position; t.since = performance.now(); t.playing = e.state === 1; }
+        else if (kind === 'Timeline') { t.position = +e.position || 0; t.duration = +e.duration || 0; t.since = performance.now(); }
+        else if (kind === 'Thumbnail') {
+            if (/^#[0-9a-f]{6}$/i.test(e.primaryColor)) t.color = e.primaryColor;
+            const next = m => { t.before = t.cover; t.cover = m; t.changed = performance.now(); this.wake(); };
+            if (typeof e.thumbnail === 'string' && /^(data|blob):/.test(e.thumbnail)) { const m = new Image(); t.next = m; m.onload = () => { if (t.next === m) next(m); }; m.src = e.thumbnail; }
+            else { t.next = null; if (t.cover) next(null); }
+        }
+        this.wake();
+    }
+    // How far the new cover has come, 0 to 1.
+    fresh(l) { const ms = l.coverFade == null ? 600 : +l.coverFade; return ms > 0 ? Math.max(0, Math.min(1, (performance.now() - this.track.changed) / ms)) : 1; }
+    drawCover(g, l) {
+        const t = this.track, part = this.fresh(l), base = g.globalAlpha, one = (m, alpha) => { if (alpha <= 0) return; g.save(); g.globalAlpha = base * alpha; if (m) this.drawPicture(g, l, m); else if (l.asset) this.drawPicture(g, l, this.media.get(l.asset)); else if (this.options.editing) this.drawPicture(g, l, null); g.restore(); };
+        if (part < 1) one(t.before, t.cover ? 1 : 1 - part);
+        one(t.cover, part);
+    }
+
     setting(id) {
         const s = (this.design.settings || []).find(s => s.id === id);
         return s && (this.chosen[id] === undefined ? s.value : this.chosen[id]);
@@ -175,14 +228,14 @@ class WallKilnPlayer {
     }
 
     // ── Time ──
-    shown(l) { return this.value(this.bound(l), 'visible') !== false; }
+    shown(l) { return this.value(this.bound(l), 'visible') !== false && (!l.whenPlaying || this.track.playing); }
     moves() {
         if (this.options.editing && this.playing) return true;
         if (this.scripts && this.scripts.moves()) return true;
         const on = l => { const t = this.touch.get(l.id); return this.shown(l) !== !!(t && t.flipped) || this.reacting(l); };
         const layers = this.layers;
         return layers.some(l => on(l) && (['video', 'particles', 'sound'].includes(l.type) ||
-            (l.anim && l.anim !== 'none') || (l.type === 'image' && l.fps > 0 && (l.cols > 1 || l.rows > 1)) || (l.type === 'model' && this.stirs(l)) || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.keys && this.keysRun()))) ||
+            (l.anim && l.anim !== 'none') || (l.type === 'image' && l.fps > 0 && (l.cols > 1 || l.rows > 1)) || (l.type === 'model' && this.stirs(l)) || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.cover && this.fresh(l) < 1) || (l.keys && this.keysRun()))) ||
             (Math.abs(this.look.x - this.mouse.x) + Math.abs(this.look.y - this.mouse.y) > 0.002 && layers.some(l => l.parallax));
     }
     // Draw soon; goes on by itself while something moves.
@@ -418,6 +471,7 @@ class WallKilnPlayer {
     // How much of a layer is seen now, and how it takes the mouse.
     presence(l, passed) {
         let alpha = this.shown(l) ? 1 : 0;
+        if (l.whenPlaying) this.feel(l); // it comes and goes softly
         const t = this.touch.get(l.id);
         if (t) {
             const want = t.flipped ? 1 - alpha : alpha;
@@ -701,8 +755,8 @@ class WallKilnPlayer {
         return { w: l.w, h: l.h };
     }
 
-    draw_image(g, l) {
-        const m = this.media.get(l.asset);
+    draw_image(g, l) { if (l.cover) this.drawCover(g, l); else this.drawPicture(g, l, this.media.get(l.asset)); }
+    drawPicture(g, l, m) {
         const W = m && (m.naturalWidth || m.videoWidth), H = m && (m.naturalHeight || m.videoHeight);
         if (!W || (m.readyState !== undefined && m.readyState < 2)) {
             if (this.options.editing) { g.fillStyle = 'rgba(128,128,150,0.25)'; g.fillRect(-l.w / 2, -l.h / 2, l.w, l.h); }
@@ -774,7 +828,8 @@ class WallKilnPlayer {
         g.font = (l.italic ? 'italic ' : '') + (l.weight || 400) + ' ' + l.size + 'px ' + (own ? '"' + own + '", ' : '') + (l.font || 'Segoe UI') + ', "Segoe UI", "Noto Sans", sans-serif';
         g.letterSpacing = (l.spacing || 0) + 'px';
     }
-    lines(l) { return l.type === 'clock' ? [this.clock(l.format || 'HH:mm')] : String(this.value(l, 'text') || '').split('\n'); }
+    lines(l) { return l.type === 'clock' ? [this.clock(l.format || 'HH:mm')] : this.filled(String(this.value(l, 'text') || '')).split('\n'); }
+    filled(text) { return text.includes('{') ? text.replace(/\{(title|artist|album)\}/g, (all, name) => this.track[name]) : text; }
     // The lines as they are drawn: broken where they are too wide, and not more than allowed. `g` has the font.
     laid(g, l) {
         const wide = +l.wrap > 0 ? +l.wrap : 0, most = +l.maxLines > 0 ? Math.floor(l.maxLines) : 0;
@@ -1009,6 +1064,10 @@ if (typeof WALLKILN_DESIGN !== 'undefined') {
     if (WALLKILN_DESIGN.layers.some(l => l.type === 'sound' || l.bass > 0 || (l.bind && l.bind.bass)) || WallKilnScripts.listens(WALLKILN_DESIGN)) {
         const listen = window['wallpaperRegister' + 'AudioListener'];
         if (listen) listen(v => { player.heard = v; });
+    }
+    if (WallKilnPlayer.usesMedia(WALLKILN_DESIGN)) for (const kind of ['Properties', 'Thumbnail', 'Playback', 'Timeline']) {
+        const listen = window['wallpaperRegister' + 'Media' + kind + 'Listener'];
+        if (listen) listen(e => player.hearMedia(kind, e));
     }
     fit();
     window.player = player;
