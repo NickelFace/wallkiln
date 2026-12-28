@@ -389,7 +389,7 @@ class WallKilnPlayer {
         g.globalAlpha = Math.max(0, Math.min(1, p.alpha));
         g.globalCompositeOperation = l.blend || 'source-over';
         // With a mask these act inside the layer, where the mask says.
-        const filter = light + (l.mask ? '' : WallKilnPlayer.tones(l) + (l.blur ? 'blur(' + (l.blur * k).toFixed(1) + 'px)' : ''));
+        const filter = light + (l.mask ? '' : WallKilnPlayer.tones(l) + (l.blur && l.type !== 'model' ? 'blur(' + (l.blur * k).toFixed(1) + 'px)' : '')); // a model blurs itself
         if (filter) g.filter = filter;
         if (l.glow) { g.shadowColor = l.glowColor || '#000000'; g.shadowBlur = l.glow * k; }
         if (this.special(l)) this.drawSpecial(g, l, k * p.size); else this['draw_' + l.type]?.(g, l);
@@ -423,7 +423,7 @@ class WallKilnPlayer {
         // What fills its box to the edge must not come loose from it; the rest gets room to bend.
         const full = ['image', 'video', 'particles'].includes(l.type) || (l.type === 'shape' && l.shape !== 'ellipse' && !l.radius && !l.stroke);
         const bent = this.bends(l) ? Math.min(400, Math.abs(l.warpAmount == null ? 12 : l.warpAmount)) * 2 : 0;
-        const rim = full ? 0 : (l.stroke || 0) * 2 + bent + (l.size || 0) * 0.3 + (l.mask ? (l.blur || 0) * 2 : 0) + 2 + (l.type === 'model' ? Math.max(l.w, l.h) / 2 * (WallKilnModel.eye(l).reach - 1) : 0);
+        const rim = full ? 0 : (l.stroke || 0) * 2 + bent + (l.size || 0) * 0.3 + (l.mask ? (l.blur || 0) * 2 : 0) + 2 + (l.type === 'model' ? Math.max(l.w, l.h) / 2 * (this.modelReach(l, l.blur || 0) - 1) : 0);
         const w = box.w + rim * 2, h = box.h + rim * 2, s = Math.max(0.01, Math.min(scale, 4096 / Math.max(w, h)));
         const pw = Math.max(1, Math.round(w * s)), ph = Math.max(1, Math.round(h * s));
         let a = this.sheet(l, 'plain', pw, ph);
@@ -435,7 +435,8 @@ class WallKilnPlayer {
         const mask = painting || this.ready(l.mask);
         if (this.bends(l) || mask) {
             let soft = null;
-            if (mask && l.blur) { soft = this.sheet(l, 'soft', pw, ph); soft.filter = 'blur(' + (l.blur * s).toFixed(1) + 'px)'; soft.drawImage(a.canvas, 0, 0); soft.filter = 'none'; soft = soft.canvas; }
+            if (mask && l.blur && l.type === 'model') { soft = this.sheet(l, 'soft', pw, ph); soft.save(); soft.translate(pw / 2, ph / 2); soft.scale(pw / w, ph / h); this.draw_model(soft, l, l.blur); soft.restore(); soft = soft.canvas; }
+            else if (mask && l.blur) { soft = this.sheet(l, 'soft', pw, ph); soft.filter = 'blur(' + (l.blur * s).toFixed(1) + 'px)'; soft.drawImage(a.canvas, 0, 0); soft.filter = 'none'; soft = soft.canvas; }
             const bend = WallKilnPlayer.bender();
             if (bend) {
                 from = bend.draw({ picture: a.canvas, soft, mask, w, h, rim, pw, ph, time: this.time * (l.warpSpeed == null ? 50 : l.warpSpeed) / 50,
@@ -652,7 +653,9 @@ class WallKilnPlayer {
     model(l) { return l.asset ? this.media.get(l.asset) : WallKilnModel.form(l.form); }
     // Whether a model turns or moves by itself.
     stirs(l) { const m = this.model(l); return !!(l.spinX || l.spinY) || !!(m && m.ok && m.motions[(l.act == null ? 1 : l.act) - 1] && l.actSpeed !== 0); }
-    draw_model(g, l) {
+    // The picture of a model is larger than its box: what is near the eye and what is blurred goes over the edge.
+    modelReach(l, blur) { return WallKilnModel.eye(l).reach + 6 * blur / Math.max(1, Math.min(l.w, l.h)); }
+    draw_model(g, l, blur = l.mask ? 0 : l.blur || 0) {
         const m = this.model(l), engine = m && m.ok && WallKilnModel.engine();
         if (!engine) {
             if (this.options.editing) { g.fillStyle = 'rgba(128,128,150,0.25)'; g.fillRect(-l.w / 2, -l.h / 2, l.w, l.h); }
@@ -661,8 +664,8 @@ class WallKilnPlayer {
         // In the editor a picked layer keeps still.
         const t = this.still(l) ? 0 : this.time, o = { ...l, color: this.value(l, 'color'), rotX: (l.rotX || 0) + (l.spinX || 0) * t % 360, rotY: (l.rotY || 0) + (l.spinY || 0) * t % 360 };
         // As many pixels as it takes on the screen.
-        const now = g.getTransform(), k = Math.hypot(now.a, now.b), reach = WallKilnModel.eye(l).reach, w = l.w * reach, h = l.h * reach;
-        const p = engine.draw(m, o, Math.max(w, h) * k, this.turned || 0, this.time);
+        const now = g.getTransform(), k = Math.hypot(now.a, now.b) || 1, far = blur * this.scale / k, reach = this.modelReach(l, far), w = l.w * reach, h = l.h * reach;
+        const p = engine.draw(m, o, Math.max(w, h) * k, this.turned || 0, this.time, reach, far > 0 ? { x: far / w, y: far / h } : null);
         g.drawImage(p.canvas, 0, p.top, p.size, p.size, -w / 2, -h / 2, w, h);
     }
 

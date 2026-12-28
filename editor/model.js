@@ -296,7 +296,7 @@ class WallKilnModel {
         const canvas = document.createElement('canvas'), gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true, depth: true });
         if (!gl) return null;
         // The driver started anew: everything is made again with the next picture.
-        canvas.addEventListener('webglcontextlost', () => { WallKilnModel.made = undefined; });
+        canvas.addEventListener('webglcontextlost', () => { if (!WallKilnModel.made || WallKilnModel.made.canvas === canvas) WallKilnModel.made = undefined; });
         const part = (kind, text) => {
             const s = gl.createShader(kind); gl.shaderSource(s, '#version 300 es\n' + text); gl.compileShader(s);
             if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s));
@@ -391,6 +391,44 @@ class WallKilnModel {
         gl.enable(gl.DEPTH_TEST);
         gl.vertexAttribI4ui(5, 0, 0, 0, 0); // whole numbers also where a part has no skeleton, or nothing is drawn
 
+        // Blur is done here, not by the filter of the canvas: in browsers that draw through Vulkan that
+        // filter sometimes leaves stripes. Once across, once down; the picture goes from the canvas to
+        // one texture, across to the other, and down back to the canvas.
+        const soften = gl.createProgram();
+        gl.attachShader(soften, part(gl.VERTEX_SHADER, 'void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }'));
+        gl.attachShader(soften, part(gl.FRAGMENT_SHADER, `
+            precision highp float; precision highp int;
+            uniform sampler2D from; uniform ivec2 way; uniform float wide; uniform int size; out vec4 seen;
+            void main() {
+                ivec2 at = ivec2(gl_FragCoord.xy); int far = min(32, int(ceil(wide * 3.0))); vec4 sum = vec4(0.0); float all = 0.0;
+                for (int i = -far; i <= far; i++) {
+                    float w = exp(-float(i * i) / (2.0 * wide * wide)); ivec2 p = at + way * i; all += w;
+                    if (p.x >= 0 && p.y >= 0 && p.x < size && p.y < size) sum += texelFetch(from, p, 0) * w;
+                }
+                seen = sum / all;
+            }`));
+        gl.linkProgram(soften);
+        if (!gl.getProgramParameter(soften, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(soften));
+        const s = {}; for (const n of ['from', 'way', 'wide', 'size']) s[n] = gl.getUniformLocation(soften, n);
+        const sheets = [gl.createTexture(), gl.createTexture()], frame = gl.createFramebuffer(); let sheetSize = 0;
+        const blurred = (S, x, y) => {
+            gl.activeTexture(gl.TEXTURE0); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+            if (sheetSize !== S) {
+                for (const t of sheets) {
+                    gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, S, S, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+                    for (const what of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, what, gl.NEAREST);
+                }
+                sheetSize = S;
+            }
+            gl.bindTexture(gl.TEXTURE_2D, sheets[0]); gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, S, S);
+            gl.useProgram(soften); gl.uniform1i(s.from, 0); gl.uniform1i(s.size, S);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, frame); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sheets[1], 0);
+            gl.uniform2i(s.way, 1, 0); gl.uniform1f(s.wide, Math.max(0.1, x)); gl.drawArrays(gl.TRIANGLES, 0, 3);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindTexture(gl.TEXTURE_2D, sheets[1]);
+            gl.uniform2i(s.way, 0, 1); gl.uniform1f(s.wide, Math.max(0.1, y)); gl.drawArrays(gl.TRIANGLES, 0, 3);
+            gl.useProgram(program); gl.enable(gl.DEPTH_TEST);
+        };
+
         const kept = new Map(); // model → what it has on the graphics card
         const give = m => {
             if (kept.has(m)) return kept.get(m);
@@ -420,6 +458,7 @@ class WallKilnModel {
         const linear = c => (/^#[0-9a-f]{6}$/i.test(c) ? [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255) : [1, 1, 1]).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
         const most = Math.min(4096, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
         return {
+            canvas,
             forget(m) {
                 const has = kept.get(m); if (!has) return;
                 for (const a of has.arrays) gl.deleteVertexArray(a); for (const b of has.buffers) gl.deleteBuffer(b); for (const t of has.textures.values()) gl.deleteTexture(t);
@@ -427,7 +466,11 @@ class WallKilnModel {
             },
             // The layer `l` in a square of `size` pixels at the lower left of the canvas. `turned`: how far
             // the player will turn the picture (the light must not turn with it); `time` for its motions.
-            draw(m, l, size, turned, time) {
+            // `reach`: how much larger than the layer's box the picture is; `soft`: how far it is blurred
+            // across and down, as parts of the picture.
+            draw(m, l, size, turned, time, reach, soft) {
+                // What is blurred needs fewer pixels.
+                const most8 = soft ? Math.max(soft.x, soft.y) * size : 0; if (most8 > 8) size *= 8 / most8;
                 const S = Math.max(8, Math.min(most, Math.round(size))), or = (v, other) => v == null || !isFinite(v) ? other : +v;
                 // It only grows, so that layers of several sizes do not make it anew each time.
                 if (canvas.width < S) canvas.width = S; if (canvas.height < S) canvas.height = S;
@@ -437,7 +480,7 @@ class WallKilnModel {
                 // First around its own upright line, then towards the eye or away from it.
                 const turn = [cy * k, sx * sy * k, -cx * sy * k, 0, 0, cx * k, sx * k, 0, sy * k, -sx * cy * k, cx * cy * k, 0, 0, 0, eye.z, 1];
                 const world = WallKilnModel.times(turn, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, ...m.middle.map(v => -v), 1]);
-                gl.uniformMatrix4fv(u.world, false, world); gl.uniform4f(u.lens, eye.far / eye.reach, eye.far, Math.max(0.02, away - 1.1), away + 1.1); gl.uniform1f(u.far, eye.far);
+                gl.uniformMatrix4fv(u.world, false, world); gl.uniform4f(u.lens, eye.far / (reach || eye.reach), eye.far, Math.max(0.02, away - 1.1), away + 1.1); gl.uniform1f(u.far, eye.far);
                 const side = or(l.lightDir, -40) * rad, high = or(l.lightHigh, 40) * rad, c = Math.cos(turned), s = Math.sin(turned);
                 const lx = Math.sin(side) * Math.cos(high), ly = Math.sin(high), lz = Math.cos(side) * Math.cos(high);
                 gl.uniform3f(u.lightTo, lx * c - ly * s, lx * s + ly * c, lz);
@@ -471,6 +514,7 @@ class WallKilnModel {
                 m.parts.forEach((p, i) => { if (!own && p.material.mode === 2) clear.push([p, i]); else one(p, i); });
                 clear.sort((a, b) => depth(a[0]) - depth(b[0])); for (const [p, i] of clear) one(p, i);
                 gl.bindVertexArray(null); gl.depthMask(true);
+                if (soft) blurred(S, soft.x * S, soft.y * S);
                 return { canvas, size: S, top: canvas.height - S }; // WebGL counts from below
             },
         };
