@@ -7,7 +7,7 @@
 'use strict';
 const pairs = (...names) => names.map(n => [n]);
 const CHOICES = {
-    anim: ANIMS, blend: BLENDS, warp: WARPS, clip: CLIPS, hover: HOVERS, click: CLICKS, from: FROMS, weight: [[100], [300], [400], [600], [800]],
+    anim: ANIMS, blend: BLENDS, warp: WARPS, clip: CLIPS, hover: HOVERS, click: CLICKS, from: FROMS, floor: FLOORS, cells: CELLS, tints: TINTS, weight: [[100], [300], [400], [600], [800]],
     fit: pairs('cover', 'contain', 'stretch'), gradient: pairs('none', 'linear', 'radial'), shape: pairs('rect', 'ellipse'), form: FORMS, material: MATERIALS, align: pairs('left', 'center', 'right'), anchor: ANCHORS,
 };
 const KINDS = { particles: pairs('snow', 'rain', 'stars', 'fireflies', 'dust', 'bubbles', 'own'), sound: pairs('bars', 'mirror', 'ring', 'wave'), lamp: LAMPS };
@@ -18,6 +18,7 @@ const LIMITS = {
     dayFrom: [0, 24], dayTo: [0, 24], daySoft: [0, 240], radius: [0, 8192], volume: [0, 100], rate: [10, 300], size: [8, 2000], spacing: [-20, 100], stroke: [0, 60], angle: [0, 360],
     count: [5, 800], grain: [5, 200], flow: [0, 200], pull: [-100, 100], dir: [-180, 180], spread: [0, 360], life: [1, 30], fall: [-100, 100], turn: [0, 200], thickness: [5, 100], gain: [10, 300],
     wrap: [0, 16384], maxLines: [0, 100], leading: [50, 300], backOpacity: [0, 100], backPad: [0, 400], backRadius: [0, 400],
+    wayAt: [0, 100], waySpeed: [-5000, 5000], curveAt: [0, 100], curveSpeed: [-5000, 5000], dash: [0, 400], vary: [0, 100], slow: [0, 100], swirl: [0, 400], sizeEnd: [0, 500], trail: [0, 3000], wait: [0, 60], onBass: [0, 100], deathCount: [1, 40],
     power: [0, 400], high: [1, 5000], halo: [0, 100], coverFade: [0, 10000], cols: [1, 64], rows: [1, 64], row: [0, 63], frame: [0, 1e6], fps: [0, 60],
     z: [-16384, 16384], rotX: [-36000, 36000], rotY: [-36000, 36000], spinX: [-720, 720], spinY: [-720, 720], lens: [5, 60], act: [0, 64], actSpeed: [0, 400], metal: [0, 100], rough: [0, 100], emit: [0, 300],
     light: [0, 400], lightDir: [-180, 180], lightHigh: [-90, 90], ambient: [0, 300], rim: [0, 300],
@@ -32,6 +33,10 @@ const ABOUT = {
     bind: 'values that settings of the wallpaper give, such as {"opacity": "s1"}; see settings of change_design', showWhen: 'seen only while a setting of the kind choice says so: {"setting": "s2", "is": "night"}',
     effects: 'a list that acts from the first to the last, such as [{"kind": "ripple", "amount": 8}]; mask is a PNG whose opaque parts say where; see effects of layer_reference', only: 'an effects layer acts only on the layers of its group',
     power: 'percent', high: 'how far the lamp is above the picture, pixels', halo: 'percent: how much of the lamp itself is seen', toMouse: 'the lamp follows the mouse',
+    points: 'of a path: x and y from -0.5 to 0.5 in the box of the layer; ix, iy and ox, oy are the bezier handles before and after it, relative to the point', way: 'id of a path layer: this layer goes along it', wayAt: 'percent of the path where it begins; can have keyframes', waySpeed: 'pixels a second', wayTurn: 'turned as the path is',
+    curve: 'id of a path layer: the text is written along its form, around x and y of this layer; give it the x and y of the path to lie on it', curveAt: 'percent of the path where the text is, by align', curveSpeed: 'pixels a second',
+    fromPath: 'for from "path": id of a path layer', fromAsset: 'for from "picture": its opaque parts', burst: 'all are born at once', wait: 'seconds between two lives', vary: 'percent: how much the speeds differ', slow: 'air that slows them down', swirl: 'pixels they wander', sizeEnd: 'percent of the size at birth', tints: 'how many colours over a life: color, tint2, tint3', trail: 'milliseconds of a tail',
+    floor: 'at the lower edge of the layer', cells: 'the picture is a sheet of cols x rows: frames over a life, or any one', onBass: 'percent: how much being born depends on the bass', onDeath: 'id of another particles layer of the kind own: where one dies, some of those are born', deathCount: 'how many for each',
     expose: 'people can hide it and change its colour and text in the settings of the wallpaper', locked: 'cannot be moved by hand in the editor', color2: 'second colour, of gradient or the second hand', clear: 'the gradient fades to nothing', fill: 'false: only the outline (stroke)',
     format: 'HH H hh h mm ss A, dddd ddd D DD, MMMM MMM MM M, YYYY YY, [plain text]; dates day, month, year unless asked otherwise, such as D MMMM YYYY', count: 'how many', grain: 'size of a particle', flow: 'speed of the particles',
     kind: 'what it looks like', pull: 'particles go to the mouse, or away when below 0', from: 'kind "own": where they start', dir: 'kind "own": direction, 0 is up', spread: 'kind "own": degrees', life: 'kind "own": seconds', fall: 'kind "own": gravity', turn: 'kind "own"', fade: 'kind "own"',
@@ -51,12 +56,12 @@ const ABOUT = {
 // Every field of a type with its default.
 function fieldsOf(type) {
     const { anchor, cover, coverFade, whenPlaying, ...plate } = PLAIN, own = TYPES[type]; if (!own) throw Error('there is no layer type "' + type + '"; the types are ' + Object.keys(TYPES).join(', '));
-    const files = { image: { asset: '', ...SHEET, pixel: false, flip: false, cover, coverFade }, video: { asset: '' }, particles: { asset: '', ...OWN }, model: { asset: '' } }[type] || {}, letters = own.make.font ? { fontAsset: '', ...plate } : {};
+    const files = { image: { asset: '', ...SHEET, pixel: false, flip: false, cover, coverFade }, video: { asset: '' }, particles: { asset: '', ...OWN, cols: 1, rows: 1 }, model: { asset: '' } }[type] || {}, letters = own.make.font ? { fontAsset: '', ...plate, ...CURVE } : {}, along = type === 'path' ? {} : ALONG;
     const box = own.make.font ? {} : { w: 1920, h: 1080 };
-    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, effects: [], bind: {}, showWhen: null, anchor, whenPlaying, locked: false, sortY: false };
+    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...along, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, effects: [], bind: {}, showWhen: null, anchor, whenPlaying, locked: false, sortY: false };
 }
 const choicesOf = (type, key) => key === 'kind' ? KINDS[type] : key === 'shape' && type !== 'shape' ? null : CHOICES[key];
-const FILES = ['asset', 'fontAsset', 'clipAsset', 'mask'];
+const FILES = ['asset', 'fontAsset', 'clipAsset', 'mask', 'fromAsset', 'way', 'curve', 'fromPath', 'onDeath'];
 
 function reference(type) {
     const one = t => Object.fromEntries(Object.entries(fieldsOf(t)).map(([k, v]) => {
@@ -88,6 +93,10 @@ function checked(type, key, v) {
     if (typeof was === 'boolean') { if (typeof v !== 'boolean') throw Error(key + ' is true or false'); return v; }
     if (key === 'code') return codeOf(v);
     if (key === 'effects') return ownEffects(v);
+    if (key === 'points') {
+        if (!Array.isArray(v) || v.length < 2 || v.length > WallKilnWay.MOST) throw Error('points is a list of 2 to ' + WallKilnWay.MOST + ' like {"x": -0.5, "y": 0, "ix": 0, "iy": 0, "ox": 0.2, "oy": 0}');
+        return v.map(p => Object.fromEntries(['x', 'y', 'ix', 'iy', 'ox', 'oy'].map(n => { const x = p && p[n] === undefined && n.length === 2 ? 0 : p && p[n]; if (typeof x !== 'number' || !isFinite(x) || Math.abs(x) > 100) throw Error(n + ' of a point is a number: a part of the width or height of the layer, 0 is its middle'); return [n, x]; })));
+    }
     if (key === 'bind') {
         if (!v || typeof v !== 'object' || Array.isArray(v)) throw Error('bind is like {"opacity": "s1"}: a field and the id of a setting');
         for (const [k, id] of Object.entries(v)) if (typeof id !== 'string' || !(k in WallKilnScripts.BINDS || /^fx e\d+ \w+$/.test(k))) throw Error('"' + k + '" cannot be bound; these can: ' + Object.keys(WallKilnScripts.BINDS).join(', '));
@@ -121,6 +130,9 @@ function fill(d, l, fields) {
     for (const e of l.effects || []) if (e.layer) layerOf(d, e.layer);
     for (const t of Object.keys(l.keys || {})) if (!(t in tracksOf(l))) delete l.keys[t];
     if (l.clickTarget) layerOf(d, l.clickTarget);
+    for (const n of ['way', 'curve', 'fromPath']) if (l[n] && (layerOf(d, l[n]).type !== 'path' || l[n] === l.id)) throw Error(n + ' is the id of another layer of the type path');
+    if (l.onDeath) { const o = layerOf(d, l.onDeath); if (o === l || o.type !== 'particles' || o.kind !== 'own') throw Error('onDeath is the id of another particles layer of the kind own'); }
+    for (const [key, all] of [['way', ALONG], ['curve', CURVE]]) { if (l[key]) for (const n in all) { if (l[n] == null) l[n] = all[n]; } else for (const n in all) delete l[n]; }
     if ((l.type === 'image' || l.type === 'video') && !l.asset && !l.cover) throw Error('a layer of type ' + l.type + ' needs "asset": add the file with add_file first');
     if (l.clip === 'picture' && !l.clipAsset) throw Error('clip "picture" needs "clipAsset"');
 }
@@ -211,7 +223,7 @@ const ASK = {
     },
     change: (d, a) => { const l = layerOf(d, a.layer); fill(d, l, a.fields); move(d, l, a.position); return { design: d, layer: l.id }; },
     remove: (d, a) => {
-        const l = layerOf(d, a.layer); d.layers = d.layers.filter(o => o !== l);
+        const l = layerOf(d, a.layer); d.layers = d.layers.filter(o => o !== l); tidyWays(d);
         for (const o of d.layers) if (o.clickTarget === l.id) { o.clickTarget = ''; o.click = 'none'; }
         for (const g of Object.keys(d.groups || {})) { const left = d.layers.filter(o => o.group === g); if (left.length < 2) { for (const o of left) delete o.group; delete d.groups[g]; } }
         if (d.groups && !Object.keys(d.groups).length) delete d.groups;

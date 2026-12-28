@@ -7,6 +7,7 @@
 'use strict';
 let brush = null; // { id, fx, canvas, erase } while painting; fx is the effect, or nothing for the layer itself
 const painted = b => { const l = find(b.id); return l && b.fx ? (l.effects || []).find(e => e.id === b.fx) : l; };
+let pen = null; // { id, at } while the points of a path are drawn: its layer and the picked point, see stage.js
 const tip = { size: 160, soft: 60, strong: 100 }; // the same for every layer
 const masks = new Map(); // file name → canvas, for undo
 let strokes = Promise.resolve(); // masks on their way to WallKiln
@@ -20,6 +21,7 @@ function startBrush(l, e) {
     player.wake(); drawOver(); drawFields();
 }
 function stopBrush() {
+    if (pen) { pen = null; drawFields(); drawOver(); }
     if (!brush) return;
     brush = null; player.options.painting = null; over.style.cursor = 'default';
     player.wake(); drawOver(); drawFields();

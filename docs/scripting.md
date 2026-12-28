@@ -83,6 +83,10 @@ thisLayer.visible = false;
 | `hue` | Degrees |
 | `warpAmount`, `warpSize` | Strength and wave length of the bending |
 | `count`, `grain`, `flow`, `pull` | Particles: how many, size, speed, towards the mouse |
+| `slow`, `swirl`, `sizeEnd`, `onBass` | Particles of your own: air that slows them, swirl, size at the end, born with the bass |
+| `wayAt`, `waySpeed` | A layer on a path: percent of the way, pixels a second |
+| `curveAt`, `curveSpeed` | The same for a text written on a path |
+| `dash` | The dashes of a path |
 | `gain`, `thickness` | Sound bars: height and width in percent |
 | `row`, `frame`, `fps` | A picture that is a sheet of frames: which row, which cell when `fps` is 0, frames a second |
 | `flip` | `true` turns a picture left to right |

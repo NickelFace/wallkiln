@@ -36,6 +36,8 @@ pub const PLAYER: &str = concat!(
     "\n",
     include_str!("../editor/effects.js"),
     "\n",
+    include_str!("../editor/particles.js"),
+    "\n",
     include_str!("../editor/player.js")
 );
 const SANDBOX: &[u8] = include_bytes!("../editor/sandbox.html");
@@ -95,6 +97,9 @@ pub struct Work {
     source: String,
     pub title: String,
     pub description: String,
+    /// Words to find it by, and what others may do with it, as its maker wrote them.
+    tags: Vec<String>,
+    license: String,
     pub design: Value,
     /// Opened without anything to edit: offer the samples.
     fresh: bool,
@@ -103,6 +108,8 @@ pub struct Work {
     /// Holds content from Wallpaper Engine's Workshop.
     from_workshop: bool,
     pub preview: Option<Vec<u8>>,
+    /// The same, moving: a GIF, when it is wanted.
+    moving: Option<Vec<u8>>,
 }
 
 struct Server {
@@ -195,7 +202,7 @@ pub fn check_files(work: &Work, design: &Value) -> Result<()> {
             "asset" if layer["type"] == "model" => "model/",
             _ => "image/",
         };
-        for key in ["asset", "fontAsset", "mask", "clipAsset"] {
+        for key in ["asset", "fontAsset", "mask", "clipAsset", "fromAsset"] {
             let Some(name) = layer[key].as_str() else { continue };
             let there = is_plain(name) && work.dir.join("assets").join(name).is_file();
             anyhow::ensure!(there, "{key}: there is no file \"{name}\" in this design; add it with add_file");
@@ -239,16 +246,21 @@ fn open(folder: Option<&Path>, dir: &Path) -> Result<Work> {
         source: format!("{SOURCE}{}", random_key()),
         title: String::new(),
         description: String::new(),
+        tags: Vec::new(),
+        license: String::new(),
         design: Value::Null,
         fresh: folder.is_none(),
         copy: false,
         from_workshop: false,
         preview: None,
+        moving: None,
     };
     let Some(folder) = folder else { return Ok(work) };
     let project = crate::library::read_project(folder)?;
     work.title = project["title"].as_str().unwrap_or("").to_owned();
     work.description = project["description"].as_str().unwrap_or("").to_owned();
+    work.tags = tags_of(&project["tags"]);
+    work.license = project["license"].as_str().unwrap_or("").to_owned();
     work.from_workshop = crate::library::rights_note(folder).is_some();
     anyhow::ensure!(
         can_edit(folder),
@@ -256,6 +268,7 @@ fn open(folder: Option<&Path>, dir: &Path) -> Result<Work> {
     );
     if folder.join("design.js").is_file() {
         work.design = read_design(folder)?;
+        work.moving = std::fs::read(folder.join(MOVING)).ok();
         for name in names(&work.design)? {
             if let Some(from) = crate::library::inside(folder, &format!("assets/{name}")) {
                 link(&from, &dir.join("assets").join(&name))?;
@@ -297,8 +310,8 @@ fn check_design(design: &Value) -> Result<()> {
     // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, and 4 reactions,
     // hours and particles of one's own, since 0.8.0; 5 has code, since 0.9.0; 6 sheets of frames,
     // sharp pixels, mirroring and the order by height, since 0.10.1; 7 has 3D models, since 0.11.0;
-    // 8 has settings of its own and 9 lists of effects, since 0.14.0.
-    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=9).contains(&f)), "made by a newer WallKiln");
+    // 8 has settings of its own and 9 lists of effects, since 0.14.0; 10 has paths, since 0.15.0.
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=10).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     let layers = design["layers"].as_array().context("the design has no layers")?;
@@ -313,7 +326,7 @@ fn check_design(design: &Value) -> Result<()> {
 fn names(design: &Value) -> Result<Vec<String>> {
     let mut found: Vec<String> = Vec::new();
     for layer in design["layers"].as_array().into_iter().flatten() {
-        for key in ["asset", "fontAsset", "mask", "clipAsset"] {
+        for key in ["asset", "fontAsset", "mask", "clipAsset", "fromAsset"] {
             let Some(name) = layer[key].as_str() else { continue };
             anyhow::ensure!(is_plain(name), "bad file name: {name}");
             if !found.iter().any(|f| f == name) {
@@ -393,6 +406,31 @@ fn random_key() -> String {
 }
 
 /// Write the wallpaper into the library; its folder.
+const MOVING: &str = "preview.gif";
+
+fn tags_of(list: &Value) -> Vec<String> {
+    let words = list.as_array().into_iter().flatten().filter_map(Value::as_str);
+    words.map(|t| t.trim().chars().take(40).collect::<String>()).filter(|t| !t.is_empty()).take(12).collect()
+}
+
+/// A GIF of square frames that stand under each other in one JPEG picture.
+fn moving(strip: &[u8]) -> Result<Vec<u8>> {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    let strip = image::load_from_memory_with_format(strip, image::ImageFormat::Jpeg).context("the frames are no picture")?.to_rgba8();
+    let (side, count) = (strip.width(), strip.height() / strip.width().max(1));
+    anyhow::ensure!(side <= 512 && (1..=100).contains(&count) && strip.height() == side * count, "these are no frames");
+    let mut out = Vec::new();
+    {
+        let mut gif = GifEncoder::new_with_speed(&mut out, 10);
+        gif.set_repeat(Repeat::Infinite)?;
+        for i in 0..count {
+            let one = image::imageops::crop_imm(&strip, 0, i * side, side, side).to_image();
+            gif.encode_frame(image::Frame::from_parts(one, 0, 0, image::Delay::from_numer_denom_ms(80, 1)))?;
+        }
+    }
+    Ok(out)
+}
+
 pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
     let design = &request["design"];
     check_design(design)?;
@@ -422,6 +460,22 @@ pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
         "source": work.source,
         "general": { "supportsaudioprocessing": sound, "properties": request["properties"].as_object().cloned().unwrap_or_default() },
     });
+    // An assistant does not name these: then they stay as they are.
+    if !request["tags"].is_null() {
+        work.tags = tags_of(&request["tags"]);
+    }
+    if let Some(license) = request["license"].as_str() {
+        work.license = license.trim().chars().take(200).collect();
+    }
+    if request["moving"] == false {
+        work.moving = None;
+    }
+    if !work.tags.is_empty() {
+        project["tags"] = work.tags.clone().into();
+    }
+    if !work.license.is_empty() {
+        project["license"] = work.license.as_str().into();
+    }
     if work.from_workshop {
         project["made_from_workshop"] = true.into();
     }
@@ -459,6 +513,9 @@ pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
         std::fs::write(to.join(&page_name), &page)?;
         if let Some(picture) = &work.preview {
             std::fs::write(to.join("preview.jpg"), picture)?;
+        }
+        if let Some(gif) = &work.moving {
+            std::fs::write(to.join(MOVING), gif)?;
         }
         std::fs::write(to.join("project.json"), serde_json::to_string_pretty(&project)?)?;
         Ok(())
@@ -680,7 +737,7 @@ fn get(server: &Server, stream: &mut TcpStream, route: &str, request: &Request) 
         "design" => {
             let body = {
                 let w = lock(&server.work);
-                json!({"design": w.design, "title": w.title, "description": w.description, "fresh": w.fresh, "copy": w.copy}).to_string()
+                json!({"design": w.design, "title": w.title, "description": w.description, "tags": w.tags, "license": w.license, "moving": w.moving.is_some(), "fresh": w.fresh, "copy": w.copy}).to_string()
             };
             send(stream, "application/json", body.as_bytes())
         }
@@ -767,6 +824,11 @@ fn post(server: &Server, reader: &mut BufReader<TcpStream>, route: &str, request
             lock(&server.work).preview = Some(picture);
             Ok(json!({}))
         }
+        "moving" => {
+            let gif = moving(&body(reader, request.length, MAX_JSON)?)?;
+            lock(&server.work).moving = Some(gif);
+            Ok(json!({}))
+        }
         "save" => {
             let wanted: Value = serde_json::from_slice(&body(reader, request.length, MAX_JSON)?)?;
             let folder = save(&mut lock(&server.work), &server.root, &wanted)?;
@@ -811,6 +873,43 @@ mod tests {
 
     fn design(layers: Value) -> Value {
         json!({"format": 1, "width": 1920, "height": 1080, "layers": layers})
+    }
+
+    #[test]
+    fn a_moving_preview_tags_and_a_license_are_kept() {
+        use image::AnimationDecoder;
+        let tmp = temp("moving");
+        let (root, dir) = (tmp.join("lib"), tmp.join("work"));
+        let mut strip = image::RgbImage::new(64, 192);
+        for (_, y, p) in strip.enumerate_pixels_mut() {
+            *p = image::Rgb([[250, 0, 0], [0, 250, 0], [0, 0, 250]][y as usize / 64]);
+        }
+        let mut jpeg = Vec::new();
+        strip.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+        let mut work = open(None, &dir).unwrap();
+        work.moving = Some(moving(&jpeg).unwrap());
+        assert!(moving(b"no picture").is_err());
+        let wanted =
+            json!({"title": "Moves", "design": design(json!([])), "tags": [" sea ", "", 5, "night"], "license": "CC0", "moving": true});
+        let folder = save(&mut work, &root, &wanted).unwrap();
+        let gif = std::fs::read(folder.join("preview.gif")).unwrap();
+        let frames = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(gif)).unwrap().into_frames().collect_frames().unwrap();
+        assert_eq!(frames.len(), 3);
+        assert!(frames[1].buffer().get_pixel(30, 30)[1] > 200 && frames[2].buffer().get_pixel(30, 30)[2] > 200);
+        let mut opened = open(Some(&folder), &tmp.join("work2")).unwrap();
+        assert_eq!(
+            (opened.tags.clone(), opened.license.as_str(), opened.moving.is_some()),
+            (vec!["sea".into(), "night".to_string()], "CC0", true)
+        );
+        // Saved by an assistant, which names none of them, and then without the moving picture.
+        save(&mut opened, &root, &json!({"title": "Moves", "design": design(json!([]))})).unwrap();
+        let project = crate::library::read_project(&folder).unwrap();
+        assert_eq!((&project["tags"], &project["license"]), (&json!(["sea", "night"]), &json!("CC0")));
+        assert!(folder.join("preview.gif").is_file());
+        save(&mut opened, &root, &json!({"title": "Moves", "design": design(json!([])), "moving": false, "tags": [], "license": ""}))
+            .unwrap();
+        assert!(!folder.join("preview.gif").exists() && crate::library::read_project(&folder).unwrap().get("tags").is_none());
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]
@@ -888,7 +987,7 @@ mod tests {
                 && of(json!(8))
                 && of(json!(9))
                 && !of(json!(0))
-                && !of(json!(10))
+                && !of(json!(11))
                 && !of(Value::Null)
         );
     }
@@ -1042,7 +1141,7 @@ mod tests {
     fn sheets_of_frames_make_format_six_and_code_may_pick_their_frames() {
         let mut design = json!({"format": 6, "width": 640, "height": 360, "layers": [{"id": "l1", "type": "image", "cols": 6, "rows": 8}]});
         check_design(&design).unwrap();
-        design["format"] = 10.into();
+        design["format"] = 11.into();
         assert!(check_design(&design).is_err());
         let picks = code_says(
             json!([{"id": "l1", "code": "function update() { thisLayer.row = 2; thisLayer.fps = 9; thisLayer.flip = true; }"}]),

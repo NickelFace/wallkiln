@@ -35,6 +35,7 @@ The editor speaks the language chosen in *Settings → Language*.
 | Album cover | A picture that shows the cover of the music that is playing |
 | Effects layer | Nothing of its own: its effects, blur and colours act on everything under it |
 | Lamp | A light for layers that have the effect Lit by lamps |
+| Path | A line that layers, texts and particles follow |
 
 The list at the left shows the front layer first. Drag a layer to another place, or use ▲ and ▼. The lock keeps it from
 being moved by accident, the dot hides it, and ✕ on the picked layer removes it. The lock and the dot are also at the top
@@ -133,6 +134,27 @@ A wallpaper opened as a file in an ordinary browser shows its layers without the
 - **Line width** breaks lines that are wider, 0 breaks them only where you did. **Most lines** cuts off the rest with "…".
 - **Line height** is the space between lines, in percent.
 - **Plate behind it** puts a box behind the letters, with its own colour, opacity, room around and round corners.
+
+### Paths
+
+A **Path** is a circle, a rectangle, a line, a wave, or what you draw: with **Draw the points…**, a click adds a point at the end
+or, on the line, between two others. Drag while you click to bend it. Alt+click on a point makes it round or sharp, Delete
+removes it, Esc ends. A hidden path still works.
+
+- **Along a path**, under Motion, sends a layer along it, at a speed in pixels a second or by keyframes of **On the path**. At
+  the end of an open path the layer starts from its beginning.
+- **On a path**, of a text or a clock, writes along the form of the path. It is put on the path once and can then be moved.
+- Particles of your own can come from a path.
+
+### Particles of your own
+
+**Make my own of it** turns ready-made particles into your own, to change them from there. Besides place, direction and life
+they have air that slows them, swirl, a size at the end, up to three colours over their life, a trail, and a lower edge of the
+frame on which they lie or bounce. **All at once** with a **Pause** makes bursts. **Born with bass** lets the music decide how
+many there are.
+
+**Then come** starts particles of another layer where each one ends: a rocket and its sparks. Hide that other layer if it is
+only for this. A wallpaper draws at most 2,000 of them for one layer.
 
 ### Screens of another shape
 
@@ -246,7 +268,8 @@ editing.
 elsewhere (`wallkiln editor <folder>`) is saved into the library, and its folder is left as it was. Saved again later, it
 replaces that copy.
 **Put on desktop** saves and applies it. **Description…** is what other people
-read about it.
+read about it, with tags and a license. It can also make a moving preview: three seconds as `preview.gif`, a square of 256
+pixels, next to the still picture that WallKiln shows.
 
 A saved wallpaper is a folder with a web page. `design.js` holds the design, `player.js` draws it, and the files you used lie in
 `assets`. To give it to somebody, use **Export** in WallKiln.
@@ -264,5 +287,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Sheets of frames, sharp pixels, mirroring, lower is in front, sounds, the button going down and up in code | 0.10.1 |
 | 3D models | 0.11.0 |
 | Settings for others, other ways to play the timeline, keyframes of effects, plates and wrapped text, edges of the screen, music that is playing, storage and copies in code, effects, effects layers and lamps | 0.14.0 |
+| Paths, particles that come from paths, rings and pictures, and what is new about them: swirl, trails, bouncing, bursts, others that follow | 0.15.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

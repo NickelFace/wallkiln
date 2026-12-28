@@ -15,9 +15,9 @@ addEventListener('keydown', e => {
         const act = { KeyZ: e.shiftKey ? redo : undo, KeyY: redo, KeyD: duplicate, KeyG: e.shiftKey ? ungroup : group, Digit0: zoomAll, Numpad0: zoomAll, Equal: () => zoomBy(1.25), NumpadAdd: () => zoomBy(1.25), Minus: () => zoomBy(0.8), NumpadSubtract: () => zoomBy(0.8),
             KeyA: () => select(design.layers.filter(l => !l.locked && l.visible !== false).map(l => l.id)) }[e.code];
         if (act) does(act);
-    } else if (e.code === 'Delete' || e.code === 'Backspace') does(() => removeKey() || remove());
+    } else if (e.code === 'Delete' || e.code === 'Backspace') does(() => removePoint() || removeKey() || remove());
     else if (TOOLS.some(t => t[3] === e.code) && !e.altKey) does(() => pickTool(TOOLS.find(t => t[3] === e.code)[0]));
-    else if (e.code === 'Escape') { if (brush) stopBrush(); else if (trying) tryOut(false); else if (pickedKey) { pickedKey = null; drawTimeline(); } else select([]); }
+    else if (e.code === 'Escape') { if (brush || pen) stopBrush(); else if (trying) tryOut(false); else if (pickedKey) { pickedKey = null; drawTimeline(); } else select([]); }
     // On a button the space bar presses it.
     else if (e.code === 'Space' && document.activeElement.tagName !== 'BUTTON') does(() => play(!player.playing));
     else if (arrow && document.activeElement === over && free().length) does(() => {
@@ -82,7 +82,7 @@ function words() {
     $('title').ariaLabel = T('Name of the wallpaper', 'Название обоев'); $('title').placeholder = T('My wallpaper', 'Мои обои');
     $('demo-label').lastElementChild.textContent = T('Sample sound', 'Пример звука');
     $('demo-label').title = T('Let layers with sound and music move in the editor. On the desktop they follow what is playing.', 'Чтобы слои со звуком и музыкой жили в редакторе. На рабочем столе они следуют за тем, что играет.');
-    $('info').querySelector('h1').textContent = T('Description', 'Описание'); $('info').querySelector('label span').textContent = T('What others read about the wallpaper', 'Что прочитают об обоях другие');
+    $('info').querySelector('h1').textContent = T('Description', 'Описание'); [T('What others read about the wallpaper', 'Что прочитают об обоях другие'), T('Tags, with commas between them', 'Метки через запятую'), T('License, such as CC BY 4.0', 'Лицензия, например CC BY 4.0'), T('Also a moving preview, 3 seconds (GIF)', 'Ещё и движущееся превью, 3 секунды (GIF)')].forEach((t, i) => { $('info').querySelectorAll('label span')[i].textContent = t; });
 }
 function actions() {
     for (const [type, t] of Object.entries(TYPES)) $('add').append(el('button', { textContent: t.sign + '  ' + t.name, onclick: () => t.pick ? browse(t.pick, names => { for (const n of names) add(type, { asset: n }); }) : add(type) }));
@@ -95,8 +95,10 @@ function actions() {
     $('zoom-out').onclick = () => zoomBy(0.8); $('zoom-in').onclick = () => zoomBy(1.25); $('zoom-value').onclick = zoomAll;
     $('save').onclick = () => save();
     $('apply').onclick = async () => { if (await save(true)) try { await send('apply', ''); status(T('It is on your desktop.', 'Обои на рабочем столе.')); } catch (e) { status(e.message, true); } };
-    $('about').onclick = () => { $('describe').value = describe; $('info').showModal(); }; $('info-ok').onclick = () => $('info').close();
+    $('about').onclick = () => { $('describe').value = describe; $('tags').value = tags.join(', '); $('license').value = license; $('moving').checked = moving; $('info').showModal(); }; $('info-ok').onclick = () => $('info').close();
     $('describe').oninput = () => { describe = $('describe').value; dirty = true; };
+    $('tags').oninput = () => { tags = [...new Set($('tags').value.split(',').map(t => t.trim().slice(0, 40)).filter(Boolean))].slice(0, 12); dirty = true; };
+    $('license').oninput = () => { license = $('license').value; dirty = true; }; $('moving').onchange = () => { moving = $('moving').checked; dirty = true; };
     $('title').oninput = () => { title = $('title').value; dirty = true; };
 }
 async function main() {
@@ -108,7 +110,7 @@ async function main() {
     ping(); new EventSource('alive');
 
     const got = await (await fetch('design')).json();
-    title = got.title || ''; describe = got.description || ''; $('title').value = title;
+    title = got.title || ''; describe = got.description || ''; tags = got.tags || []; license = got.license || ''; moving = !!got.moving; $('title').value = title;
     begin(got.design || blank([]));
     new ResizeObserver(fit).observe(stage);
     demoTrack($('demo').checked); $('demo').addEventListener('change', () => demoTrack($('demo').checked));

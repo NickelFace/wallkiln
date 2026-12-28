@@ -45,6 +45,7 @@ h2 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 6px;
 .note { color: var(--muted); margin: 6px 0; }
 dialog { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 20px; width: min(760px, 92vw); } dialog::backdrop { background: rgba(8, 9, 15, .7); }
 dialog h1 { font-size: 19px; margin: 0 0 4px; } dialog p { color: var(--muted); margin: 0 0 14px; } dialog textarea { display: block; width: 100%; margin-top: 6px; }
+#info label { display: block; margin-top: 12px; } #info label > input:not([type]) { display: block; width: 100%; margin-top: 6px; } #info .tick { display: flex; align-items: center; gap: 8px; }
 .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .cards button { padding: 0; overflow: hidden; text-align: left; background: var(--navy); } .cards canvas { display: block; width: 100%; aspect-ratio: 16 / 9; background: #12131c; } .cards span { display: block; padding: 7px 10px; }
 @media.tools button { padding: 3px 7px; }

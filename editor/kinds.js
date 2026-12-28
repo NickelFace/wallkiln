@@ -8,7 +8,9 @@ const COMMON = { visible: true, opacity: 100, rot: 0, anim: 'none', speed: 50, a
     hover: 'none', click: 'none', clickTarget: '', dayOn: false, dayFrom: 6, dayTo: 18, daySoft: 30 };
 // Of a picture that is a sheet of frames; only the fields need them, layers keep what differs.
 const SHEET = { cols: 1, rows: 1, row: 0, frame: 0, fps: 0 };
-const OWN = { from: 'all', dir: 0, spread: 40, life: 6, fall: 0, turn: 0, fade: true, pull: 0 }; // of particles
+const OWN = { from: 'all', dir: 0, spread: 40, life: 6, fall: 0, turn: 0, fade: true, pull: 0, vary: 50, slow: 0, swirl: 0, sizeEnd: 100, tints: 1, tint2: '#ff8800', tint3: '#ff0000', trail: 0, burst: false, wait: 0, onBass: 0, floor: 'none', cells: 'life', fromPath: '', fromAsset: '', onDeath: '', deathCount: 8 }; // of particles
+const OWN_NEW = Object.keys(OWN).slice(Object.keys(OWN).indexOf('vary')); // since 0.15.0
+const ALONG = { way: '', wayAt: 0, waySpeed: 200, wayTurn: true }, CURVE = { curve: '', curveAt: 50, curveSpeed: 0 }; // on a path
 const LETTERS = { size: 90, font: 'Segoe UI', weight: 400, italic: false, color: '#ffffff', align: 'center', spacing: 0, stroke: 0, strokeColor: '#000000' };
 // Of letters and of every layer; only what differs is kept with a layer.
 const PLAIN = { back: false, backColor: '#000000', backOpacity: 60, backPad: 24, backRadius: 16, wrap: 0, maxLines: 0, leading: 100, anchor: 'none', cover: false, coverFade: 600, whenPlaying: false };
@@ -26,12 +28,34 @@ const TYPES = {
     sound: { name: T('Sound', 'Эквалайзер'), sign: '▥', make: { w: 1100, h: 260, kind: 'bars', count: 64, thickness: 60, gain: 100, color: '#ffc24b', color2: '#d9713c', gradient: 'none', angle: 180 } },
     model: { name: T('3D model', '3D-модель'), sign: '⬢', make: { w: 600, h: 600, form: 'knot', z: 0, rotX: 20, rotY: -30, spinX: 0, spinY: 20, lens: 30, act: 1, actSpeed: 100, material: 'own', color: '#d9713c', metal: 30, rough: 35, emit: 0,
         light: 100, lightColor: '#ffffff', lightDir: -40, lightHigh: 40, ambient: 60, rim: 0, rimColor: '#8ab4ff' } },
+    path: { name: T('Path', 'Путь'), sign: '∿', make: { w: 600, h: 600, points: [], closed: true, color: '#ffffff', stroke: 6, dash: 0 } },
     adjust: { name: T('Effects layer', 'Слой эффектов'), sign: '✧', make: { only: false } },
     lamp: { name: T('Lamp', 'Лампа'), sign: '☼', make: { w: 900, h: 900, kind: 'point', color: '#ffd9a0', power: 120, high: 160, spread: 60, halo: 20, toMouse: false, blend: 'lighter' } },
 };
 // What a model from a file starts with: as its maker painted it, facing the viewer.
 const FROM_FILE = { material: 'file', color: '#ffffff', rotX: 0, rotY: 0, spinY: 0 };
 const FULL = ['image', 'video', 'particles', 'adjust']; // as large as the wallpaper at first
+
+// ── Paths ── Ready-made ones: name, size, closed, points. The circle begins at the bottom, so that the middle of a text on it is at the top.
+const knot = (x, y, ix = 0, iy = 0, ox = -ix || 0, oy = -iy || 0) => ({ x, y, ix, iy, ox, oy }), ROUND = 0.27614;
+const WAYS = [['circle', T('Circle', 'Круг'), 600, 600, true, [knot(0, 0.5, ROUND, 0), knot(-0.5, 0, 0, ROUND), knot(0, -0.5, -ROUND, 0), knot(0.5, 0, 0, -ROUND)]],
+    ['box', T('Rectangle', 'Прямоугольник'), 900, 500, true, [knot(-0.5, -0.5), knot(0.5, -0.5), knot(0.5, 0.5), knot(-0.5, 0.5)]],
+    ['line', T('Line', 'Линия'), 1000, 4, false, [knot(-0.5, 0), knot(0.5, 0)]],
+    ['wave', T('Wave', 'Волна'), 1200, 240, false, [knot(-0.5, 0.5, -0.16, 0), knot(-0.1667, -0.5, -0.16, 0), knot(0.1667, 0.5, -0.16, 0), knot(0.5, -0.5, -0.16, 0)]]];
+TYPES.path.make.points = WAYS[0][5];
+// Layers point at each other; what is gone, or is something else now, is forgotten.
+function tidyWays(design) {
+    const kind = Object.fromEntries(design.layers.map(l => [l.id, l.type === 'particles' && l.kind === 'own' ? 'own' : l.type]));
+    for (const l of design.layers) {
+        for (const [key, all] of [['way', ALONG], ['curve', CURVE]]) if (l[key] != null && (kind[l[key]] !== 'path' || l[key] === l.id)) for (const n in all) delete l[n];
+        if (l.way == null && l.keys) delete l.keys.way; if (l.curve == null && l.keys) delete l.keys.curve; if (l.keys && !Object.keys(l.keys).length) delete l.keys;
+        if (l.fromPath != null && kind[l.fromPath] !== 'path') { delete l.fromPath; if (l.from === 'path') l.from = 'all'; }
+        if (l.onDeath != null && (kind[l.onDeath] !== 'own' || l.onDeath === l.id)) delete l.onDeath;
+    }
+}
+// What the ready-made particles are like as one's own.
+const READY = { snow: { dir: 180, spread: 40, life: 9, flow: 25, swirl: 30, grain: 45 }, rain: { dir: 184, spread: 1, life: 1, flow: 200, grain: 12, trail: 70, vary: 30 }, stars: { spread: 0, life: 5, flow: 0, grain: 15 },
+    fireflies: { spread: 360, life: 6, flow: 6, swirl: 90, grain: 35 }, dust: { dir: 60, spread: 60, life: 12, flow: 6, grain: 20 }, bubbles: { dir: 0, spread: 20, life: 10, flow: 25, swirl: 14, grain: 110 } };
 
 // ── Effects ── What effects.js knows, with words. The kinds stand in the order of the list one picks from.
 const FX = [
@@ -60,7 +84,10 @@ const CLIPS = [['none', T('None', 'Нет')], ['ellipse', T('Ellipse', 'Элли
     ['hexagon', T('Hexagon', 'Шестиугольник')], ['star', T('Star', 'Звезда')], ['heart', T('Heart', 'Сердце')], ['picture', T('Picture…', 'Картинка…')]];
 const HOVERS = [['none', T('Nothing', 'Ничего')], ['grow', T('Grows', 'Растёт')], ['light', T('Lights up', 'Светлеет')], ['shake', T('Shakes', 'Дрожит')], ['show', T('Appears', 'Появляется')], ['hide', T('Disappears', 'Исчезает')]];
 const CLICKS = [['none', T('Nothing', 'Ничего')], ['bounce', T('Bounces', 'Подпрыгивает')], ['spin', T('Turns around', 'Делает оборот')], ['toggle', T('Shows or hides', 'Показывает или скрывает')]];
-const FROMS = [['all', T('Everywhere', 'Везде')], ['middle', T('The middle', 'Середина')], ['top', T('Top edge', 'Верхний край')], ['bottom', T('Bottom edge', 'Нижний край')], ['left', T('Left edge', 'Левый край')], ['right', T('Right edge', 'Правый край')]];
+const FROMS = [['all', T('Everywhere', 'Везде')], ['middle', T('The middle', 'Середина')], ['top', T('Top edge', 'Верхний край')], ['bottom', T('Bottom edge', 'Нижний край')], ['left', T('Left edge', 'Левый край')], ['right', T('Right edge', 'Правый край')], ['ring', T('A ring', 'Кольцо')], ['path', T('Path', 'Путь')], ['picture', T('Parts of a picture', 'Места картинки')]];
+const FLOORS = [['none', T('Falls through', 'Пролетают')], ['stop', T('Lie there', 'Ложатся')], ['bounce', T('Bounce', 'Отскакивают')]];
+const CELLS = [['life', T('One after another', 'По очереди')], ['any', T('One at random', 'Случайный')]];
+const TINTS = [[1, T('One colour', 'Один цвет')], [2, T('Two colours', 'Два цвета')], [3, T('Three colours', 'Три цвета')]];
 const FONTS = ['Segoe UI', 'Bahnschrift', 'Arial', 'Georgia', 'Times New Roman', 'Trebuchet MS', 'Verdana', 'Impact', 'Consolas', 'Segoe Script', 'Comic Sans MS'].map(f => [f, f]);
 // Dates go day, month, year unless another order is picked; Pattern takes any.
 const FORMATS = [['HH:mm', '23:59'], ['HH:mm:ss', '23:59:59'], ['h:mm A', '11:59 PM'], ['dddd', 'Thursday'],
@@ -88,6 +115,8 @@ function moreTracks(l) {
     if (l.radius != null) t.push(['radius', T('Round corners', 'Скругление'), ['radius']]);
     if (l.type === 'particles') t.push(['count', T('How many', 'Количество'), ['count']]);
     for (const e of l.effects || []) if (WallKilnEffects.has(e.kind)) t.push(['fx ' + e.id, FX_NAMES[e.kind], Object.entries(WallKilnEffects.KINDS[e.kind].of).filter(([, s]) => typeof s === 'string' || typeof s[0] === 'number').map(([n]) => n)]);
+    if (l.way) t.push(['way', T('On the path', 'На пути'), ['wayAt']]);
+    if (l.curve) t.push(['curve', T('Text on the path', 'Текст на пути'), ['curveAt']]);
     if (l.type === 'video') t.push(['volume', T('Volume', 'Громкость'), ['volume']]);
     return t;
 }
@@ -95,7 +124,8 @@ function moreTracks(l) {
 // An earlier WallKiln says that it cannot open what it does not know: keyframes
 // and groups came with 0.4.0, effects and reactions with 0.8.0, code with 0.9.0,
 // sheets of frames, sharp pixels, mirroring, the order by height, the button going down
-// and up and sounds played by code with 0.10.1, 3D models with 0.11.0, settings of one's own (8) and lists of effects (9) with 0.14.0.
+// and up and sounds played by code with 0.10.1, 3D models with 0.11.0, settings of one's own (8) and lists of effects (9) with 0.14.0,
+// paths and more about particles with 0.15.0.
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
     const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');
@@ -103,6 +133,7 @@ function formatOf(design) {
     const scripts = WallKilnScripts.of(design);
     const pressesOrSounds = s => /\b(cursorDown|cursorUp|playSound)\b/.test(s.code);
     const eighth = l => Object.keys(PLAIN).some(n => l[n] != null && l[n] !== PLAIN[n]) || Object.entries(l.keys || {}).some(([t, keys]) => moreTracks(l).some(m => m[0] === t) || keys.some(key => key.e === 'step'));
+    if (all.some(l => l.type === 'path' || l.way || l.curve || (l.type === 'particles' && l.kind === 'own' && (['ring', 'path', 'picture'].includes(l.from) || l.cols > 1 || l.rows > 1 || OWN_NEW.some(n => l[n] != null && l[n] !== OWN[n]))))) return 10;
     if (all.some(l => (l.effects || []).length || l.type === 'adjust' || l.type === 'lamp')) return 9;
     if (/\b(settingsChanged|mediaChanged|copyLayer|removeLayer|storage\s*\.|settings\s*\.|engine\s*\.\s*media)\b/.test(scripts.map(s => s.code).join('\n')) || WallKilnPlayer.usesMedia(design)) return 8;
     if ((design.settings || []).length || (design.loop && design.loop !== 'loop') || all.some(eighth)) return 8;

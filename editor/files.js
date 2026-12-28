@@ -71,7 +71,7 @@ addEventListener('paste', e => {
         try {
             const clip = JSON.parse(text.slice(CLIP.length));
             const layers = clip.layers.filter(l => TYPES[l.type] && (clip.from === HERE || !l.asset)).map(l => ({ ...clone(COMMON), ...clone(TYPES[l.type].make), ...l }));
-            if (clip.from !== HERE) for (const l of layers) { for (const k of ['fontAsset', 'mask', 'clipAsset', 'bind', 'showWhen']) delete l[k]; if (l.clip === 'picture') l.clip = 'none'; for (const e of l.effects || []) { delete e.mask; delete e.asset; delete e.layer; } }
+            if (clip.from !== HERE) for (const l of layers) { for (const k of ['fontAsset', 'mask', 'clipAsset', 'fromAsset', 'bind', 'showWhen']) delete l[k]; if (l.clip === 'picture') l.clip = 'none'; for (const e of l.effects || []) { delete e.mask; delete e.asset; delete e.layer; } }
             if (layers.length) insert(layers, 40 * ++pasted);
         } catch { status(T('This cannot be pasted.', 'Это нельзя вставить.'), true); }
     } else if (files.length) { e.preventDefault(); place(files); }
@@ -100,6 +100,23 @@ async function previewPicture() {
     Object.assign(look, was); player.options.still = still; looked();
     return new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
 }
+// Three seconds of the wallpaper as one long picture, a frame under the other; the server makes a GIF of it.
+const FRAMES = 36, TILE = 256;
+async function movingPicture() {
+    const c = el('canvas', { width: TILE, height: TILE * FRAMES }), g = c.getContext('2d'), was = { ...look }, o = player.options, still = o.still, { start, last, at, playing } = player;
+    const real = design.layers.some(l => l.type === 'video' && l.visible !== false); // a video goes on by itself
+    for (let i = 0; i < FRAMES; i++) {
+        if (real) await new Promise(r => setTimeout(r, 80));
+        Object.assign(look, { zoom: 1, x: 0, y: 0 }); o.still = null;
+        const now = performance.now(), t = i * 0.08, length = player.length();
+        Object.assign(player, { playing: false, start: now - t * 1000, last: now - 80, at: WallKilnPlayer.along(design.loop, t, length, player.hour()) }); player.draw(now);
+        const k = player.scale, w = design.width * k, h = design.height * k, s = Math.min(w, h);
+        g.drawImage(view, player.left + (w - s) / 2, player.top + (h - s) / 2, s, s, 0, i * TILE, TILE, TILE);
+        Object.assign(look, was); o.still = still;
+    }
+    Object.assign(player, { start, last, at, playing }); looked();
+    return new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+}
 async function save(quiet) {
     if (saving) return false;
     saving = true; for (const b of ['save', 'apply']) $(b).disabled = true;
@@ -107,8 +124,9 @@ async function save(quiet) {
         await strokes; named(design); useFormat(); if (held) keep();
         status(T('Saving…', 'Сохраняю…'));
         await send('preview', await previewPicture());
-        const state = () => JSON.stringify([design, title, describe]), before = state();
-        const done = await send('save', JSON.stringify({ design, title: title.trim() || T('My wallpaper', 'Мои обои'), description: describe, properties: settingsOf(design) }));
+        const state = () => JSON.stringify([design, title, describe, tags, license, moving]), before = state();
+        if (moving) { stopBrush(); await send('moving', await movingPicture()); }
+        const done = await send('save', JSON.stringify({ design, title: title.trim() || T('My wallpaper', 'Мои обои'), description: describe, tags, license, moving, properties: settingsOf(design) }));
         if (state() === before) dirty = false;
         if (!quiet) status(T('Saved to the library: ', 'Сохранено в библиотеку: ') + done.folder);
         return true;

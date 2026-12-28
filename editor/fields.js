@@ -5,7 +5,7 @@
 'use strict';
 
 // ── Kinds of fields ── `all` are the objects a field changes: layers, or the design.
-const seen = (o, key) => { if (o === design) return o[key]; const v = player.now(o)[key]; return v == null ? COMMON[key] ?? OWN[key] ?? SHEET[key] ?? PLAIN[key] : v; }; // earlier layers lack what is new
+const seen = (o, key) => { if (o === design) return o[key]; const v = player.now(o)[key]; return v == null ? COMMON[key] ?? OWN[key] ?? SHEET[key] ?? PLAIN[key] ?? ALONG[key] ?? CURVE[key] : v; }; // earlier layers lack what is new
 const put = (all, key, v) => { for (const o of all) if (o === design) o[key] = v; else write(o, key, v); };
 
 function slide(all, key, label, low, high, step) {
@@ -121,7 +121,7 @@ function resize(w, h) {
         grow(l, whole);
         for (const keys of Object.values(l.keys || {})) for (const key of keys) grow(key, false);
         for (const n of ['radius', 'stroke', 'spacing', 'blur', 'glow', 'clipSoft', 'warpAmount', 'warpSize', 'wrap', 'backPad', 'backRadius']) for (const o of [l, ...Object.values(l.keys || {}).flat()]) if (o[n]) o[n] = round(o[n] * k, 1);
-        for (const n of ['high']) if (l[n]) l[n] = round(l[n] * k, 1);
+        for (const n of ['high', 'waySpeed', 'curveSpeed', 'dash', 'swirl']) if (l[n]) l[n] = round(l[n] * k, 1);
         for (const e of l.effects || []) for (const [n, s] of Object.entries((WallKilnEffects.KINDS[e.kind] || { of: {} }).of)) if (s[3] === 'px') for (const o of [e, ...keysOf(l, 'fx ' + e.id)]) if (o[n]) o[n] = round(clamp(o[n] * k, s[1], s[2]), 1);
     }
     design.width = w; design.height = h;
@@ -261,11 +261,11 @@ function letterFields(l, a) {
 
 // What only layers of one type have.
 const OWN_FIELDS = {
-    text: (l, a) => [line(l, 'text', T('Text', 'Текст'), true), note(T('{title}, {artist} and {album} are the music that is playing.', '{title}, {artist} и {album} — музыка, которая играет.')), ...letterFields(l, a)],
+    text: (l, a) => [line(l, 'text', T('Text', 'Текст'), true), note(T('{title}, {artist} and {album} are the music that is playing.', '{title}, {artist} и {album} — музыка, которая играет.')), ...letterFields(l, a), ...curveFields(l, a)],
     clock: (l, a) => {
         const pattern = line(l, 'format', T('Pattern', 'Шаблон'));
         pattern.title = 'HH H hh h mm ss A · dddd ddd D DD · MMMM MMM MM M · YYYY YY · [' + T('plain text', 'обычный текст') + ']';
-        return [choose(a, 'format', T('Shows', 'Показывает'), FORMATS), pattern, ...letterFields(l, a)];
+        return [choose(a, 'format', T('Shows', 'Показывает'), FORMATS), pattern, ...letterFields(l, a), ...curveFields(l, a)];
     },
     image: (l, a) => [
         ...(l.type === 'image' ? [check(a, 'cover', T('Album cover', 'Обложка альбома'), T('Shows the cover of the music that is playing. Without one it shows its own file, if there is one.', 'Показывает обложку музыки, которая играет. Без неё — свой файл, если он есть.')), ...(seen(l, 'cover') ? [slide(a, 'coverFade', T('Change, ms', 'Смена, мс'), 0, 5000, 100)] : [])] : []),
@@ -280,12 +280,17 @@ const OWN_FIELDS = {
         slide(a, 'stroke', T('Outline', 'Обводка'), 0, 60), ...(l.stroke ? [color(a, 'strokeColor', T('Outline colour', 'Цвет обводки'))] : []), color(a, 'color', T('Colour', 'Цвет')), ...gradientFields(l, a)],
     particles: (l, a) => [
         choose(a, 'kind', T('Kind', 'Вид'), [['snow', T('Snow', 'Снег')], ['rain', T('Rain', 'Дождь')], ['stars', T('Stars', 'Звёзды')], ['fireflies', T('Fireflies', 'Светлячки')], ['dust', T('Dust', 'Пыль')], ['bubbles', T('Bubbles', 'Пузыри')], ['own', T('My own', 'Свои')]]),
-        ...(l.kind === 'own' ? ownParticleFields(l, a) : []),
+        ...(l.kind === 'own' ? ownParticleFields(l, a) : [row(el('button', { textContent: T('Make my own of it', 'Сделать своими'), onclick: () => readyToOwn(l) }))]),
         slide(a, 'count', T('How many', 'Количество'), 5, 800), slide(a, 'grain', T('Size', 'Размер'), 5, 200), slide(a, 'flow', T('Speed', 'Скорость'), 0, 200),
         ...(l.kind === 'own' && l.asset ? [] : [color(a, 'color', T('Colour', 'Цвет'))]), slide(a, 'pull', T('To the mouse', 'К курсору'), -100, 100)],
     sound: (l, a) => [
         choose(a, 'kind', T('Kind', 'Вид'), [['bars', T('Bars', 'Столбики')], ['mirror', T('Both ways', 'В обе стороны')], ['ring', T('Ring', 'Кольцо')], ['wave', T('Wave', 'Волна')]]),
         slide(a, 'count', T('Bars', 'Столбиков'), 8, 200), slide(a, 'thickness', T('Thickness, %', 'Толщина, %'), 5, 100), slide(a, 'gain', T('Height, %', 'Высота, %'), 10, 300), color(a, 'color', T('Colour', 'Цвет')), ...gradientFields(l, a)],
+    path: (l, a) => [row(...WAYS.map(([, name, w, h, closed, points]) => el('button', { textContent: name, onclick: () => { stopBrush(); Object.assign(l, { closed, points: clone(points) }); write(l, 'w', w); write(l, 'h', h); change(true); refresh(); } }))),
+        row(pen ? el('button', { className: 'main', textContent: T('Done', 'Готово'), onclick: stopBrush }) : el('button', { textContent: T('Draw the points…', 'Рисовать точки…'), onclick: () => startPen(l) })),
+        ...(pen ? [note(T('Click to add a point, drag to bend the path. Alt+click makes a corner round or sharp, Delete removes the point.', 'Щелчок ставит точку, перетаскивание изгибает путь. Alt+щелчок делает угол гладким или острым, Delete убирает точку.'))] : []),
+        check(a, 'closed', T('Closed', 'Замкнут')), slide(a, 'stroke', T('Thickness', 'Толщина'), 0, 60), slide(a, 'dash', T('Dashes', 'Штрихи'), 0, 200), color(a, 'color', T('Colour', 'Цвет')),
+        note(T('Other layers can go along it, see Motion. Hide it if only its form is needed.', 'По нему могут идти другие слои, см. «Движение». Скройте его, если нужна только форма.'))],
     adjust: (l, a) => [note(T('Its effects, blur and colours act on everything under it.', 'Его эффекты, размытие и цвета действуют на всё, что под ним.')), ...(l.group ? [check(a, 'only', T('Only its group', 'Только своя группа'), T('It acts on the layers of its group that are under it, and on nothing behind the group', 'Действует на слои своей группы, которые под ним, и не трогает то, что за группой'))] : [])],
     lamp: (l, a) => [note(T('Lights layers that have the effect "Lit by lamps", at most four lamps at a time.', 'Светит на слои с эффектом «Освещение лампами», до четырёх ламп сразу.')), choose(a, 'kind', T('Kind', 'Вид'), LAMPS), color(a, 'color', T('Colour', 'Цвет')), slide(a, 'power', T('Strength, %', 'Сила, %'), 0, 400),
         slide(a, 'high', T('Height', 'Высота'), 5, 1000), ...(l.kind === 'spot' ? [slide(a, 'spread', T('Spread', 'Разброс'), 5, 178)] : []), ...(l.kind === 'sun' ? [] : [slide(a, 'halo', T('Seen itself, %', 'Видна сама, %'), 0, 100)]), check(a, 'toMouse', T('Follow mouse', 'За мышью'))],
@@ -318,10 +323,36 @@ function modelFields(l, a) {
         slide(a, 'ambient', T('From around, %', 'Вокруг, %'), 0, 300), slide(a, 'rim', T('On the edge, %', 'По краю, %'), 0, 300), ...(l.rim ? [color(a, 'rimColor', T('Edge colour', 'Цвет края'))] : []));
     return f;
 }
+// Which path; the last choice makes a new one.
+function pathField(l, key, label, all, after) {
+    const paths = design.layers.filter(o => o.type === 'path' && o !== l), s = el('select', {}, el('option', { value: '', textContent: T('None', 'Нет') }), ...paths.map(o => el('option', { value: o.id, textContent: layerName(o) })), el('option', { value: '+', textContent: T('New path', 'Новый путь') })); s.value = paths.some(o => o.id === l[key]) ? l[key] : '';
+    s.onchange = () => {
+        let id = s.value;
+        if (id === '+') { const o = add('path'); id = o.id; design.layers = design.layers.filter(x => x !== o); design.layers.splice(design.layers.indexOf(l), 0, o); if (l.group) o.group = l.group; picked = [l.id]; }
+        if (id) { for (const n in all) if (l[n] == null) l[n] = all[n]; l[key] = id; if (after) after(find(id)); } else for (const n in all) delete l[n];
+        tidyKeys(l); change(true); refresh();
+    };
+    return field(label, s);
+}
+const wayFields = (l, a) => l.type === 'path' ? [] : [pathField(l, 'way', T('Along a path', 'По пути'), ALONG), ...(l.way ? [slide(a, 'waySpeed', T('Speed, px/s', 'Скорость, пкс/с'), -2000, 2000), slide(a, 'wayAt', T('Begins at, %', 'Начало, %'), 0, 100), check(a, 'wayTurn', T('Turn with it', 'Поворачивать')), note(T('A picked layer keeps still. Click beside it to see the motion.', 'Выбранный слой стоит на месте. Щёлкните мимо него, чтобы увидеть движение.'))] : [])];
+// A text takes the form of a path and is put on it.
+const curveFields = (l, a) => [pathField(l, 'curve', T('On a path', 'По форме пути'), CURVE, o => { const n = player.now(o); for (const k of ['x', 'y', 'rot']) write(l, k, n[k] || 0); }), ...(l.curve ? [slide(a, 'curveAt', T('Place on it, %', 'Место на нём, %'), 0, 100), slide(a, 'curveSpeed', T('Speed, px/s', 'Скорость, пкс/с'), -1000, 1000)] : [])];
+function readyToOwn(l) { const to = READY[l.kind], k = player.now(l), rate = (k.flow == null ? 50 : k.flow) / 50, size = (k.grain == null ? 50 : k.grain) / 50; Object.assign(l, to, { kind: 'own', from: 'all', flow: clamp(round(to.flow * rate), 0, 200), grain: clamp(round(to.grain * size), 5, 200) }); change(true); refresh(); }
 function ownParticleFields(l, a) {
+    const others = design.layers.filter(o => o !== l && o.type === 'particles' && o.kind === 'own'), after = el('select', {}, el('option', { value: '', textContent: T('Nothing', 'Ничего') }), ...others.map(o => el('option', { value: o.id, textContent: layerName(o) }))); after.value = l.onDeath || '';
+    after.onchange = () => { if (after.value) l.onDeath = after.value; else delete l.onDeath; change(true); refresh(); };
+    const tints = choose(a, 'tints', T('Over its life', 'За жизнь'), TINTS), many = tints.querySelector('select'); many.onchange = () => { l.tints = +many.value; change(true); refresh(); };
+    return [...ownBasics(l, a),
+        slide(a, 'vary', T('Speeds differ, %', 'Разные скорости, %'), 0, 100), slide(a, 'slow', T('Slows down', 'Торможение'), 0, 100), slide(a, 'swirl', T('Swirl', 'Вихрь'), 0, 200), slide(a, 'sizeEnd', T('Size at the end, %', 'Размер в конце, %'), 0, 400), slide(a, 'trail', T('Trail, ms', 'Хвост, мс'), 0, 1500, 10),
+        ...(l.asset && !l.trail ? [] : [tints, ...(+l.tints > 1 ? [color(a, 'tint2', T('Second colour', 'Второй цвет'))] : []), ...(+l.tints > 2 ? [color(a, 'tint3', T('Third colour', 'Третий цвет'))] : [])]),
+        choose(a, 'floor', T('At the lower edge', 'У нижнего края'), FLOORS), check(a, 'burst', T('All at once', 'Все сразу')), slide(a, 'wait', T('Pause, s', 'Пауза, с'), 0, 30, 0.1), slide(a, 'onBass', T('Born with bass, %', 'Рождать басом, %'), 0, 100),
+        field(T('Then come', 'После них'), after), ...(l.onDeath ? [slide(a, 'deathCount', T('Of each', 'Из каждой'), 1, 40), note(T('Hide that layer if it should be seen only here.', 'Скройте тот слой, если он нужен только здесь.'))] : []),
+        ...(l.asset ? [redraws(slide(a, 'cols', T('Frames across', 'Кадров в ряду'), 1, 64)), redraws(slide(a, 'rows', T('Rows of frames', 'Рядов кадров'), 1, 64)), ...(l.cols > 1 || l.rows > 1 ? [choose(a, 'cells', T('Frame', 'Кадр'), CELLS)] : [])] : [])];
+}
+function ownBasics(l, a) {
     return [row(el('button', { textContent: l.asset ? T('Replace picture…', 'Заменить картинку…') : T('Picture…', 'Картинка…'), onclick: () => browse(TYPES.image.pick, names => { l.asset = names[0]; change(true); drawFields(); }) }),
         ...(l.asset ? [el('button', { textContent: T('Dots', 'Точки'), onclick: () => { delete l.asset; change(true); drawFields(); } })] : [])),
-        choose(a, 'from', T('Come from', 'Откуда'), FROMS), slide(a, 'dir', T('Direction', 'Направление'), -180, 180), slide(a, 'spread', T('Spread', 'Разброс'), 0, 360),
+        choose(a, 'from', T('Come from', 'Откуда'), FROMS), ...(l.from === 'path' ? [pathField(l, 'fromPath', T('Path', 'Путь'), { fromPath: '' })] : l.from === 'picture' ? [row(el('button', { textContent: l.fromAsset ? T('Replace picture…', 'Заменить картинку…') : T('Picture…', 'Картинка…'), onclick: () => browse(TYPES.image.pick, names => { l.fromAsset = names[0]; change(true); drawFields(); }) }))] : []), slide(a, 'dir', T('Direction', 'Направление'), -180, 180), slide(a, 'spread', T('Spread', 'Разброс'), 0, 360),
         slide(a, 'life', T('Live, s', 'Живут, с'), 1, 30), slide(a, 'fall', T('Fall', 'Тяжесть'), -100, 100), slide(a, 'turn', T('Turn', 'Вращение'), 0, 200), check(a, 'fade', T('Come and go softly', 'Плавно'))];
 }
 function gradientFields(l, a) {
@@ -385,7 +416,7 @@ function effectFields(l) {
             num.dataset.fx = e.id + ' ' + name; c.append(field(label, el('span', { className: 'slide' }, range, num)));
         }
         if (e.kind === 'blend') {
-            const others = design.layers.filter(o => o !== l && !['adjust', 'lamp'].includes(o.type)), i = el('select', {}, el('option', { value: '', textContent: T('A picture', 'Картинка') }), ...others.map(o => el('option', { value: o.id, textContent: layerName(o) }))); i.value = e.layer || '';
+            const others = design.layers.filter(o => o !== l && !['adjust', 'lamp', 'path'].includes(o.type)), i = el('select', {}, el('option', { value: '', textContent: T('A picture', 'Картинка') }), ...others.map(o => el('option', { value: o.id, textContent: layerName(o) }))); i.value = e.layer || '';
             i.onchange = () => { if (i.value) e.layer = i.value; else delete e.layer; done(); }; c.append(field(T('What', 'Что'), i)); if (!e.layer) c.append(file('asset', T('Picture…', 'Картинка…')));
         } else if (e.kind === 'depth') c.append(file('asset', T('Depth picture…', 'Карта глубины…')), note(T('Bright parts are near and move most. Take a picture of the depth, or paint it with the brush.', 'Светлое ближе и движется сильнее. Возьмите карту глубины или нарисуйте её кистью.')));
         else if (e.kind === 'light') c.append(file('asset', T('Normal map…', 'Карта нормалей…')), note(T('Add a layer "Lamp". Without a map the relief is made from the picture itself.', 'Добавьте слой «Лампа». Без карты рельеф берётся из самой картинки.')));
@@ -416,7 +447,7 @@ function layerFields(l) {
     f.push(head(T('Motion', 'Движение')), choose(a, 'anim', T('Ready-made', 'Готовое'), ANIMS));
     if (l.anim !== 'none') f.push(slide(a, 'speed', T('Speed', 'Скорость'), 1, 200), slide(a, 'amount', T('How much', 'Сила'), 1, 200),
         note(T('A picked layer keeps still. Click beside it to see the motion.', 'Выбранный слой стоит на месте. Щёлкните мимо него, чтобы увидеть движение.')));
-    f.push(slide(a, 'parallax', T('Follow mouse', 'За мышью'), -100, 100), slide(a, 'bass', T('Beat with bass', 'В такт басам'), 0, 200));
+    f.push(...wayFields(l, a), slide(a, 'parallax', T('Follow mouse', 'За мышью'), -100, 100), slide(a, 'bass', T('Beat with bass', 'В такт басам'), 0, 200));
     f.push(head(T('Colours', 'Цвета')), slide(a, 'bright', T('Brightness, %', 'Яркость, %'), 0, 200), slide(a, 'contrast', T('Contrast, %', 'Контраст, %'), 0, 200),
         slide(a, 'saturate', T('Saturation, %', 'Насыщенность, %'), 0, 200), slide(a, 'hue', T('Hue', 'Оттенок'), -180, 180));
     f.push(head(T('Form', 'Обрезка')), ...clipFields(l, a));

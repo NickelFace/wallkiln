@@ -413,3 +413,32 @@ fn an_assistant_gives_a_layer_effects() {
     assert!(e.contains("none.png"), "{e}");
     std::fs::remove_dir_all(&tmp).unwrap();
 }
+
+#[test]
+fn an_assistant_draws_a_path_and_sends_layers_along_it() {
+    let tmp = temp("paths");
+    let (mut server, allowed) = (server(&tmp), yes(&[]));
+    let mut ask = |name: &str, args: Value| ask(&mut server, &allowed, name, args);
+    ask("start_design", json!({})).unwrap();
+    ask("add_layer", json!({"design": "d1", "type": "path", "fields": {"points": [{"x": -0.5, "y": 0}, {"x": 0.5, "y": 0, "ix": -0.1}], "closed": false}})).unwrap();
+    ask("add_layer", json!({"design": "d1", "type": "shape", "fields": {"way": "l1", "waySpeed": 90}})).unwrap();
+    ask("add_layer", json!({"design": "d1", "type": "text", "fields": {"curve": "l1"}})).unwrap();
+    ask("add_layer", json!({"design": "d1", "type": "particles", "fields": {"kind": "own", "from": "path", "fromPath": "l1", "tints": 2, "burst": true}})).unwrap();
+    ask("set_keyframes", json!({"design": "d1", "layer": "l2", "track": "way", "keys": [{"t": 0, "wayAt": 0}, {"t": 5, "wayAt": 100}]}))
+        .unwrap();
+    for (layer, fields, why) in [
+        ("l2", json!({"way": "l3"}), "path"),
+        ("l4", json!({"onDeath": "l2"}), "own"),
+        ("l1", json!({"points": [{"x": 0, "y": 0}]}), "points"),
+        ("l4", json!({"floor": "sticky"}), "bounce"),
+    ] {
+        let said = ask("change_layer", json!({"design": "d1", "layer": layer, "fields": fields})).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+    let d = ask("get_design", json!({"design": "d1"})).unwrap()["design"].clone();
+    assert_eq!((&d["format"], &d["layers"][1]["wayTurn"], &d["layers"][0]["points"][1]["ix"]), (&json!(10), &json!(true), &json!(-0.1)));
+    ask("remove_layer", json!({"design": "d1", "layer": "l1"})).unwrap();
+    let d = ask("get_design", json!({"design": "d1"})).unwrap()["design"].clone();
+    assert!(d["layers"][0].get("way").is_none() && d["layers"][0].get("keys").is_none() && d["layers"][1].get("curve").is_none(), "{d}");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}

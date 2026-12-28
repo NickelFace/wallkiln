@@ -178,3 +178,55 @@ fn values_of_effects_keep_to_their_limits() {
     );
     assert_eq!(of, json!([120, true, true, "screen", true, true, 8, 0, true, true]));
 }
+
+#[test]
+fn a_path_is_followed_from_end_to_end() {
+    let of = said(
+        "const r = v => Math.round(v), see = q => [r(q.x), r(q.y), r(q.rot * 180 / Math.PI)], form = i => new WallKilnWay(WAYS[i][5], WAYS[i][4], WAYS[i][2], WAYS[i][3]), line = form(2), circle = form(0);
+         return [[0, 0.5, 1, 1.25].map(t => see(line.at(t))), r(line.long), Math.abs(circle.long - Math.PI * 600) < 3, [0.25, 0.5, 0.75, 1.5].map(t => see(circle.at(t)).slice(0, 2)),
+            new WallKilnWay([], true, 10, 10).at(0.5), new WallKilnWay('x', true, 10, 10).long, new WallKilnWay([{ x: 'a' }, { y: null }], false, 10, 10).at(1).x];",
+    );
+    assert_eq!(of[0], json!([[-500, 0, 0], [0, 0, 0], [500, 0, 0], [-250, 0, 0]]));
+    assert_eq!((&of[1], &of[2]), (&json!(1000), &json!(true)));
+    assert_eq!(of[3], json!([[-300, 0], [0, -300], [300, 0], [0, -300]]), "clockwise from the bottom");
+    assert_eq!((&of[4]["x"], &of[5], &of[6]), (&json!(0), &json!(0), &json!(0)), "damaged points do no harm");
+}
+
+const WITH_PATHS: &str = "
+    const d = { layers: [{ id: 'l1', type: 'path', name: 'P', x: 960, y: 540, w: 1000, h: 4, rot: 90, points: WAYS[2][5], closed: false }, { id: 'l2', type: 'shape', name: 'S', x: 5, y: 5, w: 10, h: 10, way: 'l1', wayAt: 50, waySpeed: 100, wayTurn: true },
+        { id: 'l3', type: 'text', name: 'T', text: 'abc', size: 20, x: 0, y: 0, curve: 'l1', curveAt: 50 }, { id: 'l4', type: 'particles', kind: 'own', w: 100, h: 100, from: 'path', fromPath: 'l1', onDeath: 'l5' }, { id: 'l5', type: 'particles', kind: 'own', w: 100, h: 100 }] };
+";
+
+#[test]
+fn layers_go_along_a_path_that_may_go_away() {
+    let of = said(&format!(
+        "{WITH_PATHS} const p = play(d), see = () => {{ const q = p.place(d.layers[1]); return [q.x, q.y, q.rot * 180 / Math.PI].map(Math.round); }}; const first = see(); p.time = 2; const then = see(); d.layers[1].wayTurn = false; const upright = see()[2];
+         const wide = p.box(d.layers[2]).w, format = formatOf(d); d.layers.shift(); tidyWays(d); const once = JSON.parse(JSON.stringify(d.layers)); d.layers.pop(); tidyWays(d);
+         return [first, then, upright, wide, format, once, d.layers[2].onDeath === undefined, play(d).place(d.layers[0]).x];"
+    ));
+    assert_eq!((&of[0], &of[1]), (&json!([960, 540, 90]), &json!([960, 740, 90])), "a line turned to go down");
+    assert_eq!((&of[2], &of[3], &of[4]), (&json!(0), &json!(1030), &json!(10)));
+    assert!(of[5][0].get("way").is_none() && of[5][0].get("waySpeed").is_none() && of[5][1].get("curve").is_none(), "{of}");
+    assert_eq!((&of[5][2]["from"], &of[5][2]["onDeath"], &of[6], &of[7]), (&json!("all"), &json!("l5"), &json!(true), &json!(5)));
+}
+
+#[test]
+fn particles_live_as_they_are_told() {
+    let of = said(
+        "const l = { id: 'l1', type: 'particles', kind: 'own', w: 1000, h: 1000, count: 100, life: 2, flow: 50, spread: 0, dir: 90, color: '#000000', vary: 0, fade: false }, next = { ...l, id: 'l2', life: 1 };
+         const rnd = (i, s) => { const v = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return v - Math.floor(v); };
+         const at = (more, time) => { const p = play({ layers: [{ ...l, ...more }, next] }); p.time = time; const all = []; let fill = ''; const g = { save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, fill() {}, arc: (x, y, r) => all.push([Math.round(x), Math.round(y), +r.toFixed(3), fill]), set fillStyle(v) { fill = v; }, set strokeStyle(v) {} };
+            WallKilnParticles.draw(p, g, p.layers[0], 100, rnd, (x, y) => [x, y], 1); return all; };
+         const half = at({ wait: 2 }, 100).length, move = (more, t) => WallKilnParticles.move(WallKilnParticles.of(play({}), { ...l, ...more }), 3, t, 0, 0, rnd).map(Math.round);
+         return [at({}, 7).length, at({ burst: true }, 0).length, at({ burst: true, wait: 1 }, 2.5).length, half > 30 && half < 70, at({ burst: true, tints: 3, tint2: '#ff0000', tint3: '#0000ff' }, 1)[0][3], at({ burst: true, onDeath: 'l2', deathCount: 3, wait: 3 }, 2.5).length,
+            move({}, 2), move({ slow: 100 }, 1000), move({ fall: 100, floor: 'stop' }, 9)[1], move({ fall: 100, floor: 'bounce' }, 3.2)[1] < 1000, at({ onBass: 100 }, 5).length, WallKilnParticles.move(WallKilnParticles.of(play({}), l), 3, 1.7, 0, 0, rnd)[0]];",
+    );
+    assert_eq!((&of[0], &of[1], &of[2], &of[3]), (&json!(100), &json!(100), &json!(0), &json!(true)));
+    assert_eq!(
+        (&of[4], &of[5]),
+        (&json!("rgb(255,0,0)"), &json!(300)),
+        "the second colour in the middle of a life; three for each that died"
+    );
+    assert_eq!((&of[6], &of[7]), (&json!([300, 0]), &json!([38, 0])));
+    assert_eq!((&of[8], &of[9], &of[10]), (&json!(1000), &json!(true), &json!(0)));
+}

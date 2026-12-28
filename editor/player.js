@@ -28,6 +28,9 @@
 //   bind: { field: id of a setting that gives its value }, showWhen: { setting, is }: seen only while a choice says so.
 // Format 9 adds `effects` to a layer: see effects.js; their keyframes are in the track 'fx <id>'. And the types
 //   adjust: effects on what is under it, `only`: on the layers of its group; lamp: a light for the effect 'light'.
+// Format 10 adds the type path (points, closed: see particles.js). `way`, wayAt, waySpeed, wayTurn: the path a layer goes along;
+//   curve, curveAt, curveSpeed: the path a text is written on. More about particles: from ring, path (fromPath) and picture (fromAsset),
+//   burst, wait, vary, slow, swirl, sizeEnd, tints, tint2, tint3, trail, floor, cells, onBass, onDeath and deathCount.
 // Also `loop` of the design: 'loop' (as before), 'mirror' (there and back), 'once', or 'day' (the length is the whole day);
 // the ease 'step', which stays and then jumps; keys of blur, glow, tone, warp, radius, count and volume;
 //   text: back, backColor, backOpacity, backPad, backRadius; wrap (pixels), maxLines, leading (percent);
@@ -73,7 +76,7 @@ class WallKilnPlayer {
         const used = new Set();
         for (const l of this.layers) {
             if (l.asset) { used.add(l.asset); this.load(l); }
-            for (const name of [l.clip === 'picture' && l.clipAsset, l.mask]) if (name) { used.add(name); this.load({ asset: name }); }
+            for (const name of [l.clip === 'picture' && l.clipAsset, l.mask, l.from === 'picture' && l.fromAsset]) if (name) { used.add(name); this.load({ asset: name }); }
             for (const e of l.effects || []) for (const name of [e.mask, e.asset]) if (name) { used.add(name); this.load({ asset: name }); }
             if (l.fontAsset) this.loadFont(l.fontAsset);
         }
@@ -252,7 +255,7 @@ class WallKilnPlayer {
         const on = l => { const t = this.touch.get(l.id); return this.shown(l) !== !!(t && t.flipped) || this.reacting(l); };
         const layers = this.layers;
         return layers.some(l => on(l) && (['video', 'particles', 'sound'].includes(l.type) ||
-            (l.anim && l.anim !== 'none') || (l.type === 'image' && l.fps > 0 && (l.cols > 1 || l.rows > 1)) || (l.type === 'model' && this.stirs(l)) || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.cover && this.fresh(l) < 1) || this.flows(l) || (l.keys && this.keysRun()))) ||
+            (l.anim && l.anim !== 'none') || (l.type === 'image' && l.fps > 0 && (l.cols > 1 || l.rows > 1)) || (l.type === 'model' && this.stirs(l)) || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.cover && this.fresh(l) < 1) || this.flows(l) || (l.way && l.waySpeed) || (l.curve && l.curveSpeed) || (l.keys && this.keysRun()))) ||
             (Math.abs(this.look.x - this.mouse.x) + Math.abs(this.look.y - this.mouse.y) > 0.002 && layers.some(l => l.parallax || l.toMouse || WallKilnEffects.of(l).some(e => WallKilnEffects.KINDS[e.kind].look)));
     }
     flows(l) { return !!l.effects && WallKilnEffects.of(l).some(e => { const m = WallKilnEffects.KINDS[e.kind].moves; return m && m(e, { drops: this.drops.length }); }); }
@@ -308,6 +311,7 @@ class WallKilnPlayer {
         const look = this.options.view || { zoom: 1, x: 0, y: 0 }; // the editor may look closer
         const k = (this.options.contain ? Math.min(W / d.width, H / d.height) : Math.max(W / d.width, H / d.height)) * look.zoom;
         this.scale = k; this.left = (W - d.width * k) / 2 + look.x; this.top = (H - d.height * k) / 2 + look.y;
+        if (this.layers.some(l => l.onBass)) { const all = this.beats = this.beats || new Map(); all.set(Math.floor(this.time * 10), this.bass); if (all.size > 700) for (const k of [...all.keys()].slice(0, 100)) all.delete(k); }
         this.drops = this.drops.filter(d => now - d.born < 3500);
         const layers = this.order(this.layers), alone = new Set(layers.filter(l => l.type === 'adjust' && l.only && l.group && this.shown(l)).map(l => l.group));
         let to = g, apart = null; this.board = this.canvas; this.lamps = layers.filter(l => l.type === 'lamp');
@@ -399,6 +403,10 @@ class WallKilnPlayer {
             else if (l.anim === 'blink') p.alpha *= 1 - (0.5 + 0.5 * Math.sin(t * 2.4)) * Math.min(1, 0.8 * a);
             else if (l.anim === 'zoom') p.size *= 1 + (0.5 - 0.5 * Math.cos(t * 0.25)) * 0.2 * a;
         }
+        if (l.way && !this.still(l)) {
+            const way = this.wayOf(l.way);
+            if (way) { const q = way.at((l.wayAt || 0) / 100 + (l.waySpeed || 0) * this.time / Math.max(1, way.long)); p.x += q.x - l.x; p.y += q.y - l.y; if (l.wayTurn !== false) p.rot += q.rot; }
+        }
         if (l.anchor && l.anchor !== 'none') { const d = this.drift(l); p.x += d.x; p.y += d.y; }
         if (l.parallax) { p.x -= this.look.x * l.parallax * 1.2; p.y -= this.look.y * l.parallax * 0.8; }
         if (l.bass) p.size *= 1 + this.bass * l.bass / 100 * 0.35;
@@ -430,6 +438,28 @@ class WallKilnPlayer {
             : { x: ((m.x + 1) / 2 * this.canvas.width - this.left) / this.scale, y: ((m.y + 1) / 2 * this.canvas.height - this.top) / this.scale };
     }
     // A point of the design as the layer at `p` sees it, from its middle.
+    // The form of a path layer in its own box.
+    formOf(id) {
+        const raw = id && this.layers.find(o => o.id === id && o.type === 'path'); if (!raw) return null;
+        const o = this.now(raw), all = this.ways = this.ways || new Map(), had = all.get(id);
+        if (had && had.points === o.points && had.closed === o.closed && had.w === o.w && had.h === o.h) { had.o = o; return had; }
+        const made = { points: o.points, closed: o.closed, w: o.w, h: o.h, o, way: new WallKilnWay(o.points, o.closed, o.w, o.h) }; all.set(id, made); return made;
+    }
+    // A path as it lies in the design.
+    wayOf(id) {
+        const f = this.formOf(id); if (!f || !f.way.line.length) return null;
+        const o = f.o, a = (o.rot || 0) * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), d = o.anchor && o.anchor !== 'none' ? this.drift(o) : { x: 0, y: 0 };
+        return { long: f.way.long, closed: f.way.closed, at: part => { const q = f.way.at(part); return { x: o.x + d.x + q.x * c - q.y * s, y: o.y + d.y + q.x * s + q.y * c, rot: q.rot + a }; } };
+    }
+    // The cells of a 64 x 64 grid where a picture is not clear.
+    spotsOf(name) {
+        const m = this.ready(name); if (!m) return null;
+        this.spots = this.spots || new Map(); if (this.spots.has(name)) return this.spots.get(name);
+        const out = [], c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.drawImage(m, 0, 0, 64, 64);
+        try { const d = g.getImageData(0, 0, 64, 64).data; for (let i = 0; i < 4096; i++) if (d[i * 4 + 3] > 100) out.push([i % 64, i >> 6]); } catch { /* a page opened as a file: everywhere, then */ }
+        this.spots.set(name, out); return out;
+    }
+    bassAt(time) { const b = this.beats && this.beats.get(Math.floor(time * 10)); return b == null ? this.bass : b; }
     static within(p, at) {
         const x = at.x - p.x, y = at.y - p.y, c = Math.cos(p.rot), s = Math.sin(p.rot);
         return { x: (x * c + y * s) / p.size, y: (y * c - x * s) / p.size };
@@ -858,6 +888,7 @@ class WallKilnPlayer {
     // Width and height of a layer in the design.
     box(l) {
         if (l.type === 'text' || l.type === 'clock') {
+            const f = l.curve && this.formOf(l.curve); if (f && f.way.long) return { w: f.w + l.size * 1.5, h: f.h + l.size * 1.5, line: l.size, pad: 0, lines: [this.lines(l).join(' ')], way: f.way };
             const g = this.g;
             g.save();
             this.font(g, l);
@@ -996,6 +1027,7 @@ class WallKilnPlayer {
     }
     draw_text(g, l) {
         const b = this.box(l), lines = b.lines, inner = b.w / 2 - b.pad;
+        if (b.way) { this.drawAlong(g, l, b.way, lines[0]); return; }
         if (l.back) {
             const alpha = g.globalAlpha; g.globalAlpha = alpha * (l.backOpacity == null ? 60 : l.backOpacity) / 100;
             g.fillStyle = l.backColor || '#000000'; g.beginPath(); g.roundRect(-b.w / 2, -b.h / 2, b.w, b.h, Math.max(0, Math.min(l.backRadius == null ? 16 : l.backRadius, b.w / 2, b.h / 2))); g.fill();
@@ -1048,6 +1080,20 @@ class WallKilnPlayer {
         f.addColorStop(1, l.clear ? (l.color2 || '#000000') + '00' : l.color2 || '#000000');
         return f;
     }
+    // Letters along a path, each turned as the path is there.
+    drawAlong(g, l, way, text) {
+        this.font(g, l); g.fillStyle = this.value(l, 'color') || '#fff'; g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+        const above = -(l.stroke || 0) - l.size * 0.12, long = g.measureText(text).width, start = way.long * (l.curveAt == null ? 50 : l.curveAt) / 100 + (this.still(l) ? 0 : (l.curveSpeed || 0) * this.time) - (l.align === 'left' ? 0 : l.align === 'right' ? long : long / 2);
+        if (l.stroke) { g.strokeStyle = l.strokeColor || '#000'; g.lineWidth = l.stroke * 2; g.lineJoin = 'round'; }
+        const put = []; let before = 0, done = ''; for (const letter of [...text].slice(0, 2000)) { done += letter; const after = g.measureText(done).width, at = start + (before + after) / 2; before = after; if (letter !== ' ' && way.long && (way.closed || (at >= 0 && at <= way.long))) put.push([letter, way.at(at / way.long)]); }
+        g.letterSpacing = '0px';
+        for (const back of l.stroke ? [true, false] : [false]) for (const [letter, q] of put) { g.save(); g.translate(q.x, q.y); g.rotate(q.rot); if (back) g.strokeText(letter, 0, above); else g.fillText(letter, 0, above); g.restore(); }
+    }
+    draw_path(g, l) {
+        const f = this.formOf(l.id); if (!f || !(l.stroke > 0) || f.way.line.length < 2) return;
+        g.beginPath(); for (const p of f.way.line) g.lineTo(p.x, p.y); if (f.way.closed) g.closePath();
+        g.strokeStyle = this.value(l, 'color') || '#fff'; g.lineWidth = l.stroke; g.lineJoin = g.lineCap = 'round'; if (l.dash > 0) g.setLineDash([l.dash, l.dash + l.stroke]); g.stroke(); g.setLineDash([]);
+    }
     draw_shape(g, l) {
         g.beginPath();
         if (l.shape === 'ellipse') g.ellipse(0, 0, l.w / 2, l.h / 2, 0, 0, 7);
@@ -1072,7 +1118,7 @@ class WallKilnPlayer {
         };
         g.beginPath(); g.rect(-w / 2, -h / 2, w, h); g.clip();
         g.fillStyle = g.strokeStyle = this.value(l, 'color') || '#fff';
-        if (kind === 'own') { this.ownParticles(g, l, n, rnd, put, base); return; }
+        if (kind === 'own') { WallKilnParticles.draw(this, g, l, n, rnd, put, base); return; }
         for (let i = 0; i < n; i++) {
             const a = rnd(i, 1), b = rnd(i, 2), c = rnd(i, 3), near = 0.35 + 0.65 * c;
             let x = a * w, y = b * h, r = 1 + 3 * c, alpha = near;
@@ -1101,23 +1147,6 @@ class WallKilnPlayer {
         }
     }
     // Particles as the user wants them: with a picture, from somewhere, in a direction.
-    ownParticles(g, l, n, rnd, put, base) {
-        const w = l.w, h = l.h, or = (v, other) => v == null ? other : +v, m = this.ready(l.asset), life = Math.max(0.2, or(l.life, 6)), v = or(l.flow, 50) * 3, grain = or(l.grain, 50) / 50;
-        const way = or(l.dir, 0) * Math.PI / 180, wide = or(l.spread, 40) * Math.PI / 180, fall = or(l.fall, 0) * 3, turn = or(l.turn, 0) / 50;
-        for (let i = 0; i < n; i++) {
-            const whole = this.time / life + rnd(i, 1), round = Math.floor(whole), part = whole - round, age = part * life, j = i + (round % 991) * 1013;
-            const a = rnd(j, 2), b = rnd(j, 3), c = rnd(j, 4), d = rnd(j, 5);
-            let x = a * w, y = b * h;
-            if (l.from === 'middle') { x = w / 2; y = h / 2; } else if (l.from === 'top') y = 0; else if (l.from === 'bottom') y = h; else if (l.from === 'left') x = 0; else if (l.from === 'right') x = w;
-            const go = way + (c - 0.5) * wide, fast = v * (0.5 + 0.5 * d);
-            x += Math.sin(go) * fast * age; y += -Math.cos(go) * fast * age + fall * age * age / 2;
-            g.globalAlpha = base * (l.fade === false ? 1 : Math.min(1, part * 8, (1 - part) * 3));
-            const [px, py] = put(x, y), near = 0.5 + 0.5 * rnd(i, 6);
-            if (!m) { g.beginPath(); g.arc(px, py, 5 * grain * near, 0, 7); g.fill(); continue; }
-            const mw = m.naturalWidth || m.width, mh = m.naturalHeight || m.height, s = 70 * grain * near / Math.max(mw, mh);
-            g.save(); g.translate(px, py); g.rotate((turn ? a * 7 : 0) + turn * age * (d > 0.5 ? 1 : -1)); g.drawImage(m, -mw * s / 2, -mh * s / 2, mw * s, mh * s); g.restore();
-        }
-    }
 
     // `at` from 0 to 1, low tones first; side 0 is left, 1 right.
     tone(side, at) {

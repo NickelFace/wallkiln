@@ -3,7 +3,7 @@
 //
 // state.js — the design, what is picked in it, undo, and changes to layers.
 'use strict';
-let design = null, title = '', describe = '', dirty = false;
+let design = null, title = '', describe = '', tags = [], license = '', moving = false, dirty = false;
 let picked = []; // ids of the picked layers
 let pickedKey = null; // the picked keyframe: { id, track, key }
 let history = [], future = [], held = null;
@@ -118,7 +118,7 @@ function insert(layers, shift) {
         for (const k of keysOf(l, 'place')) { k.x += shift; k.y += shift; }
         made.push(l);
     }
-    for (const l of made) { if (names[l.clickTarget]) l.clickTarget = names[l.clickTarget]; for (const e of l.effects || []) if (names[e.layer]) e.layer = names[e.layer]; }
+    for (const l of made) { for (const k of ['clickTarget', 'way', 'curve', 'fromPath', 'onDeath']) if (names[l[k]]) l[k] = names[l[k]]; for (const e of l.effects || []) if (names[e.layer]) e.layer = names[e.layer]; }
     const front = Math.max(-1, ...picks().map(l => design.layers.indexOf(l)));
     design.layers.splice(front < 0 ? design.layers.length : front + 1, 0, ...made);
     picked = made.map(l => l.id); pickedKey = null; stopBrush();
@@ -134,6 +134,7 @@ function newGroup() {
 }
 // The layers of a group lie together, where its front one is; a group of one is none.
 function tidy() {
+    tidyWays(design);
     const size = {};
     for (const l of design.layers) if (l.group) size[l.group] = (size[l.group] || 0) + 1;
     for (const l of design.layers) if (l.group && size[l.group] < 2) delete l.group;

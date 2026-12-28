@@ -62,6 +62,66 @@ const handleAt = p => { const all = free(); return all.length ? handles(frame(al
 const covers = (l, p) => { const f = frameOf(l), q = inward(f, p); return Math.abs(q.x) <= f.w / 2 && Math.abs(q.y) <= f.h / 2; };
 const under = p => [...design.layers].reverse().find(l => l.visible !== false && !l.locked && covers(l, p));
 
+// ── Drawing a path ── While `pen` is there, the mouse sets, moves and bends the points of a path.
+const penned = () => { const l = pen && find(pen.id); return l && l.type === 'path' ? l : null; };
+// A point and its handles in the design.
+function knots(l) { const f = frameOf(l); return l.points.map(p => ({ at: outward(f, p.x * f.w, p.y * f.h), in: outward(f, (p.x + p.ix) * f.w, (p.y + p.iy) * f.h), out: outward(f, (p.x + p.ox) * f.w, (p.y + p.oy) * f.h) })); }
+function startPen(l) { stopBrush(); if (trying) tryOut(false); play(false); pen = { id: l.id, at: -1 }; drawFields(); drawOver(); over.focus(); }
+function penAt(l, p) {
+    const all = knots(l), far = q => Math.hypot(q.x - p.x, q.y - p.y);
+    const bent = pen.at >= 0 && all[pen.at] ? ['in', 'out'].filter(k => far(all[pen.at].at) > 0 && Math.hypot(all[pen.at][k].x - all[pen.at].at.x, all[pen.at][k].y - all[pen.at].at.y) > 0).map(k => ({ i: pen.at, k, d: far(all[pen.at][k]) })) : [];
+    return [...bent, ...all.map((q, i) => ({ i, k: 'at', d: far(q.at) }))].filter(x => x.d < near(11)).sort((a, b) => a.d - b.d)[0] || null;
+}
+function penDown(e, p) {
+    const l = penned(), f = frameOf(l), hit = penAt(l, p), q = inward(f, p), points = l.points = l.points.map(x => ({ ...x }));
+    if (hit && e.altKey) {
+        // A corner becomes round and a round point a corner.
+        const x = points[hit.i], n = points.length, a = points[(hit.i + n - 1) % n], b = points[(hit.i + 1) % n];
+        if (x.ix || x.iy || x.ox || x.oy) Object.assign(x, { ix: 0, iy: 0, ox: 0, oy: 0 }); else Object.assign(x, { ix: (a.x - b.x) / 6, iy: (a.y - b.y) / 6, ox: (b.x - a.x) / 6, oy: (b.y - a.y) / 6 });
+        pen.at = hit.i; refit(l); change(); keep(); drawFields(); return;
+    }
+    if (hit) { pen.at = hit.i; drag = { kind: 'pen', k: hit.k, was: { size: 0 } }; }
+    else {
+        if (points.length >= WallKilnWay.MOST) return;
+        // On the line between two points a new one goes between them, else at the end.
+        let where = points.length; const way = new WallKilnWay(l.points, l.closed, f.w, f.h), fine = near(9); let best = fine;
+        for (let i = 0; i < points.length - (l.closed ? 0 : 1); i++) { const one = new WallKilnWay([points[i], points[(i + 1) % points.length]], false, f.w, f.h); for (let k = 0; k <= 60; k++) { const w = one.at(k / 60), d = Math.hypot(w.x - q.x, w.y - q.y); if (d < best) { best = d; where = i + 1; } } }
+        if (!way.line.length && !points.length) where = 0;
+        points.splice(where, 0, { x: q.x / f.w, y: q.y / f.h, ix: 0, iy: 0, ox: 0, oy: 0 }); pen.at = where; drag = { kind: 'pen', k: 'out', fresh: true, was: { size: 0 }, changed: true }; change();
+    }
+    drag.from = p; drawOver();
+}
+function penMove(e, p) {
+    const l = penned(); if (!l || !l.points[pen.at]) return;
+    if (!drag.changed && Math.hypot(p.x - drag.from.x, p.y - drag.from.y) < near(3)) return;
+    if (drag.fresh && Math.hypot(p.x - drag.from.x, p.y - drag.from.y) < near(6)) return;
+    const f = frameOf(l), q = inward(f, p), x = l.points[pen.at], h = { x: q.x / f.w - x.x, y: q.y / f.h - x.y };
+    if (drag.k === 'at') { x.x = q.x / f.w; x.y = q.y / f.h; }
+    else { const other = drag.k === 'in' ? 'o' : 'i', this_ = drag.k === 'in' ? 'i' : 'o'; x[this_ + 'x'] = h.x; x[this_ + 'y'] = h.y; if (!e.altKey) { x[other + 'x'] = -h.x; x[other + 'y'] = -h.y; } }
+    l.points = [...l.points]; drag.changed = true; change(); drawOver();
+}
+// The box of the layer fits the path again; the path stays where it is.
+function refit(l) {
+    const f = frameOf(l), line = new WallKilnWay(l.points, l.closed, f.w, f.h).line; if (!line.length) return;
+    const xs = line.map(p => p.x), ys = line.map(p => p.y), x1 = Math.min(...xs), x2 = Math.max(...xs), y1 = Math.min(...ys), y2 = Math.max(...ys), cx = (x1 + x2) / 2, cy = (y1 + y2) / 2, w = Math.max(4, x2 - x1), h = Math.max(4, y2 - y1), c = outward(f, cx, cy), n = v => round(v, 5);
+    l.points = l.points.map(p => ({ x: n((p.x * f.w - cx) / w), y: n((p.y * f.h - cy) / h), ix: n(p.ix * f.w / w), iy: n(p.iy * f.h / h), ox: n(p.ox * f.w / w), oy: n(p.oy * f.h / h) }));
+    for (const [k, v] of Object.entries({ x: c.x, y: c.y, w, h })) write(l, k, round(v, 2));
+}
+function removePoint() {
+    const l = penned(); if (!l) return false;
+    if (l.points[pen.at] && l.points.length > 2) { l.points = l.points.filter((_, i) => i !== pen.at); pen.at = -1; refit(l); change(); keep(); drawFields(); drawOver(); }
+    return true;
+}
+function drawPen(g, at, l) {
+    const d = devicePixelRatio, all = knots(l), way = player.wayOf(l.id);
+    g.lineWidth = 1.5 * d; g.strokeStyle = '#d9713c'; if (way) { g.beginPath(); for (let i = 0; i <= 300; i++) g.lineTo(...at(way.at(i / 300))); g.stroke(); }
+    all.forEach((q, i) => {
+        const [x, y] = at(q.at);
+        if (i === pen.at) for (const k of ['in', 'out']) { const [hx, hy] = at(q[k]); if (Math.hypot(hx - x, hy - y) < 1) continue; g.strokeStyle = '#ffc24b'; g.beginPath(); g.moveTo(x, y); g.lineTo(hx, hy); g.stroke(); g.fillStyle = '#ffc24b'; g.beginPath(); g.arc(hx, hy, 4.5 * d, 0, 7); g.fill(); }
+        g.strokeStyle = '#d9713c'; g.fillStyle = i === pen.at ? '#ffc24b' : '#fff'; g.beginPath(); g.rect(x - 5 * d, y - 5 * d, 10 * d, 10 * d); g.fill(); g.stroke();
+    });
+}
+
 // ── What is drawn over the picture ──
 function drawOver() {
     const g = over.getContext('2d'), d = devicePixelRatio, k = player.scale;
@@ -82,6 +142,9 @@ function drawOver() {
         g.fillStyle = 'rgba(255,194,75,0.12)'; g.beginPath(); g.rect(x1, y1, x2 - x1, y2 - y1); g.fill(); g.stroke();
     }
     if (brush) { drawBrush(g); return; }
+    if (penned()) { drawPen(g, at, penned()); return; }
+    // A path is seen while it is picked, also a hidden one.
+    for (const l of picks()) if (l.type === 'path') { const way = player.wayOf(l.id); if (way) { g.lineWidth = d; g.strokeStyle = '#ffc24b'; g.beginPath(); for (let i = 0; i <= 200; i++) g.lineTo(...at(way.at(i / 200))); g.stroke(); } }
     const seenNow = picks().filter(l => l.visible !== false), all = free(); if (!seenNow.length) return;
     drawPath(g, at, seenNow);
     g.lineWidth = d; g.strokeStyle = '#8a8da3'; for (const l of seenNow) if (l.locked || all.length > 1) outline(frameOf(l));
@@ -128,6 +191,7 @@ over.onpointerdown = e => {
     if (e.button) return;
     if (trying) { over.setPointerCapture(e.pointerId); pointAt(toDesign(e)); player.press(); return; }
     if (brush) { drag = { kind: 'paint' }; brush.last = null; over.setPointerCapture(e.pointerId); over.focus(); dab(toDesign(e)); return; }
+    if (penned()) { over.setPointerCapture(e.pointerId); over.focus(); penDown(e, toDesign(e)); return; }
     const p = toDesign(e), h = !e.shiftKey && handleAt(p), hit = under(p);
     play(false);
     if (h) drag = { kind: h.kind, h, from: p };
@@ -146,13 +210,15 @@ over.onpointerdown = e => {
     over.setPointerCapture(e.pointerId); over.focus();
 };
 // One layer of a group alone.
-over.ondblclick = e => { if (brush || trying) return; const hit = under(toDesign(e)); if (hit && hit.group) select([hit.id]); };
+over.ondblclick = e => { if (brush || pen || trying) return; const hit = under(toDesign(e)); if (hit && hit.group) select([hit.id]); };
 
 over.onpointermove = e => {
     const p = toDesign(e);
     pointAt(p);
     if (trying) { over.style.cursor = 'default'; return; }
     if (brush && (!drag || drag.kind === 'paint')) { brush.at = p; over.style.cursor = 'none'; if (drag) dab(p); else drawOver(); return; }
+    if (penned() && drag && drag.kind === 'pen') { penMove(e, p); return; }
+    if (penned() && !drag) { over.style.cursor = penAt(penned(), p) ? 'move' : 'crosshair'; return; }
     if (!drag) { const h = handleAt(p); over.style.cursor = h ? (h.kind === 'turn' || h.kind === 'tilt' ? 'grab' : h.kind === 'move' || h.kind === 'depth' ? 'move' : h.kind === 'stretch' ? 'pointer' : h.sx === h.sy ? 'nwse-resize' : 'nesw-resize') : under(p) ? 'move' : 'default'; return; }
     if (drag.kind === 'pan') { const c = inCanvas(e); look.x = drag.was.x + c.x - drag.from.x; look.y = drag.was.y + c.y - drag.from.y; looked(); return; }
     if (drag.kind === 'frame') {
@@ -173,6 +239,7 @@ over.onpointerup = over.onpointercancel = e => {
     if (!drag) return;
     const d = drag; drag = null; guides = [];
     if (d.kind === 'paint') { if (brush) keepMask(); return; }
+    if (d.kind === 'pen') { const l = penned(); if (l && d.changed) { refit(l); change(); keep(); drawFields(); } drawOver(); return; }
     if (d.kind === 'frame' && !d.drawn && d.hit) toggle(withGroup(d.hit));
     if (d.changed) keep();
     else if (d.front && !picked.includes(d.front.id)) select(withGroup(d.front));
