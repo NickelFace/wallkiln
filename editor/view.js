@@ -25,7 +25,7 @@ function see(key, value) {
     try { localStorage.setItem(SEEN, JSON.stringify(seeing)); } catch { /* not remembered */ }
     for (const b of $('looks').children) { b.classList.toggle('on', !!seeing[b.dataset.look]); b.ariaPressed = !!seeing[b.dataset.look]; }
     $('frames').hidden = !seeing.frames; $('screen').value = seeing.screen;
-    if (player) { player.wake(); drawOver(); }
+    if (player) { showPart(); player.wake(); drawOver(); }
 }
 // Between two lines of the grid: fewer pixels when one looks closer.
 function gridStep() {
@@ -37,6 +37,7 @@ function shown(shape) {
     const [a, b] = shape.split(':').map(Number), w = Math.min(design.width, design.height * a / b), h = Math.min(design.height, design.width * b / a);
     return { x: (design.width - w) / 2, y: (design.height - h) / 2, w, h };
 }
+const showPart = () => { player.options.part = seeing.screen ? shown(seeing.screen) : null; };
 // Drawn over the picture, under the handles.
 function drawView(g, at) {
     const d = devicePixelRatio, k = player.scale;

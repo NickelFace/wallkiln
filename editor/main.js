@@ -58,7 +58,7 @@ function showStart() {
 function begin(d) {
     design = d; picked = []; pickedKey = null; history = [JSON.stringify(design)]; future = [];
     if (player) { player.at = 0; player.set(design); } else player = new WallKilnPlayer(view, design, { editing: true, contain: true, view: look, sandbox: 'sandbox.html', say: heardCode, drawn: () => { if (player && player.playing) moved(); } });
-    fit(); refresh();
+    showPart(); fit(); refresh();
 }
 
 // ── Start ──

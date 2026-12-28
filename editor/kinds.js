@@ -10,6 +10,8 @@ const COMMON = { visible: true, opacity: 100, rot: 0, anim: 'none', speed: 50, a
 const SHEET = { cols: 1, rows: 1, row: 0, frame: 0, fps: 0 };
 const OWN = { from: 'all', dir: 0, spread: 40, life: 6, fall: 0, turn: 0, fade: true, pull: 0 }; // of particles
 const LETTERS = { size: 90, font: 'Segoe UI', weight: 400, italic: false, color: '#ffffff', align: 'center', spacing: 0, stroke: 0, strokeColor: '#000000' };
+// Of letters and of every layer; only what differs is kept with a layer.
+const PLAIN = { back: false, backColor: '#000000', backOpacity: 60, backPad: 24, backRadius: 16, wrap: 0, maxLines: 0, leading: 100, anchor: 'none' };
 const TYPES = {
     image: { name: T('Picture', 'Картинка'), sign: '▣', pick: 'image/png,image/jpeg,image/webp,image/gif,image/bmp', make: { fit: 'cover', radius: 0 } },
     video: { name: T('Video', 'Видео'), sign: '▶', pick: 'video/mp4,video/webm', make: { fit: 'cover', radius: 0, volume: 0, rate: 100 } },
@@ -46,7 +48,26 @@ const FORMATS = [['HH:mm', '23:59'], ['HH:mm:ss', '23:59:59'], ['h:mm A', '11:59
     ['DD.MM.YYYY', '31.12.2026'], ['DD/MM/YYYY', '31/12/2026'], ['MMMM D, YYYY', 'December 31, 2026'], ['YYYY-MM-DD', '2026-12-31']];
 const FORMS = [['knot', T('Knot', 'Узел')], ['ring', T('Ring', 'Кольцо')], ['ball', T('Ball', 'Шар')], ['cube', T('Cube', 'Куб')]];
 const MATERIALS = [['file', T('From the file', 'Из файла')], ['own', T('My own', 'Свои')]];
-const EASES = [['linear', T('Even', 'Ровно')], ['in', T('Slow start', 'Плавное начало')], ['out', T('Slow end', 'Плавный конец')], ['in-out', T('Slow start and end', 'Плавно с обеих сторон')]];
+const EASES = [['linear', T('Even', 'Ровно')], ['in', T('Slow start', 'Плавное начало')], ['out', T('Slow end', 'Плавный конец')], ['in-out', T('Slow start and end', 'Плавно с обеих сторон')], ['step', T('Jump at the end', 'Скачком в конце')]];
+const LOOPS = [['loop', T('Over again', 'По кругу')], ['mirror', T('There and back', 'Туда и обратно')], ['once', T('Once', 'Один раз')], ['day', T('Over the day', 'За сутки')]];
+const ANCHORS = [['none', T('None', 'Нет')], ['left', T('Left', 'Слева')], ['right', T('Right', 'Справа')], ['top', T('Top', 'Сверху')], ['bottom', T('Bottom', 'Снизу')], ['top-left', T('Top left', 'Сверху слева')], ['top-right', T('Top right', 'Сверху справа')], ['bottom-left', T('Bottom left', 'Снизу слева')], ['bottom-right', T('Bottom right', 'Снизу справа')]];
+
+// The parts of a layer that can have keyframes, with the values each holds.
+function tracks(l) {
+    const t = [['place', T('Place', 'Положение'), ['x', 'y']], ['size', T('Size', 'Размер'), l.size != null ? ['size'] : ['w', 'h']],
+        ['rot', T('Turn', 'Поворот'), ['rot']], ['opacity', T('Opacity', 'Видимость'), ['opacity']]];
+    if (l.type === 'model') t.push(['tilt', T('Turn in depth', 'Поворот 3D'), ['rotX', 'rotY']], ['depth', T('Nearer, farther', 'Ближе, дальше'), ['z']]);
+    if (l.color != null) t.push(['color', T('Colour', 'Цвет'), ['color']]);
+    return [...t, ...moreTracks(l)];
+}
+// Those that are not shown until they are asked for.
+function moreTracks(l) {
+    const t = [['blur', T('Blur', 'Размытие'), ['blur']], ['glow', T('Glow, shadow', 'Свечение, тень'), ['glow']], ['tone', T('Colours', 'Цвета'), ['bright', 'contrast', 'saturate', 'hue']], ['warp', T('Bending', 'Искажение'), ['warpAmount']]];
+    if (l.radius != null) t.push(['radius', T('Round corners', 'Скругление'), ['radius']]);
+    if (l.type === 'particles') t.push(['count', T('How many', 'Количество'), ['count']]);
+    if (l.type === 'video') t.push(['volume', T('Volume', 'Громкость'), ['volume']]);
+    return t;
+}
 
 // An earlier WallKiln says that it cannot open what it does not know: keyframes
 // and groups came with 0.4.0, effects and reactions with 0.8.0, code with 0.9.0,
@@ -58,7 +79,8 @@ function formatOf(design) {
     const sheets = l => l.pixel || l.flip || l.sortY || l.cols > 1 || l.rows > 1;
     const scripts = WallKilnScripts.of(design);
     const pressesOrSounds = s => /\b(cursorDown|cursorUp|playSound)\b/.test(s.code);
-    if ((design.settings || []).length) return 8;
+    const eighth = l => Object.keys(PLAIN).some(n => l[n] != null && l[n] !== PLAIN[n]) || Object.entries(l.keys || {}).some(([t, keys]) => moreTracks(l).some(m => m[0] === t) || keys.some(key => key.e === 'step'));
+    if ((design.settings || []).length || (design.loop && design.loop !== 'loop') || all.some(eighth)) return 8;
     if (all.some(l => l.type === 'model')) return 7;
     if ((design.sounds || []).length || all.some(sheets) || scripts.some(s => /\.\s*(row|frame|fps|flip)\s*=[^=]/.test(s.code) || pressesOrSounds(s))) return 6;
     return scripts.length ? 5 : all.some(acts) ? 4 : all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;

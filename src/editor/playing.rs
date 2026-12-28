@@ -81,3 +81,48 @@ fn a_setting_that_is_gone_leaves_nothing_behind() {
     assert!(of[0]["layers"][1].get("showWhen").is_none() && of[0]["layers"][2].get("bind").is_none());
     assert!(of[1].get("settings").is_none() && of[1]["layers"][0].get("bind").is_none());
 }
+
+#[test]
+fn keyframes_go_round_there_and_back_once_or_with_the_day() {
+    let of = said(
+        "const at = (loop, ...times) => times.map(t => +WallKilnPlayer.along(loop, t, 10, 6).toFixed(3));
+         const p = play({ loop: 'mirror', length: 10 }, { editing: true }); p.at = 9; const way = []; for (let i = 0; i < 4; i++) { p.go(4, 10); way.push(+p.at.toFixed(3)); }
+         return [at(undefined, 3, 13, 27), at('mirror', 3, 13, 27), at('once', 3, 13, 27), at('day', 3, 13, 27), way];",
+    );
+    assert_eq!(of, json!([[3, 3, 7], [3, 7, 7], [3, 10, 10], [2.5, 2.5, 2.5], [7, 3, 1, 5]]));
+}
+
+#[test]
+fn a_step_stays_and_then_jumps_and_effects_have_keyframes() {
+    let of = said(
+        "const l = { id: 'l1', type: 'shape', name: 'A', w: 10, h: 10, radius: 0, keys: { blur: [{ t: 0, blur: 0, e: 'step' }, { t: 5, blur: 20, e: 'linear' }, { t: 10, blur: 40, e: 'linear' }] } };
+         const p = play({ layers: [l] }), see = t => { p.at = t; return p.now(l).blur; };
+         return [see(0), see(4.9), see(5), see(7.5), formatOf({ layers: [l] }), formatOf({ layers: [], loop: 'once' }), formatOf({ layers: [], loop: 'loop' }), p.keysRun()];",
+    );
+    assert_eq!(of, json!([0, 0, 20, 30, 8, 8, 1, true]));
+}
+
+#[test]
+fn long_text_is_broken_and_cut() {
+    // Each letter of the stand-in is 10 pixels wide.
+    let of = said(
+        "const l = { id: 'l1', type: 'text', name: 'A', size: 10, text: 'one two three four\\nabcdefghijklmnop' }, p = play({ layers: [l] });
+         const lines = more => p.box({ ...l, ...more }).lines, plain = p.box(l), back = p.box({ ...l, back: true, backPad: 7 });
+         return [lines({ wrap: 100 }), lines({ wrap: 100, maxLines: 2 }), lines({}), back.w - plain.w, back.h - plain.h, p.box({ ...l, leading: 200 }).h / plain.h];",
+    );
+    assert_eq!(of[0], json!(["one two", "three four", "abcdefghij", "klmnop"]));
+    assert_eq!(of[1], json!(["one two", "three fou…"]));
+    assert_eq!(of[2], json!(["one two three four", "abcdefghijklmnop"]));
+    assert_eq!((&of[3], &of[4], &of[5]), (&json!(14), &json!(14), &json!(2)));
+}
+
+#[test]
+fn a_layer_keeps_its_distance_to_the_edge_of_any_screen() {
+    let of = said(
+        "const l = { id: 'l1', type: 'shape', name: 'A', w: 100, h: 100, x: 1800, y: 100, anchor: 'top-right' }, p = play({ layers: [l] });
+         return [[3840, 1080], [1080, 1920], [1920, 1080]].map(([w, h]) => {
+             p.canvas.width = w; p.canvas.height = h; p.draw(1000); const at = p.place(l);
+             return [Math.round(w / p.scale - (at.x + p.left / p.scale)), Math.round(at.y + p.top / p.scale)]; });",
+    );
+    assert_eq!(of, json!([[120, 100], [120, 100], [120, 100]]));
+}

@@ -20,6 +20,7 @@ class WallKilnScripts {
         bright: [0, 200], contrast: [0, 200], saturate: [0, 200], hue: [-1e6, 1e6], radius: [0, 8192], spacing: [-100, 300], stroke: [0, 60], angle: [-1e6, 1e6],
         count: [1, 800], grain: [1, 200], flow: [0, 200], pull: [-100, 100], gain: [0, 300], thickness: [1, 100], warpAmount: [0, 120], warpSize: [10, 1000],
         z: [-1e5, 1e5], rotX: [-1e6, 1e6], rotY: [-1e6, 1e6], metal: [0, 100], rough: [0, 100], emit: [0, 300], light: [0, 400], lightDir: [-1e6, 1e6], lightHigh: [-90, 90], ambient: [0, 300], rim: [0, 300], act: [0, 64], actSpeed: [-400, 400],
+        wrap: [0, 16384], maxLines: [0, 100], leading: [50, 300], back: 'switch', backColor: 'color', backOpacity: [0, 100], backPad: [0, 400], backRadius: [0, 400],
         row: [0, 63], frame: [0, 1e6], fps: [0, 60], flip: 'switch',
         color: 'color', color2: 'color', glowColor: 'color', strokeColor: 'color', lightColor: 'color', rimColor: 'color', text: 'text', format: 'text', visible: 'switch',
     };

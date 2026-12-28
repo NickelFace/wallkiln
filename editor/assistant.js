@@ -8,7 +8,7 @@
 const pairs = (...names) => names.map(n => [n]);
 const CHOICES = {
     anim: ANIMS, blend: BLENDS, warp: WARPS, clip: CLIPS, hover: HOVERS, click: CLICKS, from: FROMS, weight: [[100], [300], [400], [600], [800]],
-    fit: pairs('cover', 'contain', 'stretch'), gradient: pairs('none', 'linear', 'radial'), shape: pairs('rect', 'ellipse'), form: FORMS, material: MATERIALS, align: pairs('left', 'center', 'right'),
+    fit: pairs('cover', 'contain', 'stretch'), gradient: pairs('none', 'linear', 'radial'), shape: pairs('rect', 'ellipse'), form: FORMS, material: MATERIALS, align: pairs('left', 'center', 'right'), anchor: ANCHORS,
 };
 const KINDS = { particles: pairs('snow', 'rain', 'stars', 'fireflies', 'dust', 'bubbles', 'own'), sound: pairs('bars', 'mirror', 'ring', 'wave') };
 // What the sliders of the editor allow (fields.js). A huge count or blur would stop the computer.
@@ -17,6 +17,7 @@ const LIMITS = {
     blur: [0, 80], glow: [0, 120], bright: [0, 200], contrast: [0, 200], saturate: [0, 200], hue: [-180, 180], clipSoft: [0, 200], warpAmount: [0, 120], warpSize: [10, 1000], warpSpeed: [0, 200],
     dayFrom: [0, 24], dayTo: [0, 24], daySoft: [0, 240], radius: [0, 8192], volume: [0, 100], rate: [10, 300], size: [8, 2000], spacing: [-20, 100], stroke: [0, 60], angle: [0, 360],
     count: [5, 800], grain: [5, 200], flow: [0, 200], pull: [-100, 100], dir: [-180, 180], spread: [0, 360], life: [1, 30], fall: [-100, 100], turn: [0, 200], thickness: [5, 100], gain: [10, 300],
+    wrap: [0, 16384], maxLines: [0, 100], leading: [50, 300], backOpacity: [0, 100], backPad: [0, 400], backRadius: [0, 400],
     cols: [1, 64], rows: [1, 64], row: [0, 63], frame: [0, 1e6], fps: [0, 60],
     z: [-16384, 16384], rotX: [-36000, 36000], rotY: [-36000, 36000], spinX: [-720, 720], spinY: [-720, 720], lens: [5, 60], act: [0, 64], actSpeed: [0, 400], metal: [0, 100], rough: [0, 100], emit: [0, 300],
     light: [0, 400], lightDir: [-180, 180], lightHigh: [-90, 90], ambient: [0, 300], rim: [0, 300],
@@ -32,7 +33,8 @@ const ABOUT = {
     expose: 'people can hide it and change its colour and text in the settings of the wallpaper', locked: 'cannot be moved by hand in the editor', color2: 'second colour, of gradient or the second hand', clear: 'the gradient fades to nothing', fill: 'false: only the outline (stroke)',
     format: 'HH H hh h mm ss A, dddd ddd D DD, MMMM MMM MM M, YYYY YY, [plain text]; dates day, month, year unless asked otherwise, such as D MMMM YYYY', count: 'how many', grain: 'size of a particle', flow: 'speed of the particles',
     kind: 'what it looks like', pull: 'particles go to the mouse, or away when below 0', from: 'kind "own": where they start', dir: 'kind "own": direction, 0 is up', spread: 'kind "own": degrees', life: 'kind "own": seconds', fall: 'kind "own": gravity', turn: 'kind "own"', fade: 'kind "own"',
-    pixel: 'sharp pixels: pixel art grows without blurring; best when the wallpaper grows by a whole number, such as 640 x 360 on 1920 x 1080',
+    wrap: 'width in pixels at which lines are broken; 0 breaks them only where the text does', maxLines: 'more lines are cut off with …; 0 for all', leading: 'height of a line, percent', back: 'a plate behind the text',
+    anchor: 'on a screen of another shape the layer keeps its distance to this edge or corner', pixel: 'sharp pixels: pixel art grows without blurring; best when the wallpaper grows by a whole number, such as 640 x 360 on 1920 x 1080',
     flip: 'turns the picture left to right', cols: 'a sheet of frames: cells across; the layer shows one cell', rows: 'a sheet of frames: rows of cells, one for each motion',
     row: 'which row of the sheet plays', frame: 'which cell of the row is shown when fps is 0', fps: 'frames a second; the row plays in a loop',
     sortY: 'among neighbouring layers that have it, the one whose bottom is lower on the screen is drawn in front, as in a view from above',
@@ -45,9 +47,9 @@ const ABOUT = {
 // Every field of a type with its default.
 function fieldsOf(type) {
     const own = TYPES[type]; if (!own) throw Error('there is no layer type "' + type + '"; the types are ' + Object.keys(TYPES).join(', '));
-    const files = { image: { asset: '', ...SHEET, pixel: false, flip: false }, video: { asset: '' }, particles: { asset: '', ...OWN }, model: { asset: '' } }[type] || {}, letters = own.make.font ? { fontAsset: '' } : {};
+    const files = { image: { asset: '', ...SHEET, pixel: false, flip: false }, video: { asset: '' }, particles: { asset: '', ...OWN }, model: { asset: '' } }[type] || {}, { anchor, ...plate } = PLAIN, letters = own.make.font ? { fontAsset: '', ...plate } : {};
     const box = own.make.font ? {} : { w: 1920, h: 1080 };
-    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, bind: {}, showWhen: null, locked: false, sortY: false };
+    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, bind: {}, showWhen: null, anchor, locked: false, sortY: false };
 }
 const choicesOf = (type, key) => key === 'kind' ? KINDS[type] : key === 'shape' && type !== 'shape' ? null : CHOICES[key];
 const FILES = ['asset', 'fontAsset', 'clipAsset', 'mask'];
@@ -64,7 +66,8 @@ function reference(type) {
     const shared = Object.keys(fieldsOf('shape')).filter(k => Object.keys(TYPES).every(t => k in fieldsOf(t) && k !== 'name' && JSON.stringify(one(t)[k]) === JSON.stringify(one('shape')[k])));
     const pick = (o, yes) => Object.fromEntries(Object.entries(o).filter(([k]) => shared.includes(k) === yes));
     return { every_layer: pick(one('shape'), true), types: Object.fromEntries(Object.keys(TYPES).map(t => [t, pick(one(t), false)])),
-        keyframe_tracks: { place: ['x', 'y'], size: 'size for text and clock, w and h for the others', rot: ['rot'], opacity: ['opacity'], color: ['color'], tilt: 'rotX and rotY, only of model', depth: 'z, only of model' }, eases: EASES.map(e => e[0]), samples: samples() };
+        keyframe_tracks: { place: ['x', 'y'], size: 'size for text and clock, w and h for the others', rot: ['rot'], opacity: ['opacity'], color: ['color'], tilt: 'rotX and rotY, only of model', depth: 'z, only of model',
+            blur: ['blur'], glow: ['glow'], tone: ['bright', 'contrast', 'saturate', 'hue'], warp: ['warpAmount'], radius: 'radius, of image, video and shape', count: 'count, only of particles', volume: 'volume, only of video' }, eases: EASES.map(e => e[0]), samples: samples() };
 }
 const samples = () => TEMPLATES.filter(t => t[1]).map(t => t[0]);
 
@@ -95,7 +98,7 @@ function codeOf(v) {
     return v;
 }
 const layerOf = (d, id) => { const l = d.layers.find(l => l.id === id); if (!l) throw Error('there is no layer "' + id + '"; the layers are ' + (d.layers.map(l => l.id + ' (' + l.name + ')').join(', ') || 'none')); return l; };
-function tracksOf(l) { return { place: ['x', 'y'], size: l.size != null ? ['size'] : ['w', 'h'], rot: ['rot'], opacity: ['opacity'], ...(l.type === 'model' ? { tilt: ['rotX', 'rotY'], depth: ['z'] } : {}), ...(l.color != null ? { color: ['color'] } : {}) }; }
+const tracksOf = l => Object.fromEntries(tracks(l).map(([name, , values]) => [name, values]));
 
 function fill(d, l, fields) {
     for (const [k, v] of Object.entries(fields || {})) {
@@ -156,6 +159,7 @@ const ASK = {
         if (a.background != null) { if (!/^#[0-9a-f]{6}$/i.test(a.background)) throw Error('background is a colour like #101426'); d.background = a.background; }
         if (a.fps != null) { if (a.fps !== 30 && a.fps !== 60) throw Error('fps is 30 or 60'); d.fps = a.fps; }
         if (a.length != null) { if (typeof a.length !== 'number' || !(a.length >= 1 && a.length <= 600)) throw Error('length is 1 to 600 seconds'); d.length = a.length; }
+        if (a.loop != null) { if (!LOOPS.some(x => x[0] === a.loop)) throw Error('loop is one of ' + LOOPS.map(x => x[0]).join(', ')); if (a.loop === 'loop') delete d.loop; else d.loop = a.loop; }
         if (a.code != null) { if (codeOf(a.code)) d.code = a.code; else delete d.code; }
         if (a.sounds != null) {
             if (!Array.isArray(a.sounds) || a.sounds.length > 32 || !a.sounds.every(s => typeof s === 'string' && /\.(ogg|mp3|wav)$/i.test(s))) throw Error('sounds is a list of at most 32 sound files (OGG, MP3 or WAV) added with add_file');
@@ -190,7 +194,7 @@ const ASK = {
             const ease = k.ease || 'linear'; if (!EASES.some(e => e[0] === ease)) throw Error('ease is one of ' + EASES.map(e => e[0]).join(', '));
             const extra = Object.keys(k).find(n => !['t', 'ease', ...names].includes(n)); if (extra) throw Error('a keyframe of the track "' + a.track + '" has no "' + extra + '"; it has t, ease, ' + names.join(', '));
             // What is not said stays as the layer has it.
-            return { t: Math.round(k.t * 20) / 20, ...Object.fromEntries(names.map(n => [n, checked(l.type, n, k[n] === undefined ? l[n] : k[n])])), e: ease };
+            return { t: Math.round(k.t * 20) / 20, ...Object.fromEntries(names.map(n => [n, checked(l.type, n, k[n] === undefined ? l[n] ?? fieldsOf(l.type)[n] : k[n])])), e: ease };
         }).sort((p, q) => p.t - q.t);
         if (keys.some((k, i) => i && k.t === keys[i - 1].t)) throw Error('two keyframes of a track cannot be at the same moment (steps of 0.05 s)');
         if (keys.length) l.keys = { ...l.keys, [a.track]: keys };

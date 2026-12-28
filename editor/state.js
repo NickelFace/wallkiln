@@ -57,14 +57,6 @@ function select(ids) {
 function toggle(ids) { select(ids.every(id => picked.includes(id)) ? picked.filter(id => !ids.includes(id)) : [...new Set([...picked, ...ids])]); }
 
 // ── Values, which may be keyframes ──
-// The parts of a layer that can have keyframes, with the values each holds.
-function tracks(l) {
-    const t = [['place', T('Place', 'Положение'), ['x', 'y']], ['size', T('Size', 'Размер'), l.size != null ? ['size'] : ['w', 'h']],
-        ['rot', T('Turn', 'Поворот'), ['rot']], ['opacity', T('Opacity', 'Видимость'), ['opacity']]];
-    if (l.type === 'model') t.push(['tilt', T('Turn in depth', 'Поворот 3D'), ['rotX', 'rotY']], ['depth', T('Nearer, farther', 'Ближе, дальше'), ['z']]);
-    if (l.color != null) t.push(['color', T('Colour', 'Цвет'), ['color']]);
-    return t;
-}
 const trackOf = (l, name) => tracks(l).find(t => t[2].includes(name));
 const keysOf = (l, track) => (l.keys && l.keys[track]) || [];
 const STEP = 0.05; // seconds between two places a keyframe can have

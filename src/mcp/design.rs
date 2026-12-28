@@ -190,6 +190,7 @@ pub fn tools(wallpaper: &Value) -> Vec<Value> {
             "background": {"type": "string", "description": "colour like #101426"},
             "fps": {"type": "integer", "enum": [30, 60]},
             "length": {"type": "number", "description": "seconds until the keyframes start over, 1 to 600, 10 at first"},
+            "loop": {"type": "string", "enum": ["loop", "mirror", "once", "day"], "description": "how the keyframes play: over again, there and back, once, or with the length stretched over the 24 hours of the clock"},
             "title": {"type": "string"},
             "code": {"type": "string", "description": "JavaScript of the whole wallpaper, like the field \"code\" of a layer but without thisLayer; empty removes it"},
             "sounds": {"type": "array", "items": {"type": "string"}, "description": "sound files (added with add_file) that code plays with engine.playSound(file); an empty list removes them"},
@@ -270,10 +271,10 @@ pub fn tools(wallpaper: &Value) -> Vec<Value> {
              Put the first one again at the end so that nothing jumps.",
             json!({
                 "design": design, "layer": layer,
-                "track": {"type": "string", "enum": ["place", "size", "rot", "opacity", "color", "tilt", "depth"]},
+                "track": {"type": "string", "enum": ["place", "size", "rot", "opacity", "color", "tilt", "depth", "blur", "glow", "tone", "warp", "radius", "count", "volume"]},
                 "keys": {"type": "array", "items": {"type": "object"}, "description":
                     "like [{\"t\": 0, \"x\": 100, \"y\": 500, \"ease\": \"in-out\"}, {\"t\": 5, \"x\": 900, \"y\": 500}]; \
-                     t in seconds, ease (the way to the next): linear, in, out, in-out"},
+                     t in seconds, ease (the way to the next): linear, in, out, in-out, step (stays, then jumps)"},
             }),
             &["design", "layer", "track", "keys"],
         ),

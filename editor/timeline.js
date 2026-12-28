@@ -3,10 +3,12 @@
 //
 // timeline.js — keyframes of the picked layer, and playing them.
 'use strict';
+const opened = new Set(); // parts of a layer whose rows were asked for: 'l1 blur'
 const percent = t => (t / player.length() * 100) + '%';
 
 function play(on) {
     if (player.playing === on) return;
+    if (on && design.loop === 'once' && player.at >= player.length()) player.at = 0;
     player.playing = on; player.last = performance.now();
     $('play').textContent = on ? '❚❚' : '▶';
     if (!on) player.at = moment();
@@ -15,7 +17,8 @@ function play(on) {
 function goTo(t) { player.at = clamp(onStep(t), 0, player.length()); player.draw(performance.now()); moved(); }
 // The moment has changed: show it everywhere without making the rows anew.
 function moved() {
-    $('now').textContent = player.at.toFixed(2).padStart(5, '0');
+    $('now').textContent = design.loop === 'day' ? clockOf(Math.min(23.99, player.at / player.length() * 24)) : player.at.toFixed(2).padStart(5, '0');
+    if (player.playing && design.loop === 'once' && player.at >= player.length()) { play(false); return; }
     for (const line of document.querySelectorAll('#rows .head')) line.style.left = percent(player.at);
     for (const b of document.querySelectorAll('#rows button[data-track]')) { const l = find(b.dataset.layer); if (l) b.textContent = keyHere(l, b.dataset.track) ? '◆' : '◇'; }
     drawOver(); syncFields();
@@ -30,12 +33,15 @@ function follow(e, lane, to, done) {
     lane.onpointerup = lane.onpointercancel = () => { lane.onpointermove = lane.onpointerup = lane.onpointercancel = null; if (done) done(); };
 }
 
+const clockOf = h => String(Math.floor(h + 1e-6)).padStart(2, '0') + ':' + String(Math.round(((h + 1e-6) % 1) * 60) % 60).padStart(2, '0');
 function ruler() {
-    const length = player.length(), every = [0.5, 1, 2, 5, 10, 20, 30, 60].find(s => length / s <= 14) || 60, lane = el('div', { className: 'lane ruler' });
-    for (let t = 0; t <= length + 1e-6; t += every) { const m = el('span', { textContent: round(t, 1) }); m.style.left = percent(t); lane.append(m); }
+    let every = [0.5, 1, 2, 5, 10, 20, 30, 60].find(s => player.length() / s <= 14) || 60;
+    const length = player.length(), lane = el('div', { className: 'lane ruler' });
+    if (design.loop === 'day') every = length / 8;
+    for (let t = 0; t <= length + 1e-6; t += every) { const m = el('span', { textContent: design.loop === 'day' ? clockOf(t / length * 24) : round(t, 1) }); m.style.left = percent(t); lane.append(m); }
     lane.append(el('i', { className: 'head' }));
     lane.onpointerdown = e => { play(false); follow(e, lane, goTo); };
-    return el('div', { className: 'track' }, el('span', { className: 'label', textContent: T('Seconds', 'Секунды') }), lane);
+    return el('div', { className: 'track' }, el('span', { className: 'label', textContent: design.loop === 'day' ? T('Hours', 'Часы') : T('Seconds', 'Секунды') }), lane);
 }
 
 function mark(l, track, key, lane) {
@@ -67,6 +73,12 @@ function trackRow(l, [track, name]) {
     lane.append(...keys.map(k => mark(l, track, k, lane)), el('i', { className: 'head' }));
     lane.onpointerdown = e => { play(false); follow(e, lane, goTo); };
     return el('div', { className: 'track' }, el('span', { className: 'label' }, b, name), lane);
+}
+function rowsOf(l) {
+    const more = moreTracks(l), hidden = more.filter(([t]) => !keysOf(l, t).length && !opened.has(l.id + ' ' + t));
+    const s = el('select', { ariaLabel: T('More to change over time…', 'Что ещё менять…') }, el('option', { value: '', textContent: T('More to change over time…', 'Что ещё менять…') }), ...hidden.map(([t, name]) => el('option', { value: t, textContent: name })));
+    s.onchange = () => { opened.add(l.id + ' ' + s.value); drawTimeline(); };
+    return [...tracks(l).filter(([t]) => !hidden.some(h => h[0] === t)).map(t => trackRow(l, t)), ...(hidden.length ? [el('div', { className: 'track more' }, s)] : [])];
 }
 // A layer that is not picked: all its keyframes in one row.
 function layerRow(l) {
@@ -108,7 +120,7 @@ function drawTimeline() {
     // Undo and other changes make the keyframes anew: find the picked one again.
     if (pickedKey) { const o = find(pickedKey.id), key = o && keysOf(o, pickedKey.track).find(k => Math.abs(k.t - pickedKey.key.t) < STEP / 2); pickedKey = key && l === o ? { ...pickedKey, key } : null; }
     const keyed = design.layers.filter(x => x.keys).reverse();
-    rows.replaceChildren(ruler(), ...(l ? tracks(l).map(t => trackRow(l, t)) : keyed.map(layerRow)));
+    rows.replaceChildren(ruler(), ...(l ? rowsOf(l) : keyed.map(layerRow)));
     if (!l && !keyed.length) rows.append(note(picked.length ? T('Pick one layer to give it keyframes.', 'Чтобы ставить ключевые кадры, выберите один слой.')
         : T('Pick a layer, press ◇ beside what should change, go to another second and change the layer there.', 'Выберите слой, нажмите ◇ у того, что должно меняться, перейдите на другую секунду и измените слой там.')));
     rows.scrollTop = top;
@@ -119,7 +131,8 @@ function drawTimeline() {
         s.value = pickedKey.key.e; s.onchange = () => { pickedKey.key.e = s.value; change(true); };
         tools.append(el('span', { textContent: T('To the next:', 'К следующему:') }), s, el('button', { textContent: T('Remove keyframe', 'Убрать кадр'), onclick: removeKey }));
     }
-    if (l && l.keys && Object.values(l.keys).some(k => k.length > 1)) tools.append(el('button', { textContent: T('Join the ends', 'Замкнуть цикл'), title: T('Put the first keyframe at the end too, so that nothing jumps when it starts over', 'Повторить первый кадр в конце, чтобы при повторе не было скачка'), onclick: () => joinEnds(l) }));
+    if ($('loop').value !== (design.loop || 'loop')) $('loop').value = design.loop || 'loop';
+    if (l && l.keys && (design.loop || 'loop') === 'loop' && Object.values(l.keys).some(k => k.length > 1)) tools.append(el('button', { textContent: T('Join the ends', 'Замкнуть цикл'), title: T('Put the first keyframe at the end too, so that nothing jumps when it starts over', 'Повторить первый кадр в конце, чтобы при повторе не было скачка'), onclick: () => joinEnds(l) }));
     moved();
 }
 
@@ -127,7 +140,9 @@ function startTimeline() {
     $('play').title = $('play').ariaLabel = T('Play or stop (Space)', 'Запустить или остановить (пробел)'); $('play').onclick = () => play(!player.playing);
     $('rewind').title = $('rewind').ariaLabel = T('To the start', 'В начало'); $('rewind').onclick = () => goTo(0);
     $('try').title = $('try').ariaLabel = T('Try what layers do under the mouse', 'Попробовать, что слои делают под мышью'); $('try').onclick = () => tryOut(!trying);
-    $('length-label').firstChild.textContent = T('Repeats after, s ', 'Повтор через, с ');
+    $('length-label').firstChild.textContent = T('Length, s ', 'Длина, с ');
+    $('loop').append(...LOOPS.map(([v, t]) => el('option', { value: v, textContent: t }))); $('loop').ariaLabel = $('loop').title = T('How the timeline plays', 'Как идёт шкала времени');
+    $('loop').onchange = () => { if ($('loop').value === 'loop') delete design.loop; else design.loop = $('loop').value; player.back = false; pickedKey = null; useFormat(); change(true); refresh(); };
     $('length').oninput = () => {
         const v = +$('length').value; if (!(v >= 1 && v <= 600)) return;
         design.length = v; player.at = Math.min(player.at, v); change(); drawTimeline();

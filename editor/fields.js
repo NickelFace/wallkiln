@@ -5,7 +5,7 @@
 'use strict';
 
 // ── Kinds of fields ── `all` are the objects a field changes: layers, or the design.
-const seen = (o, key) => { if (o === design) return o[key]; const v = player.now(o)[key]; return v == null ? COMMON[key] ?? OWN[key] ?? SHEET[key] : v; }; // earlier layers lack what is new
+const seen = (o, key) => { if (o === design) return o[key]; const v = player.now(o)[key]; return v == null ? COMMON[key] ?? OWN[key] ?? SHEET[key] ?? PLAIN[key] : v; }; // earlier layers lack what is new
 const put = (all, key, v) => { for (const o of all) if (o === design) o[key] = v; else write(o, key, v); };
 
 function slide(all, key, label, low, high, step) {
@@ -97,7 +97,7 @@ function drawFields() {
 function wallpaperFields() {
     const d = [design];
     return [head(T('Wallpaper', 'Обои')), ...sizeFields(), color(d, 'background', T('Background', 'Фон')),
-        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) ? [hourField()] : []), ...settingFields(), ...codeFields(design), ...soundFields()];
+        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) || design.loop === 'day' ? [hourField()] : []), ...settingFields(), ...codeFields(design), ...soundFields()];
 }
 // How large the wallpaper is. Everything in it grows or shrinks with it and keeps its place.
 const SIZES = [[1920, 1080], [2560, 1440], [3840, 2160], [1920, 1200], [2560, 1080], [3440, 1440], [1080, 1920]];
@@ -116,7 +116,7 @@ function resize(w, h) {
         const whole = l.w === was.w && l.h === was.h && !(l.keys && l.keys.size);
         grow(l, whole);
         for (const keys of Object.values(l.keys || {})) for (const key of keys) grow(key, false);
-        for (const n of ['radius', 'stroke', 'spacing', 'blur', 'glow', 'clipSoft', 'warpAmount', 'warpSize']) if (l[n]) l[n] = round(l[n] * k, 1);
+        for (const n of ['radius', 'stroke', 'spacing', 'blur', 'glow', 'clipSoft', 'warpAmount', 'warpSize', 'wrap', 'backPad', 'backRadius']) for (const o of [l, ...Object.values(l.keys || {}).flat()]) if (o[n]) o[n] = round(o[n] * k, 1);
     }
     design.width = w; design.height = h;
     change(true); fit(); refresh();
@@ -224,7 +224,7 @@ function hourField() {
     const now = new Date(), range = el('input', { type: 'range', min: 0, max: 24, step: 0.25, value: player.options.hour ?? now.getHours() + now.getMinutes() / 60 });
     const said = () => { const h = player.options.hour; return h == null ? T('now', 'сейчас') : String(Math.floor(h)).padStart(2, '0') + ':' + String(Math.round(h % 1 * 60)).padStart(2, '0'); };
     const text = el('button', { className: 'hour', textContent: said(), title: T('Back to the present hour', 'Вернуть настоящее время'), onclick: () => { player.options.hour = null; text.textContent = said(); player.wake(); } });
-    range.oninput = () => { player.options.hour = +range.value; text.textContent = said(); player.wake(); };
+    range.oninput = () => { player.options.hour = +range.value; text.textContent = said(); if (design.loop === 'day' && !player.playing) goTo(range.value / 24 * player.length()); player.wake(); };
     return field(T('Look at', 'Посмотреть в'), el('span', { className: 'slide' }, range, text));
 }
 
@@ -244,8 +244,11 @@ function letterFields(l, a) {
         choose(a, 'weight', T('Weight', 'Насыщенность'), [[100, T('Thin', 'Тонкий')], [300, T('Light', 'Лёгкий')], [400, T('Regular', 'Обычный')], [600, T('Semibold', 'Полужирный')], [800, T('Bold', 'Жирный')]]),
         check(a, 'italic', T('Italic', 'Курсив')), color(a, 'color', T('Colour', 'Цвет')),
         choose(a, 'align', T('Align', 'Выравнивание'), [['left', T('Left', 'Слева')], ['center', T('Centre', 'По центру')], ['right', T('Right', 'Справа')]]),
-        slide(a, 'spacing', T('Spacing', 'Интервал'), -20, 100), slide(a, 'stroke', T('Outline', 'Обводка'), 0, 30)];
+        slide(a, 'spacing', T('Spacing', 'Интервал'), -20, 100), slide(a, 'leading', T('Line height, %', 'Высота строк, %'), 50, 300),
+        ...(l.type === 'text' ? [slide(a, 'wrap', T('Line width', 'Ширина строк'), 0, design.width), slide(a, 'maxLines', T('Most lines', 'Не больше строк'), 0, 20)] : []), slide(a, 'stroke', T('Outline', 'Обводка'), 0, 30)];
     if (l.stroke) f.push(color(a, 'strokeColor', T('Outline colour', 'Цвет обводки')));
+    f.push(check(a, 'back', T('Plate behind it', 'Плашка сзади')));
+    if (seen(l, 'back')) f.push(color(a, 'backColor', T('Its colour', 'Цвет плашки')), slide(a, 'backOpacity', T('Opacity, %', 'Видимость, %'), 0, 100), slide(a, 'backPad', T('Room around', 'Поля'), 0, 200), slide(a, 'backRadius', T('Round corners', 'Скругление'), 0, 200));
     return f;
 }
 
@@ -359,6 +362,7 @@ function layerFields(l) {
     f.push(head(T('Place', 'Положение')), alignRow(), slide(a, 'x', T('Across', 'По горизонтали'), 0, design.width), slide(a, 'y', T('Down', 'По вертикали'), 0, design.height));
     if (l.size == null) f.push(slide(a, 'w', T('Width', 'Ширина'), 4, design.width), slide(a, 'h', T('Height', 'Высота'), 4, design.height));
     f.push(slide(a, 'rot', T('Turn', 'Поворот'), -180, 180), slide(a, 'opacity', T('Opacity, %', 'Видимость, %'), 0, 100));
+    const edge = choose(a, 'anchor', T('Edge of screen', 'Край экрана'), ANCHORS); edge.title = T('On a screen of another shape the layer keeps its distance to this edge. Pick a screen above the picture to see it.', 'На экране другой формы слой держит расстояние до этого края. Чтобы увидеть, выберите экран над картинкой.'); f.push(edge);
     f.push(check(a, 'sortY', T('Lower is in front', 'Кто ниже, тот впереди'),
         T('Among neighbouring layers with this on, the one lower on the screen is drawn in front, as in a view from above', 'Среди соседних слоёв с этой галочкой тот, кто ниже на экране, рисуется впереди, как при виде сверху')));
     f.push(head(T('Motion', 'Движение')), choose(a, 'anim', T('Ready-made', 'Готовое'), ANIMS));

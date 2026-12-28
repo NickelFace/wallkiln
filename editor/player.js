@@ -26,6 +26,10 @@
 //     kind is slider, check, choice, color, text or title, and `when` the id of a check without which it is not shown;
 // and to a layer
 //   bind: { field: id of a setting that gives its value }, showWhen: { setting, is }: seen only while a choice says so.
+// Also `loop` of the design: 'loop' (as before), 'mirror' (there and back), 'once', or 'day' (the length is the whole day);
+// the ease 'step', which stays and then jumps; keys of blur, glow, tone, warp, radius, count and volume;
+//   text: back, backColor, backOpacity, backPad, backRadius; wrap (pixels), maxLines, leading (percent);
+//   anchor: the edge or corner of the screen a layer keeps its distance to.
 'use strict';
 class WallKilnPlayer {
     constructor(canvas, design, options) {
@@ -178,7 +182,7 @@ class WallKilnPlayer {
         const on = l => { const t = this.touch.get(l.id); return this.shown(l) !== !!(t && t.flipped) || this.reacting(l); };
         const layers = this.layers;
         return layers.some(l => on(l) && (['video', 'particles', 'sound'].includes(l.type) ||
-            (l.anim && l.anim !== 'none') || (l.type === 'image' && l.fps > 0 && (l.cols > 1 || l.rows > 1)) || (l.type === 'model' && this.stirs(l)) || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.keys && this.playing))) ||
+            (l.anim && l.anim !== 'none') || (l.type === 'image' && l.fps > 0 && (l.cols > 1 || l.rows > 1)) || (l.type === 'model' && this.stirs(l)) || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.keys && this.keysRun()))) ||
             (Math.abs(this.look.x - this.mouse.x) + Math.abs(this.look.y - this.mouse.y) > 0.002 && layers.some(l => l.parallax));
     }
     // Draw soon; goes on by itself while something moves.
@@ -191,7 +195,7 @@ class WallKilnPlayer {
         if (now - this.last >= step - 4 || !moving) this.draw(now);
         clearTimeout(this.timer);
         if (moving) this.wake();
-        else if (this.design.layers.some(l => l.type === 'clock' || l.type === 'analog' || l.dayOn))
+        else if (this.design.layers.some(l => l.type === 'clock' || l.type === 'analog' || l.dayOn || (l.keys && this.design.loop === 'day')))
             this.timer = setTimeout(() => this.wake(), 1003 - Date.now() % 1000);
     }
     setPaused(p) {
@@ -211,8 +215,8 @@ class WallKilnPlayer {
         this.time = (now - this.start) / 1000;
         // On the desktop the keyframes follow the clock; in the editor they run when played.
         const length = this.length();
-        if (!this.options.editing) this.at = this.time % length;
-        else if (this.playing) this.at = (this.at + since / 1000) % length;
+        if (!this.options.editing) this.at = WallKilnPlayer.along(this.design.loop, this.time, length, this.hour());
+        else if (this.playing) this.go(since / 1000, length);
         const keep = Math.exp(-passed / 60);
         let low = 0;
         for (let i = 0; i < 128; i++) {
@@ -245,6 +249,27 @@ class WallKilnPlayer {
 
     // ── Keyframes ──
     length() { const s = +this.design.length; return s > 0 ? Math.min(600, s) : 10; }
+    // Where the keyframes are after `time` seconds, or at an hour of the day.
+    static along(loop, time, length, hour) {
+        if (loop === 'day') return hour / 24 * length;
+        if (loop === 'once') return Math.max(0, Math.min(length, time));
+        if (loop === 'mirror') { const t = ((time % (2 * length)) + 2 * length) % (2 * length); return t > length ? 2 * length - t : t; }
+        return ((time % length) + length) % length;
+    }
+    // In the editor they go on from where they are.
+    go(passed, length) {
+        if (this.design.loop === 'mirror') {
+            const at = this.at + (this.back ? -passed : passed);
+            if (at >= length) this.back = true; else if (at <= 0) this.back = false;
+            this.at = at > length ? Math.max(0, 2 * length - at) : Math.min(length, Math.abs(at));
+        } else { this.back = false; this.at = this.design.loop === 'once' ? Math.min(length, this.at + passed) : (this.at + passed) % length; }
+    }
+    // Whether keyframes need picture after picture: once is enough for some, and a day goes slowly.
+    keysRun() { const how = this.design.loop; return this.playing && how !== 'day' && !(how === 'once' && this.time > this.length() + 0.5); }
+    hour() {
+        if (this.options.hour != null) return this.options.hour;
+        const now = new Date(); return now.getHours() + now.getMinutes() / 60 + now.getSeconds() / 3600;
+    }
     // The layer with the values its keyframes and its code give it at this moment.
     now(l) {
         const o = this.keyed(l), set = this.scripts && this.scripts.values.get(l.id);
@@ -269,6 +294,7 @@ class WallKilnPlayer {
             case 'in': return x * x * x;
             case 'out': return 1 - (1 - x) ** 3;
             case 'in-out': return x < 0.5 ? 4 * x * x * x : 1 - (2 - 2 * x) ** 3 / 2;
+            case 'step': return 0;
             default: return x;
         }
     }
@@ -292,9 +318,18 @@ class WallKilnPlayer {
             else if (l.anim === 'blink') p.alpha *= 1 - (0.5 + 0.5 * Math.sin(t * 2.4)) * Math.min(1, 0.8 * a);
             else if (l.anim === 'zoom') p.size *= 1 + (0.5 - 0.5 * Math.cos(t * 0.25)) * 0.2 * a;
         }
+        if (l.anchor && l.anchor !== 'none') { const d = this.drift(l); p.x += d.x; p.y += d.y; }
         if (l.parallax) { p.x -= this.look.x * l.parallax * 1.2; p.y -= this.look.y * l.parallax * 0.8; }
         if (l.bass) p.size *= 1 + this.bass * l.bass / 100 * 0.35;
         return p;
+    }
+
+    // How far a layer goes with its edge of the screen, which shows only a part of the design (`options.part` in the editor).
+    drift(l) {
+        const d = this.design, k = this.scale, part = this.options.part || (this.options.contain || !k ? null : { x: -this.left / k, y: -this.top / k, w: this.canvas.width / k, h: this.canvas.height / k });
+        if (!part || this.still(l)) return { x: 0, y: 0 };
+        const on = side => l.anchor.includes(side);
+        return { x: on('left') ? part.x : on('right') ? part.x + part.w - d.width : 0, y: on('top') ? part.y : on('bottom') ? part.y + part.h - d.height : 0 };
     }
 
     // ── The mouse and the time of day ──
@@ -372,7 +407,7 @@ class WallKilnPlayer {
     // 1 in its hours, 0 outside of them, between while it comes or goes.
     daylight(l) {
         if (!l.dayOn) return 1;
-        const now = new Date(), hour = this.options.hour != null ? this.options.hour : now.getHours() + now.getMinutes() / 60 + now.getSeconds() / 3600;
+        const hour = this.hour();
         const from = l.dayFrom == null ? 6 : +l.dayFrom, to = l.dayTo == null ? 18 : +l.dayTo, turn = v => ((v % 24) + 24) % 24, long = turn(to - from);
         if (!long) return 1; // the whole day
         const since = turn(hour - from), soft = Math.min((l.daySoft == null ? 30 : +l.daySoft) / 60, 24 - long);
@@ -658,10 +693,10 @@ class WallKilnPlayer {
             const g = this.g;
             g.save();
             this.font(g, l);
-            const lines = this.lines(l), m = g.measureText('Hg0');
-            const w = Math.max(10, ...lines.map(t => g.measureText(t).width));
+            const lines = this.laid(g, l), m = g.measureText('Hg0'), line = l.size * 1.2 * (l.leading == null ? 100 : l.leading) / 100, pad = l.back ? Math.max(0, l.backPad == null ? 24 : +l.backPad) : 0;
+            const w = l.wrap > 0 ? +l.wrap : Math.max(10, ...lines.map(t => g.measureText(t).width));
             g.restore();
-            return { w, h: lines.length * l.size * 1.2, line: l.size * 1.2, rise: m.actualBoundingBoxAscent };
+            return { w: w + pad * 2, h: lines.length * line + pad * 2, line, lines, pad, rise: m.actualBoundingBoxAscent };
         }
         return { w: l.w, h: l.h };
     }
@@ -708,7 +743,11 @@ class WallKilnPlayer {
         }
         return out;
     }
-    draw_video(g, l) { this.draw_image(g, l); }
+    draw_video(g, l) {
+        const m = this.media.get(l.asset);
+        if (m && l.keys && l.keys.volume) m.volume = Math.max(0, Math.min(1, (l.volume || 0) / 100));
+        this.draw_image(g, l);
+    }
 
     // ── 3D models ──
     model(l) { return l.asset ? this.media.get(l.asset) : WallKilnModel.form(l.form); }
@@ -736,6 +775,27 @@ class WallKilnPlayer {
         g.letterSpacing = (l.spacing || 0) + 'px';
     }
     lines(l) { return l.type === 'clock' ? [this.clock(l.format || 'HH:mm')] : String(this.value(l, 'text') || '').split('\n'); }
+    // The lines as they are drawn: broken where they are too wide, and not more than allowed. `g` has the font.
+    laid(g, l) {
+        const wide = +l.wrap > 0 ? +l.wrap : 0, most = +l.maxLines > 0 ? Math.floor(l.maxLines) : 0;
+        let out = this.lines(l);
+        const fits = t => g.measureText(t).width <= wide;
+        if (wide) out = out.flatMap(text => {
+            const all = []; let line = '';
+            for (const word of text.split(' ')) {
+                const next = line ? line + ' ' + word : word;
+                if (fits(next)) { line = next; continue; }
+                if (line) all.push(line);
+                // A word wider than the line is broken inside.
+                line = ''; for (const c of word) { if (line && !fits(line + c)) { all.push(line); line = ''; } line += c; }
+            }
+            all.push(line); return all;
+        });
+        if (!most || out.length <= most) return out;
+        out = out.slice(0, most);
+        let last = out[most - 1].trimEnd(); while (wide && last && !fits(last + '…')) last = last.slice(0, -1).trimEnd();
+        out[most - 1] = last + '…'; return out;
+    }
     // Names of days and months are always English, whatever `lang` an older design has.
     clock(format) {
         const now = new Date(), two = n => String(n).padStart(2, '0');
@@ -766,13 +826,18 @@ class WallKilnPlayer {
         });
     }
     draw_text(g, l) {
-        const b = this.box(l), lines = this.lines(l);
+        const b = this.box(l), lines = b.lines, inner = b.w / 2 - b.pad;
+        if (l.back) {
+            const alpha = g.globalAlpha; g.globalAlpha = alpha * (l.backOpacity == null ? 60 : l.backOpacity) / 100;
+            g.fillStyle = l.backColor || '#000000'; g.beginPath(); g.roundRect(-b.w / 2, -b.h / 2, b.w, b.h, Math.max(0, Math.min(l.backRadius == null ? 16 : l.backRadius, b.w / 2, b.h / 2))); g.fill();
+            g.globalAlpha = alpha; g.shadowBlur = 0; g.shadowColor = 'transparent';
+        }
         this.font(g, l);
         g.fillStyle = this.value(l, 'color') || '#fff';
         g.textAlign = l.align || 'center'; g.textBaseline = 'middle';
-        const x = l.align === 'left' ? -b.w / 2 : l.align === 'right' ? b.w / 2 : 0;
+        const x = l.align === 'left' ? -inner : l.align === 'right' ? inner : 0;
         lines.forEach((t, i) => {
-            const y = -b.h / 2 + (i + 0.5) * b.line;
+            const y = -b.h / 2 + b.pad + (i + 0.5) * b.line;
             if (l.stroke) { g.strokeStyle = l.strokeColor || '#000'; g.lineWidth = l.stroke * 2; g.lineJoin = 'round'; g.strokeText(t, x, y); }
             g.fillText(t, x, y);
         });

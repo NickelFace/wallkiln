@@ -49,19 +49,24 @@ stageBox.ondrop = e => { e.preventDefault(); stageBox.classList.remove('drop'); 
 // ── Copy and paste ──
 // Layers go through the clipboard as text. What comes from another editor
 // window has no files here, so its pictures and videos are left out.
-const CLIP = 'wallkiln-layers:', HERE = crypto.randomUUID();
+const CLIP_KEY = 'wallkiln-key:', CLIP = 'wallkiln-layers:', HERE = crypto.randomUUID();
 const typing = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && !/^(range|checkbox|color)$/.test(document.activeElement.type);
 const busy = () => typing() || !!document.querySelector('dialog[open]');
 let pasted = 0;
 for (const kind of ['copy', 'cut']) addEventListener(kind, e => {
     if (busy() || !picked.length) return;
+    if (pickedKey) {
+        e.preventDefault(); e.clipboardData.setData('text/plain', CLIP_KEY + JSON.stringify({ track: pickedKey.track, key: pickedKey.key }));
+        if (kind === 'cut') removeKey(); return;
+    }
     e.preventDefault(); e.clipboardData.setData('text/plain', CLIP + JSON.stringify({ from: HERE, layers: picks() })); pasted = 0;
     if (kind === 'cut') remove();
 });
 addEventListener('paste', e => {
     if (busy()) return;
     const text = e.clipboardData.getData('text/plain'), files = [...e.clipboardData.files];
-    if (text.startsWith(CLIP)) {
+    if (text.startsWith(CLIP_KEY)) { e.preventDefault(); pasteKey(text.slice(CLIP_KEY.length)); }
+    else if (text.startsWith(CLIP)) {
         e.preventDefault();
         try {
             const clip = JSON.parse(text.slice(CLIP.length));
@@ -71,6 +76,17 @@ addEventListener('paste', e => {
         } catch { status(T('This cannot be pasted.', 'Это нельзя вставить.'), true); }
     } else if (files.length) { e.preventDefault(); place(files); }
 });
+
+// A keyframe goes to the present moment of the picked layer.
+function pasteKey(text) {
+    const l = only(); if (!l) return;
+    try {
+        const { track, key } = JSON.parse(text), names = (tracks(l).find(t => t[0] === track) || [])[2];
+        if (!names || !names.every(n => typeof key[n] === typeof (player.now(l)[n] ?? key[n]))) throw Error();
+        play(false); const to = keyNow(l, track); for (const n of names) to[n] = key[n]; to.e = EASES.some(e => e[0] === key.e) ? key.e : 'linear';
+        pickedKey = { id: l.id, track, key: to }; useFormat(); change(true); drawTimeline(); drawLayers(); syncFields();
+    } catch { status(T('This cannot be pasted.', 'Это нельзя вставить.'), true); }
+}
 
 // ── Saving ──
 // The picture for the library: the whole wallpaper at the present moment.
