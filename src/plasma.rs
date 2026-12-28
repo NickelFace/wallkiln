@@ -56,6 +56,20 @@ fn install() -> Result<()> {
     Ok(())
 }
 
+/// WallKiln was updated: so is its plugin, where it is in use, and the window
+/// offers to restart Plasma, which still runs the module of the version before.
+pub fn after_update() {
+    if !dirs::data_dir().is_some_and(|d| d.join("plasma/wallpapers").join(PLUGIN).is_dir()) {
+        return;
+    }
+    if let Err(e) = install() {
+        log::warn!("the plugin of Plasma was not updated: {e:#}");
+    }
+    if let Some(mark) = updated_mark() {
+        let _ = std::fs::write(mark, "");
+    }
+}
+
 /// Written when the plugin's files change under a running Plasma.
 fn updated_mark() -> Option<PathBuf> {
     Some(dirs::data_dir()?.join("wallkiln/plugin-updated"))

@@ -272,6 +272,9 @@ enum Command {
     /// version, to be uploaded. Nothing is sent anywhere.
     Release {
         setup: PathBuf,
+        /// The package of the same version for Linux, which gets signed too
+        #[arg(long)]
+        deb: Option<PathBuf>,
         #[arg(long)]
         into: PathBuf,
         /// The file with the secret key (see `release-key`)
@@ -318,9 +321,12 @@ enum Command {
         /// Open the window minimised (used for autostart).
         #[arg(long)]
         minimized: bool,
-        /// Ask at once whether to install a newer version (Windows; from the notification).
+        /// Ask at once whether to install a newer version (from the notification).
         #[arg(long)]
         update: bool,
+        /// This version was just installed over another one.
+        #[arg(long, hide = true)]
+        updated: bool,
     },
 }
 
@@ -513,8 +519,11 @@ fn main() -> Result<()> {
             println!("The secret key is in {}. Keep it to yourself, and a copy in a safe place.", secret.display());
         }
 
-        Command::Release { setup, into, key } => {
-            let release = update::prepare(&setup, &into, &key)?;
+        Command::Release { setup, deb, into, key } => {
+            let release = update::prepare(&setup, deb.as_deref(), &into, &key)?;
+            if release.deb.is_none() {
+                println!("Without --deb, WallKiln on Linux only opens the page of this version.");
+            }
             println!("WallKiln {}, {:.1} MB, is ready in {}", release.version, release.bytes as f64 / 1e6, into.join("v1").display());
             println!(
                 "Add {} to the release v{} on GitHub: WallKiln 0.10.3 and newer offer it then. Older ones read it from the catalogue.",
@@ -539,8 +548,8 @@ fn main() -> Result<()> {
 
         Command::Tray => desktop::run_tray()?,
 
-        Command::Gui { restore, minimized, update } => {
-            gui::run_gui(restore, minimized, update)?;
+        Command::Gui { restore, minimized, update, updated } => {
+            gui::run_gui(restore, minimized, update, updated)?;
         }
     }
 

@@ -59,8 +59,8 @@ You need the right to pass a wallpaper on. Wallpapers from the Steam Workshop be
 Discover lists wallpapers you can download from `https://wallkiln.maks.top`. All of them are CC0, free for any use. Each file is
 compared with its checksum before it is opened. Nothing about you is sent.
 
-On Windows the window also looks there for a newer WallKiln and shows **Update** when there is one. An update is installed
-only when its signature fits the key built into WallKiln.
+A newer WallKiln comes from its releases on GitHub, not from there: see [Updates](#updates). It is installed only when its
+signature fits the key built into WallKiln.
 
 ## Settings of WallKiln
 
@@ -73,12 +73,27 @@ only when its signature fits the key built into WallKiln.
 | Scene smoothness, Scene size | How scenes are rendered: 30 or 60 fps, and the longer side in pixels |
 | Keep rendered scenes | How much disk space their videos may take |
 | Start at login | The wallpaper is back after a restart |
-| Look for updates | Looks at WallKiln's releases on GitHub once an hour, from the tray and from the window. A newer one that is signed brings the **Update** button and, once for each version, a notification. On Windows it is downloaded, and a click restarts WallKiln into it; without one it goes in at the next login. On Linux both open the page of the release, where the package is |
+| Look for updates | Looks at WallKiln's releases on GitHub once an hour, from the tray and from the window. A newer one that is signed brings the **Update** button and, once for each version, a notification. See [Updates](#updates) |
 | Library folder | Move the library to another disk. Copies are checked before the old ones go to the trash |
 | Duplicates | Find wallpapers that are in the library and in Steam |
 | AI assistants | See [AI assistants](ai-assistants.md) |
 
 A wallpaper also pauses while a maximized or full-screen window covers its monitor.
+
+## Updates
+
+**Update**, at the right end of the top bar, is there when a newer version is. WallKiln downloads it, compares it with the
+signed checksum, installs it and starts again. How it is installed depends on how you got WallKiln:
+
+| Your WallKiln | What happens |
+| --- | --- |
+| Windows | It is downloaded in the background. A click restarts WallKiln into it; without one it goes in at the next login |
+| The `.deb` package | apt installs the new package, and the system asks for the administrator's password |
+| Your own copy, `~/.local/bin/wallkiln` | Its files are replaced without a password. The ones before are kept in `~/.local/share/wallkiln/previous-version` |
+| Another copy, such as one of the AUR | The button opens the page of the release |
+
+On Plasma the window then offers to restart Plasma, which still runs the part of the version before. WallKiln up to 0.14.0
+only opens the page on Linux: install the next version by hand once.
 
 ## When something does not work
 

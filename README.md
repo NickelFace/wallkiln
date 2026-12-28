@@ -227,15 +227,15 @@ your wallpapers. [AI assistants](docs/ai-assistants.md) lists its tools.
 
 The Discover page lists wallpapers to download from the catalogue at `https://wallkiln.maks.top`. A download is compared
 with its checksum before it is opened, programs are refused, and what is downloaded works without the internet. The list
-is read when the page is opened. On Windows the window also asks there for a newer WallKiln when it opens, and shows
-**Update** when there is one; Settings turns that off. Nothing about you is sent. `catalogue` in `config.toml` names
+is read when the page is opened. A newer WallKiln is looked for in its releases on GitHub, and
+**Update** shows when there is one; Settings turns that off. Nothing about you is sent. `catalogue` in `config.toml` names
 another catalogue.
 
 A catalogue is a folder of plain files that any web server can serve:
 
 ```bash
 wallkiln publish <wallpaper> --into <folder> --author <name> --license <license>   # put a wallpaper into it
-wallkiln release WallKiln-Setup-<version>.exe --into <folder> --key <secret key>    # and the newest WallKiln
+wallkiln release WallKiln-Setup-<version>.exe --deb wallkiln_<version>_amd64.deb --into <folder> --key <secret key>    # and the newest WallKiln
 ```
 
 A release is signed. WallKiln offers only updates signed with a key in `update-key.pub`, which is built into it, so

@@ -1,17 +1,16 @@
 // SPDX-FileCopyrightText: WallKiln Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! update.rs — learn that a newer WallKiln is out, and install it (Windows).
+//! update.rs — learn that a newer WallKiln is out, and install it.
 //!
 //! The releases of WallKiln on GitHub carry its Setup and, once the maintainer
 //! signed it, `release.json`, which names that version, its size and checksum.
 //! The window looks there when it opens and then once an hour, and so does the
 //! tray, which tells of a new version with a notification of Windows (`win.rs`),
 //! unless that is turned off in Settings. A release without `release.json` is not offered.
-//! On Linux both only tell of it and open its page (`desktop.rs`): installing
-//! is up to the package manager.
 //! Setup is downloaded and started only when the user says so, and only when it
-//! has the size and the checksum that `release.json` gives.
+//! has the size and the checksum that `release.json` gives. On Linux the same
+//! goes for the .deb, which `release.json` names too (`update_linux.rs`).
 //!
 //! `release.json` is signed (Ed25519). The secret key is on the maintainer's
 //! computer only, never on GitHub or a server, so who gets into the repository
@@ -24,6 +23,12 @@ use anyhow::{Context, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+#[cfg(target_os = "linux")]
+#[path = "update_linux.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{install, open_page, way, Way};
 
 const MAX_SETUP: u64 = 1 << 30;
 const TRUSTED: &str = include_str!("../update-key.pub");
@@ -41,9 +46,24 @@ pub struct Release {
     /// Over all of the above, in hexadecimal.
     #[serde(default)]
     pub signature: String,
+    /// The package for Linux, signed by itself: a WallKiln that does not know of it
+    /// checks the above as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deb: Option<Package>,
     /// Where its Setup is downloaded from. Not signed: the checksum is.
     #[serde(skip)]
     pub setup_url: String,
+    /// The same of its package; empty when there is none for this computer.
+    #[serde(skip)]
+    pub deb_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Package {
+    pub name: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub signature: String,
 }
 
 /// A release as GitHub lists it.
@@ -63,28 +83,37 @@ struct Asset {
     browser_download_url: String,
 }
 
+struct Picked {
+    version: String,
+    /// The address of its `release.json`.
+    signed: String,
+    setup: Asset,
+    debs: Vec<Asset>,
+}
+
 /// Of the releases in `list` (GitHub's answer), the one with the highest
-/// version that has a Setup and `release.json`: its version, the address of
-/// its `release.json`, and its Setup.
-fn pick(list: &str) -> Result<Option<(String, String, Asset)>> {
+/// version that has a Setup and `release.json`.
+fn pick(list: &str) -> Result<Option<Picked>> {
     let listed: Vec<Listed> = serde_json::from_str(list).context("GitHub's list of releases is damaged")?;
     let ours = format!("https://github.com/{REPOSITORY}/releases/download/");
-    let mut best: Option<(String, String, Asset)> = None;
+    let mut best: Option<Picked> = None;
     for release in listed.into_iter().filter(|r| !r.draft) {
         let version = release.tag_name.trim_start_matches('v').to_owned();
-        if parts(&version).is_none() || best.as_ref().is_some_and(|(v, ..)| !is_newer(&version, v)) {
+        if parts(&version).is_none() || best.as_ref().is_some_and(|b| !is_newer(&version, &b.version)) {
             continue;
         }
-        let (mut signed, mut setup) = (None, None);
+        let (mut signed, mut setup, mut debs) = (None, None, Vec::new());
         for asset in release.assets.into_iter().filter(|a| a.browser_download_url.starts_with(&ours)) {
             if asset.name == "release.json" {
                 signed = Some(asset.browser_download_url);
             } else if asset.name == setup_name(&version) {
                 setup = Some(asset);
+            } else if asset.name.ends_with(".deb") {
+                debs.push(asset);
             }
         }
         if let (Some(signed), Some(setup)) = (signed, setup) {
-            best = Some((version, signed, setup));
+            best = Some(Picked { version, signed, setup, debs });
         }
     }
     Ok(best)
@@ -103,6 +132,51 @@ impl Release {
     fn message(&self) -> Vec<u8> {
         format!("wallkiln release for windows x64\n{}\n{}\n{}\n", self.version, self.bytes, self.sha256.to_ascii_lowercase()).into_bytes()
     }
+
+    /// How much an update downloads here.
+    pub fn download_bytes(&self) -> u64 {
+        match &self.deb {
+            Some(deb) if cfg!(target_os = "linux") => deb.bytes,
+            _ => self.bytes,
+        }
+    }
+}
+
+impl Package {
+    /// What is signed: also the version, so that no older package can be offered as a newer one.
+    fn message(&self, version: &str) -> Vec<u8> {
+        format!("wallkiln package for linux\n{version}\n{}\n{}\n{}\n", self.name, self.bytes, self.sha256.to_ascii_lowercase()).into_bytes()
+    }
+
+    fn check(&self, version: &str, trusted: &str) -> Result<()> {
+        anyhow::ensure!(is_deb_of(&self.name, version), "release.json names a package of another version");
+        anyhow::ensure!((1..=MAX_SETUP).contains(&self.bytes), "release.json gives no size of the package");
+        anyhow::ensure!(is_checksum(&self.sha256), "release.json gives no checksum of the package");
+        anyhow::ensure!(
+            is_signed(&self.message(version), &self.signature, trusted),
+            "the package in release.json is not signed by WallKiln"
+        );
+        Ok(())
+    }
+}
+
+/// `wallkiln_<version>_<arch>.deb`, maybe with `+git<commit>` after the version.
+fn is_deb_of(name: &str, version: &str) -> bool {
+    let rest = name.strip_prefix("wallkiln_").and_then(|n| n.strip_prefix(version)).and_then(|n| n.strip_suffix(".deb"));
+    rest.is_some_and(|r| r.starts_with(['_', '+']) && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"_+".contains(&b)))
+}
+
+/// The end of the name of a package for this computer.
+fn deb_end() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "_amd64.deb",
+        "aarch64" => "_arm64.deb",
+        _ => "_unknown",
+    }
+}
+
+fn is_checksum(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -122,10 +196,10 @@ fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
 }
 
 /// Whether one of the keys in `trusted` (one a line, `#` begins a comment) signed it.
-fn is_signed(release: &Release, trusted: &str) -> bool {
-    let Some(signature) = unhex::<64>(&release.signature).map(|s| Signature::from_bytes(&s)) else { return false };
+fn is_signed(message: &[u8], signature: &str, trusted: &str) -> bool {
+    let Some(signature) = unhex::<64>(signature).map(|s| Signature::from_bytes(&s)) else { return false };
     let keys = trusted.lines().filter(|l| !l.starts_with('#')).filter_map(unhex::<32>).filter_map(|k| VerifyingKey::from_bytes(&k).ok());
-    keys.into_iter().any(|key| key.verify_strict(&release.message(), &signature).is_ok())
+    keys.into_iter().any(|key| key.verify_strict(message, &signature).is_ok())
 }
 
 /// `1.2.3` as numbers; anything else is no version.
@@ -147,8 +221,11 @@ fn read(text: &str, trusted: &str) -> Result<Release> {
     let release: Release = serde_json::from_str(text.trim_start_matches('\u{feff}')).context("release.json is damaged")?;
     anyhow::ensure!(parts(&release.version).is_some(), "release.json names no version");
     anyhow::ensure!((1..=MAX_SETUP).contains(&release.bytes), "release.json gives no size");
-    anyhow::ensure!(release.sha256.len() == 64 && release.sha256.bytes().all(|b| b.is_ascii_hexdigit()), "release.json gives no checksum");
-    anyhow::ensure!(is_signed(&release, trusted), "release.json is not signed by WallKiln");
+    anyhow::ensure!(is_checksum(&release.sha256), "release.json gives no checksum");
+    anyhow::ensure!(is_signed(&release.message(), &release.signature, trusted), "release.json is not signed by WallKiln");
+    if let Some(deb) = &release.deb {
+        deb.check(&release.version, trusted)?;
+    }
     Ok(release)
 }
 
@@ -177,7 +254,7 @@ pub fn newer() -> Result<Option<Release>> {
             get(&format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"), &list, MAX_LIST)?,
             "GitHub does not know {REPOSITORY}"
         );
-        let Some((version, signed, setup)) = pick(&std::fs::read_to_string(&list)?)? else { return Ok(None) };
+        let Some(Picked { version, signed, setup, debs }) = pick(&std::fs::read_to_string(&list)?)? else { return Ok(None) };
         if !is_newer(&version, env!("CARGO_PKG_VERSION")) {
             return Ok(None);
         }
@@ -186,19 +263,14 @@ pub fn newer() -> Result<Option<Release>> {
         let mut release = read(&std::fs::read_to_string(&file)?, TRUSTED)?;
         matches(&release, &version, &setup)?;
         release.setup_url = setup.browser_download_url;
+        if let Some(deb) = release.deb.as_ref().filter(|d| d.name.ends_with(deb_end())) {
+            release.deb_url =
+                debs.into_iter().find(|a| a.name == deb.name && a.size == deb.bytes).map_or(String::new(), |a| a.browser_download_url);
+        }
         Ok(Some(release))
     })();
     let _ = std::fs::remove_dir_all(&folder);
     found
-}
-
-/// Open the page of a release on GitHub, with its notes and its packages.
-#[cfg(target_os = "linux")]
-pub fn open_page(version: &str) -> Result<()> {
-    let page = format!("https://github.com/{REPOSITORY}/releases/tag/v{version}");
-    let mut child = std::process::Command::new("xdg-open").arg(page).spawn().context("opening the browser")?;
-    std::thread::spawn(move || child.wait());
-    Ok(())
 }
 
 /// Download Setup, check it, and start it. Setup ends this program and starts
@@ -367,17 +439,30 @@ fn read_key(file: &Path) -> Result<SigningKey> {
     Ok(SigningKey::from_bytes(&seed))
 }
 
-/// Put a Setup into the folder of the catalogue, to be uploaded. Nothing is sent anywhere.
-pub fn prepare(setup: &Path, catalogue: &Path, key: &Path) -> Result<Release> {
-    prepare_for(setup, catalogue, key, TRUSTED)
+/// Put a Setup into the folder of the catalogue, to be uploaded, and sign it and
+/// the package for Linux. Nothing is sent anywhere.
+pub fn prepare(setup: &Path, deb: Option<&Path>, catalogue: &Path, key: &Path) -> Result<Release> {
+    prepare_for(setup, deb, catalogue, key, TRUSTED)
 }
 
-fn prepare_for(setup: &Path, catalogue: &Path, key: &Path, trusted: &str) -> Result<Release> {
+fn prepare_for(setup: &Path, deb: Option<&Path>, catalogue: &Path, key: &Path, trusted: &str) -> Result<Release> {
     let key = read_key(key)?;
     let name = setup.file_name().and_then(|n| n.to_str()).context("bad file name")?;
     let version = name.strip_prefix("WallKiln-Setup-").and_then(|n| n.strip_suffix(".exe")).filter(|v| parts(v).is_some());
     let version = version.context("the file must be named WallKiln-Setup-<version>.exe")?.to_owned();
     let (bytes, sha256) = crate::catalogue::checksum(setup)?;
+    let deb = deb.map(|file| -> Result<Package> {
+        let name = file.file_name().and_then(|n| n.to_str()).context("bad file name")?.to_owned();
+        anyhow::ensure!(
+            is_deb_of(&name, &version),
+            "the package must be named wallkiln_{version}_<arch>.deb, or with +git<commit> after the version"
+        );
+        let (bytes, sha256) = crate::catalogue::checksum(file)?;
+        let mut package = Package { name, bytes, sha256, signature: String::new() };
+        package.signature = hex(&key.sign(&package.message(&version)).to_bytes());
+        Ok(package)
+    });
+    let deb = deb.transpose()?;
     let top = catalogue.join("v1");
     let to = top.join("releases").join(setup_name(&version));
     if to.is_file() {
@@ -389,10 +474,10 @@ fn prepare_for(setup: &Path, catalogue: &Path, key: &Path, trusted: &str) -> Res
     }
     std::fs::create_dir_all(top.join("releases"))?;
     std::fs::copy(setup, &to)?;
-    let mut release = Release { version, bytes, sha256, signature: String::new(), setup_url: String::new() };
+    let mut release = Release { version, bytes, sha256, signature: String::new(), deb, setup_url: String::new(), deb_url: String::new() };
     release.signature = hex(&key.sign(&release.message()).to_bytes());
     anyhow::ensure!(
-        is_signed(&release, trusted),
+        is_signed(&release.message(), &release.signature, trusted),
         "the installed WallKiln does not trust this key: its public part is not in update-key.pub"
     );
     std::fs::write(top.join("release.json"), serde_json::to_string_pretty(&release)?)?;
@@ -433,7 +518,7 @@ mod tests {
         assert!(make_key(&secret, &public).is_err());
         let trusted = format!("# comment\n{}", std::fs::read_to_string(&public).unwrap());
         assert_eq!(trusted.lines().count(), 2);
-        let release = prepare_for(&setup, &tmp, &secret, &trusted).unwrap();
+        let release = prepare_for(&setup, None, &tmp, &secret, &trusted).unwrap();
         let text = std::fs::read_to_string(tmp.join("v1/release.json")).unwrap();
         assert_eq!(read(&text, &trusted).unwrap(), release);
 
@@ -449,16 +534,58 @@ mod tests {
         let (other, other_public) = (tmp.join("keys/other.key"), tmp.join("other.pub"));
         make_key(&other, &other_public).unwrap();
         assert!(read(&text, &std::fs::read_to_string(&other_public).unwrap()).is_err());
-        assert!(prepare_for(&setup, &tmp, &other, &trusted).is_err());
+        assert!(prepare_for(&setup, None, &tmp, &other, &trusted).is_err());
         // A secret key does not go where it would be published.
         std::fs::create_dir_all(tmp.join("repo/.git")).unwrap();
         assert!(make_key(&tmp.join("repo/a/update.key"), &public).is_err());
         assert_eq!((release.version.as_str(), release.bytes), ("0.9.0", 3));
         std::fs::write(&setup, "abd").unwrap();
-        assert!(prepare_for(&setup, &tmp, &secret, &trusted).is_err());
+        assert!(prepare_for(&setup, None, &tmp, &secret, &trusted).is_err());
         std::fs::write(tmp.join("setup.exe"), "abc").unwrap();
-        assert!(prepare_for(&tmp.join("setup.exe"), &tmp, &secret, &trusted).is_err());
+        assert!(prepare_for(&tmp.join("setup.exe"), None, &tmp, &secret, &trusted).is_err());
         assert!(read(r#"{"version": "../x", "bytes": 5, "sha256": ""}"#, &trusted).is_err());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn the_package_for_linux_is_signed_too() {
+        let tmp = std::env::temp_dir().join(format!("wallkiln-deb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (setup, deb) = (tmp.join("WallKiln-Setup-0.15.0.exe"), tmp.join("wallkiln_0.15.0+gitabc_amd64.deb"));
+        std::fs::write(&setup, "abc").unwrap();
+        std::fs::write(&deb, "defg").unwrap();
+        let (secret, public) = (tmp.join("keys/update.key"), tmp.join("update-key.pub"));
+        make_key(&secret, &public).unwrap();
+        let trusted = std::fs::read_to_string(&public).unwrap();
+        let release = prepare_for(&setup, Some(&deb), &tmp, &secret, &trusted).unwrap();
+        let text = std::fs::read_to_string(tmp.join("v1/release.json")).unwrap();
+        assert_eq!(read(&text, &trusted).unwrap(), release);
+        let package = release.deb.clone().unwrap();
+        assert_eq!((package.name.as_str(), package.bytes), ("wallkiln_0.15.0+gitabc_amd64.deb", 4));
+
+        // Nothing about it can be changed, and it fits no other version.
+        for changed in [
+            Package { bytes: 5, ..package.clone() },
+            Package { name: "wallkiln_0.15.0+gitabd_amd64.deb".into(), ..package.clone() },
+            Package { sha256: "0".repeat(64), ..package.clone() },
+            Package { signature: release.signature.clone(), ..package.clone() },
+        ] {
+            let text = serde_json::to_string(&Release { deb: Some(changed), ..release.clone() }).unwrap();
+            assert!(read(&text, &trusted).is_err(), "{text}");
+        }
+        assert!(package.check("0.15.1", &trusted).is_err());
+        // Without it the rest is as it was: what a WallKiln before this one reads.
+        let plain = Release { deb: None, ..release.clone() };
+        assert_eq!(prepare_for(&setup, None, &tmp, &secret, &trusted).unwrap(), plain);
+        assert!(!std::fs::read_to_string(tmp.join("v1/release.json")).unwrap().contains("deb"));
+
+        for bad in
+            ["wallkiln_0.15.1_amd64.deb", "wallkiln_0.15.01_amd64.deb", "wallkiln_0.15.0_../a.deb", "wallkiln_0.15.0.deb", "0.15.0.deb"]
+        {
+            assert!(!is_deb_of(bad, "0.15.0"), "{bad}");
+        }
+        assert!(is_deb_of("wallkiln_0.15.0_arm64.deb", "0.15.0"));
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
@@ -489,7 +616,7 @@ mod tests {
         make_key(&secret, &public).unwrap();
         let trusted = std::fs::read_to_string(&public).unwrap();
         // As download leaves it: the Setup, and release.json beside it.
-        let release = prepare_for(&setup, &tmp.join("catalogue"), &secret, &trusted).unwrap();
+        let release = prepare_for(&setup, None, &tmp.join("catalogue"), &secret, &trusted).unwrap();
         let put = || std::fs::write(ready.join("release.json"), serde_json::to_string_pretty(&release).unwrap()).unwrap();
         put();
         assert_eq!(ready_in(&ready, &trusted, "0.10.3").map(|(r, s)| (r.version, s)), Some(("0.11.0".into(), setup.clone())));
@@ -529,17 +656,25 @@ mod tests {
             // A Setup of another version.
             listed("v0.10.7", false, &[("WallKiln-Setup-0.10.6.exe", 9), ("release.json", 1)]),
             listed("v0.10.3", false, &[("WallKiln-Setup-0.10.3.exe", 7), ("release.json", 1)]),
-            listed("v0.10.10", false, &[("WallKiln-Setup-0.10.10.exe", 8), ("release.json", 1)]),
+            listed("v0.10.10", false, &[("WallKiln-Setup-0.10.10.exe", 8), ("release.json", 1), ("wallkiln_0.10.10+gitabc_amd64.deb", 5)]),
             listed("latest", false, &[("release.json", 1)]),
         ])
         .to_string();
-        let (version, signed, setup) = pick(&list).unwrap().unwrap();
+        let Picked { version, signed, setup, debs } = pick(&list).unwrap().unwrap();
+        assert_eq!(debs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["wallkiln_0.10.10+gitabc_amd64.deb"]);
         assert_eq!(version, "0.10.10");
         assert_eq!(signed, format!("https://github.com/{REPOSITORY}/releases/download/v0.10.10/release.json"));
         assert_eq!((setup.name.as_str(), setup.size), ("WallKiln-Setup-0.10.10.exe", 8));
 
-        let mut release =
-            Release { version: "0.10.10".into(), bytes: 8, sha256: String::new(), signature: String::new(), setup_url: String::new() };
+        let mut release = Release {
+            version: "0.10.10".into(),
+            bytes: 8,
+            sha256: String::new(),
+            signature: String::new(),
+            deb: None,
+            setup_url: String::new(),
+            deb_url: String::new(),
+        };
         assert!(matches(&release, &version, &setup).is_ok());
         release.bytes = 9;
         assert!(matches(&release, &version, &setup).is_err(), "another Setup");

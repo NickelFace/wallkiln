@@ -129,7 +129,11 @@ pub fn spawn_tray() {
 }
 
 pub(crate) fn open_window() {
-    match Command::new(executable()).arg("gui").spawn() {
+    open_window_with(&["gui"]);
+}
+
+fn open_window_with(args: &[&str]) {
+    match Command::new(executable()).args(args).spawn() {
         Ok(mut c) => {
             std::thread::spawn(move || c.wait());
         }
@@ -251,7 +255,7 @@ fn tell_once(version: &str) -> Result<()> {
     Ok(std::fs::write(&told, version)?)
 }
 
-/// Show the notification; a click on it opens the page of that version.
+/// Show the notification; a click on it opens the window, which asks whether to install it.
 #[cfg(target_os = "linux")]
 fn notify(version: &str) -> Result<()> {
     use std::collections::HashMap;
@@ -264,16 +268,13 @@ fn notify(version: &str) -> Result<()> {
     let actions = ["default", t!("Update")];
     let hints = HashMap::from([("desktop-entry", Value::from(APP_ID))]);
     let title = tf!("WallKiln {version} is out", version = version);
-    let text = t!("Click to open its page and download it.");
+    let text = t!("Click to install it.");
     let id: u32 = service.call("Notify", &("WallKiln", 0u32, APP_ID, title.as_str(), text, &actions[..], hints, -1i32))?;
-    let version = version.to_owned();
     // It stays in the list of notifications, where it can be clicked much later.
     std::thread::spawn(move || {
         for click in clicks {
             if click.body().deserialize::<(u32, String)>().is_ok_and(|(clicked, _)| clicked == id) {
-                if let Err(e) = crate::update::open_page(&version) {
-                    log::warn!("{e:#}");
-                }
+                open_window_with(&["gui", "--update"]);
             }
         }
     });

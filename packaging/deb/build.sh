@@ -28,6 +28,8 @@ qml="$root/usr/lib/$multiarch/qt6/qml/org/wallkiln/live"
 for f in qmldir wallkiln_live.qmltypes libwallkiln_live.so; do
     install -Dm644 "$target/live-release/qml/org/wallkiln/live/$f" "$qml/$f"
 done
+# Shows a wallpaper that is a game in a window of its own.
+install -Dm755 "$target/live-release/qml/org/wallkiln/live/wallkiln-play" "$qml/wallkiln-play"
 # Draws web pages outside Plasma; built only with qt6-webengine-dev.
 if [ -f "$target/live-release/qml/org/wallkiln/live/wallkiln-web" ]; then
     install -Dm755 "$target/live-release/qml/org/wallkiln/live/wallkiln-web" "$qml/wallkiln-web"

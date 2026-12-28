@@ -56,6 +56,8 @@ package() {
     for f in qmldir wallkiln_live.qmltypes libwallkiln_live.so; do
         install -Dm644 "build-live/qml/org/wallkiln/live/$f" "$pkgdir/usr/lib/qt6/qml/org/wallkiln/live/$f"
     done
+    # A wallpaper that is a game, in a window of its own.
+    install -Dm755 build-live/qml/org/wallkiln/live/wallkiln-play "$pkgdir/usr/lib/qt6/qml/org/wallkiln/live/wallkiln-play"
     # Draws web pages outside Plasma.
     install -Dm755 build-live/qml/org/wallkiln/live/wallkiln-web "$pkgdir/usr/lib/qt6/qml/org/wallkiln/live/wallkiln-web"
     install -Dm644 assets/wallkiln.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/wallkiln.svg"

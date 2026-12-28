@@ -3,7 +3,8 @@
 
 //! update.rs — the Update button, which is there only when a newer version is.
 //! When the tray has downloaded it already, the button restarts WallKiln into
-//! it at once, as in Claude.
+//! it at once, as in Claude. On Linux a copy that cannot replace itself opens
+//! the page of the version instead.
 
 use super::*;
 use crate::update::{install, newer, Release};
@@ -48,8 +49,13 @@ impl Update {
         self.when = Some(Instant::now());
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            #[cfg(windows)]
             crate::update::clear_setups();
-            let found = match crate::update::ready() {
+            #[cfg(windows)]
+            let ready = crate::update::ready();
+            #[cfg(not(windows))]
+            let ready = None;
+            let found = match ready {
                 Some((release, setup)) => Some((release, Some(setup))),
                 None => newer()
                     .unwrap_or_else(|e| {
@@ -107,11 +113,16 @@ impl WallkilnApp {
             if ui.small_button("✕").on_hover_text(t!("Cancel the update")).clicked() {
                 getting.stop.store(true, Ordering::Relaxed);
             }
-            let part = getting.got.load(Ordering::Relaxed) as f32 / release.bytes as f32;
+            let part = getting.got.load(Ordering::Relaxed) as f32 / release.download_bytes() as f32;
             ui.add(egui::ProgressBar::new(part.min(1.0)).desired_width(130.0).text(format!("{:.0}%", part.min(1.0) * 100.0)).animate(true));
             match getting.done.try_recv() {
                 Ok(Ok(())) => {
-                    self.status_msg = t!("Setup is running. WallKiln starts again by itself.").into();
+                    self.status_msg = if cfg!(windows) {
+                        t!("Setup is running. WallKiln starts again by itself.")
+                    } else {
+                        t!("The new version is starting.")
+                    }
+                    .into();
                     self.update = Update::default();
                 }
                 Ok(Err(e)) => {
@@ -128,6 +139,7 @@ impl WallkilnApp {
         egui::Window::new(t!("Update")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
             ctx,
             |ui| {
+                #[cfg(windows)]
                 if let Some(setup) = self.update.ready.clone() {
                     // Downloaded already: nothing to wait for.
                     ui.label(tf!("WallKiln {version} is ready", version = release.version));
@@ -152,7 +164,35 @@ impl WallkilnApp {
                     });
                     return;
                 }
-                ui.label(tf!("Install WallKiln {version} ({size})?", version = release.version, size = storage::size(release.bytes)));
+                #[cfg(target_os = "linux")]
+                match crate::update::way(&release) {
+                    crate::update::Way::Page => {
+                        ui.label(tf!("WallKiln {version} is out", version = release.version));
+                        ui.label(t!("This copy of WallKiln cannot update itself. Its page has the package."));
+                        ui.horizontal(|ui| {
+                            if ui.add(theme::primary(t!("Open the page"))).clicked() {
+                                self.update.sure = false;
+                                self.status_msg = match crate::update::open_page(&release.version) {
+                                    Ok(()) => t!("The page is open in your browser.").into(),
+                                    Err(e) => format!("{e:#}"),
+                                };
+                            }
+                            if ui.button(t!("Later")).clicked() {
+                                self.update.sure = false;
+                            }
+                        });
+                        return;
+                    }
+                    crate::update::Way::Apt => {
+                        ui.label(t!("The system asks for the administrator's password."));
+                    }
+                    crate::update::Way::Home => {}
+                }
+                ui.label(tf!(
+                    "Install WallKiln {version} ({size})?",
+                    version = release.version,
+                    size = storage::size(release.download_bytes())
+                ));
                 ui.label(t!("WallKiln closes and starts again. If the editor is open, save your work first."));
                 ui.horizontal(|ui| {
                     if ui.add(theme::primary(t!("Install"))).clicked() {

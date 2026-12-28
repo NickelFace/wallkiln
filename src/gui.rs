@@ -25,7 +25,6 @@ mod progress;
 pub mod properties;
 mod storage;
 mod theme;
-#[cfg_attr(target_os = "linux", path = "gui/update_linux.rs")]
 mod update;
 mod words;
 
@@ -1774,7 +1773,6 @@ impl eframe::App for WallkilnApp {
         self.draw_assistants(ctx);
         self.draw_rename(ctx);
         self.draw_storage(ctx);
-        #[cfg(windows)]
         self.draw_confirm_update(ctx);
         self.draw_confirm_program(ctx);
     }
@@ -2475,13 +2473,17 @@ fn take_socket(socket: &Path) {
 // ── Public entry point ────────────────────────────────────────────────────────
 
 /// Launch the egui GUI window.
-pub fn run_gui(restore: bool, minimized: bool, update: bool) -> anyhow::Result<()> {
+pub fn run_gui(restore: bool, minimized: bool, update: bool, updated: bool) -> anyhow::Result<()> {
     // Beside the user's own window, when a debug build is tried out.
     let trial = cfg!(debug_assertions) && std::env::var_os("WALLKILN_TEST_CONFIG").is_some();
     if !trial {
         take_over("wallkiln-gui.sock");
         if let Err(e) = crate::desktop::install_launcher() {
             log::warn!("no menu entry: {e:#}");
+        }
+        #[cfg(target_os = "linux")]
+        if updated {
+            crate::plasma::after_update();
         }
         // Replaces a tray icon of an older build.
         crate::desktop::spawn_tray();
@@ -2509,14 +2511,13 @@ pub fn run_gui(restore: bool, minimized: bool, update: bool) -> anyhow::Result<(
             if minimized {
                 cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
-            #[allow(unused_mut)]
             let mut app = WallkilnApp::new(cc, restore);
-            #[cfg(windows)]
             if update {
                 app.update.install_when_found(&cc.egui_ctx);
             }
-            #[cfg(not(windows))]
-            let _ = update;
+            if updated {
+                app.status_msg = tf!("WallKiln {version} is installed.", version = env!("CARGO_PKG_VERSION"));
+            }
             Ok(Box::new(app))
         }),
     )
