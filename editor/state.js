@@ -95,7 +95,7 @@ function writeEffect(l, e, name, v) { const track = 'fx ' + e.id; if (keysOf(l, 
 // ── Layers ──
 function add(type, more) {
     const full = FULL.includes(type) ? { w: design.width, h: design.height } : {};
-    const l = { id: newId('l', design.layers.map(x => x.id)), type, name: TYPES[type].name, x: design.width / 2, y: design.height / 2, ...full, ...clone(COMMON), ...clone(TYPES[type].make), ...more };
+    const l = { id: newId('l', design.layers.map(x => x.id)), type, name: TYPES[type].name, x: design.width / 2, y: design.height / 2, ...full, ...clone(commonOf(type)), ...clone(TYPES[type].make), ...more };
     design.layers.push(l); picked = [l.id]; pickedKey = null; stopBrush();
     change(true); refresh();
     return l;

@@ -29,9 +29,15 @@ const TYPES = {
     model: { name: T('3D model', '3D-модель'), sign: '⬢', make: { w: 600, h: 600, form: 'knot', z: 0, rotX: 20, rotY: -30, spinX: 0, spinY: 20, lens: 30, act: 1, actSpeed: 100, material: 'own', color: '#d9713c', metal: 30, rough: 35, emit: 0,
         light: 100, lightColor: '#ffffff', lightDir: -40, lightHigh: 40, ambient: 60, rim: 0, rimColor: '#8ab4ff' } },
     path: { name: T('Path', 'Путь'), sign: '∿', make: { w: 600, h: 600, points: [], closed: true, color: '#ffffff', stroke: 6, dash: 0 } },
+    music: { name: T('Music', 'Музыка'), sign: '♪', pick: 'audio/ogg,audio/mpeg,audio/wav,.ogg,.mp3,.wav', make: { files: [], volume: 50, order: 'round', overlap: 3, duck: false } },
     adjust: { name: T('Effects layer', 'Слой эффектов'), sign: '✧', make: { only: false } },
     lamp: { name: T('Lamp', 'Лампа'), sign: '☼', make: { w: 900, h: 900, kind: 'point', color: '#ffd9a0', power: 120, high: 160, spread: 60, halo: 20, toMouse: false, blend: 'lighter' } },
 };
+// What is heard has no place, no size and no look; of what all layers have it takes this.
+const HEARD = ['visible', 'dayOn', 'dayFrom', 'dayTo', 'daySoft'];
+const commonOf = type => type === 'music' ? Object.fromEntries(HEARD.map(n => [n, COMMON[n]])) : COMMON;
+const hasPlace = l => l.type !== 'music';
+const ORDERS = [['round', T('Over again', 'По кругу')], ['mixed', T('Mixed', 'Вперемешку')], ['once', T('Once', 'Один раз')]];
 // What a model from a file starts with: as its maker painted it, facing the viewer.
 const FROM_FILE = { material: 'file', color: '#ffffff', rotX: 0, rotY: 0, spinY: 0 };
 const FULL = ['image', 'video', 'particles', 'adjust']; // as large as the wallpaper at first
@@ -103,6 +109,7 @@ const ANCHORS = [['none', T('None', 'Нет')], ['left', T('Left', 'Слева')
 function named(design) { if (!design.uid && WallKilnScripts.stores(design)) design.uid = Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 7)).join(''); }
 // The parts of a layer that can have keyframes, with the values each holds.
 function tracks(l) {
+    if (l.type === 'music') return [['volume', T('Volume', 'Громкость'), ['volume']]];
     const t = [['place', T('Place', 'Положение'), ['x', 'y']], ['size', T('Size', 'Размер'), l.size != null ? ['size'] : ['w', 'h']],
         ['rot', T('Turn', 'Поворот'), ['rot']], ['opacity', T('Opacity', 'Видимость'), ['opacity']]];
     if (l.type === 'model') t.push(['tilt', T('Turn in depth', 'Поворот 3D'), ['rotX', 'rotY']], ['depth', T('Nearer, farther', 'Ближе, дальше'), ['z']]);
@@ -111,6 +118,7 @@ function tracks(l) {
 }
 // Those that are not shown until they are asked for.
 function moreTracks(l) {
+    if (l.type === 'music') return [];
     const t = [['blur', T('Blur', 'Размытие'), ['blur']], ['glow', T('Glow, shadow', 'Свечение, тень'), ['glow']], ['tone', T('Colours', 'Цвета'), ['bright', 'contrast', 'saturate', 'hue']], ['warp', T('Bending', 'Искажение'), ['warpAmount']]];
     if (l.radius != null) t.push(['radius', T('Round corners', 'Скругление'), ['radius']]);
     if (l.type === 'particles') t.push(['count', T('How many', 'Количество'), ['count']]);
@@ -125,8 +133,9 @@ function moreTracks(l) {
 // and groups came with 0.4.0, effects and reactions with 0.8.0, code with 0.9.0,
 // sheets of frames, sharp pixels, mirroring, the order by height, the button going down
 // and up and sounds played by code with 0.10.1, 3D models with 0.11.0, settings of one's own (8) and lists of effects (9) with 0.14.0,
-// paths and more about particles (10) with 0.14.0, SVG pictures (11) with 0.15.0.
-const NAMES_OF = l => [l.asset, l.clipAsset, l.mask, l.fromAsset, ...(l.effects || []).flatMap(e => [e.asset, e.mask])];
+// paths and more about particles (10) with 0.14.0, SVG pictures (11) with 0.15.0,
+// music, and code that sets how loud a layer is (12) with 0.16.0.
+const NAMES_OF = l => [...(l.files || []), l.asset, l.clipAsset, l.mask, l.fromAsset, ...(l.effects || []).flatMap(e => [e.asset, e.mask])];
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
     const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');
@@ -134,6 +143,7 @@ function formatOf(design) {
     const scripts = WallKilnScripts.of(design);
     const pressesOrSounds = s => /\b(cursorDown|cursorUp|playSound)\b/.test(s.code);
     const eighth = l => Object.keys(PLAIN).some(n => l[n] != null && l[n] !== PLAIN[n]) || Object.entries(l.keys || {}).some(([t, keys]) => moreTracks(l).some(m => m[0] === t) || keys.some(key => key.e === 'step'));
+    if (all.some(l => l.type === 'music') || scripts.some(s => /\.\s*volume\b/.test(s.code))) return 12;
     if (all.some(l => NAMES_OF(l).some(n => /\.svg$/i.test(n || '')))) return 11;
     if (all.some(l => l.type === 'path' || l.way || l.curve || (l.type === 'particles' && l.kind === 'own' && (['ring', 'path', 'picture'].includes(l.from) || l.cols > 1 || l.rows > 1 || OWN_NEW.some(n => l[n] != null && l[n] !== OWN[n]))))) return 10;
     if (all.some(l => (l.effects || []).length || l.type === 'adjust' || l.type === 'lamp')) return 9;
@@ -159,7 +169,7 @@ BOUND.choice = BOUND.text; BOUND.title = [];
 // The same with the values of the effects of a layer.
 const canBind = (l, kind) => [...BOUND[kind], ...(kind === 'slider' || kind === 'color' ? fxValues(l, kind === 'color') : [])];
 // Of those only what a layer has; `flip` and `visible` are left out while they are as usual.
-const boundOf = (l, kind) => canBind(l, kind).filter(([k]) => k === 'visible' || k.startsWith('fx ') || (k === 'flip' ? l.type === 'image' : k in COMMON || k === 'rot' || k in l) && !(k === 'size' && l.size == null));
+const boundOf = (l, kind) => canBind(l, kind).filter(([k]) => hasPlace(l) || k === 'visible' || k === 'volume').filter(([k]) => k === 'visible' || k.startsWith('fx ') || (k === 'flip' ? l.type === 'image' : k in COMMON || k === 'rot' || k in l) && !(k === 'size' && l.size == null));
 // Settings that are gone take what hung on them with them.
 function tidySettings(design) {
     const all = design.settings || [], kind = id => (all.find(s => s.id === id) || {}).kind;
@@ -187,6 +197,7 @@ function settingsOf(design) {
         if (!l.expose) continue;
         const name = l.type === 'text' ? l.text.split('\n')[0].slice(0, 40) || l.name : l.name, condition = l.id + '_visible.value';
         p[l.id + '_visible'] = { order: order++, text: name, type: 'bool', value: l.visible !== false };
+        if (l.type === 'music') p[l.id + '_volume'] = { order: order++, text: T('Volume', 'Громкость'), type: 'slider', min: 0, max: 100, step: 1, value: l.volume, condition };
         if (l.type === 'text') p[l.id + '_text'] = { order: order++, text: T('Text', 'Текст'), type: 'textinput', value: l.text, condition };
         // A colour from the settings would take the place of the keyframes.
         if (/^#[0-9a-f]{6}$/i.test(l.color || '') && !((l.keys || {}).color || []).length) p[l.id + '_color'] = { order: order++, text: T('Colour', 'Цвет'), type: 'color', value: rgb(l.color), condition };

@@ -60,7 +60,7 @@ function awayFrom(h, p) {
 }
 const handleAt = p => { const all = free(); return all.length ? handles(frame(all)).map(h => ({ h, far: awayFrom(h, p) })).filter(x => x.far < near(11)).sort((a, b) => a.far - b.far).map(x => x.h)[0] || null : null; };
 const covers = (l, p) => { const f = frameOf(l), q = inward(f, p); return Math.abs(q.x) <= f.w / 2 && Math.abs(q.y) <= f.h / 2; };
-const under = p => [...design.layers].reverse().find(l => l.visible !== false && !l.locked && covers(l, p));
+const under = p => [...design.layers].reverse().find(l => hasPlace(l) && l.visible !== false && !l.locked && covers(l, p));
 
 // ── Drawing a path ── While `pen` is there, the mouse sets, moves and bends the points of a path.
 const penned = () => { const l = pen && find(pen.id); return l && l.type === 'path' ? l : null; };
@@ -145,7 +145,7 @@ function drawOver() {
     if (penned()) { drawPen(g, at, penned()); return; }
     // A path is seen while it is picked, also a hidden one.
     for (const l of picks()) if (l.type === 'path') { const way = player.wayOf(l.id); if (way) { g.lineWidth = d; g.strokeStyle = '#ffc24b'; g.beginPath(); for (let i = 0; i <= 200; i++) g.lineTo(...at(way.at(i / 200))); g.stroke(); } }
-    const seenNow = picks().filter(l => l.visible !== false), all = free(); if (!seenNow.length) return;
+    const seenNow = picks().filter(l => hasPlace(l) && l.visible !== false), all = free(); if (!seenNow.length) return;
     drawPath(g, at, seenNow);
     g.lineWidth = d; g.strokeStyle = '#8a8da3'; for (const l of seenNow) if (l.locked || all.length > 1) outline(frameOf(l));
     if (!all.length) return;
@@ -225,7 +225,7 @@ over.onpointermove = e => {
         drag.to = p; if (Math.hypot(p.x - drag.from.x, p.y - drag.from.y) < near(4) && !drag.drawn) return;
         drag.drawn = true;
         const x1 = Math.min(p.x, drag.from.x), x2 = Math.max(p.x, drag.from.x), y1 = Math.min(p.y, drag.from.y), y2 = Math.max(p.y, drag.from.y);
-        const inside = design.layers.filter(l => { if (l.locked || l.visible === false) return false; const b = bounds([l]); return b.x1 < x2 && b.x2 > x1 && b.y1 < y2 && b.y2 > y1 && !(b.x1 < x1 && b.x2 > x2 && b.y1 < y1 && b.y2 > y2); });
+        const inside = design.layers.filter(l => { if (!hasPlace(l) || l.locked || l.visible === false) return false; const b = bounds([l]); return b.x1 < x2 && b.x2 > x1 && b.y1 < y2 && b.y2 > y1 && !(b.x1 < x1 && b.x2 > x2 && b.y1 < y1 && b.y2 > y2); });
         select([...new Set([...drag.before, ...inside.flatMap(withGroup)])]); drawOver();
         return;
     }
@@ -249,7 +249,7 @@ over.onpointerup = over.onpointercancel = e => {
 // Lines that moved layers stick to: the wallpaper's and those of other layers.
 function snapLines(moved) {
     const x = [0, design.width / 2, design.width], y = [0, design.height / 2, design.height];
-    for (const l of design.layers.filter(l => !moved.includes(l) && l.visible !== false).slice(-40)) { const b = bounds([l]); x.push(b.x1, (b.x1 + b.x2) / 2, b.x2); y.push(b.y1, (b.y1 + b.y2) / 2, b.y2); }
+    for (const l of design.layers.filter(l => !moved.includes(l) && hasPlace(l) && l.visible !== false).slice(-40)) { const b = bounds([l]); x.push(b.x1, (b.x1 + b.x2) / 2, b.x2); y.push(b.y1, (b.y1 + b.y2) / 2, b.y2); }
     if (seeing.grid) { const s = gridStep(); for (let v = s; v < design.width; v += s) x.push(v); for (let v = s; v < design.height; v += s) y.push(v); }
     return { x, y };
 }

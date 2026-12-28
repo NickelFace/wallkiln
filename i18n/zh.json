@@ -840,5 +840,20 @@
  "Opening Blender…": "正在打开 Blender…",
  "Save in Blender (Ctrl+S), and the model changes here.": "在 Blender 中保存（Ctrl+S），模型会在此更新。",
  "The model is as it was saved in Blender.": "模型已更新为 Blender 中保存的样子。",
- "Blender reads the model…": "Blender 正在读取模型…"
+ "Blender reads the model…": "Blender 正在读取模型…",
+ "■ Stop": "■ 停止",
+ "▶ Listen": "▶ 试听",
+ "Add files…": "添加文件…",
+ "No files yet: OGG, MP3 or WAV.": "还没有文件：OGG、MP3 或 WAV。",
+ "Order": "顺序",
+ "Soft change, s": "柔和过渡，秒",
+ "Give way to my music": "让位给我的音乐",
+ "Silent while a media player plays": "媒体播放器播放时静音",
+ "It plays by itself on the desktop, when sound is on in WallKiln; here only after ▶. Pass on only music that you may.": "在 WallKiln 中打开声音后，它会在桌面上自动播放；在这里只有按 ▶ 才会播放。请只分享你有权分享的音乐。",
+ "People can turn the music off and change its volume in WallKiln": "别人可以在 WallKiln 中关闭音乐并调整音量",
+ "Files: ": "文件数： ",
+ "Music plays by itself, one file after another. A sound is heard when the code of the wallpaper asks for it.": "音乐会自动逐个播放。声音则在壁纸代码调用时才会响起。",
+ "Sound for code": "供代码使用的声音",
+ "Mixed": "随机",
+ " It has music in it: pass it on only if you may.": " 其中含有音乐：请仅在有权时分享。"
 }

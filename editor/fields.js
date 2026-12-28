@@ -432,13 +432,24 @@ function effectFields(l) {
 // Keyframes of parts that a layer no longer has.
 function tidyKeys(l) { for (const t of Object.keys(l.keys || {})) if (!tracks(l).some(x => x[0] === t)) delete l.keys[t]; if (l.keys && !Object.keys(l.keys).length) delete l.keys; }
 
-function layerFields(l) {
-    const a = [l], off = l.visible === false, set = (key, v) => { if (v) l[key] = v; else delete l[key]; change(true); refresh(); };
-    const f = [el('div', { className: 'top' }, head(TYPES[l.type].name),
-        small(off ? '○' : '●', off ? T('Show', 'Показать') : T('Hide', 'Скрыть'), () => { l.visible = off; change(true); refresh(); }),
-        small(l.locked ? '🔒' : '🔓', l.locked ? T('Unlock', 'Открепить') : T('Lock', 'Закрепить'), () => set('locked', !l.locked), { className: l.locked ? 'tiny' : 'tiny faint' }))];
-    if (l.type !== 'text') f.push(line(l, 'name', T('Name', 'Название')));
-    f.push(...OWN_FIELDS[l.type](l, a));
+// A layer that is heard: nothing of it is seen, so it has no place, colours or effects.
+function musicFields(l) {
+    const a = [l], files = WallKilnMusic.filesOf(l), on = player.listening === l.id, set = list => { l.files = list; change(true); drawFields(); };
+    const hear = name => { player.listen(l.id, name); drawFields(); }, quiet = () => { player.listen(null); drawFields(); };
+    const swap = (i, by) => { const list = [...files]; [list[i], list[i + by]] = [list[i + by], list[i]]; set(list); };
+    return [row(el('button', { textContent: on ? T('■ Stop', '■ Остановить') : T('▶ Listen', '▶ Послушать'), disabled: !files.length, onclick: () => on ? quiet() : hear() }),
+            el('button', { textContent: T('Add files…', 'Добавить файлы…'), disabled: files.length >= WallKilnMusic.MOST, onclick: () => browse(TYPES.music.pick, names => set([...new Set([...files, ...names])].slice(0, WallKilnMusic.MOST))) })),
+        ...files.map((name, i) => row(el('span', { className: 'sound', textContent: name, title: name }), small('▶', T('Listen', 'Послушать'), () => hear(name)),
+            small('▲', T('Up', 'Выше'), () => swap(i, -1), { disabled: !i }), small('▼', T('Down', 'Ниже'), () => swap(i, 1), { disabled: i === files.length - 1 }), small('✕', T('Remove', 'Убрать'), () => set(files.filter(f => f !== name))))),
+        ...(files.length ? [] : [note(T('No files yet: OGG, MP3 or WAV.', 'Файлов пока нет: OGG, MP3 или WAV.'))]),
+        slide(a, 'volume', T('Volume', 'Громкость'), 0, 100), choose(a, 'order', T('Order', 'Порядок'), ORDERS), slide(a, 'overlap', T('Soft change, s', 'Плавный переход, с'), 0, 15, 0.5),
+        check(a, 'duck', T('Give way to my music', 'Уступать моей музыке'), T('Silent while a media player plays', 'Молчит, пока играет медиаплеер')),
+        note(T('It plays by itself on the desktop, when sound is on in WallKiln; here only after ▶. Pass on only music that you may.', 'На рабочем столе играет сама, если звук включён в WallKiln; здесь только после ▶. Передавайте другим только ту музыку, на которую есть права.'))];
+}
+
+// Where a layer is and how it looks and moves.
+function lookFields(l, a) {
+    const f = [];
     f.push(head(T('Place', 'Положение')), alignRow(), slide(a, 'x', T('Across', 'По горизонтали'), 0, design.width), slide(a, 'y', T('Down', 'По вертикали'), 0, design.height));
     if (l.size == null) f.push(slide(a, 'w', T('Width', 'Ширина'), 4, design.width), slide(a, 'h', T('Height', 'Высота'), 4, design.height));
     f.push(slide(a, 'rot', T('Turn', 'Поворот'), -180, 180), slide(a, 'opacity', T('Opacity, %', 'Видимость, %'), 0, 100));
@@ -461,11 +472,21 @@ function layerFields(l) {
     f.push(head(T('Under the mouse', 'Под мышью')), choose(a, 'hover', T('When pointed at', 'При наведении'), HOVERS), choose(a, 'click', T('When clicked', 'При щелчке'), CLICKS));
     if (seen(l, 'click') === 'toggle') f.push(choose(a, 'clickTarget', T('Which layer', 'Какой слой'), [['', T('Itself', 'Сам себя')], ...design.layers.filter(o => o !== l).reverse().map(o => [o.id, layerName(o)])]));
     if (seen(l, 'hover') !== 'none' || seen(l, 'click') !== 'none') f.push(note(T('Press ☝ above the timeline to try it.', 'Чтобы попробовать, нажмите ☝ над шкалой времени.')));
+    return f;
+}
+
+function layerFields(l) {
+    const a = [l], off = l.visible === false, set = (key, v) => { if (v) l[key] = v; else delete l[key]; change(true); refresh(); };
+    const f = [el('div', { className: 'top' }, head(TYPES[l.type].name),
+        small(off ? '○' : '●', off ? T('Show', 'Показать') : T('Hide', 'Скрыть'), () => { l.visible = off; change(true); refresh(); }),
+        small(l.locked ? '🔒' : '🔓', l.locked ? T('Unlock', 'Открепить') : T('Lock', 'Закрепить'), () => set('locked', !l.locked), { className: l.locked ? 'tiny' : 'tiny faint' }))];
+    if (l.type !== 'text') f.push(line(l, 'name', T('Name', 'Название')));
+    if (hasPlace(l)) f.push(...OWN_FIELDS[l.type](l, a), ...lookFields(l, a)); else f.push(...musicFields(l));
     f.push(head(T('Time of day', 'Время суток')), check(a, 'dayOn', T('Only at some hours', 'Только в часы')));
     if (seen(l, 'dayOn')) f.push(slide(a, 'dayFrom', T('From, h', 'С, ч'), 0, 24, 0.25), slide(a, 'dayTo', T('To, h', 'До, ч'), 0, 24, 0.25), slide(a, 'daySoft', T('Comes and goes, min', 'Переход, мин'), 0, 240), hourField());
-    f.push(check(a, 'whenPlaying', T('While music plays', 'Пока играет музыка'), T('The layer is seen only while a media player plays', 'Слой виден, только пока медиаплеер играет')));
+    if (hasPlace(l)) f.push(check(a, 'whenPlaying', T('While music plays', 'Пока играет музыка'), T('The layer is seen only while a media player plays', 'Слой виден, только пока медиаплеер играет')));
     f.push(...codeFields(l));
-    f.push(head(T('For others', 'Для других')), check(a, 'expose', T('In settings', 'В настройках'), T('People can show or hide this layer and change its colour and text in WallKiln', 'В WallKiln можно будет скрыть слой, сменить его цвет и текст')), ...bindFields(l));
+    f.push(head(T('For others', 'Для других')), check(a, 'expose', T('In settings', 'В настройках'), hasPlace(l) ? T('People can show or hide this layer and change its colour and text in WallKiln', 'В WallKiln можно будет скрыть слой, сменить его цвет и текст') : T('People can turn the music off and change its volume in WallKiln', 'В WallKiln можно будет выключить музыку и сменить громкость')), ...bindFields(l));
     f.push(row(el('button', { textContent: T('Duplicate', 'Копировать'), onclick: duplicate }), el('button', { textContent: T('Delete', 'Удалить'), onclick: remove }),
         ...(l.group ? [el('button', { textContent: T('Take out of the group', 'Убрать из группы'), onclick: ungroup })] : [])));
     return f;

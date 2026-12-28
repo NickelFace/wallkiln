@@ -54,7 +54,7 @@ it to them. `loop` says how the keyframes play.
 A layer takes a list `effects`; `layer_reference` names them with their values and limits.
 A layer of the type `path` has `points`; `way` of another layer, `curve` of a text and `fromPath` of particles take its id.
 Sound files added with `add_file` and listed in `sounds` of `change_design` can be played by code with
-`engine.playSound`.
+`engine.playSound`. Files that should play by themselves go in `files` of a layer of the type `music`.
 
 ## What it cannot do
 

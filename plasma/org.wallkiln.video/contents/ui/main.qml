@@ -5,6 +5,7 @@ import QtQuick.Window
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
+import "Heard.js" as Heard
 
 WallpaperItem {
     id: root
@@ -347,7 +348,22 @@ WallpaperItem {
     // A new engine view for every page: moving a running one from page to page
     // has crashed the engine, which inside Plasma takes the panel with it.
     onAttemptChanged: load()
-    Component.onCompleted: load()
+    Component.onCompleted: {
+        load()
+        sayHeard()
+    }
+
+    // Of the screens with the same page one plays its music.
+    property bool leads: true
+    readonly property bool unheard: volume <= 0 || paused
+
+    function sayHeard() {
+        Heard.say(root, page, unheard, value => root.leads = value)
+    }
+
+    onPageChanged: sayHeard()
+    onUnheardChanged: sayHeard()
+    Component.onDestruction: Heard.say(root, "", true, null)
 
     // Loaded only when needed: the web engine costs a lot of memory.
     Loader {
@@ -383,7 +399,8 @@ WallpaperItem {
             item.program = Qt.binding(() => root.configuration.LiveProgram)
             item.paused = Qt.binding(() => root.paused)
             // As on Windows: the page is heard while sound is on in WallKiln.
-            item.muted = Qt.binding(() => root.volume <= 0 || root.paused)
+            item.muted = Qt.binding(() => root.unheard)
+            item.leads = Qt.binding(() => root.leads)
         }
     }
 

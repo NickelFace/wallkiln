@@ -122,13 +122,14 @@ const SHIM: &str = r#"
 
 /// Name resolution is switched off as well: a second lock on the same door.
 /// Chromium's own occlusion tracking would put a page behind the desktop
-/// icons to sleep; WallKiln pauses it itself when a window covers it.
-const BROWSER_ARGUMENTS: &str = "--disable-features=msSmartScreenProtection,CalculateNativeWinOcclusion \
+/// icons to sleep; WallKiln pauses it itself when a window covers it. Without the
+/// media keys Windows does not take the music of a wallpaper for a player's.
+const BROWSER_ARGUMENTS: &str = "--disable-features=msSmartScreenProtection,CalculateNativeWinOcclusion,HardwareMediaKeyHandling \
     --autoplay-policy=no-user-gesture-required --host-resolver-rules=\"MAP * ~NOTFOUND\" \
     --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
 /// For pages the user let use the internet: names are resolved. Their own
 /// content security policy still allows only secure hosts.
-const ONLINE_BROWSER_ARGUMENTS: &str = "--disable-features=msSmartScreenProtection,CalculateNativeWinOcclusion \
+const ONLINE_BROWSER_ARGUMENTS: &str = "--disable-features=msSmartScreenProtection,CalculateNativeWinOcclusion,HardwareMediaKeyHandling \
     --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
 
 /// How long a page that has loaded may take to load its pictures and draw.
@@ -258,6 +259,8 @@ pub struct Web {
     cursor: (i32, i32),
     down: bool,
     paused: bool,
+    /// Whether this is the screen that plays the music of the page.
+    leads: bool,
     /// What was last asked for; a pause waits until the page has drawn.
     wanted: bool,
     /// When a page that has loaded has surely drawn. `None` while it loads.
@@ -447,6 +450,7 @@ impl Web {
                 cursor: (-1, -1),
                 down: false,
                 paused: false,
+                leads: true,
                 wanted: false,
                 drawn: None,
                 configure_again: None,
@@ -471,7 +475,8 @@ impl Web {
         self.run(&format!(
             "if (window.wallpaperPropertyListener) {{ const l = window.wallpaperPropertyListener; \
              if (l.applyGeneralProperties) l.applyGeneralProperties({{fps: 30}}); \
-             if (l.applyUserProperties) l.applyUserProperties({user}); }}"
+             if (l.applyUserProperties) l.applyUserProperties({user}); if (l.setLeads) l.setLeads({}); }}",
+            self.leads
         ));
     }
 
@@ -479,6 +484,14 @@ impl Web {
     pub fn set_properties(&mut self, properties: &str) {
         if self.properties != properties {
             self.properties = properties.to_owned();
+            self.configure();
+        }
+    }
+
+    /// The same page may be on several screens: one of them plays its music.
+    pub fn lead(&mut self, leads: bool) {
+        if self.leads != leads {
+            self.leads = leads;
             self.configure();
         }
     }

@@ -87,6 +87,7 @@ thisLayer.visible = false;
 | `wayAt`, `waySpeed` | A layer on a path: percent of the way, pixels a second |
 | `curveAt`, `curveSpeed` | The same for a text written on a path |
 | `dash` | The dashes of a path |
+| `volume` | Music and videos: how loud, in percent |
 | `gain`, `thickness` | Sound bars: height and width in percent |
 | `row`, `frame`, `fps` | A picture that is a sheet of frames: which row, which cell when `fps` is 0, frames a second |
 | `flip` | `true` turns a picture left to right |
@@ -136,6 +137,17 @@ function update() {
     for (const d of drops) d.y += 400 * engine.frametime;
     while (drops.length && drops[0].y > thisScene.height) thisScene.removeLayer(drops.shift());
 }
+```
+
+A layer of music can be played by code, its own or that of another layer:
+
+```js
+const music = thisScene.getLayer('Music');
+function cursorClick() { music.next(); }   // the next file
+music.play();                              // goes on after stop()
+music.play('rain.ogg');                    // this file of the layer
+music.stop();
+music.volume = 30;
 ```
 
 `shared` is an empty object that the code of all layers sees:

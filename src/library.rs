@@ -537,6 +537,15 @@ pub fn rights_note(folder: &Path) -> Option<&'static str> {
     from_workshop.then_some("Made with Wallpaper Engine content: pass it on only with the author's permission.")
 }
 
+/// Whether a wallpaper made in the editor plays music files of its own: others
+/// may have rights in them.
+pub fn has_music(folder: &Path) -> bool {
+    let design = std::fs::read_to_string(folder.join("design.js")).unwrap_or_default();
+    let design =
+        design.find('{').and_then(|i| serde_json::Deserializer::from_str(&design[i..]).into_iter::<serde_json::Value>().next()?.ok());
+    design.is_some_and(|d| d["layers"].as_array().into_iter().flatten().any(|l| l["type"] == "music"))
+}
+
 /// Pack a wallpaper into a ZIP that WallKiln imports again. Your own paths are
 /// left out. A scene may go as its rendered video: `Ok(true)` then, `Ok(false)`
 /// when it was packed as it is (nothing in it moves).

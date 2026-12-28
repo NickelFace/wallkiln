@@ -15,6 +15,8 @@ Item {
     // Silent until told otherwise: on the desktop it is heard while sound is on
     // in WallKiln, and a game in its own window always.
     property bool muted: true
+    // Whether this is the screen that plays the music of the page.
+    property bool leads: true
     // One store per monitor: two engine profiles must not share one. Set it
     // before the source, so that the page starts with what it saved.
     property string store: ""
@@ -367,6 +369,12 @@ Item {
 
     onPausedChanged: pause()
 
+    function sayLeads() {
+        call("if (window.wallpaperPropertyListener.setLeads) window.wallpaperPropertyListener.setLeads(" + leads + ")")
+    }
+
+    onLeadsChanged: sayLeads()
+
     // Hidden by a pause: nothing but black is left to draw.
     readonly property bool hidden: !view.visible
 
@@ -515,6 +523,7 @@ Item {
                 web.wantsMedia = false
                 web.wantsSystem = false
                 web.configure()
+                web.sayLeads()
                 web.askWishes()
                 again.restart()
                 web.pause()

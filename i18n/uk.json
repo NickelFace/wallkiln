@@ -840,5 +840,20 @@
  "Opening Blender…": "Відкриваю Blender…",
  "Save in Blender (Ctrl+S), and the model changes here.": "Зберігайте в Blender (Ctrl+S), і модель оновиться тут.",
  "The model is as it was saved in Blender.": "Модель оновлено з Blender.",
- "Blender reads the model…": "Blender читає модель…"
+ "Blender reads the model…": "Blender читає модель…",
+ "■ Stop": "■ Зупинити",
+ "▶ Listen": "▶ Послухати",
+ "Add files…": "Додати файли…",
+ "No files yet: OGG, MP3 or WAV.": "Файлів поки немає: OGG, MP3 або WAV.",
+ "Order": "Порядок",
+ "Soft change, s": "Плавний перехід, с",
+ "Give way to my music": "Поступатися моїй музиці",
+ "Silent while a media player plays": "Мовчить, поки грає медіаплеєр",
+ "It plays by itself on the desktop, when sound is on in WallKiln; here only after ▶. Pass on only music that you may.": "На робочому столі грає сама, якщо у WallKiln увімкнено звук; тут лише після ▶. Передавайте іншим тільки ту музику, на яку маєте права.",
+ "People can turn the music off and change its volume in WallKiln": "У WallKiln можна буде вимкнути музику і змінити гучність",
+ "Files: ": "Файлів: ",
+ "Music plays by itself, one file after another. A sound is heard when the code of the wallpaper asks for it.": "Музика грає сама, файл за файлом. Звук чути, коли його вмикає код шпалер.",
+ "Sound for code": "Звук для коду",
+ "Mixed": "Упереміш",
+ " It has music in it: pass it on only if you may.": " Усередині є музика: передавайте, лише якщо маєте на неї права."
 }

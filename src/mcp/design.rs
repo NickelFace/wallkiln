@@ -99,7 +99,7 @@ pub fn call(server: &mut Server, name: &str, args: &Map<String, Value>, allowed:
             anyhow::ensure!(file.is_file(), "{} is not a file", file.display());
             let name = editor::add_asset(work, &file)?;
             Ok(Said::Data(
-                json!({"file": name, "use": "as asset, fontAsset, clipAsset, fromAsset or mask of a layer; a sound goes in sounds of change_design"}),
+                json!({"file": name, "use": "as asset, fontAsset, clipAsset, fromAsset or mask of a layer; a sound that code plays goes in sounds of change_design, and music in files of a music layer"}),
             ))
         }
         "design_picture" => {

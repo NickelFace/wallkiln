@@ -52,7 +52,7 @@ function drawView(g, at) {
     if (seeing.edges) {
         g.lineWidth = d; g.strokeStyle = 'rgba(163,166,187,0.75)'; g.setLineDash([4 * d, 4 * d]);
         for (const l of design.layers) {
-            if (l.visible === false || picked.includes(l.id)) continue;
+            if (!hasPlace(l) || l.visible === false || picked.includes(l.id)) continue;
             const f = frameOf(l);
             g.beginPath(); for (const [x, y] of CORNERS) g.lineTo(...at(outward(f, x * f.w / 2, y * f.h / 2))); g.closePath(); g.stroke();
         }

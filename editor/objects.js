@@ -7,7 +7,7 @@
 
 const OBJECTS = { gem: T('Gem', 'Самоцвет'), heart: T('Heart', 'Сердце'), star: T('Star', 'Звезда'), crystals: T('Crystals', 'Кристаллы'), tree: T('Tree', 'Ёлка'), mushroom: T('Mushroom', 'Гриб'), cloud: T('Cloud', 'Облако'), island: T('Island', 'Остров'), planet: T('Planet', 'Планета'), rocket: T('Rocket', 'Ракета'), boat: T('Boat', 'Лодка'), lantern: T('Lantern', 'Фонарь'),
     sun: T('Sun', 'Солнце'), moon: T('Moon', 'Луна'), 'cloud-flat': T('Cloud', 'Облако'), sparkle: T('Sparkle', 'Искра'), snowflake: T('Snowflake', 'Снежинка'), leaf: T('Leaf', 'Лист'), bird: T('Bird', 'Птица'), mountains: T('Mountains', 'Горы'), hills: T('Hills', 'Холмы'), skyline: T('City', 'Город'), sea: T('Sea', 'Море'), lightning: T('Lightning', 'Молния') };
-const SORTS = [['', T('Everything', 'Всё')], ['image', T('Pictures', 'Картинки')], ['model', T('3D models', '3D-модели')], ['video', T('Videos', 'Видео')]];
+const SORTS = [['', T('Everything', 'Всё')], ['image', T('Pictures', 'Картинки')], ['model', T('3D models', '3D-модели')], ['video', T('Videos', 'Видео')], ['music', T('Music', 'Музыка')]];
 const HEAVY = 24 << 20; // bytes; a larger model is shown by its sign
 
 // Pictures of models are drawn one after another, and only those one scrolls to.
@@ -24,6 +24,7 @@ function sign(c, text) { const g = c.getContext('2d'); g.fillStyle = '#a3a6bb'; 
 function tile(o, folder, asset, words, hint, take) {
     const url = folder + asset; let face;
     if (o.kind === 'image') face = el('img', { src: url, loading: 'lazy', alt: '' });
+    else if (o.kind === 'music') { face = el('canvas', { width: 320, height: 180 }); sign(face, '♪'); }
     else if (o.kind === 'video') face = el('video', { src: url + '#t=0.5', preload: 'metadata', muted: true });
     else { face = el('canvas', { width: 320, height: 180 }); if (o.size > HEAVY) sign(face, '⬢'); else { face.dataset.from = JSON.stringify([folder, asset]); watching.observe(face); } }
     return el('button', { title: hint, onclick: take }, face, el('span', { textContent: words }));
@@ -34,6 +35,7 @@ async function takeObject(query, kind, name) {
 }
 // A layer as large as the thing is wide, not a square with room beside it.
 async function addObject(asset, kind, name) {
+    if (kind === 'music') { addMusic([asset]); return; }
     const l = add(kind, { asset, ...(name ? { name } : {}), ...(kind === 'model' ? FROM_FILE : {}) });
     if (kind !== 'image') return;
     const m = new Image(); m.src = player.url(asset); try { await m.decode(); } catch { return; }
@@ -59,7 +61,7 @@ function startObjects() {
     const d = $('objects');
     d.querySelector('h1').textContent = T('Objects', 'Объекты'); d.querySelector('p').textContent = T('A click puts one into the wallpaper as a layer.', 'Щелчок добавляет объект в обои отдельным слоем.');
     $('objects-kind').append(...SORTS.map(([value, textContent]) => el('option', { value, textContent }))); $('objects-find').placeholder = $('objects-find').ariaLabel = T('Find', 'Найти'); $('objects-kind').ariaLabel = T('Kind', 'Вид');
-    $('objects-file').textContent = T('From the computer…', 'С компьютера…'); $('objects-file').onclick = () => { d.close(); browse([TYPES.image.pick, TYPES.video.pick, MODELS].join(), names => { for (const n of names) if (!/\.(ogg|mp3|wav|ttf|otf|woff2?)$/i.test(n)) addObject(n, kindOf(n)); }); };
+    $('objects-file').textContent = T('From the computer…', 'С компьютера…'); $('objects-file').onclick = () => { d.close(); browse([TYPES.image.pick, TYPES.video.pick, TYPES.music.pick, MODELS].join(), names => { const heard = names.filter(n => HEARS.test(n)); if (heard.length) askHeard(heard); for (const n of names) if (!/\.(ogg|mp3|wav|ttf|otf|woff2?)$/i.test(n)) addObject(n, kindOf(n)); }); };
     $('objects-new').textContent = T('New model in Blender…', 'Новая модель в Blender…'); $('objects-new').onclick = () => { d.close(); toBlender(null); };
     $('objects-ok').textContent = T('Close', 'Закрыть'); $('objects-ok').onclick = () => d.close(); d.onclose = () => d.querySelector('.cards').replaceChildren();
     $('objects-open').textContent = T('Objects…', 'Объекты…'); $('objects-open').onclick = showObjects;

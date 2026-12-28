@@ -22,11 +22,11 @@ class WallKilnScripts {
         z: [-1e5, 1e5], rotX: [-1e6, 1e6], rotY: [-1e6, 1e6], metal: [0, 100], rough: [0, 100], emit: [0, 300], light: [0, 400], lightDir: [-1e6, 1e6], lightHigh: [-90, 90], ambient: [0, 300], rim: [0, 300], act: [0, 64], actSpeed: [-400, 400],
         wrap: [0, 16384], maxLines: [0, 100], leading: [50, 300], back: 'switch', backColor: 'color', backOpacity: [0, 100], backPad: [0, 400], backRadius: [0, 400],
         wayAt: [0, 100], waySpeed: [-5000, 5000], curveAt: [0, 100], curveSpeed: [-5000, 5000], dash: [0, 400], sizeEnd: [0, 500], swirl: [0, 400], slow: [0, 100], onBass: [0, 100],
-        row: [0, 63], frame: [0, 1e6], fps: [0, 60], flip: 'switch',
+        row: [0, 63], frame: [0, 1e6], fps: [0, 60], flip: 'switch', volume: [0, 100],
         color: 'color', color2: 'color', glowColor: 'color', strokeColor: 'color', lightColor: 'color', rimColor: 'color', text: 'text', format: 'text', visible: 'switch',
     };
     // What a setting of the wallpaper may change: the same, and some values code has no use for.
-    static BINDS = { ...WallKilnScripts.FIELDS, parallax: [-100, 100], bass: [0, 200], speed: [0, 1000], amount: [0, 1000], warpSpeed: [0, 200], volume: [0, 100], rate: [10, 300] };
+    static BINDS = { ...WallKilnScripts.FIELDS, parallax: [-100, 100], bass: [0, 200], speed: [0, 1000], amount: [0, 1000], warpSpeed: [0, 200], rate: [10, 300] };
     static LONGEST = 20000; // letters of one script
     static PATIENCE = 2000; // ms until code that does not answer is stopped
     static KEEPS = 65536; // letters a wallpaper may keep between two starts
@@ -64,7 +64,7 @@ class WallKilnScripts {
         const d = player.design;
         this.copies = []; // layers the code made: { id, of }
         this.tells = WallKilnScripts.media(d);
-        this.first = { start: { check: !!check, scripts, fields: WallKilnScripts.FIELDS, sounds: WallKilnScripts.soundsOf(d), width: d.width, height: d.height, layers: d.layers.map(l => ({ id: l.id, name: l.name || '', type: l.type, fx: WallKilnScripts.fx(l) })), values: this.base(true), settings: player.settings(), storage: check ? {} : player.kept(), keeps: WallKilnScripts.KEEPS, copies: WallKilnScripts.COPIES, media: player.playingNow() } };
+        this.first = { start: { check: !!check, scripts, fields: WallKilnScripts.FIELDS, sounds: WallKilnScripts.soundsOf(d), width: d.width, height: d.height, layers: d.layers.map(l => ({ id: l.id, name: l.name || '', type: l.type, ...(l.type === 'music' ? { files: WallKilnMusic.filesOf(l) } : {}), fx: WallKilnScripts.fx(l) })), values: this.base(true), settings: player.settings(), storage: check ? {} : player.kept(), keeps: WallKilnScripts.KEEPS, copies: WallKilnScripts.COPIES, media: player.playingNow() } };
         this.open();
     }
     // The effects of a layer with what code may set of them.
@@ -153,6 +153,7 @@ class WallKilnScripts {
             this.ready = true; this.asked = 0;
         } else if (m.frame) this.waiting = false;
         for (const s of Array.isArray(m.sounds) ? m.sounds.slice(0, 8) : []) if (s && typeof s.name === 'string') this.player.playSound(s.name, +s.volume);
+        for (const a of Array.isArray(m.asks) ? m.asks.slice(0, 20) : []) { const of = a && this.player.music.get(a.id); if (of && ['play', 'stop', 'next'].includes(a.what)) of.ask(a.what, typeof a.name === 'string' ? a.name : undefined); }
         let changed = false;
         for (const x of Array.isArray(m.copies) ? m.copies : []) {
             if (x && x.gone) { if (this.copies.some(o => o.id === x.gone)) { this.copies = this.copies.filter(o => o.id !== x.gone); this.values.delete(x.gone); this.player.sheets.delete(x.gone); this.player.touch.delete(x.gone); changed = true; } }
@@ -182,7 +183,7 @@ class WallKilnScripts {
         const post = self.postMessage.bind(self), layers = new Map(), scripts = [];
         const EVENTS = ['init', 'update', 'cursorClick', 'cursorDown', 'cursorUp', 'cursorEnter', 'cursorLeave', 'cursorMove', 'settingsChanged', 'mediaChanged'];
         let made = 0, there = 0, copies = [], store = {}, stored = null, chosen = {}, media = null, limits = {};
-        let fields = {}, set = {}, notes = [], sounds = [], known = [], state = { time: 0, passed: 0, day: 0, mouse: null, bass: 0, audio: new Array(64).fill(0) }, lost = 0;
+        let fields = {}, set = {}, notes = [], sounds = [], asks = [], known = [], state = { time: 0, passed: 0, day: 0, mouse: null, bass: 0, audio: new Array(64).fill(0) }, lost = 0;
         for (const name of ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'importScripts', 'Worker', 'SharedWorker', 'BroadcastChannel', 'indexedDB', 'caches', 'WebTransport'])
             try { Object.defineProperty(self, name, { value: undefined }); } catch { /* it is not there */ }
         const note = (kind, id, text) => { if (notes.length < 50) notes.push({ kind, id, text: String(text).slice(0, 500) }); else lost++; };
@@ -214,6 +215,11 @@ class WallKilnScripts {
                 return Object.freeze(one);
             });
             Object.defineProperty(face, 'effect', { value: which => { const e = typeof which === 'number' ? l.fx[which - 1] : l.fx.find(e => e.kind === which); if (!e) throw new TypeError(from.name + ' has no effect ' + show(which) + (l.fx.length ? '; it has ' + l.fx.map((e, i) => i + 1 + ' ' + e.kind).join(', ') : '')); return e; } });
+            // Only layers of music are played; their files are named as in the editor.
+            if (from.type === 'music') for (const what of ['play', 'stop', 'next']) Object.defineProperty(face, what, { value: name => {
+                if (what === 'play' && name !== undefined && !(from.files || []).includes(name)) throw new TypeError(from.name + ' has no file ' + show(name) + '; it has ' + (from.files || []).join(', '));
+                if (asks.length < 20) asks.push({ id: from.id, what, ...(what === 'play' && name !== undefined ? { name } : {}) });
+            } });
             // A misspelt name is an error, not silence.
             l.face = Object.freeze(face); layers.set(from.id, l); return l;
         };
@@ -222,7 +228,7 @@ class WallKilnScripts {
             if (!s.on[event] || s.off) return;
             try { s.on[event](...args); } catch (e) { s.off = true; note('error', s.id, why(e)); }
         };
-        const answer = more => { post({ ...more, set, notes, sounds, ...(copies.length ? { copies } : {}), ...(stored ? { store: stored } : {}) }); set = {}; notes = []; sounds = []; copies = []; stored = null; };
+        const answer = more => { post({ ...more, set, notes, sounds, ...(asks.length ? { asks } : {}), ...(copies.length ? { copies } : {}), ...(stored ? { store: stored } : {}) }); set = {}; notes = []; sounds = []; asks = []; copies = []; stored = null; };
         // A layer like another one, with its values as they are now. It has no code of its own.
         const copyLayer = face => {
             const from = face && layers.get(face.id); if (!from || from.face !== face) throw new TypeError('copyLayer needs a layer, such as thisLayer');
