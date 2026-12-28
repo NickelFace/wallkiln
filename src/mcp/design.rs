@@ -179,7 +179,7 @@ fn brief(design: &Value) -> Value {
 pub fn tools(wallpaper: &Value) -> Vec<Value> {
     let design = json!({"type": "string", "description": "id from start_design"});
     let layer = json!({"type": "string", "description": "id of the layer"});
-    let kinds = json!(["image", "video", "text", "clock", "analog", "shape", "particles", "sound", "model"]);
+    let kinds = json!(["image", "video", "text", "clock", "analog", "shape", "particles", "sound", "model", "adjust", "lamp"]);
     let fields = json!({"type": "object", "description": "values by field name, see layer_reference; what is left out keeps its value"});
     let position = json!({"type": "integer", "minimum": 0, "description": "place from back (0) to front"});
     // What can be said about the whole design, and something more.
@@ -271,7 +271,7 @@ pub fn tools(wallpaper: &Value) -> Vec<Value> {
              Put the first one again at the end so that nothing jumps.",
             json!({
                 "design": design, "layer": layer,
-                "track": {"type": "string", "enum": ["place", "size", "rot", "opacity", "color", "tilt", "depth", "blur", "glow", "tone", "warp", "radius", "count", "volume"]},
+                "track": {"type": "string", "description": "place, size, rot, opacity, color, tilt, depth, blur, glow, tone, warp, radius, count, volume, or \"fx e1\" for the effect with that id"},
                 "keys": {"type": "array", "items": {"type": "object"}, "description":
                     "like [{\"t\": 0, \"x\": 100, \"y\": 500, \"ease\": \"in-out\"}, {\"t\": 5, \"x\": 900, \"y\": 500}]; \
                      t in seconds, ease (the way to the next): linear, in, out, in-out, step (stays, then jumps)"},

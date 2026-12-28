@@ -29,8 +29,15 @@ mod playing;
 pub use frame::picture;
 
 /// What draws a wallpaper, in the editor and on the desktop.
-pub const PLAYER: &str =
-    concat!(include_str!("../editor/code.js"), "\n", include_str!("../editor/model.js"), "\n", include_str!("../editor/player.js"));
+pub const PLAYER: &str = concat!(
+    include_str!("../editor/code.js"),
+    "\n",
+    include_str!("../editor/model.js"),
+    "\n",
+    include_str!("../editor/effects.js"),
+    "\n",
+    include_str!("../editor/player.js")
+);
 const SANDBOX: &[u8] = include_bytes!("../editor/sandbox.html");
 /// The code of a wallpaper runs under this page. It may come from somebody
 /// else, so it gets no origin, no network and nothing of the editor.
@@ -195,6 +202,12 @@ pub fn check_files(work: &Work, design: &Value) -> Result<()> {
             let kind = asset_type(name).unwrap_or("");
             anyhow::ensure!(kind.starts_with(of(key)), "{key}: {name} is of the type {kind}, {}… is needed", of(key));
         }
+        for (effect, key) in layer["effects"].as_array().into_iter().flatten().flat_map(|e| [(e, "mask"), (e, "asset")]) {
+            let Some(name) = effect[key].as_str() else { continue };
+            let there = is_plain(name) && work.dir.join("assets").join(name).is_file();
+            anyhow::ensure!(there, "{key} of an effect: there is no file \"{name}\" in this design; add it with add_file");
+            anyhow::ensure!(asset_type(name).is_some_and(|k| k.starts_with("image/")), "{key} of an effect: {name} is no picture");
+        }
     }
     for name in sounds(design) {
         let there = is_plain(name) && work.dir.join("assets").join(name).is_file();
@@ -284,8 +297,8 @@ fn check_design(design: &Value) -> Result<()> {
     // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, and 4 reactions,
     // hours and particles of one's own, since 0.8.0; 5 has code, since 0.9.0; 6 sheets of frames,
     // sharp pixels, mirroring and the order by height, since 0.10.1; 7 has 3D models, since 0.11.0;
-    // 8 has settings of its own, since 0.13.0.
-    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=8).contains(&f)), "made by a newer WallKiln");
+    // 8 has settings of its own and 9 lists of effects, since 0.14.0.
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=9).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     let layers = design["layers"].as_array().context("the design has no layers")?;
@@ -302,6 +315,13 @@ fn names(design: &Value) -> Result<Vec<String>> {
     for layer in design["layers"].as_array().into_iter().flatten() {
         for key in ["asset", "fontAsset", "mask", "clipAsset"] {
             let Some(name) = layer[key].as_str() else { continue };
+            anyhow::ensure!(is_plain(name), "bad file name: {name}");
+            if !found.iter().any(|f| f == name) {
+                found.push(name.to_owned());
+            }
+        }
+        for (effect, key) in layer["effects"].as_array().into_iter().flatten().flat_map(|e| [(e, "mask"), (e, "asset")]) {
+            let Some(name) = effect[key].as_str() else { continue };
             anyhow::ensure!(is_plain(name), "bad file name: {name}");
             if !found.iter().any(|f| f == name) {
                 found.push(name.to_owned());
@@ -861,7 +881,16 @@ mod tests {
     fn designs_of_this_and_earlier_versions_are_opened() {
         let of = |format: Value| check_design(&json!({"format": format, "width": 1920, "height": 1080, "layers": []})).is_ok();
         assert!(of(json!(1)) && of(json!(2)) && of(json!(3)) && of(json!(4)));
-        assert!(of(json!(5)) && of(json!(6)) && of(json!(7)) && of(json!(8)) && !of(json!(0)) && !of(json!(9)) && !of(Value::Null));
+        assert!(
+            of(json!(5))
+                && of(json!(6))
+                && of(json!(7))
+                && of(json!(8))
+                && of(json!(9))
+                && !of(json!(0))
+                && !of(json!(10))
+                && !of(Value::Null)
+        );
     }
 
     #[test]
@@ -886,7 +915,7 @@ mod tests {
                 "{}\nvar out = [], self = globalThis; self.postMessage = m => out.push(m);\n\
                  const first = {}; first[0].start.fields = WallKilnScripts.FIELDS;\n\
                  (0, eval)(WallKilnScripts.source()); for (const data of first) self.onmessage({{ data }}); JSON.stringify(out)",
-                include_str!("../editor/code.js"),
+                concat!(include_str!("../editor/code.js"), "\n", include_str!("../editor/effects.js")),
                 Value::Array(all)
             );
             let said: String = ctx.eval(source).map_err(|_| format!("{:?}", ctx.catch())).unwrap();
@@ -1013,7 +1042,7 @@ mod tests {
     fn sheets_of_frames_make_format_six_and_code_may_pick_their_frames() {
         let mut design = json!({"format": 6, "width": 640, "height": 360, "layers": [{"id": "l1", "type": "image", "cols": 6, "rows": 8}]});
         check_design(&design).unwrap();
-        design["format"] = 9.into();
+        design["format"] = 10.into();
         assert!(check_design(&design).is_err());
         let picks = code_says(
             json!([{"id": "l1", "code": "function update() { thisLayer.row = 2; thisLayer.fps = 9; thisLayer.flip = true; }"}]),

@@ -152,3 +152,29 @@ fn copies_of_code_are_drawn_in_front_of_their_layer() {
     );
     assert_eq!(of, json!([[["l1", 1], ["copy-1", 50], ["l2", 0]], [false, false, true], 2]));
 }
+
+const WITH_EFFECTS: &str = "
+    const d = { layers: [{ id: 'l1', type: 'image', name: 'A', w: 100, h: 100, effects: [{ id: 'e1', kind: 'ripple', on: true, amount: 10 }, { id: 'e2', kind: 'tint', on: true, color: '#ff0000' }, { id: 'e3', kind: 'later', on: true }],
+        keys: { 'fx e1': [{ t: 0, amount: 0, e: 'linear' }, { t: 10, amount: 100 }] }, bind: { 'fx e2 color': 's1' } }], length: 20,
+        settings: [{ id: 's1', kind: 'color', label: 'C', value: '#00ff00' }] };
+";
+
+#[test]
+fn values_of_effects_come_from_keyframes_settings_and_code() {
+    let of = said(&format!(
+        "{WITH_EFFECTS} const p = play(d), fx = () => WallKilnEffects.of(p.now(d.layers[0])); p.at = 5; const first = fx();
+         p.scripts = {{ values: new Map([['l1', {{ 'fx e1 speed': 77 }}]]), moves: () => false }}; const then = fx();
+         return [first.length, first[0].amount, first[0].size, first[1].color, then[0].speed, d.layers[0].effects[0].amount, formatOf(d)];"
+    ));
+    assert_eq!(of, json!([2, 50, 60, "#00ff00", 77, 10, 9]), "an unknown effect is left out and the design stays as it was");
+}
+
+#[test]
+fn values_of_effects_keep_to_their_limits() {
+    let of = said(
+        "const good = WallKilnEffects.good; return [good('ripple', 'amount', 1e6), good('ripple', 'nothing', 1) === undefined, good('tint', 'color', 'red') === undefined, good('blend', 'how', 'screen'), good('blend', 'how', 'x') === undefined,
+            good('constructor', 'of', 1) === undefined, WallKilnEffects.of({ effects: Array(20).fill({ id: 'e1', kind: 'tint' }) }).length, WallKilnEffects.of({ effects: [{ id: 'e1', kind: 'tint', on: false }] }).length,
+            FX.flatMap(g => g[1]).length === Object.keys(WallKilnEffects.KINDS).length, Object.values(WallKilnEffects.KINDS).every(k => Object.keys(k.of).every(n => FX_FIELDS[n]))];",
+    );
+    assert_eq!(of, json!([120, true, true, "screen", true, true, 8, 0, true, true]));
+}

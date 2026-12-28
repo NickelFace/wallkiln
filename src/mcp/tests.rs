@@ -386,3 +386,30 @@ fn an_assistant_gives_a_wallpaper_settings() {
     assert!(d["format"] == 1 && d["layers"][0].get("bind").is_none() && d["layers"][0].get("showWhen").is_none(), "{d}");
     std::fs::remove_dir_all(&tmp).unwrap();
 }
+
+#[test]
+fn an_assistant_gives_a_layer_effects() {
+    let tmp = temp("effects");
+    let (mut server, allowed) = (server(&tmp), yes(&[]));
+    let mut ask = |name: &str, args: Value| ask(&mut server, &allowed, name, args);
+    ask("start_design", json!({})).unwrap();
+    ask("add_layer", json!({"design": "d1", "type": "shape", "fields": {"effects": [{"kind": "ripple", "amount": 8}, {"kind": "tint", "color": "#112233"}]}})).unwrap();
+    let d = ask("get_design", json!({"design": "d1"})).unwrap()["design"].clone();
+    let fx = &d["layers"][0]["effects"];
+    assert_eq!(
+        (&d["format"], &fx[0]["id"], &fx[0]["amount"], &fx[0]["speed"], &fx[1]["color"]),
+        (&json!(9), &json!("e1"), &json!(8), &json!(50), &json!("#112233"))
+    );
+    for (wrong, says) in [
+        (json!([{"kind": "sparkle"}]), "ripple"),
+        (json!([{"kind": "ripple", "amount": 9999}]), "120"),
+        (json!([{"kind": "ripple", "colour": 1}]), "amount"),
+    ] {
+        let e = ask("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"effects": wrong}})).unwrap_err();
+        assert!(e.contains(says), "{e}");
+    }
+    let e = ask("change_layer", json!({"design": "d1", "layer": "l1", "fields": {"effects": [{"kind": "blend", "asset": "none.png"}]}}))
+        .unwrap_err();
+    assert!(e.contains("none.png"), "{e}");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}

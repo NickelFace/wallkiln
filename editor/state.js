@@ -57,7 +57,9 @@ function select(ids) {
 function toggle(ids) { select(ids.every(id => picked.includes(id)) ? picked.filter(id => !ids.includes(id)) : [...new Set([...picked, ...ids])]); }
 
 // ── Values, which may be keyframes ──
-const trackOf = (l, name) => tracks(l).find(t => t[2].includes(name));
+const trackOf = (l, name) => tracks(l).find(t => !t[0].startsWith('fx ') && t[2].includes(name));
+// What holds the values of a track: the layer, or one of its effects.
+const holds = (l, track) => track.startsWith('fx ') ? (l.effects || []).find(e => 'fx ' + e.id === track) : l;
 const keysOf = (l, track) => (l.keys && l.keys[track]) || [];
 const STEP = 0.05; // seconds between two places a keyframe can have
 const onStep = t => round(Math.round(t / STEP) * STEP, 2);
@@ -67,7 +69,7 @@ const keyHere = (l, track) => keysOf(l, track).find(k => Math.abs(k.t - moment()
 // The keyframe at the present moment; made from the present values when there is none.
 function keyNow(l, track) {
     const there = keyHere(l, track); if (there) return there;
-    const t = moment(), keys = keysOf(l, track), names = tracks(l).find(x => x[0] === track)[2], o = player.now(l);
+    const t = moment(), keys = keysOf(l, track), names = tracks(l).find(x => x[0] === track)[2], o = holds(player.now(l), track);
     const before = [...keys].reverse().find(k => k.t < t);
     const key = { t, ...Object.fromEntries(names.map(n => [n, o[n]])), e: before ? before.e : 'in-out' };
     l.keys = { ...l.keys, [track]: [...keys, key].sort((a, b) => a.t - b.t) };
@@ -77,8 +79,8 @@ function dropKey(l, track, key) {
     const left = keysOf(l, track).filter(k => k !== key);
     if (left.length) { l.keys[track] = left; return; }
     // Without keyframes the layer stays as it is seen now.
-    const o = player.now(l);
-    for (const n of tracks(l).find(x => x[0] === track)[2]) l[n] = o[n];
+    const o = holds(player.now(l), track), to = holds(l, track);
+    for (const n of tracks(l).find(x => x[0] === track)[2]) to[n] = o[n];
     delete l.keys[track];
     if (!Object.keys(l.keys).length) delete l.keys;
 }
@@ -87,6 +89,8 @@ function write(l, name, v) {
     const track = trackOf(l, name);
     if (track && keysOf(l, track[0]).length) keyNow(l, track[0])[name] = v; else l[name] = v;
 }
+
+function writeEffect(l, e, name, v) { const track = 'fx ' + e.id; if (keysOf(l, track).length && typeof v !== 'boolean' && tracks(l).find(t => t[0] === track)[2].includes(name)) keyNow(l, track)[name] = v; else e[name] = v; }
 
 // ── Layers ──
 function add(type, more) {
@@ -114,7 +118,7 @@ function insert(layers, shift) {
         for (const k of keysOf(l, 'place')) { k.x += shift; k.y += shift; }
         made.push(l);
     }
-    for (const l of made) if (names[l.clickTarget]) l.clickTarget = names[l.clickTarget];
+    for (const l of made) { if (names[l.clickTarget]) l.clickTarget = names[l.clickTarget]; for (const e of l.effects || []) if (names[e.layer]) e.layer = names[e.layer]; }
     const front = Math.max(-1, ...picks().map(l => design.layers.indexOf(l)));
     design.layers.splice(front < 0 ? design.layers.length : front + 1, 0, ...made);
     picked = made.map(l => l.id); pickedKey = null; stopBrush();

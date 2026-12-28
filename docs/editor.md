@@ -33,6 +33,8 @@ The editor speaks the language chosen in *Settings → Language*.
 | Sound | Bars, a ring or a wave that follow the music |
 | 3D model | A GLB or glTF file, or a ready-made knot, ring, ball or cube |
 | Album cover | A picture that shows the cover of the music that is playing |
+| Effects layer | Nothing of its own: its effects, blur and colours act on everything under it |
+| Lamp | A light for layers that have the effect Lit by lamps |
 
 The list at the left shows the front layer first. Drag a layer to another place, or use ▲ and ▼. The lock keeps it from
 being moved by accident, the dot hides it, and ✕ on the picked layer removes it. The lock and the dot are also at the top
@@ -90,6 +92,7 @@ The panel on the right has these parts:
 - **Motion**: ready-made ones such as floating or swinging, moving with the mouse, beating with the bass.
 - **Colours**: brightness, contrast, saturation, hue.
 - **Form**: cut the layer to a shape or to a picture.
+- **Effects**: a list of up to eight, see [Effects](#effects).
 - **Look**: bending like water, hot air or wind, blur, glow, blending. With a brush you paint where blur, bending and
   colours act.
 - **Under the mouse**: what happens when the layer is pointed at or clicked.
@@ -98,6 +101,32 @@ The panel on the right has these parts:
 - **For others**: with **In settings**, people can hide the layer and change its colour and text in WallKiln.
 
 A picked layer keeps still so that you can move it. Click beside it to see its motion.
+
+### Effects
+
+**Add an effect…** puts one at the end of the list. They act from the first to the last: a blur after a ripple blurs the
+ripple. The arrows change the order, the dot turns one off, and **Only in one place…** opens a brush for that effect alone.
+Their numbers and colours can have keyframes, under **More to change over time…**.
+
+| | |
+| --- | --- |
+| Movement | Scroll, Shake, Spin, Pulse, Water ripple, Waves, Leaves in the wind, Twirl |
+| With the mouse | Waves from the mouse, Depth |
+| Colour | Tint, Split colours, Film grain, Old video tape, Remove a colour, Mix in a picture |
+| Light | Lit by lamps, Bloom, Rays of light, Shine, Glowing edges, Reflection |
+| Form | Blur from the middle, Blur along a line, Fisheye, Perspective |
+
+- **Depth** moves near parts of a picture more than far ones when the mouse moves. It needs to know what is near: take a
+  picture of the depth, where bright is near, or paint it. The brush has a strength, so that the middle can be half as near.
+- **Mix in a picture** takes a file or another layer. To use a layer only for this, hide it.
+- **Lit by lamps** makes the layer dark, apart from **From around**, and lets the layers **Lamp** light it, at most four. The
+  relief comes from the picture itself, or from a normal map (OpenGL style, green is up). A lamp is a bulb, a spotlight or a
+  sun, can follow the mouse, and beats with the bass like any layer.
+- An **Effects layer** changes all that is under it, inside its frame. In a group, **Only its group** keeps it from what is
+  behind the group. That is how several layers get one effect together.
+
+Effects are drawn by the graphics card and cost time for every layer that has them. **Frames a second** shows how much.
+A wallpaper opened as a file in an ordinary browser shows its layers without them; on the desktop and in the editor they work.
 
 ### Text
 
@@ -234,6 +263,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Code | 0.9.0 |
 | Sheets of frames, sharp pixels, mirroring, lower is in front, sounds, the button going down and up in code | 0.10.1 |
 | 3D models | 0.11.0 |
-| Settings for others, other ways to play the timeline, keyframes of effects, plates and wrapped text, edges of the screen, music that is playing, storage and copies in code | 0.13.0 |
+| Settings for others, other ways to play the timeline, keyframes of effects, plates and wrapped text, edges of the screen, music that is playing, storage and copies in code, effects, effects layers and lamps | 0.14.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

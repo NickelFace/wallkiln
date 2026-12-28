@@ -71,7 +71,7 @@ addEventListener('paste', e => {
         try {
             const clip = JSON.parse(text.slice(CLIP.length));
             const layers = clip.layers.filter(l => TYPES[l.type] && (clip.from === HERE || !l.asset)).map(l => ({ ...clone(COMMON), ...clone(TYPES[l.type].make), ...l }));
-            if (clip.from !== HERE) for (const l of layers) { for (const k of ['fontAsset', 'mask', 'clipAsset', 'bind', 'showWhen']) delete l[k]; if (l.clip === 'picture') l.clip = 'none'; }
+            if (clip.from !== HERE) for (const l of layers) { for (const k of ['fontAsset', 'mask', 'clipAsset', 'bind', 'showWhen']) delete l[k]; if (l.clip === 'picture') l.clip = 'none'; for (const e of l.effects || []) { delete e.mask; delete e.asset; delete e.layer; } }
             if (layers.length) insert(layers, 40 * ++pasted);
         } catch { status(T('This cannot be pasted.', 'Это нельзя вставить.'), true); }
     } else if (files.length) { e.preventDefault(); place(files); }
@@ -82,7 +82,7 @@ function pasteKey(text) {
     const l = only(); if (!l) return;
     try {
         const { track, key } = JSON.parse(text), names = (tracks(l).find(t => t[0] === track) || [])[2];
-        if (!names || !names.every(n => typeof key[n] === typeof (player.now(l)[n] ?? key[n]))) throw Error();
+        if (!names || !names.every(n => typeof key[n] === typeof (holds(player.now(l), track)[n] ?? key[n]))) throw Error();
         play(false); const to = keyNow(l, track); for (const n of names) to[n] = key[n]; to.e = EASES.some(e => e[0] === key.e) ? key.e : 'linear';
         pickedKey = { id: l.id, track, key: to }; useFormat(); change(true); drawTimeline(); drawLayers(); syncFields();
     } catch { status(T('This cannot be pasted.', 'Это нельзя вставить.'), true); }

@@ -10,7 +10,7 @@ const CHOICES = {
     anim: ANIMS, blend: BLENDS, warp: WARPS, clip: CLIPS, hover: HOVERS, click: CLICKS, from: FROMS, weight: [[100], [300], [400], [600], [800]],
     fit: pairs('cover', 'contain', 'stretch'), gradient: pairs('none', 'linear', 'radial'), shape: pairs('rect', 'ellipse'), form: FORMS, material: MATERIALS, align: pairs('left', 'center', 'right'), anchor: ANCHORS,
 };
-const KINDS = { particles: pairs('snow', 'rain', 'stars', 'fireflies', 'dust', 'bubbles', 'own'), sound: pairs('bars', 'mirror', 'ring', 'wave') };
+const KINDS = { particles: pairs('snow', 'rain', 'stars', 'fireflies', 'dust', 'bubbles', 'own'), sound: pairs('bars', 'mirror', 'ring', 'wave'), lamp: LAMPS };
 // What the sliders of the editor allow (fields.js). A huge count or blur would stop the computer.
 const LIMITS = {
     x: [-16384, 16384], y: [-16384, 16384], w: [1, 16384], h: [1, 16384], rot: [-36000, 36000], opacity: [0, 100], speed: [0, 1000], amount: [0, 1000], parallax: [-100, 100], bass: [0, 200],
@@ -18,7 +18,7 @@ const LIMITS = {
     dayFrom: [0, 24], dayTo: [0, 24], daySoft: [0, 240], radius: [0, 8192], volume: [0, 100], rate: [10, 300], size: [8, 2000], spacing: [-20, 100], stroke: [0, 60], angle: [0, 360],
     count: [5, 800], grain: [5, 200], flow: [0, 200], pull: [-100, 100], dir: [-180, 180], spread: [0, 360], life: [1, 30], fall: [-100, 100], turn: [0, 200], thickness: [5, 100], gain: [10, 300],
     wrap: [0, 16384], maxLines: [0, 100], leading: [50, 300], backOpacity: [0, 100], backPad: [0, 400], backRadius: [0, 400],
-    coverFade: [0, 10000], cols: [1, 64], rows: [1, 64], row: [0, 63], frame: [0, 1e6], fps: [0, 60],
+    power: [0, 400], high: [1, 5000], halo: [0, 100], coverFade: [0, 10000], cols: [1, 64], rows: [1, 64], row: [0, 63], frame: [0, 1e6], fps: [0, 60],
     z: [-16384, 16384], rotX: [-36000, 36000], rotY: [-36000, 36000], spinX: [-720, 720], spinY: [-720, 720], lens: [5, 60], act: [0, 64], actSpeed: [0, 400], metal: [0, 100], rough: [0, 100], emit: [0, 300],
     light: [0, 400], lightDir: [-180, 180], lightHigh: [-90, 90], ambient: [0, 300], rim: [0, 300],
 };
@@ -30,6 +30,8 @@ const ABOUT = {
     hover: 'when the mouse is over the layer', click: 'when it is clicked', clickTarget: 'for click "toggle": id of the layer to show or hide; empty for itself', dayOn: 'seen only between dayFrom and dayTo (hours)', daySoft: 'minutes it takes to come and go',
     code: 'JavaScript of this layer, without network or files. Events: init(), update(seconds), cursorClick(p), cursorDown(p), cursorUp(p) (the button went down on the layer, and up again wherever the mouse is: for dragging), cursorEnter(p), cursorLeave(p), cursorMove(p). It has thisLayer (read and set ' + Object.keys(WallKilnScripts.FIELDS).join(', ') + '; null gives the value of the design back), thisScene.copyLayer(layer) and removeLayer(copy) (at most 200 copies), settings.s1 (and settingsChanged()), storage.get(name, other) and storage.set(name, value) (kept until the next start), engine.media (title, artist, album, playing, position, duration, color; and mediaChanged()), thisScene.getLayer(name or id), thisScene.width, thisScene.height, engine.runtime, engine.frametime, engine.timeOfDay (0 to 1), engine.bass, engine.audio (64 values), engine.playSound(file, volume 0 to 100) for a file listed in sounds of the design, input.cursorWorldPosition, shared, console.log. design_picture shows its errors',
     bind: 'values that settings of the wallpaper give, such as {"opacity": "s1"}; see settings of change_design', showWhen: 'seen only while a setting of the kind choice says so: {"setting": "s2", "is": "night"}',
+    effects: 'a list that acts from the first to the last, such as [{"kind": "ripple", "amount": 8}]; mask is a PNG whose opaque parts say where; see effects of layer_reference', only: 'an effects layer acts only on the layers of its group',
+    power: 'percent', high: 'how far the lamp is above the picture, pixels', halo: 'percent: how much of the lamp itself is seen', toMouse: 'the lamp follows the mouse',
     expose: 'people can hide it and change its colour and text in the settings of the wallpaper', locked: 'cannot be moved by hand in the editor', color2: 'second colour, of gradient or the second hand', clear: 'the gradient fades to nothing', fill: 'false: only the outline (stroke)',
     format: 'HH H hh h mm ss A, dddd ddd D DD, MMMM MMM MM M, YYYY YY, [plain text]; dates day, month, year unless asked otherwise, such as D MMMM YYYY', count: 'how many', grain: 'size of a particle', flow: 'speed of the particles',
     kind: 'what it looks like', pull: 'particles go to the mouse, or away when below 0', from: 'kind "own": where they start', dir: 'kind "own": direction, 0 is up', spread: 'kind "own": degrees', life: 'kind "own": seconds', fall: 'kind "own": gravity', turn: 'kind "own"', fade: 'kind "own"',
@@ -51,7 +53,7 @@ function fieldsOf(type) {
     const { anchor, cover, coverFade, whenPlaying, ...plate } = PLAIN, own = TYPES[type]; if (!own) throw Error('there is no layer type "' + type + '"; the types are ' + Object.keys(TYPES).join(', '));
     const files = { image: { asset: '', ...SHEET, pixel: false, flip: false, cover, coverFade }, video: { asset: '' }, particles: { asset: '', ...OWN }, model: { asset: '' } }[type] || {}, letters = own.make.font ? { fontAsset: '', ...plate } : {};
     const box = own.make.font ? {} : { w: 1920, h: 1080 };
-    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, bind: {}, showWhen: null, anchor, whenPlaying, locked: false, sortY: false };
+    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, effects: [], bind: {}, showWhen: null, anchor, whenPlaying, locked: false, sortY: false };
 }
 const choicesOf = (type, key) => key === 'kind' ? KINDS[type] : key === 'shape' && type !== 'shape' ? null : CHOICES[key];
 const FILES = ['asset', 'fontAsset', 'clipAsset', 'mask'];
@@ -63,13 +65,13 @@ function reference(type) {
         if (ABOUT[k]) f.about = ABOUT[k];
         return [k, f];
     }));
-    if (type) return { type, fields: one(type), keyframe_tracks: tracksOf({ type, ...fieldsOf(type) }) };
+    if (type) return { type, fields: one(type), effects: effectsHelp(), keyframe_tracks: tracksOf({ type, ...fieldsOf(type) }) };
     // All of them: what they share only once.
     const shared = Object.keys(fieldsOf('shape')).filter(k => Object.keys(TYPES).every(t => k in fieldsOf(t) && k !== 'name' && JSON.stringify(one(t)[k]) === JSON.stringify(one('shape')[k])));
     const pick = (o, yes) => Object.fromEntries(Object.entries(o).filter(([k]) => shared.includes(k) === yes));
     return { every_layer: pick(one('shape'), true), types: Object.fromEntries(Object.keys(TYPES).map(t => [t, pick(one(t), false)])),
         keyframe_tracks: { place: ['x', 'y'], size: 'size for text and clock, w and h for the others', rot: ['rot'], opacity: ['opacity'], color: ['color'], tilt: 'rotX and rotY, only of model', depth: 'z, only of model',
-            blur: ['blur'], glow: ['glow'], tone: ['bright', 'contrast', 'saturate', 'hue'], warp: ['warpAmount'], radius: 'radius, of image, video and shape', count: 'count, only of particles', volume: 'volume, only of video' }, eases: EASES.map(e => e[0]), samples: samples() };
+            'fx e1': 'the numbers and colours of the effect with the id e1', blur: ['blur'], glow: ['glow'], tone: ['bright', 'contrast', 'saturate', 'hue'], warp: ['warpAmount'], radius: 'radius, of image, video and shape', count: 'count, only of particles', volume: 'volume, only of video' }, eases: EASES.map(e => e[0]), effects: effectsHelp(), samples: samples() };
 }
 const samples = () => TEMPLATES.filter(t => t[1]).map(t => t[0]);
 
@@ -85,9 +87,10 @@ function checked(type, key, v) {
     }
     if (typeof was === 'boolean') { if (typeof v !== 'boolean') throw Error(key + ' is true or false'); return v; }
     if (key === 'code') return codeOf(v);
+    if (key === 'effects') return ownEffects(v);
     if (key === 'bind') {
         if (!v || typeof v !== 'object' || Array.isArray(v)) throw Error('bind is like {"opacity": "s1"}: a field and the id of a setting');
-        for (const [k, id] of Object.entries(v)) if (typeof id !== 'string' || !(k in WallKilnScripts.BINDS)) throw Error('"' + k + '" cannot be bound; these can: ' + Object.keys(WallKilnScripts.BINDS).join(', '));
+        for (const [k, id] of Object.entries(v)) if (typeof id !== 'string' || !(k in WallKilnScripts.BINDS || /^fx e\d+ \w+$/.test(k))) throw Error('"' + k + '" cannot be bound; these can: ' + Object.keys(WallKilnScripts.BINDS).join(', '));
         return v;
     }
     if (key === 'showWhen') { if (v !== null && !(v && typeof v.setting === 'string' && typeof v.is === 'string')) throw Error('showWhen is null or {"setting": id of a choice, "is": one of its values}'); return v; }
@@ -110,14 +113,37 @@ function fill(d, l, fields) {
     }
     for (const [k, id] of Object.entries(l.bind || {})) {
         const s = (d.settings || []).find(s => s.id === id); if (!s) throw Error('there is no setting "' + id + '"; add it with "settings" of change_design first');
-        if (!BOUND[s.kind].some(b => b[0] === k)) throw Error('a setting of the kind ' + s.kind + ' cannot give ' + k + '; it can give ' + (BOUND[s.kind].map(b => b[0]).join(', ') || 'nothing'));
+        if (!canBind(l, s.kind).some(b => b[0] === k)) throw Error('a setting of the kind ' + s.kind + ' cannot give ' + k + '; it can give ' + (canBind(l, s.kind).map(b => b[0]).join(', ') || 'nothing'));
     }
     if (l.showWhen && !(d.settings || []).some(s => s.id === l.showWhen.setting && s.kind === 'choice' && s.options.some(o => o.value === l.showWhen.is))) throw Error('showWhen needs a setting of the kind choice and one of its values');
     if (l.bind && !Object.keys(l.bind).length) delete l.bind;
+    if (l.effects && !l.effects.length) delete l.effects;
+    for (const e of l.effects || []) if (e.layer) layerOf(d, e.layer);
+    for (const t of Object.keys(l.keys || {})) if (!(t in tracksOf(l))) delete l.keys[t];
     if (l.clickTarget) layerOf(d, l.clickTarget);
     if ((l.type === 'image' || l.type === 'video') && !l.asset && !l.cover) throw Error('a layer of type ' + l.type + ' needs "asset": add the file with add_file first');
     if (l.clip === 'picture' && !l.clipAsset) throw Error('clip "picture" needs "clipAsset"');
 }
+// The effects of a layer as an assistant wrote them.
+function ownEffects(list) {
+    if (!Array.isArray(list) || list.length > WallKilnEffects.MOST) throw Error('effects is a list of at most ' + WallKilnEffects.MOST);
+    const ids = new Set();
+    return list.map((e, i) => {
+        if (!e || !WallKilnEffects.has(e.kind)) throw Error('the kind of an effect is one of ' + Object.keys(WallKilnEffects.KINDS).join(', '));
+        const known = WallKilnEffects.KINDS[e.kind], o = { id: e.id || 'e' + (i + 1), kind: e.kind, on: e.on !== false, ...WallKilnEffects.first(e.kind) };
+        if (!/^e\d{1,3}$/.test(o.id) || ids.has(o.id)) throw Error('the id of an effect is "e1", "e2" and so on, each once'); ids.add(o.id);
+        for (const [k, v] of Object.entries(e)) {
+            if (['id', 'kind', 'on'].includes(k)) continue;
+            if (k === 'mask' || (k === 'asset' && known.asset) || (k === 'layer' && known.layer)) { if (typeof v !== 'string') throw Error(k + ' is a text'); if (v) o[k] = v; continue; }
+            if (!(k in known.of)) throw Error('the effect ' + e.kind + ' has no "' + k + '"; it has ' + [...Object.keys(known.of), 'on', 'mask', ...(known.asset ? ['asset'] : []), ...(known.layer ? ['layer'] : [])].join(', '));
+            const s = known.of[k], good = WallKilnEffects.good(e.kind, k, v);
+            if (good !== v) throw Error(k + ' of the effect ' + e.kind + (typeof s === 'string' ? ' is a colour like #ff8800' : typeof s[0] === 'string' ? ' is one of ' + s.join(', ') : ' is a number from ' + s[1] + ' to ' + s[2]));
+            o[k] = v;
+        }
+        return o;
+    });
+}
+const effectsHelp = () => Object.fromEntries(FX.flatMap(g => g[1]).map(([k, name]) => [k, { is: name, fields: Object.fromEntries(Object.entries(WallKilnEffects.KINDS[k].of).map(([n, s]) => [n, typeof s === 'string' ? { default: s } : typeof s[0] === 'string' ? { one_of: s } : { default: s[0], range: [s[1], s[2]] }])), ...(WallKilnEffects.KINDS[k].asset ? { asset: 'a picture' } : {}) }]));
 // The settings of a wallpaper as an assistant wrote them.
 function ownSettings(list) {
     if (!Array.isArray(list) || list.length > 64) throw Error('settings is a list of at most 64');
@@ -145,6 +171,10 @@ function move(d, l, position) {
     d.layers = d.layers.filter(o => o !== l); d.layers.splice(Math.min(position, d.layers.length), 0, l);
 }
 
+function effectValue(l, track, name, v) {
+    const e = l.effects.find(e => 'fx ' + e.id === track); if (v === undefined) return e[name];
+    if (WallKilnEffects.good(e.kind, name, v) !== v) throw Error(name + ' of the effect ' + e.kind + ' is ' + JSON.stringify(effectsHelp()[e.kind].fields[name])); return v;
+}
 const ASK = {
     reference: (d, a) => reference(a.type),
     start: (d, a) => {
@@ -196,7 +226,7 @@ const ASK = {
             const ease = k.ease || 'linear'; if (!EASES.some(e => e[0] === ease)) throw Error('ease is one of ' + EASES.map(e => e[0]).join(', '));
             const extra = Object.keys(k).find(n => !['t', 'ease', ...names].includes(n)); if (extra) throw Error('a keyframe of the track "' + a.track + '" has no "' + extra + '"; it has t, ease, ' + names.join(', '));
             // What is not said stays as the layer has it.
-            return { t: Math.round(k.t * 20) / 20, ...Object.fromEntries(names.map(n => [n, checked(l.type, n, k[n] === undefined ? l[n] ?? fieldsOf(l.type)[n] : k[n])])), e: ease };
+            return { t: Math.round(k.t * 20) / 20, ...Object.fromEntries(names.map(n => [n, a.track.startsWith('fx ') ? effectValue(l, a.track, n, k[n]) : checked(l.type, n, k[n] === undefined ? l[n] ?? fieldsOf(l.type)[n] : k[n])])), e: ease };
         }).sort((p, q) => p.t - q.t);
         if (keys.some((k, i) => i && k.t === keys[i - 1].t)) throw Error('two keyframes of a track cannot be at the same moment (steps of 0.05 s)');
         if (keys.length) l.keys = { ...l.keys, [a.track]: keys };

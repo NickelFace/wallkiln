@@ -54,6 +54,10 @@ function syncFields() {
         if (o[i.dataset.key] == null || i === document.activeElement) continue;
         if (i.type === 'color') i.value = o[i.dataset.key]; else { i.value = round(o[i.dataset.key], 2); i.previousSibling.value = i.value; }
     }
+    for (const i of document.querySelectorAll('#fields input[data-fx]')) {
+        const [id, name] = i.dataset.fx.split(' '), v = ((o.effects || []).find(e => e.id === id) || {})[name]; if (v == null || i === document.activeElement) continue;
+        if (i.type === 'color') i.value = v; else { i.value = round(v, 2); i.previousSibling.value = i.value; }
+    }
 }
 
 // ── Aligning ──
@@ -117,6 +121,8 @@ function resize(w, h) {
         grow(l, whole);
         for (const keys of Object.values(l.keys || {})) for (const key of keys) grow(key, false);
         for (const n of ['radius', 'stroke', 'spacing', 'blur', 'glow', 'clipSoft', 'warpAmount', 'warpSize', 'wrap', 'backPad', 'backRadius']) for (const o of [l, ...Object.values(l.keys || {}).flat()]) if (o[n]) o[n] = round(o[n] * k, 1);
+        for (const n of ['high']) if (l[n]) l[n] = round(l[n] * k, 1);
+        for (const e of l.effects || []) for (const [n, s] of Object.entries((WallKilnEffects.KINDS[e.kind] || { of: {} }).of)) if (s[3] === 'px') for (const o of [e, ...keysOf(l, 'fx ' + e.id)]) if (o[n]) o[n] = round(clamp(o[n] * k, s[1], s[2]), 1);
     }
     design.width = w; design.height = h;
     change(true); fit(); refresh();
@@ -170,7 +176,7 @@ function settingFields() {
             row(el('button', { textContent: T('Add a choice', 'Добавить вариант'), disabled: s.options.length >= 32, onclick: () => { s.options.push({ label: T('Choice', 'Вариант') + ' ' + (s.options.length + 1), value: newId('', s.options.map(o => o.value)) }); done(); } })));
         const checks = all.filter(x => x.kind === 'check' && x !== s);
         if (checks.length) { const i = el('select', {}, el('option', { value: '', textContent: T('Always', 'Всегда') }), ...checks.map(x => el('option', { value: x.id, textContent: T('If on: ', 'Если вкл.: ') + x.label }))); i.value = s.when || ''; i.onchange = () => { if (i.value) s.when = i.value; else delete s.when; done(); }; f.push(field(T('Shown', 'Показана'), i)); }
-        const used = design.layers.flatMap(l => [...Object.entries(l.bind || {}).filter(([, id]) => id === s.id).map(([k]) => layerName(l) + ': ' + (BOUND[s.kind].find(b => b[0] === k) || [k, k])[1]), ...(l.showWhen && l.showWhen.setting === s.id ? [layerName(l)] : [])]);
+        const used = design.layers.flatMap(l => [...Object.entries(l.bind || {}).filter(([, id]) => id === s.id).map(([k]) => layerName(l) + ': ' + (canBind(l, s.kind).find(b => b[0] === k) || [k, k])[1]), ...(l.showWhen && l.showWhen.setting === s.id ? [layerName(l)] : [])]);
         f.push(note(used.length ? T('Changes ', 'Меняет: ') + used.join('; ') : T('Changes nothing yet: pick a layer and connect it under "For others".', 'Пока ничего не меняет: выберите слой и свяжите его в разделе «Для других».')));
         f.push(note(T('In code: ', 'В коде: ') + 'settings.' + s.id));
         return el('div', { className: 'card' }, ...f);
@@ -184,13 +190,14 @@ function bindFields(l) {
     const all = design.settings || [], done = () => { tidySettings(design); useFormat(); change(true); drawFields(); }, f = [];
     for (const [k, id] of Object.entries(l.bind || {})) {
         const s = all.find(s => s.id === id); if (!s) continue;
-        f.push(el('div', { className: 'top' }, el('span', { className: 'said', textContent: (BOUND[s.kind].find(b => b[0] === k) || [k, k])[1] + ' ← ' + s.label }), small('✕', T('Remove', 'Убрать'), () => { delete l.bind[k]; done(); })));
+        f.push(el('div', { className: 'top' }, el('span', { className: 'said', textContent: (canBind(l, s.kind).find(b => b[0] === k) || [k, k])[1] + ' ← ' + s.label }), small('✕', T('Remove', 'Убрать'), () => { delete l.bind[k]; done(); })));
     }
-    const open = all.flatMap(s => boundOf(l, s.kind).filter(([k]) => !(l.bind || {})[k]).map(([k, t]) => [s.id + ' ' + k, t + ' ← ' + s.label]));
+    const open = all.flatMap(s => boundOf(l, s.kind).filter(([k]) => !(l.bind || {})[k])
+        .map(([k, t]) => [s.id + ' ' + k, t + ' ← ' + s.label]));
     if (open.length) {
         const i = el('select', {}, el('option', { value: '', textContent: T('Connect to a setting…', 'Связать с настройкой…') }), ...open.map(([v, t]) => el('option', { value: v, textContent: t })));
         i.ariaLabel = T('Connect to a setting…', 'Связать с настройкой…');
-        i.onchange = () => { const [id, k] = i.value.split(' '); l.bind = { ...l.bind, [k]: id }; done(); }; f.push(row(i));
+        i.onchange = () => { const id = i.value.split(' ')[0], k = i.value.slice(id.length + 1); l.bind = { ...l.bind, [k]: id }; done(); }; f.push(row(i));
     }
     const lists = all.filter(s => s.kind === 'choice').flatMap(s => s.options.map(o => [s.id + ' ' + o.value, s.label + ': ' + o.label]));
     if (lists.length) {
@@ -279,6 +286,9 @@ const OWN_FIELDS = {
     sound: (l, a) => [
         choose(a, 'kind', T('Kind', 'Вид'), [['bars', T('Bars', 'Столбики')], ['mirror', T('Both ways', 'В обе стороны')], ['ring', T('Ring', 'Кольцо')], ['wave', T('Wave', 'Волна')]]),
         slide(a, 'count', T('Bars', 'Столбиков'), 8, 200), slide(a, 'thickness', T('Thickness, %', 'Толщина, %'), 5, 100), slide(a, 'gain', T('Height, %', 'Высота, %'), 10, 300), color(a, 'color', T('Colour', 'Цвет')), ...gradientFields(l, a)],
+    adjust: (l, a) => [note(T('Its effects, blur and colours act on everything under it.', 'Его эффекты, размытие и цвета действуют на всё, что под ним.')), ...(l.group ? [check(a, 'only', T('Only its group', 'Только своя группа'), T('It acts on the layers of its group that are under it, and on nothing behind the group', 'Действует на слои своей группы, которые под ним, и не трогает то, что за группой'))] : [])],
+    lamp: (l, a) => [note(T('Lights layers that have the effect "Lit by lamps", at most four lamps at a time.', 'Светит на слои с эффектом «Освещение лампами», до четырёх ламп сразу.')), choose(a, 'kind', T('Kind', 'Вид'), LAMPS), color(a, 'color', T('Colour', 'Цвет')), slide(a, 'power', T('Strength, %', 'Сила, %'), 0, 400),
+        slide(a, 'high', T('Height', 'Высота'), 5, 1000), ...(l.kind === 'spot' ? [slide(a, 'spread', T('Spread', 'Разброс'), 5, 178)] : []), ...(l.kind === 'sun' ? [] : [slide(a, 'halo', T('Seen itself, %', 'Видна сама, %'), 0, 100)]), check(a, 'toMouse', T('Follow mouse', 'За мышью'))],
     model: (l, a) => modelFields(l, a),
     analog: (l, a) => [check(a, 'seconds', T('Second hand', 'Секундная стрелка')), check(a, 'ticks', T('Minute marks', 'Деления минут')), color(a, 'color', T('Colour', 'Цвет')), color(a, 'color2', T('Second hand', 'Секундная'))],
 };
@@ -353,6 +363,43 @@ function sheetFields(l, a) {
     return f;
 }
 
+// ── The list of effects ──
+function effectFields(l) {
+    const all = l.effects || [], done = () => { if (!all.length && !(l.effects || []).length) delete l.effects; tidyKeys(l); tidySettings(design); useFormat(); change(true); refresh(); };
+    const f = [head(T('Effects', 'Эффекты'))];
+    if (all.length && !WallKilnEffects.engine()) f.push(el('p', { className: 'note said bad', textContent: T('This browser has no WebGL, which effects need.', 'В этом браузере нет WebGL, без него эффекты не работают.') }));
+    all.forEach((e, n) => {
+        const known = WallKilnEffects.KINDS[e.kind]; if (!known) return;
+        const swap = by => { const list = [...all]; list.splice(n, 1); list.splice(n + by, 0, e); l.effects = list; done(); }, now = () => ({ ...WallKilnEffects.first(e.kind), ...((player.now(l).effects || []).find(x => x.id === e.id) || e) });
+        const c = el('div', { className: 'card' }, el('div', { className: 'top' }, el('h2', { textContent: FX_NAMES[e.kind] }),
+            small(e.on === false ? '○' : '●', e.on === false ? T('Show', 'Показать') : T('Hide', 'Скрыть'), () => { e.on = e.on === false; done(); }),
+            small('▲', T('Up', 'Выше'), () => swap(-1), { disabled: !n }), small('▼', T('Down', 'Ниже'), () => swap(1), { disabled: n === all.length - 1 }), small('✕', T('Remove', 'Убрать'), () => { l.effects = all.filter(x => x !== e); if (!l.effects.length) delete l.effects; done(); })));
+        f.push(c); if (e.on === false) return;
+        const file = (key, label) => row(el('button', { textContent: e[key] ? T('Replace picture…', 'Заменить картинку…') : label, onclick: () => browse(TYPES.image.pick, names => { e[key] = names[0]; delete e.layer; done(); }) }), ...(e[key] ? [el('button', { textContent: T('Remove', 'Убрать'), onclick: () => { delete e[key]; done(); } })] : []));
+        for (const [name, s] of Object.entries(known.of)) {
+            const label = FX_FIELDS[name], put = v => { writeEffect(l, e, name, v); change(); drawTimeline(); };
+            if (typeof s === 'string') { const i = el('input', { type: 'color', value: now()[name] }); i.oninput = () => put(i.value); i.dataset.fx = e.id + ' ' + name; c.append(field(label, i)); continue; }
+            if (typeof s[0] === 'string') { const i = el('select', {}, ...s.map(v => el('option', { value: v, textContent: HOWS[v] }))); i.value = now()[name]; i.onchange = () => { put(i.value); change(true); }; c.append(field(label, i)); continue; }
+            const [, low, high] = s, range = el('input', { type: 'range', min: low, max: high, step: 1, value: now()[name] }), num = el('input', { type: 'number', step: 1, value: round(now()[name], 2), ariaLabel: label });
+            range.oninput = () => { num.value = range.value; put(+range.value); }; num.oninput = () => { if (num.value === '' || !isFinite(+num.value)) return; const v = clamp(+num.value, low, high); range.value = v; put(v); };
+            num.dataset.fx = e.id + ' ' + name; c.append(field(label, el('span', { className: 'slide' }, range, num)));
+        }
+        if (e.kind === 'blend') {
+            const others = design.layers.filter(o => o !== l && !['adjust', 'lamp'].includes(o.type)), i = el('select', {}, el('option', { value: '', textContent: T('A picture', 'Картинка') }), ...others.map(o => el('option', { value: o.id, textContent: layerName(o) }))); i.value = e.layer || '';
+            i.onchange = () => { if (i.value) e.layer = i.value; else delete e.layer; done(); }; c.append(field(T('What', 'Что'), i)); if (!e.layer) c.append(file('asset', T('Picture…', 'Картинка…')));
+        } else if (e.kind === 'depth') c.append(file('asset', T('Depth picture…', 'Карта глубины…')), note(T('Bright parts are near and move most. Take a picture of the depth, or paint it with the brush.', 'Светлое ближе и движется сильнее. Возьмите карту глубины или нарисуйте её кистью.')));
+        else if (e.kind === 'light') c.append(file('asset', T('Normal map…', 'Карта нормалей…')), note(T('Add a layer "Lamp". Without a map the relief is made from the picture itself.', 'Добавьте слой «Лампа». Без карты рельеф берётся из самой картинки.')));
+        if (!(e.kind === 'depth' && e.asset)) c.append(...brushFields(l, e));
+    });
+    if (all.length < WallKilnEffects.MOST) {
+        const s = el('select', { ariaLabel: T('Add an effect…', 'Добавить эффект…') }, el('option', { value: '', textContent: T('Add an effect…', 'Добавить эффект…') }), ...FX.map(([name, kinds]) => el('optgroup', { label: name }, ...kinds.map(([v, t]) => el('option', { value: v, textContent: t })))));
+        s.onchange = () => { l.effects = [...all, makeEffect(l, s.value)]; done(); }; f.push(row(s));
+    }
+    return f;
+}
+// Keyframes of parts that a layer no longer has.
+function tidyKeys(l) { for (const t of Object.keys(l.keys || {})) if (!tracks(l).some(x => x[0] === t)) delete l.keys[t]; if (l.keys && !Object.keys(l.keys).length) delete l.keys; }
+
 function layerFields(l) {
     const a = [l], off = l.visible === false, set = (key, v) => { if (v) l[key] = v; else delete l[key]; change(true); refresh(); };
     const f = [el('div', { className: 'top' }, head(TYPES[l.type].name),
@@ -373,11 +420,12 @@ function layerFields(l) {
     f.push(head(T('Colours', 'Цвета')), slide(a, 'bright', T('Brightness, %', 'Яркость, %'), 0, 200), slide(a, 'contrast', T('Contrast, %', 'Контраст, %'), 0, 200),
         slide(a, 'saturate', T('Saturation, %', 'Насыщенность, %'), 0, 200), slide(a, 'hue', T('Hue', 'Оттенок'), -180, 180));
     f.push(head(T('Form', 'Обрезка')), ...clipFields(l, a));
-    f.push(head(T('Look', 'Эффекты')), choose(a, 'warp', T('Bending', 'Искажение'), WARPS));
+    f.push(head(T('Look', 'Вид')), choose(a, 'warp', T('Bending', 'Искажение'), WARPS));
     if (seen(l, 'warp') !== 'none') f.push(slide(a, 'warpAmount', T('How much', 'Сила'), 0, 120), slide(a, 'warpSize', T('Wave length', 'Длина волны'), 10, 1000), slide(a, 'warpSpeed', T('Speed', 'Скорость'), 0, 200));
     f.push(slide(a, 'blur', T('Blur', 'Размытие'), 0, 80), slide(a, 'glow', T('Glow, shadow', 'Свечение, тень'), 0, 120),
         ...(l.glow ? [color(a, 'glowColor', T('Its colour', 'Цвет свечения'))] : []), choose(a, 'blend', T('Blending', 'Наложение'), BLENDS));
     if (l.mask || l.blur || seen(l, 'warp') !== 'none' || WallKilnPlayer.tones(l)) f.push(...brushFields(l));
+    f.push(...effectFields(l));
     f.push(head(T('Under the mouse', 'Под мышью')), choose(a, 'hover', T('When pointed at', 'При наведении'), HOVERS), choose(a, 'click', T('When clicked', 'При щелчке'), CLICKS));
     if (seen(l, 'click') === 'toggle') f.push(choose(a, 'clickTarget', T('Which layer', 'Какой слой'), [['', T('Itself', 'Сам себя')], ...design.layers.filter(o => o !== l).reverse().map(o => [o.id, layerName(o)])]));
     if (seen(l, 'hover') !== 'none' || seen(l, 'click') !== 'none') f.push(note(T('Press ☝ above the timeline to try it.', 'Чтобы попробовать, нажмите ☝ над шкалой времени.')));

@@ -63,8 +63,12 @@ class WallKilnScripts {
         const d = player.design;
         this.copies = []; // layers the code made: { id, of }
         this.tells = WallKilnScripts.media(d);
-        this.first = { start: { check: !!check, scripts, fields: WallKilnScripts.FIELDS, sounds: WallKilnScripts.soundsOf(d), width: d.width, height: d.height, layers: d.layers.map(l => ({ id: l.id, name: l.name || '', type: l.type })), values: this.base(true), settings: player.settings(), storage: check ? {} : player.kept(), keeps: WallKilnScripts.KEEPS, copies: WallKilnScripts.COPIES, media: player.playingNow() } };
+        this.first = { start: { check: !!check, scripts, fields: WallKilnScripts.FIELDS, sounds: WallKilnScripts.soundsOf(d), width: d.width, height: d.height, layers: d.layers.map(l => ({ id: l.id, name: l.name || '', type: l.type, fx: WallKilnScripts.fx(l) })), values: this.base(true), settings: player.settings(), storage: check ? {} : player.kept(), keeps: WallKilnScripts.KEEPS, copies: WallKilnScripts.COPIES, media: player.playingNow() } };
         this.open();
+    }
+    // The effects of a layer with what code may set of them.
+    static fx(l) {
+        return (l.effects || []).filter(e => e && WallKilnEffects.has(e.kind)).map(e => ({ id: e.id, kind: e.kind, of: Object.fromEntries(Object.entries(WallKilnEffects.KINDS[e.kind].of).map(([n, s]) => [n, typeof s === 'string' ? 'color' : typeof s[0] === 'string' ? { one: s } : [s[1], s[2]]])) }));
     }
     static source() { return '({' + WallKilnScripts.worker.toString() + '}).worker();'; }
     open() {
@@ -101,7 +105,8 @@ class WallKilnScripts {
             if (!all && !l.keys) continue;
             const o = p.keyed(l), v = {};
             if (all) for (const name in WallKilnScripts.FIELDS) { const x = name === 'visible' ? p.value(p.bound(l), name, true) !== false : ['color', 'text'].includes(name) ? p.value(o, name, true) : o[name]; if (x !== undefined) v[name] = x; }
-            else for (const track in l.keys) for (const name in l.keys[track][0] || {}) if (name !== 't' && name !== 'e') v[name] = o[name];
+            if (all) for (const e of o.effects || []) if (WallKilnEffects.has(e.kind)) for (const [name, x] of Object.entries({ ...WallKilnEffects.first(e.kind), ...e })) if (name in WallKilnEffects.KINDS[e.kind].of) v['fx ' + e.id + ' ' + name] = x;
+            if (!all) for (const track in l.keys) for (const name in l.keys[track][0] || {}) if (name !== 't' && name !== 'e') { if (track.startsWith('fx ')) v[track + ' ' + name] = ((o.effects || []).find(e => 'fx ' + e.id === track) || {})[name]; else v[name] = o[name]; }
             out[l.id] = v;
         }
         return out;
@@ -159,7 +164,7 @@ class WallKilnScripts {
             for (const [name, v] of Object.entries(set)) {
                 // null gives the value of the design back.
                 if (v === null) { delete mine[name]; changed = true; continue; }
-                const good = WallKilnScripts.good(name, v);
+                const good = WallKilnPlayer.good(this.player.design.layers.find(l => l.id === id) || this.player.layers.find(l => l.id === id) || {}, name, v);
                 if (good !== undefined && mine[name] !== good) { mine[name] = good; changed = true; }
             }
             this.values.set(id, mine);
@@ -186,21 +191,28 @@ class WallKilnScripts {
             const line = e && e.stack && /(?:wallkiln-code\.js|<anonymous>|Function):(\d+):\d+/.exec(String(e.stack).replace(String(e.message), ''));
             return (e && e.name ? e.name + ': ' : '') + show(e instanceof Error ? e.message : e) + (line && line[1] > 2 ? ' (line ' + (line[1] - 2) + ')' : '');
         };
-        const take = (l, name, v) => {
-            const kind = fields[name];
+        const take = (l, name, v, kind = fields[name]) => {
             if (v == null) { delete l.set[name]; (set[l.id] = set[l.id] || {})[name] = null; return; }
             if (Array.isArray(kind)) {
                 if (typeof v !== 'number' || !isFinite(v)) throw new TypeError(name + ' must be a number, not ' + show(v));
                 v = Math.max(kind[0], Math.min(kind[1], v));
             } else if (kind === 'color') { if (typeof v !== 'string' || !/^#[0-9a-f]{6}$/i.test(v)) throw new TypeError(name + ' must be a colour like #ff8800, not ' + show(v)); }
+            else if (kind.one) { if (!kind.one.includes(v)) throw new TypeError(name + ' is one of ' + kind.one.join(', ')); }
             else if (kind === 'switch') v = !!v; else v = String(v).slice(0, 2000);
             if (l.set[name] === v) return;
             l.set[name] = v; (set[l.id] = set[l.id] || {})[name] = v;
         };
         const make = from => {
-            const l = { id: from.id, set: Object.create(null), base: Object.create(null) }, face = {};
+            const l = { id: from.id, from, set: Object.create(null), base: Object.create(null) }, face = {};
             for (const k of ['id', 'name', 'type']) Object.defineProperty(face, k, { value: from[k], enumerable: true });
             for (const name of Object.keys(fields)) Object.defineProperty(face, name, { enumerable: true, get: () => name in l.set ? l.set[name] : l.base[name], set: v => take(l, name, v) });
+            // effect(1) is the first one of the list; effect('ripple') the first of that kind.
+            l.fx = (from.fx || []).map(e => {
+                const one = { kind: e.kind };
+                for (const n of Object.keys(e.of)) { const name = 'fx ' + e.id + ' ' + n; Object.defineProperty(one, n, { enumerable: true, get: () => name in l.set ? l.set[name] : l.base[name], set: v => take(l, name, v, e.of[n]) }); }
+                return Object.freeze(one);
+            });
+            Object.defineProperty(face, 'effect', { value: which => { const e = typeof which === 'number' ? l.fx[which - 1] : l.fx.find(e => e.kind === which); if (!e) throw new TypeError(from.name + ' has no effect ' + show(which) + (l.fx.length ? '; it has ' + l.fx.map((e, i) => i + 1 + ' ' + e.kind).join(', ') : '')); return e; } });
             // A misspelt name is an error, not silence.
             l.face = Object.freeze(face); layers.set(from.id, l); return l;
         };
@@ -214,7 +226,7 @@ class WallKilnScripts {
         const copyLayer = face => {
             const from = face && layers.get(face.id); if (!from || from.face !== face) throw new TypeError('copyLayer needs a layer, such as thisLayer');
             if (there >= limits.copies) throw new RangeError('there are ' + limits.copies + ' copies already; take some away with thisScene.removeLayer');
-            const of = from.of || face.id, l = make({ id: 'copy-' + ++made, name: face.name, type: face.type }); l.of = of; there++;
+            const of = from.of || face.id, l = make({ id: 'copy-' + ++made, name: face.name, type: face.type, fx: from.from.fx }); l.of = of; there++;
             Object.assign(l.base, layers.get(of).base); copies.push({ id: l.face.id, of });
             for (const name of Object.keys(fields)) { const v = face[name]; if (v !== undefined && v !== l.base[name]) take(l, name, v); }
             return l.face;

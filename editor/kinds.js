@@ -26,10 +26,30 @@ const TYPES = {
     sound: { name: T('Sound', 'Эквалайзер'), sign: '▥', make: { w: 1100, h: 260, kind: 'bars', count: 64, thickness: 60, gain: 100, color: '#ffc24b', color2: '#d9713c', gradient: 'none', angle: 180 } },
     model: { name: T('3D model', '3D-модель'), sign: '⬢', make: { w: 600, h: 600, form: 'knot', z: 0, rotX: 20, rotY: -30, spinX: 0, spinY: 20, lens: 30, act: 1, actSpeed: 100, material: 'own', color: '#d9713c', metal: 30, rough: 35, emit: 0,
         light: 100, lightColor: '#ffffff', lightDir: -40, lightHigh: 40, ambient: 60, rim: 0, rimColor: '#8ab4ff' } },
+    adjust: { name: T('Effects layer', 'Слой эффектов'), sign: '✧', make: { only: false } },
+    lamp: { name: T('Lamp', 'Лампа'), sign: '☼', make: { w: 900, h: 900, kind: 'point', color: '#ffd9a0', power: 120, high: 160, spread: 60, halo: 20, toMouse: false, blend: 'lighter' } },
 };
 // What a model from a file starts with: as its maker painted it, facing the viewer.
 const FROM_FILE = { material: 'file', color: '#ffffff', rotX: 0, rotY: 0, spinY: 0 };
-const FULL = ['image', 'video', 'particles']; // as large as the wallpaper at first
+const FULL = ['image', 'video', 'particles', 'adjust']; // as large as the wallpaper at first
+
+// ── Effects ── What effects.js knows, with words. The kinds stand in the order of the list one picks from.
+const FX = [
+    [T('Movement', 'Движение'), [['scroll', T('Scroll', 'Прокрутка')], ['shake', T('Shake', 'Тряска')], ['spin', T('Spin', 'Вращение')], ['pulse', T('Pulse', 'Пульс')], ['ripple', T('Water ripple', 'Рябь на воде')], ['waves', T('Waves', 'Волны')], ['sway', T('Leaves in the wind', 'Листва на ветру')], ['twirl', T('Twirl', 'Закручивание')]]],
+    [T('With the mouse', 'С мышью'), [['cursor', T('Waves from the mouse', 'Волны от курсора')], ['depth', T('Depth', 'Глубина')]]],
+    [T('Colour', 'Цвет'), [['tint', T('Tint', 'Оттенить')], ['chroma', T('Split colours', 'Сдвиг цветов')], ['grain', T('Film grain', 'Зерно')], ['vhs', T('Old video tape', 'Видеокассета')], ['key', T('Remove a colour', 'Убрать цвет')], ['blend', T('Mix in a picture', 'Примешать картинку')]]],
+    [T('Light', 'Свет'), [['light', T('Lit by lamps', 'Освещение лампами')], ['bloom', T('Bloom', 'Сияние')], ['rays', T('Rays of light', 'Лучи света')], ['shine', T('Shine', 'Блик')], ['edges', T('Glowing edges', 'Контуры')], ['reflection', T('Reflection', 'Отражение')]]],
+    [T('Form', 'Форма'), [['radial', T('Blur from the middle', 'Размытие от центра')], ['smear', T('Blur along a line', 'Размытие вдоль линии')], ['fisheye', T('Fisheye', 'Рыбий глаз')], ['perspective', T('Perspective', 'Перспектива')]]],
+];
+const FX_NAMES = Object.fromEntries(FX.flatMap(g => g[1]));
+const FX_FIELDS = { x: T('Across', 'По горизонтали'), y: T('Down', 'По вертикали'), amount: T('How much', 'Сила'), speed: T('Speed', 'Скорость'), size: T('Size', 'Размер'), dir: T('Direction', 'Направление'), cx: T('Middle, across %', 'Центр по гориз., %'), cy: T('Middle, down %', 'Центр по верт., %'), color: T('Colour', 'Цвет'),
+    tiltX: T('Tilt (X)', 'Наклон (X)'), tiltY: T('Turn (Y)', 'Поворот (Y)'), at: T('Water line, %', 'Линия воды, %'), wave: T('Waves', 'Волны'), wait: T('Pause, s', 'Пауза, с'), long: T('Length, %', 'Длина, %'), from: T('Bright from, %', 'Яркость от, %'), near: T('Like it, %', 'Похожесть, %'), soft: T('Soft edge', 'Мягкий край'),
+    keep: T('Keep picture, %', 'Сама картинка, %'), how: T('How', 'Как'), ambient: T('From around, %', 'Вокруг, %'), relief: T('Relief, %', 'Рельеф, %'), gloss: T('Gloss, %', 'Глянец, %') };
+const HOWS = { normal: T('Normal', 'Обычное'), multiply: T('Multiply', 'Умножение'), screen: T('Screen', 'Экран'), add: T('Add light', 'Свечение') };
+const LAMPS = [['point', T('Bulb', 'Лампочка')], ['spot', T('Spotlight', 'Прожектор')], ['sun', T('Sun', 'Солнце')]];
+// Every value of the effects of a layer that is a number or a colour: its name for code and settings, and in words.
+const fxValues = (l, colour) => (l.effects || []).filter(e => WallKilnEffects.has(e.kind)).flatMap(e => Object.entries(WallKilnEffects.KINDS[e.kind].of).filter(([, s]) => colour ? typeof s === 'string' : typeof s[0] === 'number').map(([n]) => ['fx ' + e.id + ' ' + n, FX_NAMES[e.kind] + ': ' + FX_FIELDS[n]]));
+const makeEffect = (l, kind) => { let n = 1; while ((l.effects || []).some(e => e.id === 'e' + n)) n++; return { id: 'e' + n, kind, on: true, ...WallKilnEffects.first(kind) }; };
 
 const ANIMS = [['none', T('None', 'Нет')], ['float', T('Float', 'Парит')], ['sway', T('Sway', 'Плывёт')], ['swing', T('Swing', 'Качается')], ['pulse', T('Pulse', 'Пульсирует')],
     ['zoom', T('Slow zoom', 'Медленный наезд')], ['spin', T('Spin', 'Вращается')], ['blink', T('Blink', 'Мерцает')]];
@@ -67,6 +87,7 @@ function moreTracks(l) {
     const t = [['blur', T('Blur', 'Размытие'), ['blur']], ['glow', T('Glow, shadow', 'Свечение, тень'), ['glow']], ['tone', T('Colours', 'Цвета'), ['bright', 'contrast', 'saturate', 'hue']], ['warp', T('Bending', 'Искажение'), ['warpAmount']]];
     if (l.radius != null) t.push(['radius', T('Round corners', 'Скругление'), ['radius']]);
     if (l.type === 'particles') t.push(['count', T('How many', 'Количество'), ['count']]);
+    for (const e of l.effects || []) if (WallKilnEffects.has(e.kind)) t.push(['fx ' + e.id, FX_NAMES[e.kind], Object.entries(WallKilnEffects.KINDS[e.kind].of).filter(([, s]) => typeof s === 'string' || typeof s[0] === 'number').map(([n]) => n)]);
     if (l.type === 'video') t.push(['volume', T('Volume', 'Громкость'), ['volume']]);
     return t;
 }
@@ -74,7 +95,7 @@ function moreTracks(l) {
 // An earlier WallKiln says that it cannot open what it does not know: keyframes
 // and groups came with 0.4.0, effects and reactions with 0.8.0, code with 0.9.0,
 // sheets of frames, sharp pixels, mirroring, the order by height, the button going down
-// and up and sounds played by code with 0.10.1, 3D models with 0.11.0, settings of one's own with 0.13.0.
+// and up and sounds played by code with 0.10.1, 3D models with 0.11.0, settings of one's own (8) and lists of effects (9) with 0.14.0.
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
     const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');
@@ -82,6 +103,7 @@ function formatOf(design) {
     const scripts = WallKilnScripts.of(design);
     const pressesOrSounds = s => /\b(cursorDown|cursorUp|playSound)\b/.test(s.code);
     const eighth = l => Object.keys(PLAIN).some(n => l[n] != null && l[n] !== PLAIN[n]) || Object.entries(l.keys || {}).some(([t, keys]) => moreTracks(l).some(m => m[0] === t) || keys.some(key => key.e === 'step'));
+    if (all.some(l => (l.effects || []).length || l.type === 'adjust' || l.type === 'lamp')) return 9;
     if (/\b(settingsChanged|mediaChanged|copyLayer|removeLayer|storage\s*\.|settings\s*\.|engine\s*\.\s*media)\b/.test(scripts.map(s => s.code).join('\n')) || WallKilnPlayer.usesMedia(design)) return 8;
     if ((design.settings || []).length || (design.loop && design.loop !== 'loop') || all.some(eighth)) return 8;
     if (all.some(l => l.type === 'model')) return 7;
@@ -101,14 +123,16 @@ const BOUND = {
     text: [['text', T('Text', 'Текст')], ['format', T('Pattern', 'Шаблон')]],
 };
 BOUND.choice = BOUND.text; BOUND.title = [];
+// The same with the values of the effects of a layer.
+const canBind = (l, kind) => [...BOUND[kind], ...(kind === 'slider' || kind === 'color' ? fxValues(l, kind === 'color') : [])];
 // Of those only what a layer has; `flip` and `visible` are left out while they are as usual.
-const boundOf = (l, kind) => BOUND[kind].filter(([k]) => k === 'visible' || (k === 'flip' ? l.type === 'image' : k in COMMON || k === 'rot' || k in l) && !(k === 'size' && l.size == null));
+const boundOf = (l, kind) => canBind(l, kind).filter(([k]) => k === 'visible' || k.startsWith('fx ') || (k === 'flip' ? l.type === 'image' : k in COMMON || k === 'rot' || k in l) && !(k === 'size' && l.size == null));
 // Settings that are gone take what hung on them with them.
 function tidySettings(design) {
     const all = design.settings || [], kind = id => (all.find(s => s.id === id) || {}).kind;
     for (const s of all) if (s.when && kind(s.when) !== 'check') delete s.when;
     for (const l of design.layers) {
-        for (const k of Object.keys(l.bind || {})) if (!BOUND[kind(l.bind[k])]?.some(([n]) => n === k)) delete l.bind[k];
+        for (const k of Object.keys(l.bind || {})) if (!kind(l.bind[k]) || !canBind(l, kind(l.bind[k])).some(([n]) => n === k)) delete l.bind[k];
         if (l.bind && !Object.keys(l.bind).length) delete l.bind;
         const of = l.showWhen && all.find(s => s.id === l.showWhen.setting && s.kind === 'choice');
         if (l.showWhen && !(of && of.options.some(o => o.value === l.showWhen.is))) delete l.showWhen;

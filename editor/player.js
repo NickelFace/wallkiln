@@ -26,6 +26,8 @@
 //     kind is slider, check, choice, color, text or title, and `when` the id of a check without which it is not shown;
 // and to a layer
 //   bind: { field: id of a setting that gives its value }, showWhen: { setting, is }: seen only while a choice says so.
+// Format 9 adds `effects` to a layer: see effects.js; their keyframes are in the track 'fx <id>'. And the types
+//   adjust: effects on what is under it, `only`: on the layers of its group; lamp: a light for the effect 'light'.
 // Also `loop` of the design: 'loop' (as before), 'mirror' (there and back), 'once', or 'day' (the length is the whole day);
 // the ease 'step', which stays and then jumps; keys of blur, glow, tone, warp, radius, count and volume;
 //   text: back, backColor, backOpacity, backPad, backRadius; wrap (pixels), maxLines, leading (percent);
@@ -52,6 +54,7 @@ class WallKilnPlayer {
         this.last = 0;
         this.start = performance.now();
         this.sheets = new Map(); // layer → canvases for its effects
+        this.drops = []; // where the mouse was, for the effect that makes waves
         this.voices = new Map(); // sound file → audio elements that play it, a few at a time
         this.held = null; // the layer whose code got the button going down
         this.user = {}; // values from the wallpaper's settings
@@ -71,13 +74,14 @@ class WallKilnPlayer {
         for (const l of this.layers) {
             if (l.asset) { used.add(l.asset); this.load(l); }
             for (const name of [l.clip === 'picture' && l.clipAsset, l.mask]) if (name) { used.add(name); this.load({ asset: name }); }
+            for (const e of l.effects || []) for (const name of [e.mask, e.asset]) if (name) { used.add(name); this.load({ asset: name }); }
             if (l.fontAsset) this.loadFont(l.fontAsset);
         }
         for (const [name, m] of this.media) if (!used.has(name)) {
             if (m.pause) { m.pause(); m.removeAttribute('src'); m.load(); } else if (m.drop) m.drop();
             this.media.delete(name);
         }
-        for (const id of this.sheets.keys()) if (!design.layers.some(l => l.id === id && this.special(l))) this.sheets.delete(id);
+        for (const id of this.sheets.keys()) if (!design.layers.some(l => l.id === id && (this.special(l) || (l.effects || []).length))) this.sheets.delete(id);
         this.startCode();
         this.wake();
     }
@@ -196,10 +200,23 @@ class WallKilnPlayer {
     bound(l) {
         if (!l.bind && !l.showWhen) return l;
         const o = { ...l };
-        for (const name in l.bind) { const v = WallKilnScripts.good(name, this.setting(l.bind[name]), WallKilnScripts.BINDS); if (v !== undefined) o[name] = v; }
+        for (const name in l.bind) WallKilnPlayer.give(o, name, WallKilnPlayer.good(l, name, this.setting(l.bind[name]), WallKilnScripts.BINDS));
         if (l.showWhen && l.showWhen.setting) { const v = this.setting(l.showWhen.setting); if (v !== undefined && String(v) !== String(l.showWhen.is)) o.visible = false; }
         if (o.visible === false && l.visible !== false) o.hidden = true; // by the user, so code does not show it
         return o;
+    }
+    // A value for a field of a layer, or for one of an effect: 'fx e1 amount'.
+    static good(l, name, v, fields) {
+        if (!name.startsWith('fx ')) return WallKilnScripts.good(name, v, fields);
+        const [, id, key] = name.split(' '), e = (l.effects || []).find(e => e.id === id);
+        return e && WallKilnEffects.good(e.kind, key, v);
+    }
+    // Put it into `o`, which is a copy of the layer.
+    static give(o, name, v) {
+        if (v === undefined) return;
+        if (!name.startsWith('fx ')) { o[name] = v; return; }
+        const [, id, key] = name.split(' ');
+        if (o.effects) o.effects = o.effects.map(e => e.id === id ? { ...e, [key]: v } : e);
     }
     static choice(kind, v) {
         if (kind === 'check') return v === true || v === 'true' || v === 1;
@@ -235,9 +252,10 @@ class WallKilnPlayer {
         const on = l => { const t = this.touch.get(l.id); return this.shown(l) !== !!(t && t.flipped) || this.reacting(l); };
         const layers = this.layers;
         return layers.some(l => on(l) && (['video', 'particles', 'sound'].includes(l.type) ||
-            (l.anim && l.anim !== 'none') || (l.type === 'image' && l.fps > 0 && (l.cols > 1 || l.rows > 1)) || (l.type === 'model' && this.stirs(l)) || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.cover && this.fresh(l) < 1) || (l.keys && this.keysRun()))) ||
-            (Math.abs(this.look.x - this.mouse.x) + Math.abs(this.look.y - this.mouse.y) > 0.002 && layers.some(l => l.parallax));
+            (l.anim && l.anim !== 'none') || (l.type === 'image' && l.fps > 0 && (l.cols > 1 || l.rows > 1)) || (l.type === 'model' && this.stirs(l)) || l.bass > 0 || this.bends(l) || this.reacting(l) || (l.cover && this.fresh(l) < 1) || this.flows(l) || (l.keys && this.keysRun()))) ||
+            (Math.abs(this.look.x - this.mouse.x) + Math.abs(this.look.y - this.mouse.y) > 0.002 && layers.some(l => l.parallax || l.toMouse || WallKilnEffects.of(l).some(e => WallKilnEffects.KINDS[e.kind].look)));
     }
+    flows(l) { return !!l.effects && WallKilnEffects.of(l).some(e => { const m = WallKilnEffects.KINDS[e.kind].moves; return m && m(e, { drops: this.drops.length }); }); }
     // Draw soon; goes on by itself while something moves.
     wake() { if (!this.frame && !this.paused) this.frame = requestAnimationFrame(t => this.tick(t)); }
     tick(now) {
@@ -290,13 +308,21 @@ class WallKilnPlayer {
         const look = this.options.view || { zoom: 1, x: 0, y: 0 }; // the editor may look closer
         const k = (this.options.contain ? Math.min(W / d.width, H / d.height) : Math.max(W / d.width, H / d.height)) * look.zoom;
         this.scale = k; this.left = (W - d.width * k) / 2 + look.x; this.top = (H - d.height * k) / 2 + look.y;
-        for (const l of this.order(this.layers)) {
+        this.drops = this.drops.filter(d => now - d.born < 3500);
+        const layers = this.order(this.layers), alone = new Set(layers.filter(l => l.type === 'adjust' && l.only && l.group && this.shown(l)).map(l => l.group));
+        let to = g, apart = null; this.board = this.canvas; this.lamps = layers.filter(l => l.type === 'lamp');
+        const join = () => { if (!apart) return; g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(this.board, 0, 0); g.restore(); to = g; apart = null; this.board = this.canvas; };
+        for (const l of layers) {
+            if (apart && l.group !== apart) join();
+            // A group with effects of its own is drawn on a canvas of its own.
+            if (!apart && l.group && alone.has(l.group)) { apart = l.group; this.aside = this.aside || document.createElement('canvas'); if (this.aside.width !== W || this.aside.height !== H) { this.aside.width = W; this.aside.height = H; } to = this.aside.getContext('2d'); to.setTransform(1, 0, 0, 1, 0, 0); to.clearRect(0, 0, W, H); this.board = this.aside; }
             const there = this.presence(l, since);
             if (there <= 0.004) continue;
-            g.save();
-            try { this.layer(g, l, k, there); } catch (e) { console.error(l.type, e); }
-            g.restore();
+            to.save();
+            try { this.layer(to, l, k, there); } catch (e) { console.error(l.type, e); }
+            to.restore();
         }
+        join();
         if (this.options.drawn) this.options.drawn();
     }
 
@@ -326,7 +352,9 @@ class WallKilnPlayer {
     // The layer with the values its keyframes and its code give it at this moment.
     now(l) {
         const o = this.keyed(l), set = this.scripts && this.scripts.values.get(l.id);
-        return set ? { ...o, ...set } : o;
+        if (!set) return o;
+        const all = { ...o }; for (const name in set) WallKilnPlayer.give(all, name, set[name]);
+        return all;
     }
     keyed(l) {
         if (!l.keys) return this.bound(l);
@@ -338,7 +366,7 @@ class WallKilnPlayer {
             while (i > 0 && keys[i].t > this.at) i--;
             const a = keys[i], b = keys[i + 1];
             const part = b && this.at > a.t ? WallKilnPlayer.ease(a.e, (this.at - a.t) / (b.t - a.t)) : 0;
-            for (const name in a) if (name !== 't' && name !== 'e') o[name] = part ? WallKilnPlayer.between(a[name], b[name], part) : a[name];
+            for (const name in a) if (name !== 't' && name !== 'e') WallKilnPlayer.give(o, track.startsWith('fx ') ? track + ' ' + name : name, part ? WallKilnPlayer.between(a[name], b[name], part) : a[name]);
         }
         return this.bound(o); // a setting wins over keyframes
     }
@@ -387,8 +415,15 @@ class WallKilnPlayer {
 
     // ── The mouse and the time of day ──
     // x and y from -1 to 1 over the screen, in the editor over the wallpaper.
-    point(x, y) { this.mouse = { x, y }; this.pointed = true; if (this.listens()) this.wake(); }
-    listens() { return (this.scripts && !this.scripts.ended) || this.layers.some(l => l.parallax || l.pull || (l.hover && l.hover !== 'none')); }
+    point(x, y) {
+        this.mouse = { x, y }; this.pointed = true; if (!this.listens()) return;
+        if (this.scale && this.design.layers.some(l => (l.effects || []).some(e => e.kind === 'cursor'))) {
+            const at = this.inDesign(this.mouse), last = this.drops[this.drops.length - 1], far = last ? Math.hypot(at.x - last.x, at.y - last.y) : 1e9;
+            if (far > this.design.width / 60) { this.drops.push({ ...at, born: performance.now(), k: Math.min(1, far / (this.design.width / 20)) }); if (this.drops.length > WallKilnEffects.DROPS) this.drops.shift(); }
+        }
+        this.wake();
+    }
+    listens() { return (this.scripts && !this.scripts.ended) || this.layers.some(l => l.parallax || l.pull || l.toMouse || (l.effects || []).some(e => e.kind === 'cursor' || e.kind === 'depth') || (l.hover && l.hover !== 'none')); }
     inDesign(m) {
         const d = this.design;
         return this.options.editing ? { x: (m.x + 1) / 2 * d.width, y: (m.y + 1) / 2 * d.height }
@@ -490,7 +525,7 @@ class WallKilnPlayer {
 
     layer(g, l, k, there) {
         l = this.now(l);
-        const p = this.place(l), t = this.touch.get(l.id);
+        const p = l.type === 'lamp' ? this.lampPlace(l) : this.place(l), t = this.touch.get(l.id);
         p.alpha *= there;
         let light = '';
         if (t && !this.still(l)) {
@@ -501,7 +536,7 @@ class WallKilnPlayer {
             if (x < 1 && l.click === 'bounce') p.size *= 1 + Math.sin(x * Math.PI * 3) * 0.16 * (1 - x) ** 2;
             else if (x < 1 && l.click === 'spin') p.rot += WallKilnPlayer.ease('in-out', x) * Math.PI * 2;
         }
-        this.turned = p.rot;
+        this.turned = p.rot; this.placed = p;
         if (l.type === 'particles') this.pulled = l.pull && this.pointed ? { ...WallKilnPlayer.within(p, this.inDesign(this.look)), by: Math.max(-1, Math.min(1, l.pull / 100)) } : null;
         g.translate(this.left, this.top);
         g.scale(k, k);
@@ -510,6 +545,9 @@ class WallKilnPlayer {
         g.scale(p.size, p.size);
         g.globalAlpha = Math.max(0, Math.min(1, p.alpha));
         g.globalCompositeOperation = l.blend || 'source-over';
+        const stack = l.effects ? WallKilnEffects.of(l) : [];
+        if (l.type === 'adjust' && l.only && this.board !== this.canvas) { const b = this.box(l); g.beginPath(); g.rect(-b.w / 2, -b.h / 2, b.w, b.h); g.clip(); g.globalCompositeOperation = 'copy'; }
+        if (stack.length && WallKilnEffects.engine()) { if (light) g.filter = light; this.drawStack(g, l, k * p.size, stack, p); return; }
         // With a mask these act inside the layer, where the mask says.
         const filter = light + (l.mask ? '' : WallKilnPlayer.tones(l)), special = this.special(l);
         if (filter && !this.blurs(l)) g.filter = filter; // else it acts before the blur
@@ -518,6 +556,82 @@ class WallKilnPlayer {
     }
 
     // ── Effects ──
+    // A layer with a list of effects: everything else it has is drawn on a sheet, and the effects make new pictures of that.
+    drawStack(g, l, scale, stack, p) {
+        const engine = WallKilnEffects.engine(), box = this.box(l), full = ['image', 'video', 'particles', 'adjust'].includes(l.type) || (l.type === 'shape' && l.shape !== 'ellipse' && !l.radius && !l.stroke);
+        const rim = (full ? 0 : (l.stroke || 0) * 2 + (l.size || 0) * 0.3 + 2 + WallKilnEffects.reach(stack) + (this.bends(l) ? Math.min(400, Math.abs(l.warpAmount == null ? 12 : l.warpAmount)) * 2 : 0) + (l.type === 'model' ? Math.max(l.w, l.h) / 2 * (this.modelReach(l, l.blur || 0) - 1) : 0)) + (l.glow || 0) * 2 + (l.blur || 0) * 3;
+        const w = box.w + rim * 2, h = box.h + rim * 2, s = Math.max(0.01, Math.min(scale, engine.most / Math.max(w, h))), pw = Math.max(1, Math.round(w * s)), ph = Math.max(1, Math.round(h * s));
+        const a = this.sheet(l, 'stack', pw, ph), was = this.scale;
+        a.save(); a.translate(pw / 2, ph / 2); a.scale(pw / w, ph / h);
+        this.scale = s; // for what counts in pixels of the screen
+        try {
+            const filter = l.mask ? '' : WallKilnPlayer.tones(l);
+            if (filter && !this.blurs(l)) a.filter = filter;
+            if (l.glow) { a.shadowColor = l.glowColor || '#000000'; a.shadowBlur = l.glow * s; }
+            if (l.type === 'adjust') this.under_ = was;
+            if (this.special(l)) this.drawSpecial(a, l, s, filter); else this['draw_' + l.type]?.(a, l);
+        } finally { this.scale = was; a.restore(); }
+        const painting = this.options.painting, more = stack.map((e, i) => {
+            const k = WallKilnEffects.KINDS[e.kind], o = { mask: painting && painting.id === l.id && painting.fx === e.id ? painting.canvas : this.ready(e.mask) };
+            if (k.asset) o.other = this.otherOf(l, e, i, box, s);
+            if (k.mouse) o.drops = this.dropsFor(p, w, h);
+            if (k.lamps) o.lamps = this.lampsFor(l, p, w, h);
+            return o;
+        });
+        let out;
+        // A browser that opens the page as a file gives its pictures to no shader. Then the layer is seen without its effects.
+        try { out = engine.run({ picture: a.canvas, pw, ph, w, h, rim, time: this.time, look: this.look, effects: stack, more }); }
+        catch (e) { if (e.name !== 'SecurityError') throw e; if (!this.barred) console.warn('This browser keeps effects from files.'); this.barred = true; out = { canvas: a.canvas, top: 0 }; }
+        g.drawImage(out.canvas, 0, out.top, pw, ph, -w / 2, -h / 2, w, h);
+    }
+    // The second picture of an effect, fitted to the box like the first one.
+    otherOf(l, e, i, box, s) {
+        const from = e.layer && WallKilnEffects.KINDS[e.kind].layer ? this.design.layers.find(o => o.id === e.layer && o.id !== l.id) : null, m = from ? null : this.ready(e.asset);
+        if (!from && !m) return null;
+        const w = Math.max(1, Math.round(box.w * s)), h = Math.max(1, Math.round(box.h * s)), name = m && [e.asset, w, h, l.fit, l.flip].join('|'), all = this.sheets.get(l.id), there = all && all['other' + i];
+        if (name && there && there.still === name) return there;
+        const a = this.sheet(l, 'other' + i, w, h); a.canvas.still = name || '';
+        a.save(); a.translate(w / 2, h / 2); a.scale(w / box.w, h / box.h);
+        if (m) this.drawPicture(a, { w: box.w, h: box.h, fit: l.type === 'image' ? l.fit : 'cover', flip: l.flip }, m);
+        else if (from.type !== 'adjust') { const o = this.now(from), b = this.box(o), k = Math.max(box.w / b.w, box.h / b.h); a.scale(k, k); this['draw_' + o.type]?.(a, o); }
+        a.restore();
+        return a.canvas;
+    }
+    // A point of the design on the sheet of a layer that is at `p`.
+    onSheet(p, at, w, h) { const q = WallKilnPlayer.within(p, at); return [q.x + w / 2, q.y + h / 2]; }
+    dropsFor(p, w, h) {
+        const out = new Float32Array(WallKilnEffects.DROPS * 4), now = performance.now();
+        this.drops.forEach((d, i) => out.set([...this.onSheet(p, d, w, h), (now - d.born) / 1000, d.k], i * 4));
+        return out;
+    }
+    lampsFor(l, p, w, h) {
+        const n = WallKilnEffects.LAMPS, at = new Float32Array(n * 4), is = new Float32Array(n * 4), way = new Float32Array(n * 4);
+        this.lamps.filter(o => this.presence(o, 0) > 0.004).slice(0, n).forEach((raw, i) => {
+            const o = this.now(raw), q = this.lampPlace(o), turn = q.rot - p.rot, c = o.color || '#ffffff', r = Math.max(o.w, o.h) / 2 * q.size / p.size;
+            at.set([...this.onSheet(p, q, w, h), Math.max(1, o.high == null ? 160 : o.high) / p.size, Math.max(1, r)], i * 4);
+            is.set([...[1, 3, 5].map(j => parseInt(c.slice(j, j + 2), 16) / 255), (o.power == null ? 100 : o.power) / 100 * q.alpha * this.presence(raw, 0) * (1 + this.bass * (o.bass || 0) / 100)], i * 4);
+            way.set([Math.sin(turn), -Math.cos(turn), Math.cos(Math.min(178, o.spread == null ? 60 : o.spread) / 2 * Math.PI / 180), { spot: 1, sun: 2 }[o.kind] || 0], i * 4);
+        });
+        return { at, is, way };
+    }
+    // A lamp may go with the mouse.
+    lampPlace(o) { const p = this.place(o); if (o.toMouse && this.pointed && !this.still(o)) { const m = this.inDesign(this.look); p.x = m.x; p.y = m.y; } return p; }
+    draw_lamp(g, l) {
+        const r = Math.max(l.w, l.h) / 2, c = this.value(l, 'color') || '#ffffff', halo = (l.halo == null ? 20 : l.halo) / 100;
+        if (halo > 0 && l.kind !== 'sun') {
+            const f = g.createRadialGradient(0, 0, 0, 0, 0, r), hex = a => c + Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, '0'); f.addColorStop(0, hex(halo)); f.addColorStop(0.35, hex(halo * 0.35)); f.addColorStop(1, hex(0));
+            g.fillStyle = f; g.beginPath(); if (l.kind === 'spot') { const a = Math.min(178, l.spread == null ? 60 : l.spread) / 2 * Math.PI / 180; g.moveTo(0, 0); g.arc(0, 0, r, -Math.PI / 2 - a, -Math.PI / 2 + a); } else g.arc(0, 0, r, 0, 7); g.fill();
+        }
+        // Without a picture it lights it can still be found in the editor.
+        if (this.options.editing && this.still(l)) { g.strokeStyle = '#ffc24b'; g.lineWidth = 2; g.beginPath(); g.arc(0, 0, 14, 0, 7); g.stroke(); }
+    }
+    // What is on the picture already, as the frame of this layer sees it.
+    draw_adjust(g, l) {
+        const p = this.placed, k = this.under_ || this.scale; this.under_ = 0;
+        g.save(); g.beginPath(); g.rect(-l.w / 2, -l.h / 2, l.w, l.h); g.clip();
+        g.scale(1 / p.size, 1 / p.size); g.rotate(-p.rot); g.translate(-p.x, -p.y); g.scale(1 / k, 1 / k); g.translate(-this.left, -this.top);
+        g.drawImage(this.board, 0, 0); g.restore();
+    }
     // Such a layer is drawn on a sheet of its own first, then bent and cut.
     special(l) { return this.blurs(l) || this.bends(l) || !!l.mask || (!!l.clip && l.clip !== 'none'); }
     bends(l) { return !!l.warp && l.warp !== 'none' && l.warpAmount !== 0; }
@@ -558,7 +672,7 @@ class WallKilnPlayer {
     drawSpecial(g, l, scale, filter) {
         const box = this.box(l);
         // What fills its box to the edge must not come loose from it; the rest gets room to bend.
-        const full = ['image', 'video', 'particles'].includes(l.type) || (l.type === 'shape' && l.shape !== 'ellipse' && !l.radius && !l.stroke);
+        const full = ['image', 'video', 'particles', 'adjust'].includes(l.type) || (l.type === 'shape' && l.shape !== 'ellipse' && !l.radius && !l.stroke);
         const bent = this.bends(l) ? Math.min(400, Math.abs(l.warpAmount == null ? 12 : l.warpAmount)) * 2 : 0;
         const rim = full ? 0 : (l.stroke || 0) * 2 + bent + (l.size || 0) * 0.3 + (l.mask ? (l.blur || 0) * 2 : 0) + 2 + (l.type === 'model' ? Math.max(l.w, l.h) / 2 * (this.modelReach(l, l.blur || 0) - 1) : 0);
         const w = box.w + rim * 2, h = box.h + rim * 2, far = this.blurs(l) ? l.blur * this.scale / scale : 0, whole = Math.max(0.01, Math.min(scale, 4096 / Math.max(w, h)));
@@ -570,7 +684,7 @@ class WallKilnPlayer {
         this['draw_' + l.type]?.(a, l);
         a.restore();
         let from = a.canvas, top = 0;
-        const painting = this.options.painting && this.options.painting.id === l.id && this.options.painting.canvas;
+        const painting = this.options.painting && this.options.painting.id === l.id && !this.options.painting.fx && this.options.painting.canvas;
         const mask = painting || this.ready(l.mask);
         if (this.bends(l) || mask) {
             let soft = null;

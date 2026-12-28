@@ -169,6 +169,9 @@ In the editor, **Sample sound** plays the part of the music, and **Look at** (sh
 
 `Math`, `Date`, `JSON`, `Intl` and the rest of plain JavaScript are there too.
 
+`thisLayer.effect(1)` is the first effect of the layer, `thisLayer.effect('ripple')` the first one of that kind. Its numbers and
+colours can be read and set: `thisLayer.effect('ripple').amount = 20`.
+
 `engine.media` is what the media player plays: `title`, `artist`, `album`, `playing`, `position` and `duration` in seconds, and
 `color`, the main colour of the cover.
 
