@@ -90,6 +90,28 @@ pub fn t_in(code: &str, english: &'static str) -> &'static str {
     all().get(code).and_then(|words| words.get(english)).map_or(english, String::as_str)
 }
 
+/// The names wallpapers give their settings: text → language → its words. Apart
+/// from the window's own words, where "Light" is a weight of letters.
+fn of_settings() -> &'static HashMap<String, Words> {
+    static ALL: OnceLock<HashMap<String, Words>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        serde_json::from_str(include_str!("../i18n/settings.json")).unwrap_or_else(|e| {
+            log::warn!("the names of settings cannot be read: {e}");
+            HashMap::new()
+        })
+    })
+}
+
+/// The name of a wallpaper's setting or choice in the current language; one
+/// that is not known stays as its author wrote it.
+pub fn setting(name: &str) -> &str {
+    setting_in(current(), name)
+}
+
+fn setting_in<'a>(code: &str, name: &'a str) -> &'a str {
+    of_settings().get(name).and_then(|words| words.get(code)).map_or(name, String::as_str)
+}
+
 /// `english` in the current language with `{name}` filled in.
 pub fn f(english: &'static str, values: &[(&str, String)]) -> String {
     let mut out = t(english).to_owned();
@@ -143,6 +165,20 @@ mod tests {
                 assert_eq!(places(&english), places(there), "{code}: {english}");
             }
         }
+    }
+
+    #[test]
+    fn names_of_settings_are_known_in_every_language() {
+        assert!(!of_settings().is_empty());
+        for (name, words) in of_settings() {
+            for code in ["es", "it", "zh", "uk", "ru"] {
+                assert!(words.get(code).is_some_and(|w| !w.trim().is_empty()), "{code}: {name}");
+            }
+        }
+        assert_eq!(setting_in("ru", "Light"), "Свет");
+        assert_eq!(setting_in("en-US", "Colour"), "Color");
+        assert_eq!(setting_in("en-AU", "Colour"), "Colour");
+        assert_eq!(setting_in("ru", "Bar of my own"), "Bar of my own");
     }
 
     #[test]

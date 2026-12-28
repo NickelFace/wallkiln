@@ -5,6 +5,7 @@
 //! shown beside the library. Only values the user changed are saved, in
 //! `we::user_file`; the rest keep following the wallpaper (and its preset).
 
+use crate::i18n::setting;
 use eframe::egui::{self, RichText};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -318,7 +319,7 @@ fn ask(d: &Def) -> std::sync::mpsc::Receiver<Result<String, ()>> {
 fn draw_choice(ui: &mut egui::Ui, d: &Def, value: &str, openable: &[(String, String)]) -> (Option<String>, bool) {
     let (mut new, mut browse) = (None, false);
     let label = if d.label.is_empty() { &d.name } else { &d.label };
-    ui.label(label);
+    ui.label(setting(label));
     let name = openable.iter().find(|(v, _)| v == value).map(|(_, n)| n.clone());
     let name =
         name.or_else(|| Path::new(value).file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| t!("Nothing").into());
@@ -352,16 +353,16 @@ fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>) -> bool
     let mut new = None;
     match d.kind.as_str() {
         "text" => {
-            ui.label(RichText::new(&d.label).weak());
+            ui.label(RichText::new(setting(&d.label)).weak());
         }
         "bool" => {
             let mut on = truthy(&value);
-            if ui.checkbox(&mut on, &d.label).changed() {
+            if ui.checkbox(&mut on, setting(&d.label)).changed() {
                 new = Some(Value::Bool(on));
             }
         }
         "slider" => {
-            ui.label(&d.label);
+            ui.label(setting(&d.label));
             let (min, max) = (d.def["min"].as_f64().unwrap_or(0.0), d.def["max"].as_f64().unwrap_or(1.0));
             let old = number(&value).unwrap_or(min);
             let mut v = old;
@@ -392,30 +393,30 @@ fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>) -> bool
                 if ui.color_edit_button_rgb(&mut rgb).changed() {
                     new = Some(Value::String(format!("{} {} {}", rgb[0], rgb[1], rgb[2])));
                 }
-                ui.label(&d.label);
+                ui.label(setting(&d.label));
             });
         }
         "combo" => {
-            ui.label(&d.label);
+            ui.label(setting(&d.label));
             let options = options(d);
-            let shown = options.iter().find(|(_, v)| loose_eq(v, &value)).map_or_else(|| text(&value), |(l, _)| l.clone());
+            let shown = options.iter().find(|(_, v)| loose_eq(v, &value)).map_or_else(|| text(&value), |(l, _)| setting(l).to_owned());
             egui::ComboBox::from_id_salt(&d.name).selected_text(shown).show_ui(ui, |ui| {
                 for (l, v) in &options {
-                    if ui.selectable_label(loose_eq(v, &value), l).clicked() {
+                    if ui.selectable_label(loose_eq(v, &value), setting(l)).clicked() {
                         new = Some(v.clone());
                     }
                 }
             });
         }
         "textinput" => {
-            ui.label(&d.label);
+            ui.label(setting(&d.label));
             let mut t = text(&value);
             if ui.text_edit_singleline(&mut t).lost_focus() && t != text(&value) {
                 new = Some(Value::String(t));
             }
         }
         other => {
-            ui.add_enabled(false, egui::Label::new(tf!("{label} ({other}: not supported here)", label = d.label, other = other)))
+            ui.add_enabled(false, egui::Label::new(tf!("{label} ({other}: not supported here)", label = setting(&d.label), other = other)))
                 .on_disabled_hover_text(t!("WallKiln cannot change this kind of setting yet"));
         }
     }
@@ -432,7 +433,14 @@ fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>) -> bool
 /// What a setting of the kind `combo` can be: labels and values.
 fn options(d: &Def) -> Vec<(String, Value)> {
     let all = d.def["options"].as_array().into_iter().flatten();
-    all.map(|o| (named(o["label"].as_str().unwrap_or(""), &text(&o["value"]), None), o["value"].clone())).collect()
+    all.map(|o| {
+        let raw = o["label"].as_str().unwrap_or("");
+        // A choice of language is written in that language, Chinese too.
+        let of_language = crate::i18n::LANGUAGES.iter().any(|(_, name)| *name == raw);
+        let shown = if of_language { raw.to_owned() } else { named(raw, &text(&o["value"]), None) };
+        (shown, o["value"].clone())
+    })
+    .collect()
 }
 
 /// `#ff8800`, or three numbers from 0 to 1.
@@ -587,6 +595,14 @@ fn operand(s: &str, values: &Map<String, Value>) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_of_language_keeps_its_chinese() {
+        let def = serde_json::json!({"options": [{"label": "中文 (简体)", "value": "zh"}, {"label": "Bar 颜色", "value": "bar"}]});
+        let d = Def { name: "language".into(), kind: "combo".into(), label: "Language".into(), def };
+        let shown: Vec<String> = options(&d).into_iter().map(|(label, _)| label).collect();
+        assert_eq!(shown, ["中文 (简体)", "Bar"]);
+    }
 
     #[test]
     fn an_assistant_changes_only_what_it_may() {
