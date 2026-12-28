@@ -23,7 +23,7 @@ The editor speaks the language chosen in *Settings → Language*.
 
 | Layer | What it is |
 | --- | --- |
-| Picture | PNG, JPEG, WebP, GIF or BMP |
+| Picture | PNG, JPEG, WebP, GIF, BMP or SVG |
 | Video | MP4 or WebM, with volume and speed |
 | Text | With any font of the computer or a font file of your own |
 | Clock, date | With a pattern such as `HH:mm` or `dddd, D MMMM` |
@@ -31,7 +31,7 @@ The editor speaks the language chosen in *Settings → Language*.
 | Shape | Rectangle or ellipse, filled, outlined or with a gradient |
 | Particles | Snow, rain, stars, fireflies, dust, bubbles, or your own picture |
 | Sound | Bars, a ring or a wave that follow the music |
-| 3D model | A GLB or glTF file, or a ready-made knot, ring, ball or cube |
+| 3D model | A file (GLB, glTF, OBJ, FBX, .blend), or a ready-made knot, ring, ball or cube |
 | Album cover | A picture that shows the cover of the music that is playing |
 | Effects layer | Nothing of its own: its effects, blur and colours act on everything under it |
 | Lamp | A light for layers that have the effect Lit by lamps |
@@ -185,9 +185,31 @@ A picture can be a sheet of frames: cells of one size, a row for each motion, as
 Code can change the row, the frame, the speed and the mirroring while the wallpaper runs, see
 [Code in a wallpaper](scripting.md).
 
+### Objects
+
+**Objects…**, under *Add a layer*, is where layers can come from:
+
+- **Ready-made**: 12 models and 12 pictures of lines, made for WallKiln. They are CC0: use them for anything.
+- **From your wallpapers**: the pictures, models and videos of what is in your library. A ⚠ marks what came from the Steam
+  Workshop. A wallpaper that uses it says so when you export it.
+- **From the computer…** opens files, as dropping them onto the picture does. **New model in Blender…** begins one.
+
+SVG pictures stay sharp at any size. One that names no size gets one from its `viewBox`, and parts of web pages in it
+(`foreignObject`) are left out.
+
+### Models and Blender
+
+OBJ, FBX and .blend files are turned into GLB by [Blender](https://www.blender.org), which must be installed; it is found by
+itself, also as a Flatpak or Snap. Pick or drop an OBJ together with its `.mtl` and its pictures. Code inside a .blend file
+does not run.
+
+**Open in Blender**, beside a model, opens it there. Save with Ctrl+S, and the layer shows the new form a moment later, as long
+as the editor is open. What you saved after that is picked up the next time you press the button. The files for Blender are kept
+in `~/.local/share/wallkiln/blender`, on Windows in `%APPDATA%\wallkiln\blender`.
+
 ### 3D models
 
-A 3D model starts as a ready-made form. **Open GLB, glTF…** puts a file in its place; you can also drop the file onto the
+A 3D model starts as a ready-made form. **Open a model…** puts a file in its place; you can also drop the file onto the
 picture. A `.gltf` that comes with other files (`.bin`, textures) is picked together with all of them, and WallKiln packs
 them into one GLB. A model is always scaled to fit its layer, however large it is in its file.
 
@@ -288,5 +310,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | 3D models | 0.11.0 |
 | Settings for others, other ways to play the timeline, keyframes of effects, plates and wrapped text, edges of the screen, music that is playing, storage and copies in code, effects, effects layers and lamps | 0.14.0 |
 | Paths, particles that come from paths, rings and pictures, and what is new about them: swirl, trails, bouncing, bursts, others that follow | 0.14.0 |
+| SVG pictures | 0.15.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

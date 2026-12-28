@@ -15,7 +15,7 @@ const LETTERS = { size: 90, font: 'Segoe UI', weight: 400, italic: false, color:
 // Of letters and of every layer; only what differs is kept with a layer.
 const PLAIN = { back: false, backColor: '#000000', backOpacity: 60, backPad: 24, backRadius: 16, wrap: 0, maxLines: 0, leading: 100, anchor: 'none', cover: false, coverFade: 600, whenPlaying: false };
 const TYPES = {
-    image: { name: T('Picture', 'Картинка'), sign: '▣', pick: 'image/png,image/jpeg,image/webp,image/gif,image/bmp', make: { fit: 'cover', radius: 0 } },
+    image: { name: T('Picture', 'Картинка'), sign: '▣', pick: 'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml,.svg', make: { fit: 'cover', radius: 0 } },
     video: { name: T('Video', 'Видео'), sign: '▶', pick: 'video/mp4,video/webm', make: { fit: 'cover', radius: 0, volume: 0, rate: 100 } },
     text: { name: T('Text', 'Текст'), sign: 'T', make: { text: T('Your text', 'Ваш текст'), ...LETTERS } },
     clock: { name: T('Clock, date', 'Часы, дата'), sign: '◷', make: { format: 'HH:mm', ...LETTERS, size: 220, weight: 300 } },
@@ -125,7 +125,8 @@ function moreTracks(l) {
 // and groups came with 0.4.0, effects and reactions with 0.8.0, code with 0.9.0,
 // sheets of frames, sharp pixels, mirroring, the order by height, the button going down
 // and up and sounds played by code with 0.10.1, 3D models with 0.11.0, settings of one's own (8) and lists of effects (9) with 0.14.0,
-// paths and more about particles with 0.14.0.
+// paths and more about particles (10) with 0.14.0, SVG pictures (11) with 0.15.0.
+const NAMES_OF = l => [l.asset, l.clipAsset, l.mask, l.fromAsset, ...(l.effects || []).flatMap(e => [e.asset, e.mask])];
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
     const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');
@@ -133,6 +134,7 @@ function formatOf(design) {
     const scripts = WallKilnScripts.of(design);
     const pressesOrSounds = s => /\b(cursorDown|cursorUp|playSound)\b/.test(s.code);
     const eighth = l => Object.keys(PLAIN).some(n => l[n] != null && l[n] !== PLAIN[n]) || Object.entries(l.keys || {}).some(([t, keys]) => moreTracks(l).some(m => m[0] === t) || keys.some(key => key.e === 'step'));
+    if (all.some(l => NAMES_OF(l).some(n => /\.svg$/i.test(n || '')))) return 11;
     if (all.some(l => l.type === 'path' || l.way || l.curve || (l.type === 'particles' && l.kind === 'own' && (['ring', 'path', 'picture'].includes(l.from) || l.cols > 1 || l.rows > 1 || OWN_NEW.some(n => l[n] != null && l[n] !== OWN[n]))))) return 10;
     if (all.some(l => (l.effects || []).length || l.type === 'adjust' || l.type === 'lamp')) return 9;
     if (/\b(settingsChanged|mediaChanged|copyLayer|removeLayer|storage\s*\.|settings\s*\.|engine\s*\.\s*media)\b/.test(scripts.map(s => s.code).join('\n')) || WallKilnPlayer.usesMedia(design)) return 8;

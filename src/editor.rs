@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 mod frame;
+mod objects;
 #[cfg(test)]
 mod playing;
 
@@ -49,7 +50,7 @@ const SANDBOX_POLICY: &str =
 /// Letters one script may have (`code.js` says the same).
 const LONGEST_CODE: usize = 20_000;
 /// The scripts of the editor's page, in the order it loads them.
-const SCRIPTS: [(&str, &str); 12] = [
+const SCRIPTS: [(&str, &str); 13] = [
     ("ui.js", include_str!("../editor/ui.js")),
     ("kinds.js", include_str!("../editor/kinds.js")),
     ("state.js", include_str!("../editor/state.js")),
@@ -61,19 +62,21 @@ const SCRIPTS: [(&str, &str); 12] = [
     ("view.js", include_str!("../editor/view.js")),
     ("timeline.js", include_str!("../editor/timeline.js")),
     ("files.js", include_str!("../editor/files.js")),
+    ("objects.js", include_str!("../editor/objects.js")),
     ("main.js", include_str!("../editor/main.js")),
 ];
 const DESIGN_START: &str = "const WALLKILN_DESIGN = ";
 /// How `source` in project.json begins for a wallpaper made here.
 pub const SOURCE: &str = "wallkiln-editor:";
 /// What browsers show, with their types. Anything else is refused.
-const ASSETS: [(&str, &str); 16] = [
+const ASSETS: [(&str, &str); 17] = [
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
     ("jpeg", "image/jpeg"),
     ("webp", "image/webp"),
     ("gif", "image/gif"),
     ("bmp", "image/bmp"),
+    ("svg", "image/svg+xml"),
     ("mp4", "video/mp4"),
     ("webm", "video/webm"),
     ("ttf", "font/ttf"),
@@ -119,6 +122,10 @@ struct Server {
     host: String,
     /// When to end, unless the page is heard again (it may only be reloading).
     end: Mutex<Option<Instant>>,
+    /// The files behind the last list of objects,
+    found: Mutex<Vec<objects::Found>>,
+    /// and those Blender has open.
+    studio: Mutex<objects::Studio>,
 }
 
 /// How long to wait for a page that said it was closing,
@@ -151,7 +158,7 @@ pub fn run(folder: Option<&Path>, print_url: bool) -> Result<()> {
     std::fs::create_dir_all(dir.join("assets"))?;
     let result = open(folder, &dir).and_then(|mut work| {
         outside(&mut work, &root);
-        serve(work, root, print_url)
+        serve(work, root, data.with_file_name("blender"), print_url)
     });
     let _ = std::fs::remove_dir_all(&dir);
     result
@@ -189,6 +196,9 @@ pub fn add_asset(work: &Work, file: &Path) -> Result<String> {
     let dir = work.dir.join("assets");
     let name = free_name(&dir, &file.file_name().unwrap_or_default().to_string_lossy())?;
     std::fs::copy(file, dir.join(&name)).with_context(|| format!("copying {}", file.display()))?;
+    if name.ends_with(".svg") {
+        objects::tidy_svg(&dir.join(&name)).inspect_err(|_| drop(std::fs::remove_file(dir.join(&name))))?;
+    }
     Ok(name)
 }
 
@@ -310,8 +320,8 @@ fn check_design(design: &Value) -> Result<()> {
     // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, and 4 reactions,
     // hours and particles of one's own, since 0.8.0; 5 has code, since 0.9.0; 6 sheets of frames,
     // sharp pixels, mirroring and the order by height, since 0.10.1; 7 has 3D models, since 0.11.0;
-    // 8 has settings of its own and 9 lists of effects, since 0.14.0; 10 has paths, since 0.14.0.
-    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=10).contains(&f)), "made by a newer WallKiln");
+    // 8 has settings of its own and 9 lists of effects, since 0.14.0; 10 has paths, since 0.14.0; 11 SVG pictures, since 0.15.0.
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=11).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     let layers = design["layers"].as_array().context("the design has no layers")?;
@@ -366,7 +376,7 @@ fn asset_type(name: &str) -> Option<&'static str> {
 fn free_name(dir: &Path, name: &str) -> Result<String> {
     anyhow::ensure!(
         asset_type(name).is_some(),
-        "{name}: use PNG, JPEG, WebP, GIF or BMP pictures, MP4 or WebM videos, OGG, MP3 or WAV sounds, GLB models, or TTF, OTF or WOFF fonts"
+        "{name}: use PNG, JPEG, WebP, GIF, BMP or SVG pictures, MP4 or WebM videos, OGG, MP3 or WAV sounds, GLB models, or TTF, OTF or WOFF fonts"
     );
     let path = Path::new(name);
     let extension = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
@@ -542,11 +552,18 @@ fn tell(line: &str) {
     let _ = writeln!(out, "{line}").and_then(|_| out.flush());
 }
 
-fn serve(work: Work, root: PathBuf, print_url: bool) -> Result<()> {
+fn serve(work: Work, root: PathBuf, studio: PathBuf, print_url: bool) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).context("opening the editor")?;
     let host = listener.local_addr()?.to_string();
-    let server =
-        Arc::new(Server { work: Mutex::new(work), root, key: random_key(), host, end: Mutex::new(Some(Instant::now() + OPENING)) });
+    let server = Arc::new(Server {
+        work: Mutex::new(work),
+        root,
+        key: random_key(),
+        host,
+        end: Mutex::new(Some(Instant::now() + OPENING)),
+        found: Mutex::default(),
+        studio: Mutex::new(objects::Studio::new(studio)),
+    });
     let url = format!("http://{}/{}/", server.host, server.key);
     let shared = server.clone();
     std::thread::spawn(move || {
@@ -741,6 +758,27 @@ fn get(server: &Server, stream: &mut TcpStream, route: &str, request: &Request) 
             };
             send(stream, "application/json", body.as_bytes())
         }
+        "objects" => {
+            let (shown, found) = objects::list(&crate::library::folders());
+            *lock(&server.found) = found;
+            send(stream, "application/json", shown.to_string().as_bytes())
+        }
+        _ if route.starts_with("ready/") => {
+            let name = &route["ready/".len()..];
+            let Some(bytes) = objects::ready(name) else { return refuse(stream, "404 Not Found", "no such object") };
+            send(stream, asset_type(name).unwrap_or("application/octet-stream"), bytes)
+        }
+        _ if route.starts_with("object/") => {
+            let id = route["object/".len()..].parse::<usize>().ok();
+            let path = id.and_then(|id| lock(&server.found).get(id).map(|f| f.path.clone()));
+            let Some(path) = path else { return refuse(stream, "404 Not Found", "no such object") };
+            send_file(
+                stream,
+                &path,
+                asset_type(&path.to_string_lossy()).unwrap_or("application/octet-stream"),
+                request.headers.get("range"),
+            )
+        }
         _ => {
             let name = route.strip_prefix("assets/").map(decode).filter(|n| is_plain(n));
             let path = name.as_ref().map(|n| lock(&server.work).dir.join("assets").join(n)).filter(|p| p.is_file());
@@ -758,6 +796,10 @@ fn send_file(stream: &mut TcpStream, path: &Path, kind: &str, range: Option<&Str
     let (from, to) = part.unwrap_or((0, size));
     let status = if part.is_some() { "206 Partial Content" } else { "200 OK" };
     let mut extra = "Accept-Ranges: bytes\r\n".to_owned();
+    if kind == "image/svg+xml" {
+        // In a picture its scripts never run; opened by itself it is a page, and gets no origin.
+        extra.push_str("Content-Security-Policy: sandbox\r\n");
+    }
     if part.is_some() {
         extra.push_str(&format!("Content-Range: bytes {from}-{}/{size}\r\n", to - 1));
     }
@@ -788,6 +830,9 @@ fn body(reader: &mut BufReader<TcpStream>, length: u64, most: u64) -> Result<Vec
 }
 
 fn post(server: &Server, reader: &mut BufReader<TcpStream>, route: &str, request: &Request) -> Result<Value> {
+    if let Some(done) = objects::post(server, reader, route, request) {
+        return done;
+    }
     match route {
         "ping" => {
             *lock(&server.end) = None;
@@ -815,6 +860,10 @@ fn post(server: &Server, reader: &mut BufReader<TcpStream>, route: &str, request
                 drop(file);
                 let _ = std::fs::remove_file(path);
                 anyhow::bail!("{name} did not arrive whole");
+            }
+            drop(file);
+            if name.ends_with(".svg") {
+                objects::tidy_svg(&path).inspect_err(|_| drop(std::fs::remove_file(&path)))?;
             }
             Ok(json!({ "name": name }))
         }
@@ -986,8 +1035,9 @@ mod tests {
                 && of(json!(7))
                 && of(json!(8))
                 && of(json!(9))
+                && of(json!(11))
                 && !of(json!(0))
-                && !of(json!(11))
+                && !of(json!(12))
                 && !of(Value::Null)
         );
     }
@@ -1141,7 +1191,7 @@ mod tests {
     fn sheets_of_frames_make_format_six_and_code_may_pick_their_frames() {
         let mut design = json!({"format": 6, "width": 640, "height": 360, "layers": [{"id": "l1", "type": "image", "cols": 6, "rows": 8}]});
         check_design(&design).unwrap();
-        design["format"] = 11.into();
+        design["format"] = 12.into();
         assert!(check_design(&design).is_err());
         let picks = code_says(
             json!([{"id": "l1", "code": "function update() { thisLayer.row = 2; thisLayer.fps = 9; thisLayer.flip = true; }"}]),
@@ -1169,7 +1219,7 @@ mod tests {
 
     #[test]
     fn only_plain_names_of_known_files_are_used() {
-        for name in ["../a.png", "a/b.png", "C:\\a.png", ".a.png", "a.exe", "a.svg", "a.html", "a", ""] {
+        for name in ["../a.png", "a/b.png", "C:\\a.png", ".a.png", "a.exe", "a.svgz", "a.html", "a", ""] {
             assert!(!is_plain(name), "{name}");
             let d = design(json!([{"id": "l", "type": "image", "asset": name}]));
             assert!(names(&d).is_err(), "{name}");
@@ -1180,7 +1230,7 @@ mod tests {
         assert_eq!(free_name(&dir, "my photo (1).PNG").unwrap(), "my_photo__1_.png");
         std::fs::write(dir.join("a.png"), b"").unwrap();
         assert_eq!(free_name(&dir, "a.png").unwrap(), "a-2.png");
-        assert!(free_name(&dir, "a.svg").is_err());
+        assert!(free_name(&dir, "a.svgz").is_err());
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
@@ -1205,6 +1255,8 @@ mod tests {
             key: "key".into(),
             host: host.clone(),
             end: Mutex::new(None),
+            found: Mutex::default(),
+            studio: Mutex::new(objects::Studio::new(tmp.join("blender"))),
         });
         let shared = server.clone();
         std::thread::spawn(move || {

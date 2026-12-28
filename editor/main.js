@@ -102,7 +102,7 @@ function actions() {
     $('title').oninput = () => { title = $('title').value; dirty = true; };
 }
 async function main() {
-    words(); actions(); startView(); startTimeline(); startCoding();
+    words(); actions(); startView(); startTimeline(); startCoding(); startObjects();
     addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
     addEventListener('pagehide', () => navigator.sendBeacon('bye'));
     const ping = () => fetch('ping', { method: 'POST' });

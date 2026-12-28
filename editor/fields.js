@@ -297,17 +297,18 @@ const OWN_FIELDS = {
     model: (l, a) => modelFields(l, a),
     analog: (l, a) => [check(a, 'seconds', T('Second hand', 'Секундная стрелка')), check(a, 'ticks', T('Minute marks', 'Деления минут')), color(a, 'color', T('Colour', 'Цвет')), color(a, 'color2', T('Second hand', 'Секундная'))],
 };
-const MODELS = '.glb,.gltf,.bin,image/png,image/jpeg,image/webp';
+const MODELS = '.glb,.gltf,.bin,.obj,.mtl,.fbx,.blend,image/png,image/jpeg,image/webp';
 function modelFields(l, a) {
     const m = player.model(l), own = l.material === 'own';
     // What the file has is known once it is read.
     if (l.asset && m && !m.ok && !m.failed) m.done.then(() => { if (only() === l || (only() && only().id === l.id)) drawFields(); });
     const open = () => browse(MODELS, names => {
-        const name = names.find(n => /\.glb$/i.test(n)); if (!name) { status(T('Pick a .glb, or a .gltf together with its files.', 'Выберите .glb или .gltf вместе с его файлами.'), true); return; }
+        const name = names.find(n => /\.glb$/i.test(n)); if (!name) { status(T('Pick a model: GLB, glTF, OBJ, FBX or .blend, together with its files.', 'Выберите модель: GLB, glTF, OBJ, FBX или .blend вместе с её файлами.'), true); return; }
         if (!l.asset) { Object.assign(l, { material: 'file', color: '#ffffff' }); if (l.keys) delete l.keys.color; }
         l.asset = name; l.act = 1; change(true); refresh();
     });
-    const f = [row(el('button', { textContent: l.asset ? T('Replace file…', 'Заменить файл…') : T('Open GLB, glTF…', 'Открыть GLB, glTF…'), onclick: open }),
+    const f = [row(el('button', { textContent: l.asset ? T('Replace file…', 'Заменить файл…') : T('Open a model…', 'Открыть модель…'), onclick: open }),
+        ...(l.asset ? [el('button', { textContent: T('Open in Blender', 'Открыть в Blender'), title: T('What is saved there appears here', 'Сохранённое там появится здесь'), onclick: () => toBlender(l) })] : []),
         ...(l.asset ? [el('button', { textContent: T('Ready-made form', 'Готовая форма'), onclick: () => { delete l.asset; l.material = 'own'; change(true); refresh(); } })] : []))];
     if (!l.asset) f.push(choose(a, 'form', T('Ready-made form', 'Готовая форма'), FORMS));
     if (m && m.failed) f.push(el('p', { className: 'note said bad', textContent: T('The model cannot be shown: ', 'Модель не показать: ') + m.error }));

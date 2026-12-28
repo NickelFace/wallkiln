@@ -13,6 +13,7 @@ async function send(path, body) {
 }
 async function upload(files) {
     const names = [];
+    const models = await converted([...files]); if (models) return models;
     files = await packed([...files]);
     for (const f of files) { status(T('Adding ', 'Добавляю ') + f.name + '…'); names.push((await send('upload?name=' + encodeURIComponent(f.name), f)).name); }
     status('');
