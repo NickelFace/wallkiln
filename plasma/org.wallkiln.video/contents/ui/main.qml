@@ -20,6 +20,15 @@ WallpaperItem {
     readonly property rect screenRect: root.parent && root.parent.screenGeometry.width > 0
         ? root.parent.screenGeometry
         : Qt.rect(Screen.virtualX, Screen.virtualY, Screen.width, Screen.height)
+    // What panels cover at each side: [top, right, bottom, left].
+    readonly property var insets: {
+        const free = root.parent ? root.parent.availableScreenRect : undefined
+        const w = screenRect.width, h = screenRect.height
+        if (!free || free.width <= 0 || free.height <= 0)
+            return [0, 0, 0, 0]
+        return [free.y, w - free.x - free.width, h - free.y - free.height, free.x].map(v => Math.max(0, Math.round(v)))
+    }
+    onInsetsChanged: console.info("WallKiln: panels cover", insets.join(" "), "on", screenRect.x + "," + screenRect.y)
     // New on every Apply, so choosing a wallpaper again gives it another try.
     readonly property string attempt: page + " " + root.configuration.WebStamp
 
@@ -59,12 +68,15 @@ WallpaperItem {
     }
 
     // The game over the whole screen, in a window of its own (wallkiln play).
-    function playGame() {
+    // With `query` the page starts right there, and gets back what it kept.
+    function playGame(query, data) {
         rulesShown = false
         const program = root.configuration.LiveProgram || "wallkiln"
         const g = root.screenRect
         const at = Math.round(g.x + g.width / 2) + "," + Math.round(g.y + g.height / 2)
-        launcher.connectSource("'" + program.replace(/'/g, "'\\''") + "' play --at " + at)
+        const quoted = word => "'" + word.replace(/'/g, "'\\''") + "'"
+        launcher.connectSource(quoted(program) + " play --at " + at
+            + (query === undefined ? "" : " --open " + quoted(query) + " --data " + quoted(data)))
     }
 
     P5Support.DataSource {
@@ -75,6 +87,20 @@ WallpaperItem {
             if (data["exit code"] !== 0)
                 console.warn("WallKiln play:", data.stderr)
             disconnectSource(source)
+            if (source.indexOf(" --data ") < 0 || !web.item)
+                return
+            const told = data.stderr.split("\n").find(line => line.indexOf("WALLKILN-PLAYED ") >= 0)
+            if (told)
+                web.item.played(told.substring(told.indexOf("WALLKILN-PLAYED ") + 16))
+            else if (data["exit code"] !== 0)
+                web.item.played("")
+        }
+    }
+
+    Connections {
+        target: web.item
+        function onPlayAsked(query, data) {
+            root.playGame(query, data)
         }
     }
 
@@ -327,6 +353,7 @@ WallpaperItem {
         onLoaded: {
             const screen = root.screenRect
             item.store = "wallkiln-" + screen.x + "-" + screen.y
+            item.insets = Qt.binding(() => root.insets)
             item.source = Qt.binding(() => root.page)
             item.properties = Qt.binding(() => root.configuration.WebProperties)
             item.program = Qt.binding(() => root.configuration.LiveProgram)

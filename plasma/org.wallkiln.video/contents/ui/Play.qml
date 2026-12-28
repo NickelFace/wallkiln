@@ -9,7 +9,61 @@ Window {
     id: win
 
     // "start": the first screen; "menu": the game paused; "game": playing.
-    property string mode: "start"
+    property string mode: play.open ? "game" : "start"
+    // What the page keeps, at first from the desktop; told back at the end.
+    property string kept: play.data || ""
+
+    function collect(done) {
+        if (!web || play.data === "" || !game.item) {
+            done()
+            return
+        }
+        game.item.collect(all => {
+            if (all)
+                kept = all
+            done()
+        })
+    }
+
+    // Leave, but not before the page's records are safe.
+    function leave() {
+        if (mode === "game") {
+            collect(quit)
+            late.start()
+        } else {
+            quit()
+        }
+    }
+
+    function quit() {
+        if (gone)
+            return
+        gone = true
+        if (play.data !== "")
+            console.info("WALLKILN-PLAYED " + kept)
+        Qt.quit()
+    }
+    property bool gone: false
+
+    Timer {
+        id: late
+
+        interval: 700
+        onTriggered: win.quit()
+    }
+
+    onClosing: close => {
+        close.accepted = gone
+        leave()
+    }
+
+    onModeChanged: {
+        if (mode === "menu")
+            collect(() => {})
+        else if (mode === "game" && web && game.item)
+            game.item.takeKeys()
+    }
+
     property bool rulesOpen: false
     property bool restarting: false
     readonly property bool web: play.kind === "web"
@@ -59,7 +113,10 @@ Window {
                 item.store = "wallkiln-play"
                 item.muted = false
                 item.properties = play.properties
-                item.source = play.source
+                item.kept = win.kept
+                item.source = play.source + (play.open ? "?" + play.open : "")
+                item.quitAsked.connect(win.leave)
+                item.takeKeys()
             } else {
                 item.folder = play.source
             }
@@ -85,7 +142,7 @@ Window {
         sequences: ["Esc"]
         context: Qt.ApplicationShortcut
         // Esc leaves the game for the desktop, from anywhere.
-        onActivated: Qt.quit()
+        onActivated: win.leave()
     }
 
     // While playing: the way back to the menu, in the corner.
@@ -211,7 +268,7 @@ Window {
                             } else if (what === "rules") {
                                 win.rulesOpen = !win.rulesOpen
                             } else {
-                                Qt.quit()
+                                win.leave()
                             }
                         }
                     }

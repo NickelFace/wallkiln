@@ -31,9 +31,11 @@ Item {
     // The wallkiln program, which measures the sound for pages that ask for
     // it; empty (no live module) leaves them silence.
     property string program: ""
-    // The page registered an audio listener, or one for the media player.
+    // The page registered an audio listener, one for the media player, or one
+    // for the load of the computer.
     property bool wantsAudio: false
     property bool wantsMedia: false
+    property bool wantsSystem: false
 
     // PageGuard, when its module is installed: then, and only then, the page
     // may reach the network (https and wss), and of the disk only its own copy
@@ -73,6 +75,68 @@ Item {
         guard.allowed = places
     }
 
+    // Pixels at each side of the page that panels cover: [top, right, bottom, left].
+    property var insets: [0, 0, 0, 0]
+
+    // Told before the page starts, and again whenever a panel changes.
+    function tellInsets() {
+        return "if (window.wallkilnPanels) window.wallkilnPanels(" + JSON.stringify(insets) + ");"
+    }
+    onInsetsChanged: {
+        prepare()
+        view.runJavaScript(tellInsets())
+    }
+
+    // Set only in a game's own window: what the page kept on the desktop, as
+    // JSON. It is put back before the page starts.
+    property string kept: ""
+    onKeptChanged: prepare()
+    // The page asks for a window of its own, opened with `query`, and hands over
+    // what it keeps; or, in that window, says that it is done.
+    signal playAsked(string query, string data)
+    signal quitAsked()
+    property double pressedAt: 0
+
+    // Everything the page keeps, for the one who opened its window.
+    function collect(done) {
+        view.runJavaScript("JSON.stringify(Object.assign({}, localStorage))", done)
+    }
+
+    // What came back from that window; null when it could not be opened.
+    property string news: ""
+    function played(json) {
+        news = json === "" ? "null" : json
+        if (!paused)
+            tell.restart()
+    }
+    Timer {
+        id: tell
+
+        interval: 400
+        onTriggered: {
+            if (web.news !== "" && !web.paused) {
+                view.runJavaScript("if (window.wallkilnPlayed) window.wallkilnPlayed(" + web.news + ")")
+                web.news = ""
+            }
+        }
+    }
+
+    function takeKeys() {
+        view.forceActiveFocus()
+    }
+
+    function prepare() {
+        view.userScripts.collection = [{
+            name: "wallkiln",
+            sourceCode: web.shim + "\n" + web.tellInsets()
+                + (kept === "" ? "" : "if (window === window.top) { window.wallkilnWindow = true; const kept = " + kept
+                    + "; for (const k in kept) localStorage.setItem(k, kept[k]); }"),
+            injectionPoint: WebEngineScript.DocumentCreation,
+            worldId: WebEngineScript.MainWorld,
+            runsOnSubFrames: true
+        }]
+    }
+
     // What Wallpaper Engine offers to a page, reduced to defaults. Without
     // the guard the page cannot reach the network because
     // localContentCanAccessRemoteUrls is false below. The policy written into copied pages is not enough: it
@@ -96,6 +160,24 @@ Item {
                     }
                 };
             }
+
+            // A page may ask, on a click, for a window of its own, where the right
+            // button, the wheel and the keyboard are its own too.
+            window.wallkilnPlay = function (query, data) {
+                console.info('wallkiln:play ' + JSON.stringify([String(query), JSON.stringify(data || {})]));
+            };
+            window.wallkilnQuit = function () { console.info('wallkiln:quit'); };
+
+            // What the panels leave free: window.wallkilnFree, and the usual
+            // screen.availWidth and the like, which the engine does not know here.
+            window.wallkilnPanels = function (sides) {
+                if (window !== window.top) return;
+                const [top, right, bottom, left] = sides;
+                window.wallkilnFree = { top, right, bottom, left };
+                const say = { availTop: top, availLeft: left, availWidth: screen.width - left - right, availHeight: screen.height - top - bottom };
+                for (const name in say) Object.defineProperty(screen, name, { value: say[name], configurable: true });
+                window.dispatchEvent(new Event('wallkilnpanels'));
+            };
 
             let levels = new Array(128).fill(0);
             const listeners = [];
@@ -122,6 +204,20 @@ Item {
                     (media[event] = media[event] || []).push(listener);
                     if (event in news) listener(news[event]);
                 };
+            // How busy the computer is, every two seconds: WallKiln's own, no other
+            // engine has it. A page looks whether the function is there.
+            const systemListeners = [];
+            let system = null;
+            window.wallkilnWantsSystem = false;
+            window.wallkilnSystem = function (value) {
+                system = value;
+                for (const l of systemListeners) l(value);
+            };
+            window.wallkilnRegisterSystemListener = function (listener) {
+                window.wallkilnWantsSystem = true;
+                systemListeners.push(listener);
+                if (system) listener(system);
+            };
             window.wallpaperMediaIntegration = { PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2, PLAYBACK_STOPPED: 0 };
             window.wallpaperRequestRandomFileForProperty = function () {};
 
@@ -129,12 +225,24 @@ Item {
             let over = null, pressed = null;
             function chain(e) { const all = []; for (; e; e = e.parentElement) all.push(e); return all; }
             window.wallkilnMouse = function (kind, x, y, down) {
-                const t = document.elementFromPoint(x, y);
+                let t = document.elementFromPoint(x, y);
+                // Into the page's own frames; one from elsewhere stays shut.
+                while (t && t.tagName === 'IFRAME') {
+                    let inner = null;
+                    try { inner = t.contentDocument; } catch (e) {}
+                    if (!inner) break;
+                    const box = t.getBoundingClientRect();
+                    const found = inner.elementFromPoint(x - box.left - t.clientLeft, y - box.top - t.clientTop);
+                    if (!found) break;
+                    x -= box.left + t.clientLeft;
+                    y -= box.top + t.clientTop;
+                    t = found;
+                }
                 if (!t) return;
                 const send = function (target, type, bubbles, button) {
                     const C = type.startsWith('pointer') ? PointerEvent : MouseEvent;
                     target.dispatchEvent(new C(type, { clientX: x, clientY: y, screenX: x, screenY: y,
-                        bubbles: bubbles, cancelable: true, composed: true, view: window, button: button,
+                        bubbles: bubbles, cancelable: true, composed: true, view: target.ownerDocument.defaultView, button: button,
                         buttons: down ? 1 : 0, pointerId: 1, pointerType: 'mouse', isPrimary: true,
                         detail: type === 'click' ? 1 : 0 }));
                 };
@@ -205,6 +313,8 @@ Item {
         pointer = position
         pointerNew = false
         pointerDown = down
+        if (down)
+            pressedAt = Date.now()
         send(down ? "down" : "up")
     }
 
@@ -228,6 +338,8 @@ Item {
             freeze.stop()
             view.lifecycleState = WebEngineView.LifecycleState.Active
             view.visible = true
+            if (news !== "")
+                tell.restart()
         }
     }
 
@@ -257,6 +369,7 @@ Item {
     function askWishes() {
         view.runJavaScript("!!window.wallkilnWantsAudio", wants => web.wantsAudio = wants === true)
         view.runJavaScript("!!window.wallkilnWantsMedia", wants => web.wantsMedia = wants === true)
+        view.runJavaScript("!!window.wallkilnWantsSystem", wants => web.wantsSystem = wants === true)
     }
 
     // Started only for a page that listens, and only with the live module.
@@ -299,6 +412,23 @@ Item {
         }
     }
 
+    // And for the load of the computer. Nothing is measured during a pause.
+    Loader {
+        id: system
+
+        active: web.wantsSystem && web.program !== "" && !web.paused
+        source: "WebSystem.qml"
+        onLoaded: item.program = web.program
+        onStatusChanged: if (status === Loader.Error) console.warn("WallKiln web: the org.wallkiln.live module is missing or old, the page does not see the load of the computer")
+    }
+
+    Connections {
+        target: system.item
+        function onNews(event, value) {
+            view.runJavaScript("if (window.wallkilnSystem) window.wallkilnSystem(" + value + ")")
+        }
+    }
+
     WebEngineView {
         id: view
 
@@ -317,13 +447,7 @@ Item {
 
         Component.onCompleted: {
             web.guardUp()
-            userScripts.collection = [{
-                name: "wallkiln",
-                sourceCode: web.shim,
-                injectionPoint: WebEngineScript.DocumentCreation,
-                worldId: WebEngineScript.MainWorld,
-                runsOnSubFrames: true
-            }]
+            web.prepare()
             if (web.source !== "")
                 url = web.source
         }
@@ -336,6 +460,20 @@ Item {
             if (!request.url.toString().startsWith(folder))
                 request.reject()
         }
+        onJavaScriptConsoleMessage: (level, message, line, source) => {
+            if (message === "wallkiln:quit") {
+                web.quitAsked()
+            } else if (message.startsWith("wallkiln:play ")) {
+                // Only as the answer to a click, so no page opens windows by itself.
+                if (Date.now() - web.pressedAt > 2000)
+                    return
+                web.pressedAt = 0
+                const asked = JSON.parse(message.substring(14))
+                web.playAsked(asked[0], asked[1])
+            } else {
+                console.warn("js:", message, source.split("/").pop() + ":" + line)
+            }
+        }
         onContextMenuRequested: request => request.accepted = true
         onPermissionRequested: permission => permission.deny()
         onJavaScriptDialogRequested: request => {
@@ -346,6 +484,7 @@ Item {
             if (info.status === WebEngineView.LoadSucceededStatus) {
                 web.wantsAudio = false
                 web.wantsMedia = false
+                web.wantsSystem = false
                 web.configure()
                 web.askWishes()
                 again.restart()

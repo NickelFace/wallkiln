@@ -82,4 +82,18 @@ window.wallpaperPropertyListener = {
 ```
 
 `window.wallpaperRegisterAudioListener(f)` calls `f` with 128 numbers of the sound that is playing: 64 for the left side, then
-64 for the right. The sources of the wallpapers in Discover are in [`demo/`](../demo) and show both.
+64 for the right.
+
+On Linux, `window.wallkilnRegisterSystemListener(f)` calls `f` every two seconds with how busy the computer is:
+`{ cpu, cores, memory: { used, total }, gpu }`. `cpu`, `gpu` and each of `cores` are per cent, the memory is in bytes, and what
+is not known is `null` (`gpu` with Intel's driver). Look first whether the function is there: on Windows it is not.
+
+On Linux, `window.wallkilnFree` says how many pixels Plasma's panels cover at each side: `{ top, right, bottom, left }`. The
+window gets a `wallkilnpanels` event when they change, and `screen.availHeight` and the like follow them.
+
+On Linux a page with a game can ask, on a click, for a window of its own over the whole screen, where the keyboard, the wheel and
+the right button are its own too. `window.wallkilnPlay(query, data)` opens the page there with `?query`; `data` is an object that
+becomes its `localStorage`. In that window `window.wallkilnWindow` is true, and `window.wallkilnQuit()` or Esc closes it. The page on
+the desktop then gets what the window kept: `window.wallkilnPlayed(kept)`, with `null` when the window could not be opened.
+
+The sources of the wallpapers in Discover are in [`demo/`](../demo).

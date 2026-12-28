@@ -73,12 +73,24 @@ const SHIM: &str = r#"
     let over = null, pressed = null;
     function chain(e) { const all = []; for (; e; e = e.parentElement) all.push(e); return all; }
     window.wallkilnMouse = function (kind, x, y, down) {
-        const t = document.elementFromPoint(x, y);
+        let t = document.elementFromPoint(x, y);
+        // Into the page's own frames; one from elsewhere stays shut.
+        while (t && t.tagName === 'IFRAME') {
+            let inner = null;
+            try { inner = t.contentDocument; } catch (e) {}
+            if (!inner) break;
+            const box = t.getBoundingClientRect();
+            const found = inner.elementFromPoint(x - box.left - t.clientLeft, y - box.top - t.clientTop);
+            if (!found) break;
+            x -= box.left + t.clientLeft;
+            y -= box.top + t.clientTop;
+            t = found;
+        }
         if (!t) return;
         const send = function (target, type, bubbles, button) {
             const C = type.startsWith('pointer') ? PointerEvent : MouseEvent;
             target.dispatchEvent(new C(type, { clientX: x, clientY: y, screenX: x, screenY: y,
-                bubbles: bubbles, cancelable: true, composed: true, view: window, button: button,
+                bubbles: bubbles, cancelable: true, composed: true, view: target.ownerDocument.defaultView, button: button,
                 buttons: down ? 1 : 0, pointerId: 1, pointerType: 'mouse', isPrimary: true,
                 detail: type === 'click' ? 1 : 0 }));
         };

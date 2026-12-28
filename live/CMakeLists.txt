@@ -4,7 +4,8 @@
 # org.wallkiln.live: QML types for the Plasma plugin. LiveScene shows a scene
 # drawn live by `wallkiln live` (a separate process) through a shared frame
 # file; AudioSpectrum gives web pages the spectrum `wallkiln spectrum` measures,
-# MediaNews what `wallkiln media` says about the media player.
+# MediaNews what `wallkiln media` says about the media player and `wallkiln
+# system` about the load of the computer.
 # wallkiln-play: a wallpaper as a game in a window of its own (Play.qml).
 # org.wallkiln.web: PageGuard, which lets web wallpapers reach the network but
 # not the disk. Built only with Qt WebEngine's headers (qt6-webengine-dev);

@@ -121,6 +121,10 @@ that register a media listener, and stops it while the wallpaper is paused. The 
 players over D-Bus (MPRIS) and writes a line of JSON for every change:
 `{"event": "mediaPlaybackChanged", "value": {"state": 1}}`. Covers are read from local files only.
 
+With `command: "system"` it starts `wallkiln system` instead, for pages that call `wallkilnRegisterSystemListener`: the load of
+the processors, the memory and the graphics card, read from `/proc`, `/sys` and NVIDIA's NVML every two seconds. Only cards that
+draw a screen are asked, so a laptop's second card can sleep. The page gets the numbers and nothing else: no files, no port.
+
 ### AudioSpectrum
 
 `AudioSpectrum` gives web pages the sound spectrum. It starts `wallkiln spectrum --shm <file>` only

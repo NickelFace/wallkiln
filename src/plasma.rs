@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 14] = [
+const FILES: [(&str, &str); 15] = [
     ("contents/ui/Play.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Play.qml")),
     ("contents/ui/LiveView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/LiveView.qml")),
     ("contents/ui/SoundDevice.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundDevice.qml")),
@@ -22,6 +22,7 @@ const FILES: [(&str, &str); 14] = [
     ("contents/ui/WebView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebView.qml")),
     ("contents/ui/WebAudio.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebAudio.qml")),
     ("contents/ui/WebMedia.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebMedia.qml")),
+    ("contents/ui/WebSystem.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebSystem.qml")),
     ("contents/ui/ClockOverlay.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/ClockOverlay.qml")),
     ("contents/ui/WindowWatcher.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WindowWatcher.qml")),
     ("metadata.json", include_str!("../plasma/org.wallkiln.video/metadata.json")),
@@ -483,7 +484,9 @@ fn path_of_url(url: &str) -> Option<PathBuf> {
 
 /// Open the wallpaper of the desktop at `at` (a point of the screen, or the
 /// first desktop with one) as a game, in a window over that whole screen.
-pub fn play(at: Option<(i32, i32)>) -> Result<()> {
+/// `open` starts a page at once with that query. With `data`, what the page
+/// keeps, this waits for the end and passes on what the window says of it.
+pub fn play(at: Option<(i32, i32)>, open: Option<&str>, data: Option<&str>) -> Result<()> {
     let script = format!(
         "const out = []; for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
            const g = screenGeometry(d.screen); d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
@@ -530,7 +533,8 @@ pub fn play(at: Option<(i32, i32)>) -> Result<()> {
         p if !p.is_empty() => p,
         _ => std::env::current_exe()?.to_string_lossy().into_owned(),
     };
-    Command::new(&launcher)
+    let mut command = Command::new(&launcher);
+    command
         .arg(&page)
         .env("WALLKILN_PLAY_KIND", kind)
         .env("WALLKILN_PLAY_SOURCE", &source)
@@ -539,13 +543,19 @@ pub fn play(at: Option<(i32, i32)>) -> Result<()> {
         .env("WALLKILN_PLAY_RULES", &about)
         .env("WALLKILN_PLAY_TITLE", &title)
         .env("WALLKILN_PLAY_WORDS", words())
+        .env("WALLKILN_PLAY_OPEN", open.unwrap_or_default())
+        .env("WALLKILN_PLAY_DATA", data.unwrap_or_default())
         .env("WALLKILN_PLAY_X", number(desktop, "x").to_string())
         .env("WALLKILN_PLAY_Y", number(desktop, "y").to_string())
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("starting {}", launcher.display()))?;
+        .stdout(Stdio::null());
+    let starting = || format!("starting {}", launcher.display());
+    if data.is_some() {
+        let status = command.env("QT_FORCE_STDERR_LOGGING", "1").status().with_context(starting)?;
+        anyhow::ensure!(status.success(), "the game's window ended with {status}");
+    } else {
+        command.stderr(Stdio::null()).spawn().with_context(starting)?;
+    }
     Ok(())
 }
 

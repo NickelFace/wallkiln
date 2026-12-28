@@ -56,6 +56,8 @@ mod sound;
 mod standin;
 mod storage;
 mod support;
+#[cfg(target_os = "linux")]
+mod system;
 mod tex;
 mod text;
 mod update;
@@ -167,6 +169,12 @@ enum Command {
         /// A point of the screen, as x,y (default: the first screen with a wallpaper that moves)
         #[arg(long)]
         at: Option<String>,
+        /// What the page is opened with, as after the ? of an address: it starts at once
+        #[arg(long)]
+        open: Option<String>,
+        /// What the page keeps (localStorage), as JSON; waits, and tells it back on stderr
+        #[arg(long, hide = true)]
+        data: Option<String>,
     },
 
     /// Write the spectrum of the sound that is playing for a web wallpaper
@@ -182,6 +190,11 @@ enum Command {
     /// JSON for every change (the Plasma plugin starts this itself).
     #[command(hide = true)]
     Media,
+
+    /// Write how busy the computer is for a web wallpaper, a line of JSON
+    /// every two seconds (the Plasma plugin starts this itself).
+    #[command(hide = true)]
+    System,
 
     /// Save a frame of a scene as PNG, then exit.
     Screenshot {
@@ -400,7 +413,7 @@ fn main() -> Result<()> {
             }
         }
         #[cfg(target_os = "linux")]
-        Command::Play { at } => {
+        Command::Play { at, open, data } => {
             let at = match at {
                 Some(at) => {
                     let (x, y) = at.split_once(',').context("--at takes x,y")?;
@@ -408,7 +421,7 @@ fn main() -> Result<()> {
                 }
                 None => None,
             };
-            plasma::play(at)?
+            plasma::play(at, open.as_deref(), data.as_deref())?
         }
         #[cfg(not(target_os = "linux"))]
         Command::Play { .. } => anyhow::bail!("games open in a window of their own only in KDE Plasma"),
@@ -420,6 +433,10 @@ fn main() -> Result<()> {
         Command::Media => media::tell()?,
         #[cfg(not(target_os = "linux"))]
         Command::Media => anyhow::bail!("the media player is watched only in KDE Plasma"),
+        #[cfg(target_os = "linux")]
+        Command::System => system::tell()?,
+        #[cfg(not(target_os = "linux"))]
+        Command::System => anyhow::bail!("the load of the computer is told only in KDE Plasma"),
 
         Command::Screenshot { out, wallpaper: folder, time } => {
             {

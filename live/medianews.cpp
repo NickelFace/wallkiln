@@ -24,10 +24,10 @@ void MediaNews::setProgram(const QString &program)
     process->setProcessChannelMode(QProcess::ForwardedErrorChannel);
     connect(process, &QProcess::readyReadStandardOutput, this, &MediaNews::listen);
     connect(process, &QProcess::errorOccurred, this, [process](QProcess::ProcessError error) {
-        qWarning("WallKiln media: cannot run %s (%d)", qPrintable(process->program()), int(error));
+        qWarning("WallKiln news: cannot run %s (%d)", qPrintable(process->program()), int(error));
     });
     m_process = process;
-    process->start(m_program, {QStringLiteral("media")});
+    process->start(m_program, {m_command});
 }
 
 void MediaNews::listen()

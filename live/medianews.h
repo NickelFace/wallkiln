@@ -9,13 +9,16 @@
 
 // What the media player is playing, for web wallpapers that show it:
 // `wallkiln media` watches the players in its own process and writes a line of
-// JSON for every change.
+// JSON for every change. `wallkiln system` tells the load of the computer the
+// same way.
 class MediaNews : public QObject
 {
     Q_OBJECT
     QML_ELEMENT
     // The wallkiln program to start; empty runs nothing.
     Q_PROPERTY(QString program READ program WRITE setProgram NOTIFY programChanged)
+    // What to ask of it; set it before the program.
+    Q_PROPERTY(QString command MEMBER m_command NOTIFY commandChanged)
 
 public:
     using QObject::QObject;
@@ -26,6 +29,7 @@ public:
 
 Q_SIGNALS:
     void programChanged();
+    void commandChanged();
     // The event's name and what it says, both as JSON.
     void news(const QString &event, const QString &value);
 
@@ -34,5 +38,6 @@ private:
     void listen();
 
     QString m_program;
+    QString m_command = QStringLiteral("media");
     QPointer<QProcess> m_process;
 };
