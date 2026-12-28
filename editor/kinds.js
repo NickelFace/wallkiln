@@ -9,7 +9,7 @@ const COMMON = { visible: true, opacity: 100, rot: 0, anim: 'none', speed: 50, a
 // Of a picture that is a sheet of frames; only the fields need them, layers keep what differs.
 const SHEET = { cols: 1, rows: 1, row: 0, frame: 0, fps: 0 };
 const OWN = { from: 'all', dir: 0, spread: 40, life: 6, fall: 0, turn: 0, fade: true, pull: 0, vary: 50, slow: 0, swirl: 0, sizeEnd: 100, tints: 1, tint2: '#ff8800', tint3: '#ff0000', trail: 0, burst: false, wait: 0, onBass: 0, floor: 'none', cells: 'life', fromPath: '', fromAsset: '', onDeath: '', deathCount: 8 }; // of particles
-const OWN_NEW = Object.keys(OWN).slice(Object.keys(OWN).indexOf('vary')); // since 0.15.0
+const OWN_NEW = Object.keys(OWN).slice(Object.keys(OWN).indexOf('vary')); // since 0.14.0
 const ALONG = { way: '', wayAt: 0, waySpeed: 200, wayTurn: true }, CURVE = { curve: '', curveAt: 50, curveSpeed: 0 }; // on a path
 const LETTERS = { size: 90, font: 'Segoe UI', weight: 400, italic: false, color: '#ffffff', align: 'center', spacing: 0, stroke: 0, strokeColor: '#000000' };
 // Of letters and of every layer; only what differs is kept with a layer.
@@ -125,7 +125,7 @@ function moreTracks(l) {
 // and groups came with 0.4.0, effects and reactions with 0.8.0, code with 0.9.0,
 // sheets of frames, sharp pixels, mirroring, the order by height, the button going down
 // and up and sounds played by code with 0.10.1, 3D models with 0.11.0, settings of one's own (8) and lists of effects (9) with 0.14.0,
-// paths and more about particles with 0.15.0.
+// paths and more about particles with 0.14.0.
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
     const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');

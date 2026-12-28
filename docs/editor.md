@@ -287,6 +287,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Sheets of frames, sharp pixels, mirroring, lower is in front, sounds, the button going down and up in code | 0.10.1 |
 | 3D models | 0.11.0 |
 | Settings for others, other ways to play the timeline, keyframes of effects, plates and wrapped text, edges of the screen, music that is playing, storage and copies in code, effects, effects layers and lamps | 0.14.0 |
-| Paths, particles that come from paths, rings and pictures, and what is new about them: swirl, trails, bouncing, bursts, others that follow | 0.15.0 |
+| Paths, particles that come from paths, rings and pictures, and what is new about them: swirl, trails, bouncing, bursts, others that follow | 0.14.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.
