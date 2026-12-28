@@ -28,6 +28,7 @@ const ABOUT = {
     clip: 'cut the layer to a form', clipSoft: 'soft edge', clipOut: 'cut the form out instead', clipLight: 'bright parts of clipAsset stay instead of opaque ones', warp: 'bends the layer, moving', glow: 'light or shadow around it', glowColor: 'of glow',
     hover: 'when the mouse is over the layer', click: 'when it is clicked', clickTarget: 'for click "toggle": id of the layer to show or hide; empty for itself', dayOn: 'seen only between dayFrom and dayTo (hours)', daySoft: 'minutes it takes to come and go',
     code: 'JavaScript of this layer, without network or files. Events: init(), update(seconds), cursorClick(p), cursorDown(p), cursorUp(p) (the button went down on the layer, and up again wherever the mouse is: for dragging), cursorEnter(p), cursorLeave(p), cursorMove(p). It has thisLayer (read and set ' + Object.keys(WallKilnScripts.FIELDS).join(', ') + '; null gives the value of the design back), thisScene.getLayer(name or id), thisScene.width, thisScene.height, engine.runtime, engine.frametime, engine.timeOfDay (0 to 1), engine.bass, engine.audio (64 values), engine.playSound(file, volume 0 to 100) for a file listed in sounds of the design, input.cursorWorldPosition, shared, console.log. design_picture shows its errors',
+    bind: 'values that settings of the wallpaper give, such as {"opacity": "s1"}; see settings of change_design', showWhen: 'seen only while a setting of the kind choice says so: {"setting": "s2", "is": "night"}',
     expose: 'people can hide it and change its colour and text in the settings of the wallpaper', locked: 'cannot be moved by hand in the editor', color2: 'second colour, of gradient or the second hand', clear: 'the gradient fades to nothing', fill: 'false: only the outline (stroke)',
     format: 'HH H hh h mm ss A, dddd ddd D DD, MMMM MMM MM M, YYYY YY, [plain text]; dates day, month, year unless asked otherwise, such as D MMMM YYYY', count: 'how many', grain: 'size of a particle', flow: 'speed of the particles',
     kind: 'what it looks like', pull: 'particles go to the mouse, or away when below 0', from: 'kind "own": where they start', dir: 'kind "own": direction, 0 is up', spread: 'kind "own": degrees', life: 'kind "own": seconds', fall: 'kind "own": gravity', turn: 'kind "own"', fade: 'kind "own"',
@@ -46,7 +47,7 @@ function fieldsOf(type) {
     const own = TYPES[type]; if (!own) throw Error('there is no layer type "' + type + '"; the types are ' + Object.keys(TYPES).join(', '));
     const files = { image: { asset: '', ...SHEET, pixel: false, flip: false }, video: { asset: '' }, particles: { asset: '', ...OWN }, model: { asset: '' } }[type] || {}, letters = own.make.font ? { fontAsset: '' } : {};
     const box = own.make.font ? {} : { w: 1920, h: 1080 };
-    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, locked: false, sortY: false };
+    return { name: own.name, x: 960, y: 540, ...box, ...own.make, ...files, ...letters, ...COMMON, clipAsset: '', clipLight: false, mask: '', code: '', expose: false, bind: {}, showWhen: null, locked: false, sortY: false };
 }
 const choicesOf = (type, key) => key === 'kind' ? KINDS[type] : key === 'shape' && type !== 'shape' ? null : CHOICES[key];
 const FILES = ['asset', 'fontAsset', 'clipAsset', 'mask'];
@@ -79,6 +80,12 @@ function checked(type, key, v) {
     }
     if (typeof was === 'boolean') { if (typeof v !== 'boolean') throw Error(key + ' is true or false'); return v; }
     if (key === 'code') return codeOf(v);
+    if (key === 'bind') {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw Error('bind is like {"opacity": "s1"}: a field and the id of a setting');
+        for (const [k, id] of Object.entries(v)) if (typeof id !== 'string' || !(k in WallKilnScripts.BINDS)) throw Error('"' + k + '" cannot be bound; these can: ' + Object.keys(WallKilnScripts.BINDS).join(', '));
+        return v;
+    }
+    if (key === 'showWhen') { if (v !== null && !(v && typeof v.setting === 'string' && typeof v.is === 'string')) throw Error('showWhen is null or {"setting": id of a choice, "is": one of its values}'); return v; }
     if (typeof v !== 'string' || v.length > 4000) throw Error(key + ' is a text of at most 4000 letters');
     if (/^#/.test(was) && !/^#[0-9a-f]{6}$/i.test(v)) throw Error(key + ' is a colour like #ff8800');
     return v;
@@ -94,11 +101,38 @@ function fill(d, l, fields) {
     for (const [k, v] of Object.entries(fields || {})) {
         const good = checked(l.type, k, v), track = Object.entries(tracksOf(l)).find(([, names]) => names.includes(k));
         if (track && ((l.keys || {})[track[0]] || []).length) throw Error(k + ' of ' + l.id + ' follows its keyframes: change them with set_keyframes (track "' + track[0] + '"), or remove them first');
-        if ((FILES.includes(k) || k === 'code') && good === '') delete l[k]; else l[k] = good;
+        if ((FILES.includes(k) || k === 'code') && good === '' || good === null) delete l[k]; else l[k] = good;
     }
+    for (const [k, id] of Object.entries(l.bind || {})) {
+        const s = (d.settings || []).find(s => s.id === id); if (!s) throw Error('there is no setting "' + id + '"; add it with "settings" of change_design first');
+        if (!BOUND[s.kind].some(b => b[0] === k)) throw Error('a setting of the kind ' + s.kind + ' cannot give ' + k + '; it can give ' + (BOUND[s.kind].map(b => b[0]).join(', ') || 'nothing'));
+    }
+    if (l.showWhen && !(d.settings || []).some(s => s.id === l.showWhen.setting && s.kind === 'choice' && s.options.some(o => o.value === l.showWhen.is))) throw Error('showWhen needs a setting of the kind choice and one of its values');
+    if (l.bind && !Object.keys(l.bind).length) delete l.bind;
     if (l.clickTarget) layerOf(d, l.clickTarget);
     if ((l.type === 'image' || l.type === 'video') && !l.asset) throw Error('a layer of type ' + l.type + ' needs "asset": add the file with add_file first');
     if (l.clip === 'picture' && !l.clipAsset) throw Error('clip "picture" needs "clipAsset"');
+}
+// The settings of a wallpaper as an assistant wrote them.
+function ownSettings(list) {
+    if (!Array.isArray(list) || list.length > 64) throw Error('settings is a list of at most 64');
+    const ids = new Set(), text = (v, what) => { if (typeof v !== 'string' || v.length > 200) throw Error(what + ' is a text of at most 200 letters'); return v; }, number = (v, what) => { if (typeof v !== 'number' || !isFinite(v)) throw Error(what + ' is a number'); return v; };
+    return list.map(s => {
+        if (!s || !/^s[0-9]{1,4}$/.test(s.id) || ids.has(s.id)) throw Error('the id of a setting is "s1", "s2" and so on, each once'); ids.add(s.id);
+        if (!SETTINGS.some(k => k[0] === s.kind)) throw Error('kind is one of ' + SETTINGS.map(k => k[0]).join(', '));
+        const o = { id: s.id, kind: s.kind, label: text(s.label, 'label') };
+        if (s.kind === 'slider') { o.min = number(s.min ?? 0, 'min'); o.max = number(s.max ?? 100, 'max'); o.step = number(s.step ?? 1, 'step'); if (!(o.max > o.min && o.step > 0)) throw Error('max is more than min, and step more than 0'); o.value = number(s.value ?? o.min, 'value'); if (o.value < o.min || o.value > o.max) throw Error('value is between min and max'); }
+        else if (s.kind === 'check') o.value = s.value !== false;
+        else if (s.kind === 'color') { if (!/^#[0-9a-f]{6}$/i.test(s.value)) throw Error('the value of a colour is like #ff8800'); o.value = s.value; }
+        else if (s.kind === 'text') o.value = text(s.value ?? '', 'value');
+        else if (s.kind === 'choice') {
+            if (!Array.isArray(s.options) || !s.options.length || s.options.length > 32) throw Error('options is a list of 1 to 32 like {"label": "Night", "value": "night"}');
+            o.options = s.options.map(x => { if (!x || !/^[\w-]{1,40}$/.test(x.value)) throw Error('the value of an option has letters, digits, _ and - only'); return { label: text(x.label, 'label'), value: x.value }; });
+            o.value = s.value ?? o.options[0].value; if (!o.options.some(x => x.value === o.value)) throw Error('value is one of the options');
+        }
+        if (s.when) { if (!list.some(x => x && x.id === s.when && x.kind === 'check')) throw Error('when is the id of a setting of the kind check'); o.when = s.when; }
+        return o;
+    });
 }
 function move(d, l, position) {
     if (position == null) return;
@@ -127,6 +161,7 @@ const ASK = {
             if (!Array.isArray(a.sounds) || a.sounds.length > 32 || !a.sounds.every(s => typeof s === 'string' && /\.(ogg|mp3|wav)$/i.test(s))) throw Error('sounds is a list of at most 32 sound files (OGG, MP3 or WAV) added with add_file');
             if (a.sounds.length) d.sounds = [...new Set(a.sounds)]; else delete d.sounds;
         }
+        if (a.settings != null) { d.settings = ownSettings(a.settings); tidySettings(d); }
         return { design: d };
     },
     add: (d, a) => {

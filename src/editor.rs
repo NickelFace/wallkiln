@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 mod frame;
+#[cfg(test)]
+mod playing;
 
 pub use frame::picture;
 
@@ -281,8 +283,9 @@ fn read_design(folder: &Path) -> Result<Value> {
 fn check_design(design: &Value) -> Result<()> {
     // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, and 4 reactions,
     // hours and particles of one's own, since 0.8.0; 5 has code, since 0.9.0; 6 sheets of frames,
-    // sharp pixels, mirroring and the order by height, since 0.10.1; 7 has 3D models, since 0.11.0.
-    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=7).contains(&f)), "made by a newer WallKiln");
+    // sharp pixels, mirroring and the order by height, since 0.10.1; 7 has 3D models, since 0.11.0;
+    // 8 has settings of its own, since 0.13.0.
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=8).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     let layers = design["layers"].as_array().context("the design has no layers")?;
@@ -381,7 +384,7 @@ pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
         let code: String = code.as_str().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
         code.contains("engine.bass") || code.contains("engine.audio")
     };
-    let sound = layers.iter().any(|l| l["type"] == "sound" || l["bass"].as_f64().is_some_and(|b| b > 0.0))
+    let sound = layers.iter().any(|l| l["type"] == "sound" || l["bass"].as_f64().is_some_and(|b| b > 0.0) || l["bind"]["bass"].is_string())
         || layers.iter().chain([design]).any(|l| hears(&l["code"]));
     let mut project = json!({
         "title": title,
@@ -848,7 +851,7 @@ mod tests {
     fn designs_of_this_and_earlier_versions_are_opened() {
         let of = |format: Value| check_design(&json!({"format": format, "width": 1920, "height": 1080, "layers": []})).is_ok();
         assert!(of(json!(1)) && of(json!(2)) && of(json!(3)) && of(json!(4)));
-        assert!(of(json!(5)) && of(json!(6)) && of(json!(7)) && !of(json!(0)) && !of(json!(8)) && !of(Value::Null));
+        assert!(of(json!(5)) && of(json!(6)) && of(json!(7)) && of(json!(8)) && !of(json!(0)) && !of(json!(9)) && !of(Value::Null));
     }
 
     #[test]
@@ -953,7 +956,7 @@ mod tests {
     fn sheets_of_frames_make_format_six_and_code_may_pick_their_frames() {
         let mut design = json!({"format": 6, "width": 640, "height": 360, "layers": [{"id": "l1", "type": "image", "cols": 6, "rows": 8}]});
         check_design(&design).unwrap();
-        design["format"] = 8.into();
+        design["format"] = 9.into();
         assert!(check_design(&design).is_err());
         let picks = code_says(
             json!([{"id": "l1", "code": "function update() { thisLayer.row = 2; thisLayer.fps = 9; thisLayer.flip = true; }"}]),

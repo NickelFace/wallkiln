@@ -193,6 +193,10 @@ pub fn tools(wallpaper: &Value) -> Vec<Value> {
             "title": {"type": "string"},
             "code": {"type": "string", "description": "JavaScript of the whole wallpaper, like the field \"code\" of a layer but without thisLayer; empty removes it"},
             "sounds": {"type": "array", "items": {"type": "string"}, "description": "sound files (added with add_file) that code plays with engine.playSound(file); an empty list removes them"},
+            "settings": {"type": "array", "items": {"type": "object"}, "description": "all settings people get for the wallpaper, like \
+                [{\"id\": \"s1\", \"kind\": \"slider\", \"label\": \"Snow\", \"min\": 0, \"max\": 100, \"step\": 1, \"value\": 50}]; kinds: slider, check (value true or false), \
+                choice (options: [{\"label\", \"value\"}]), color, text, title (a heading). \"when\": id of a check without which it is hidden. \
+                The fields bind and showWhen of a layer use them; an empty list removes them"},
         });
         if let (Some(all), Value::Object(more)) = (all.as_object_mut(), more) {
             all.extend(more);

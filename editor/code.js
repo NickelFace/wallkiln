@@ -23,6 +23,8 @@ class WallKilnScripts {
         row: [0, 63], frame: [0, 1e6], fps: [0, 60], flip: 'switch',
         color: 'color', color2: 'color', glowColor: 'color', strokeColor: 'color', lightColor: 'color', rimColor: 'color', text: 'text', format: 'text', visible: 'switch',
     };
+    // What a setting of the wallpaper may change: the same, and some values code has no use for.
+    static BINDS = { ...WallKilnScripts.FIELDS, parallax: [-100, 100], bass: [0, 200], speed: [0, 1000], amount: [0, 1000], warpSpeed: [0, 200], volume: [0, 100], rate: [10, 300] };
     static LONGEST = 20000; // letters of one script
     static PATIENCE = 2000; // ms until code that does not answer is stopped
 
@@ -35,8 +37,8 @@ class WallKilnScripts {
     static soundsOf(design) { return Array.isArray(design.sounds) ? design.sounds.filter(s => typeof s === 'string').slice(0, 32) : []; }
     static listens(design) { return WallKilnScripts.of(design).some(s => /\bengine\s*\.\s*(bass|audio)\b/.test(s.code)); }
     // A value as the player can use it, or undefined.
-    static good(name, v) {
-        const kind = Object.prototype.hasOwnProperty.call(WallKilnScripts.FIELDS, name) ? WallKilnScripts.FIELDS[name] : null;
+    static good(name, v, fields = WallKilnScripts.FIELDS) {
+        const kind = Object.prototype.hasOwnProperty.call(fields, name) ? fields[name] : null;
         if (!kind) return undefined;
         if (Array.isArray(kind)) return typeof v === 'number' && isFinite(v) ? Math.max(kind[0], Math.min(kind[1], v)) : undefined;
         if (kind === 'color') return typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : undefined;
@@ -90,7 +92,7 @@ class WallKilnScripts {
         for (const l of p.design.layers) {
             if (!all && !l.keys) continue;
             const o = p.keyed(l), v = {};
-            if (all) for (const name in WallKilnScripts.FIELDS) { const x = name === 'visible' ? p.value(l, name) !== false : ['color', 'text'].includes(name) ? p.value(o, name, true) : o[name]; if (x !== undefined) v[name] = x; }
+            if (all) for (const name in WallKilnScripts.FIELDS) { const x = name === 'visible' ? p.value(p.bound(l), name, true) !== false : ['color', 'text'].includes(name) ? p.value(o, name, true) : o[name]; if (x !== undefined) v[name] = x; }
             else for (const track in l.keys) for (const name in l.keys[track][0] || {}) if (name !== 't' && name !== 'e') v[name] = o[name];
             out[l.id] = v;
         }

@@ -140,6 +140,28 @@ desktop draws a turning model all the time, so a light one is kinder to the grap
 onto the picture goes there too. ▶ listens to one. Code plays them with `engine.playSound('name.ogg')`, for example
 when an animal is clicked. On the desktop they are heard only when sound is on in WallKiln.
 
+## Settings for others
+
+What other people may change without the editor. In **Scene options**, under **Settings for others**, pick a kind:
+
+| Kind | What people see |
+| --- | --- |
+| Slider | A number between two ends |
+| Switch | On or off |
+| List | One of several choices |
+| Colour, text | What they are called |
+| Heading | A line of text that parts the list |
+
+Each setting has a name, and a value people start with. Change the value there to try it. **Shown** hides a setting until a
+switch is on.
+
+A setting does something once a layer is connected to it. Pick the layer, go to **For others** at the end of the panel and
+choose a value of the layer under **Connect to a setting…**. One setting can change many layers. With a list, **Seen** shows the
+layer only for one of the choices, so a list can switch between whole scenes.
+
+A setting wins over keyframes, and code wins over a setting. A layer that a setting hides stays hidden, whatever code says.
+**In settings** is the short way for one layer: people can hide it and change its colour and text.
+
 ## The timeline
 
 Place, size, turn, opacity and colour can change over time.
@@ -181,5 +203,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Code | 0.9.0 |
 | Sheets of frames, sharp pixels, mirroring, lower is in front, sounds, the button going down and up in code | 0.10.1 |
 | 3D models | 0.11.0 |
+| Settings for others | 0.13.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

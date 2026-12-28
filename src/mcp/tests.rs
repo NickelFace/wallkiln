@@ -357,3 +357,32 @@ fn every_sample_can_be_begun_and_old_designs_go() {
     assert_eq!(std::fs::read_dir(tmp.join("work")).unwrap().count(), 8, "their files go too");
     std::fs::remove_dir_all(&tmp).unwrap();
 }
+
+#[test]
+fn an_assistant_gives_a_wallpaper_settings() {
+    let tmp = temp("settings");
+    let (mut s, allowed) = (server(&tmp), yes(&[]));
+    let mut ask = |name: &str, args: Value| ask(&mut s, &allowed, name, args);
+    ask("start_design", json!({})).unwrap();
+    ask("add_layer", json!({"design": "d1", "type": "shape"})).unwrap();
+    let bind = |fields: Value| json!({"design": "d1", "layer": "l1", "fields": fields});
+    assert!(ask("change_layer", bind(json!({"bind": {"opacity": "s1"}}))).unwrap_err().contains("no setting"));
+    let settings = json!([{"id": "s1", "kind": "slider", "label": "How bright", "min": 0, "max": 100, "value": 60},
+        {"id": "s2", "kind": "choice", "label": "Scene", "options": [{"label": "Day", "value": "day"}, {"label": "Night", "value": "night"}]}]);
+    ask("change_design", json!({"design": "d1", "settings": settings})).unwrap();
+    ask("change_layer", bind(json!({"bind": {"opacity": "s1"}, "showWhen": {"setting": "s2", "is": "night"}}))).unwrap();
+    for (fields, why) in [
+        (json!({"bind": {"color": "s1"}}), "cannot give color"),
+        (json!({"bind": {"id": "s1"}}), "cannot be bound"),
+        (json!({"showWhen": {"setting": "s2", "is": "dusk"}}), "one of its values"),
+    ] {
+        let said = ask("change_layer", bind(fields)).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+    let d = ask("get_design", json!({"design": "d1"})).unwrap()["design"].clone();
+    assert_eq!((&d["format"], &d["settings"][1]["value"]), (&json!(8), &json!("day")));
+    ask("change_design", json!({"design": "d1", "settings": []})).unwrap();
+    let d = ask("get_design", json!({"design": "d1"})).unwrap()["design"].clone();
+    assert!(d["format"] == 1 && d["layers"][0].get("bind").is_none() && d["layers"][0].get("showWhen").is_none(), "{d}");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}

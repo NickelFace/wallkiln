@@ -51,21 +51,56 @@ const EASES = [['linear', T('Even', 'Ровно')], ['in', T('Slow start', 'Пл
 // An earlier WallKiln says that it cannot open what it does not know: keyframes
 // and groups came with 0.4.0, effects and reactions with 0.8.0, code with 0.9.0,
 // sheets of frames, sharp pixels, mirroring, the order by height, the button going down
-// and up and sounds played by code with 0.10.1, 3D models with 0.11.0.
+// and up and sounds played by code with 0.10.1, 3D models with 0.11.0, settings of one's own with 0.13.0.
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
     const acts = l => l.kind === 'own' || l.pull || l.dayOn || [l.hover, l.click].some(v => v && v !== 'none');
     const sheets = l => l.pixel || l.flip || l.sortY || l.cols > 1 || l.rows > 1;
     const scripts = WallKilnScripts.of(design);
     const pressesOrSounds = s => /\b(cursorDown|cursorUp|playSound)\b/.test(s.code);
+    if ((design.settings || []).length) return 8;
     if (all.some(l => l.type === 'model')) return 7;
     if ((design.sounds || []).length || all.some(sheets) || scripts.some(s => /\.\s*(row|frame|fps|flip)\s*=[^=]/.test(s.code) || pressesOrSounds(s))) return 6;
     return scripts.length ? 5 : all.some(acts) ? 4 : all.some(effects) ? 3 : design.groups || all.some(l => l.keys) ? 2 : 1;
 }
-// The settings other people get for layers marked "In settings".
+// ── Settings the maker of a wallpaper gives other people ──
+const SETTINGS = [['slider', T('Slider', 'Ползунок')], ['check', T('Switch', 'Галочка')], ['choice', T('List', 'Список')], ['color', T('Colour', 'Цвет')], ['text', T('Text', 'Текст')], ['title', T('Heading', 'Заголовок')]];
+// The values of a layer a setting may give, by what the setting holds.
+const BOUND = {
+    slider: [['x', T('Across', 'По горизонтали')], ['y', T('Down', 'По вертикали')], ['w', T('Width', 'Ширина')], ['h', T('Height', 'Высота')], ['size', T('Size', 'Размер')], ['rot', T('Turn', 'Поворот')], ['opacity', T('Opacity, %', 'Видимость, %')],
+        ['speed', T('Speed', 'Скорость')], ['amount', T('How much', 'Сила')], ['parallax', T('Follow mouse', 'За мышью')], ['bass', T('Beat with bass', 'В такт басам')], ['bright', T('Brightness, %', 'Яркость, %')], ['contrast', T('Contrast, %', 'Контраст, %')],
+        ['saturate', T('Saturation, %', 'Насыщенность, %')], ['hue', T('Hue', 'Оттенок')], ['blur', T('Blur', 'Размытие')], ['glow', T('Glow, shadow', 'Свечение, тень')], ['warpAmount', T('Bending', 'Искажение')], ['radius', T('Round corners', 'Скругление')],
+        ['count', T('How many', 'Количество')], ['grain', T('Size of particles', 'Размер частиц')], ['flow', T('Speed of particles', 'Скорость частиц')], ['pull', T('To the mouse', 'К курсору')], ['gain', T('Height, %', 'Высота, %')], ['volume', T('Volume', 'Громкость')], ['rate', T('Speed, %', 'Скорость, %')]],
+    check: [['visible', T('Seen', 'Виден')], ['flip', T('Mirror', 'Отразить')]],
+    color: [['color', T('Colour', 'Цвет')], ['color2', T('Second colour', 'Второй цвет')], ['glowColor', T('Glow, shadow', 'Свечение, тень')], ['strokeColor', T('Outline colour', 'Цвет обводки')], ['lightColor', T('Lighting', 'Свет')]],
+    text: [['text', T('Text', 'Текст')], ['format', T('Pattern', 'Шаблон')]],
+};
+BOUND.choice = BOUND.text; BOUND.title = [];
+// Of those only what a layer has; `flip` and `visible` are left out while they are as usual.
+const boundOf = (l, kind) => BOUND[kind].filter(([k]) => k === 'visible' || (k === 'flip' ? l.type === 'image' : k in COMMON || k === 'rot' || k in l) && !(k === 'size' && l.size == null));
+// Settings that are gone take what hung on them with them.
+function tidySettings(design) {
+    const all = design.settings || [], kind = id => (all.find(s => s.id === id) || {}).kind;
+    for (const s of all) if (s.when && kind(s.when) !== 'check') delete s.when;
+    for (const l of design.layers) {
+        for (const k of Object.keys(l.bind || {})) if (!BOUND[kind(l.bind[k])]?.some(([n]) => n === k)) delete l.bind[k];
+        if (l.bind && !Object.keys(l.bind).length) delete l.bind;
+        const of = l.showWhen && all.find(s => s.id === l.showWhen.setting && s.kind === 'choice');
+        if (l.showWhen && !(of && of.options.some(o => o.value === l.showWhen.is))) delete l.showWhen;
+    }
+    if (!all.length) delete design.settings;
+}
+// The settings other people get: the design's own, then those of layers marked "In settings".
 function settingsOf(design) {
     const p = {}; let order = 1;
     const rgb = c => [1, 3, 5].map(i => +(parseInt(c.slice(i, i + 2), 16) / 255).toFixed(4)).join(' ');
+    for (const s of design.settings || []) {
+        const o = p[s.id] = { order: order++, text: s.label, type: { slider: 'slider', check: 'bool', choice: 'combo', color: 'color', text: 'textinput', title: 'text' }[s.kind], value: s.kind === 'color' ? rgb(s.value) : s.value };
+        if (s.kind === 'title') delete o.value;
+        if (s.kind === 'slider') Object.assign(o, { min: s.min, max: s.max, step: s.step || 1 }, (s.step || 1) % 1 ? { fraction: true, precision: 2 } : {});
+        if (s.kind === 'choice') o.options = s.options.map(x => ({ label: x.label, value: x.value }));
+        if (s.when) o.condition = s.when + '.value';
+    }
     for (const l of design.layers) {
         if (!l.expose) continue;
         const name = l.type === 'text' ? l.text.split('\n')[0].slice(0, 40) || l.name : l.name, condition = l.id + '_visible.value';

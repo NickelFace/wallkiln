@@ -97,7 +97,7 @@ function drawFields() {
 function wallpaperFields() {
     const d = [design];
     return [head(T('Wallpaper', 'Обои')), ...sizeFields(), color(d, 'background', T('Background', 'Фон')),
-        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) ? [hourField()] : []), ...codeFields(design), ...soundFields()];
+        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) ? [hourField()] : []), ...settingFields(), ...codeFields(design), ...soundFields()];
 }
 // How large the wallpaper is. Everything in it grows or shrinks with it and keeps its place.
 const SIZES = [[1920, 1080], [2560, 1440], [3840, 2160], [1920, 1200], [2560, 1080], [3440, 1440], [1080, 1920]];
@@ -136,6 +136,68 @@ function nothingFields() {
             'Выберите слой, чтобы изменить его. Тяните, чтобы двигать; за угол — менять размер; за круглую ручку — поворачивать. Shift и щелчок выбирают несколько слоёв, Shift и протягивание — рамкой.')),
         note(T('Ctrl+C, Ctrl+V copy and paste, Ctrl+D doubles, Ctrl+G groups, Delete removes, arrows move by a pixel. Space plays the timeline. Ctrl and the wheel zoom, the wheel moves the view, Ctrl+0 shows all.',
             'Ctrl+C и Ctrl+V — копировать и вставить, Ctrl+D — удвоить, Ctrl+G — в группу, Delete — удалить, стрелки двигают на пиксель. Пробел запускает шкалу времени. Ctrl и колесо меняют масштаб, колесо двигает вид, Ctrl+0 — всё целиком.'))];
+}
+
+// ── Settings for others ──
+// They are tried here: the value a setting has now is the one people start with.
+function settingFields() {
+    const all = design.settings || [], done = () => { tidySettings(design); useFormat(); change(true); refresh(); };
+    const text = (o, key, label, then) => { const i = el('input', { type: 'text', value: o[key] ?? '', ariaLabel: label, maxLength: 200 }); i.oninput = () => { o[key] = i.value; if (then) then(); change(); }; i.onchange = () => drawFields(); return i; };
+    const add = kind => {
+        const first = T('First', 'Первый'), second = T('Second', 'Второй');
+        const s = { id: newId('s', all.map(x => x.id)), kind, label: SETTINGS.find(x => x[0] === kind)[1], ...{
+            slider: { value: 50, min: 0, max: 100, step: 1 }, check: { value: true }, choice: { value: '1', options: [{ label: first, value: '1' }, { label: second, value: '2' }] }, color: { value: '#ffffff' }, text: { value: '' }, title: {} }[kind] };
+        design.settings = [...all, s]; done();
+    };
+    const number = (s, key, label) => { const i = el('input', { type: 'number', value: s[key], step: 'any', ariaLabel: label, title: label }); i.onchange = () => {
+        if (i.value === '' || !isFinite(+i.value)) { i.value = s[key]; return; }
+        s[key] = +i.value; if (key === 'step') s.step = Math.max(0.01, Math.abs(s.step) || 1); if (s.max <= s.min) s.max = s.min + s.step; s.value = clamp(s.value, s.min, s.max); done(); }; return i; };
+    const value = s => {
+        if (s.kind === 'slider') { const i = el('input', { type: 'range', min: s.min, max: s.max, step: s.step, value: s.value }), n = el('output', { textContent: s.value }); i.oninput = () => { s.value = +i.value; n.textContent = i.value; change(); }; return el('span', { className: 'slide' }, i, n); }
+        if (s.kind === 'check') { const i = el('input', { type: 'checkbox', checked: !!s.value }); i.onchange = () => { s.value = i.checked; change(true); }; return i; }
+        if (s.kind === 'color') { const i = el('input', { type: 'color', value: s.value }); i.oninput = () => { s.value = i.value; change(); }; return i; }
+        if (s.kind === 'text') return text(s, 'value', T('Text', 'Текст'));
+        const i = el('select', {}, ...s.options.map(o => el('option', { value: o.value, textContent: o.label }))); i.value = s.value; i.onchange = () => { s.value = i.value; change(true); }; return i;
+    };
+    const card = (s, n) => {
+        const swap = by => { const list = [...all]; list.splice(n, 1); list.splice(n + by, 0, s); design.settings = list; done(); };
+        const f = [el('div', { className: 'top' }, text(s, 'label', T('Name', 'Название')), small('▲', T('Up', 'Выше'), () => swap(-1), { disabled: !n }), small('▼', T('Down', 'Ниже'), () => swap(1), { disabled: n === all.length - 1 }),
+            small('✕', T('Remove', 'Убрать'), () => { design.settings = all.filter(x => x !== s); done(); }))];
+        if (s.kind === 'title') return el('div', { className: 'card' }, ...f);
+        f.push(field(SETTINGS.find(x => x[0] === s.kind)[1], value(s)));
+        if (s.kind === 'slider') f.push(note(T('From, to, step', 'От, до, шаг')), el('span', { className: 'pair' }, number(s, 'min', T('From', 'От')), number(s, 'max', T('To', 'До')), number(s, 'step', T('Step', 'Шаг'))));
+        if (s.kind === 'choice') f.push(...s.options.map(o => el('div', { className: 'top' }, text(o, 'label', T('Choice', 'Вариант')), small('✕', T('Remove', 'Убрать'), () => { s.options = s.options.filter(x => x !== o); if (s.value === o.value) s.value = s.options[0].value; done(); }, { disabled: s.options.length < 2 }))),
+            row(el('button', { textContent: T('Add a choice', 'Добавить вариант'), disabled: s.options.length >= 32, onclick: () => { s.options.push({ label: T('Choice', 'Вариант') + ' ' + (s.options.length + 1), value: newId('', s.options.map(o => o.value)) }); done(); } })));
+        const checks = all.filter(x => x.kind === 'check' && x !== s);
+        if (checks.length) { const i = el('select', {}, el('option', { value: '', textContent: T('Always', 'Всегда') }), ...checks.map(x => el('option', { value: x.id, textContent: T('If on: ', 'Если вкл.: ') + x.label }))); i.value = s.when || ''; i.onchange = () => { if (i.value) s.when = i.value; else delete s.when; done(); }; f.push(field(T('Shown', 'Показана'), i)); }
+        const used = design.layers.flatMap(l => [...Object.entries(l.bind || {}).filter(([, id]) => id === s.id).map(([k]) => layerName(l) + ': ' + (BOUND[s.kind].find(b => b[0] === k) || [k, k])[1]), ...(l.showWhen && l.showWhen.setting === s.id ? [layerName(l)] : [])]);
+        f.push(note(used.length ? T('Changes ', 'Меняет: ') + used.join('; ') : T('Changes nothing yet: pick a layer and connect it under "For others".', 'Пока ничего не меняет: выберите слой и свяжите его в разделе «Для других».')));
+        f.push(note(T('In code: ', 'В коде: ') + 'settings.' + s.id));
+        return el('div', { className: 'card' }, ...f);
+    };
+    const kinds = el('select', { ariaLabel: T('Add a setting…', 'Добавить настройку…') }, el('option', { value: '', textContent: T('Add a setting…', 'Добавить настройку…') }), ...SETTINGS.map(([v, t]) => el('option', { value: v, textContent: t })));
+    kinds.onchange = () => add(kinds.value); kinds.disabled = all.length >= 64;
+    return [head(T('Settings for others', 'Настройки для других')), ...all.map(card), row(kinds)];
+}
+// Which settings change this layer.
+function bindFields(l) {
+    const all = design.settings || [], done = () => { tidySettings(design); useFormat(); change(true); drawFields(); }, f = [];
+    for (const [k, id] of Object.entries(l.bind || {})) {
+        const s = all.find(s => s.id === id); if (!s) continue;
+        f.push(el('div', { className: 'top' }, el('span', { className: 'said', textContent: (BOUND[s.kind].find(b => b[0] === k) || [k, k])[1] + ' ← ' + s.label }), small('✕', T('Remove', 'Убрать'), () => { delete l.bind[k]; done(); })));
+    }
+    const open = all.flatMap(s => boundOf(l, s.kind).filter(([k]) => !(l.bind || {})[k]).map(([k, t]) => [s.id + ' ' + k, t + ' ← ' + s.label]));
+    if (open.length) {
+        const i = el('select', {}, el('option', { value: '', textContent: T('Connect to a setting…', 'Связать с настройкой…') }), ...open.map(([v, t]) => el('option', { value: v, textContent: t })));
+        i.ariaLabel = T('Connect to a setting…', 'Связать с настройкой…');
+        i.onchange = () => { const [id, k] = i.value.split(' '); l.bind = { ...l.bind, [k]: id }; done(); }; f.push(row(i));
+    }
+    const lists = all.filter(s => s.kind === 'choice').flatMap(s => s.options.map(o => [s.id + ' ' + o.value, s.label + ': ' + o.label]));
+    if (lists.length) {
+        const i = el('select', {}, el('option', { value: '', textContent: T('Always', 'Всегда') }), ...lists.map(([v, t]) => el('option', { value: v, textContent: t }))); i.value = l.showWhen ? l.showWhen.setting + ' ' + l.showWhen.is : '';
+        i.onchange = () => { if (i.value) { const [setting, is] = i.value.split(' '); l.showWhen = { setting, is }; } else delete l.showWhen; done(); }; f.push(field(T('Seen', 'Виден'), i));
+    }
+    return f;
 }
 
 // Sound files that the code plays with engine.playSound(name).
@@ -317,7 +379,7 @@ function layerFields(l) {
     f.push(head(T('Time of day', 'Время суток')), check(a, 'dayOn', T('Only at some hours', 'Только в часы')));
     if (seen(l, 'dayOn')) f.push(slide(a, 'dayFrom', T('From, h', 'С, ч'), 0, 24, 0.25), slide(a, 'dayTo', T('To, h', 'До, ч'), 0, 24, 0.25), slide(a, 'daySoft', T('Comes and goes, min', 'Переход, мин'), 0, 240), hourField());
     f.push(...codeFields(l));
-    f.push(head(T('For others', 'Для других')), check(a, 'expose', T('In settings', 'В настройках'), T('People can show or hide this layer and change its colour and text in WallKiln', 'В WallKiln можно будет скрыть слой, сменить его цвет и текст')));
+    f.push(head(T('For others', 'Для других')), check(a, 'expose', T('In settings', 'В настройках'), T('People can show or hide this layer and change its colour and text in WallKiln', 'В WallKiln можно будет скрыть слой, сменить его цвет и текст')), ...bindFields(l));
     f.push(row(el('button', { textContent: T('Duplicate', 'Копировать'), onclick: duplicate }), el('button', { textContent: T('Delete', 'Удалить'), onclick: remove }),
         ...(l.group ? [el('button', { textContent: T('Take out of the group', 'Убрать из группы'), onclick: ungroup })] : [])));
     return f;

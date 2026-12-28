@@ -126,7 +126,7 @@ function insert(layers, shift) {
     const front = Math.max(-1, ...picks().map(l => design.layers.indexOf(l)));
     design.layers.splice(front < 0 ? design.layers.length : front + 1, 0, ...made);
     picked = made.map(l => l.id); pickedKey = null; stopBrush();
-    tidy(); change(true); refresh();
+    tidySettings(design); tidy(); change(true); refresh();
 }
 function duplicate() { if (picked.length) insert(picks(), 40); }
 
