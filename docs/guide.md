@@ -82,7 +82,7 @@ signature fits the key built into WallKiln.
 | Language | Of the window, the tray and the editor: English (Australia, United Kingdom, United States), Spanish, Italian, Chinese, Ukrainian or Russian. The tray and an open editor change after they are opened again |
 | Play sound | Sound of videos and scenes. Off at first |
 | Sound output | Where it plays |
-| Pause on battery, Pause when locked | Save power |
+| Pause on battery, Pause when locked | Save power. A paused wallpaper keeps its last picture; on Windows a notification says when the battery is why |
 | Scene smoothness, Scene size | How scenes are rendered: 30 or 60 fps, and the longer side in pixels |
 | Keep rendered scenes | How much disk space their videos may take |
 | Start at login | The wallpaper is back after a restart |

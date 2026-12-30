@@ -882,5 +882,7 @@
  "Width of the part": "部位宽度",
  "Swings by": "摆动幅度",
  "Starts at": "起始相位",
- "Drag the joint and the tip on the picture. What lies along the bone, from the joint to the tip, turns about the joint, so a bone reaches to the end of its limb. A bone whose joint lies on a bone above it in the list goes along with that one: for an arm, add the bone of the upper arm first and the bone of the forearm after it. Place bones while Turn is 0. Paint with the brush what belongs to the bone when it takes too much.": "在图片上拖动关节和末端。沿骨骼从关节到末端的部分会绕关节转动，所以骨骼要伸到肢体的末端。关节位于列表中上方骨骼上的骨骼会随它一起运动：做手臂时，先添加上臂的骨骼，再添加前臂的骨骼。请在转动为 0 时放置骨骼。如果骨骼带动了多余的部分，用画笔涂出属于它的区域。"
+ "Drag the joint and the tip on the picture. What lies along the bone, from the joint to the tip, turns about the joint, so a bone reaches to the end of its limb. A bone whose joint lies on a bone above it in the list goes along with that one: for an arm, add the bone of the upper arm first and the bone of the forearm after it. Place bones while Turn is 0. Paint with the brush what belongs to the bone when it takes too much.": "在图片上拖动关节和末端。沿骨骼从关节到末端的部分会绕关节转动，所以骨骼要伸到肢体的末端。关节位于列表中上方骨骼上的骨骼会随它一起运动：做手臂时，先添加上臂的骨骼，再添加前臂的骨骼。请在转动为 0 时放置骨骼。如果骨骼带动了多余的部分，用画笔涂出属于它的区域。",
+ "Wallpapers are paused on battery": "使用电池，壁纸已暂停",
+ "They go on when the charger is plugged in. To keep them playing, turn off Pause on battery in Settings.": "接通电源后会继续播放。若要让壁纸一直播放，请在设置中关闭“使用电池时暂停”。"
 }

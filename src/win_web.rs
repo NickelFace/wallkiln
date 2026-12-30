@@ -37,6 +37,38 @@ const SHIM: &str = r#"
     delete window.RTCPeerConnection;
     delete window.webkitRTCPeerConnection;
 
+    // A paused page that can be seen keeps its last picture: what moves is held.
+    const frame = window.requestAnimationFrame.bind(window), cancel = window.cancelAnimationFrame.bind(window);
+    const waiting = new Map();
+    let held = false, heldId = -1, stopped = [];
+    window.requestAnimationFrame = function (f) {
+        if (!held) return frame(f);
+        waiting.set(heldId, f);
+        return heldId--;
+    };
+    window.cancelAnimationFrame = function (id) { if (!waiting.delete(id)) cancel(id); };
+    window.wallkilnHold = function (hold) {
+        if (hold === held) return;
+        held = hold;
+        if (hold) {
+            for (const a of document.getAnimations()) if (a.playState === 'running') { a.pause(); stopped.push(a); }
+            for (const m of document.querySelectorAll('video, audio')) if (!m.paused) { m.pause(); stopped.push(m); }
+            return;
+        }
+        for (const s of stopped) try { const p = s.play(); if (p) p.catch(function () {}); } catch (e) {}
+        stopped = [];
+        frame(function (now) {
+            if (held) return;
+            const all = Array.from(waiting.keys());
+            for (const id of all) {
+                const f = waiting.get(id);
+                // One before it may have cancelled it.
+                if (!waiting.delete(id)) continue;
+                try { f(now); } catch (e) { tell(e && e.message || e); }
+            }
+        });
+    };
+
     let levels = new Array(128).fill(0);
     const listeners = [];
     window.wallkilnPaused = false;
@@ -264,8 +296,10 @@ pub struct Web {
     paused: bool,
     /// Whether this is the screen that plays the music of the page.
     leads: bool,
-    /// What was last asked for; a pause waits until the page has drawn.
-    wanted: bool,
+    /// Put to sleep and hidden, which only a page out of sight may be.
+    asleep: bool,
+    /// What was last asked for (paused, out of sight); a pause waits until the page has drawn.
+    wanted: (bool, bool),
     /// When a page that has loaded has surely drawn. `None` while it loads.
     drawn: Option<Instant>,
     /// Some pages register their listener only after loading has finished.
@@ -454,7 +488,8 @@ impl Web {
                 down: false,
                 paused: false,
                 leads: true,
-                wanted: false,
+                asleep: false,
+                wanted: (false, false),
                 drawn: None,
                 configure_again: None,
                 freeze: None,
@@ -511,21 +546,33 @@ impl Web {
     /// A page that is put to sleep before its first picture shows a white
     /// window when it is seen again: it happened to wallpapers applied from a
     /// window that covers the desktop. So a new page first gets the time to draw.
-    pub fn pause(&mut self, paused: bool) {
-        self.wanted = paused;
+    ///
+    /// Sleep hides the page and leaves a black window, so only a page `out_of_sight`
+    /// is put to sleep. One that is paused in view (on battery, by the user)
+    /// keeps its last picture.
+    pub fn pause(&mut self, paused: bool, out_of_sight: bool) {
+        self.wanted = (paused, out_of_sight);
         if paused && self.drawn.is_none_or(|t| Instant::now() < t) {
             return;
         }
-        if self.paused == paused {
-            return;
+        let asleep = paused && out_of_sight;
+        if self.asleep != asleep {
+            self.asleep = asleep;
+            self.sleep(asleep);
         }
-        self.paused = paused;
-        self.run(&format!(
-            "window.wallkilnPaused = {paused}; if (window.wallkilnPause) window.wallkilnPause({paused}); \
-             if (window.wallpaperPropertyListener && window.wallpaperPropertyListener.setPaused) \
-             window.wallpaperPropertyListener.setPaused({paused});"
-        ));
-        if paused {
+        if self.paused != paused {
+            self.paused = paused;
+            self.run(&format!(
+                "window.wallkilnPaused = {paused}; if (window.wallkilnPause) window.wallkilnPause({paused}); \
+                 if (window.wallpaperPropertyListener && window.wallpaperPropertyListener.setPaused) \
+                 window.wallpaperPropertyListener.setPaused({paused}); \
+                 if (window.wallkilnHold) window.wallkilnHold({paused});"
+            ));
+        }
+    }
+
+    fn sleep(&mut self, asleep: bool) {
+        if asleep {
             // A frozen page runs no scripts and draws nothing, but first it
             // gets the time to notice.
             self.freeze = Some(Instant::now() + Duration::from_millis(500));
@@ -556,8 +603,8 @@ impl Web {
             self.drawn = Some(now + TO_DRAW);
             self.paused = false;
         }
-        if self.wanted && !self.paused {
-            self.pause(true);
+        if self.wanted.0 && !self.paused {
+            self.pause(true, self.wanted.1);
         }
         if self.configure_again.is_some_and(|t| now >= t) {
             self.configure_again = None;

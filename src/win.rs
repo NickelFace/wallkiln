@@ -928,19 +928,23 @@ impl Slot {
         Ok(View::Program { child, adopted: unity })
     }
 
-    fn pause(&mut self, pause: bool) {
+    /// `out_of_sight`: covered or behind the lock screen, not just paused.
+    fn pause(&mut self, pause: bool, out_of_sight: bool) {
         if let Some(before) = &mut self.before {
-            before.pause(pause);
+            before.pause(pause, out_of_sight);
+        }
+        // A page also minds whether it can be seen, and knows by itself what it was told.
+        if let View::Web(web) = &mut self.view {
+            web.pause(pause, out_of_sight);
+            self.paused = pause;
+            return;
         }
         if self.paused == pause {
             return;
         }
         let done = match &mut self.view {
             View::Mpv { pipe, .. } => mpv_command(pipe, &format!("{{\"command\":[\"set_property\",\"pause\",{pause}]}}")),
-            View::Web(web) => {
-                web.pause(pause);
-                true
-            }
+            View::Web(_) => true,
             View::Program { child, .. } => suspend(child, pause),
             View::Live { .. } => {
                 let name = wide(PAUSE_PROPERTY);
@@ -1124,8 +1128,27 @@ impl Drop for Family {
     }
 }
 
+/// Why every wallpaper is paused.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    User,
+    Battery,
+    Locked,
+}
+
+impl Why {
+    fn text(self) -> &'static str {
+        match self {
+            Why::User => "the user paused them",
+            Why::Battery => "the computer runs on battery",
+            Why::Locked => "the screen is locked",
+        }
+    }
+}
+
 struct Host {
     job: HANDLE,
+    why: Option<Why>,
     worker: Option<HWND>,
     slots: Vec<Option<Slot>>,
     /// When `shown.json` last changed, to notice new wallpapers.
@@ -1234,7 +1257,24 @@ impl Host {
             }
         }
         let config = &self.settings.config;
-        let everywhere = paused_by_user || (config.pause_on_battery && on_battery()) || (config.pause_on_lock && locked());
+        let locked = config.pause_on_lock && locked();
+        let why = if locked {
+            Some(Why::Locked)
+        } else if paused_by_user {
+            Some(Why::User)
+        } else if config.pause_on_battery && on_battery() {
+            Some(Why::Battery)
+        } else {
+            None
+        };
+        if why != self.why {
+            match why {
+                Some(why) => log::info!("tray: every wallpaper pauses: {}", why.text()),
+                None => log::info!("tray: the wallpapers go on"),
+            }
+            self.why = why;
+        }
+        let everywhere = why.is_some();
         // For checking wallpapers behind windows: WALLKILN_KEEP_PLAYING=1 never pauses for a covering window.
         let keep_playing = std::env::var_os("WALLKILN_KEEP_PLAYING").is_some_and(|v| v == "1");
         let covering = if keep_playing { vec![false; monitors.len()] } else { covered(&monitors) };
@@ -1242,8 +1282,10 @@ impl Host {
         for (slot, covered) in self.slots.iter_mut().zip(covering) {
             let mut page = None;
             if let Some(slot) = slot {
-                slot.pause(everywhere || covered);
-                slot.mute(!config.sound);
+                slot.pause(everywhere || covered, covered || locked);
+                // A page paused in view is not asleep: its timers might still play something.
+                let silent = matches!(slot.view, View::Web(_)) && (everywhere || covered);
+                slot.mute(!config.sound || silent);
                 if let (View::Web(_), Show::Page { page: file, .. }) = (&slot.view, &slot.show) {
                     page = Some((file.clone(), !config.sound || everywhere || covered));
                 }
@@ -1392,6 +1434,7 @@ pub fn run_host() -> Result<()> {
 
     let mut host = Host {
         job: job(),
+        why: None,
         worker: None,
         slots: Vec::new(),
         stamp: None,
@@ -1407,6 +1450,7 @@ pub fn run_host() -> Result<()> {
         media_fed: Instant::now(),
     };
     let mut paused_by_user = false;
+    let (mut on_battery, mut told_of_battery) = (false, false);
     let mut next = Instant::now();
     'run: while !QUIT.load(Ordering::Relaxed) {
         // SAFETY: the usual message loop of this thread.
@@ -1449,6 +1493,18 @@ pub fn run_host() -> Result<()> {
                 pause.set_text(if paused_by_user { t!("Resume wallpapers") } else { t!("Pause wallpapers") });
             }
             host.update(paused_by_user);
+            let battery = host.why == Some(Why::Battery) && host.slots.iter().any(Option::is_some);
+            if battery != on_battery {
+                on_battery = battery;
+                let tip = if battery { format!("WallKiln: {}", t!("Wallpapers are paused on battery")) } else { "WallKiln".to_owned() };
+                if let Err(e) = tray.set_tooltip(Some(tip)) {
+                    log::debug!("tooltip: {e}");
+                }
+                // Once is enough: the icon goes on saying it.
+                if battery && !std::mem::replace(&mut told_of_battery, true) {
+                    tell_of_battery();
+                }
+            }
             next = Instant::now() + Duration::from_millis(700);
         }
         host.tick();
@@ -1467,8 +1523,27 @@ pub fn run_host() -> Result<()> {
 const NOTICE_APP: &str = "WallKiln.WallKiln";
 const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// The notification last shown, kept so that a click still finds its handler.
-static NOTICE: std::sync::Mutex<Option<windows::UI::Notifications::ToastNotification>> = std::sync::Mutex::new(None);
+/// The last notification of each kind, kept so that a click still finds its handler.
+static NOTICES: std::sync::Mutex<BTreeMap<&str, windows::UI::Notifications::ToastNotification>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Say why the wallpapers stand still: it looks like a fault otherwise.
+fn tell_of_battery() {
+    std::thread::spawn(|| {
+        // SAFETY: this thread's own COM, for the notification; never undone.
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let told = toast(
+            "battery",
+            t!("Wallpapers are paused on battery"),
+            t!("They go on when the charger is plugged in. To keep them playing, turn off Pause on battery in Settings."),
+            crate::desktop::open_window,
+        );
+        if let Err(e) = told {
+            log::warn!("no notification of the pause on battery: {e:#}");
+        }
+    });
+}
 
 /// While the tray runs, as Claude does: look for a newer WallKiln a minute
 /// after it starts and then once an hour, download and check it in the
@@ -1523,21 +1598,8 @@ fn tell_once(version: &str, setup: PathBuf) {
 }
 
 fn notify(version: &str, setup: PathBuf) -> Result<()> {
-    use windows::core::HSTRING;
-    use windows::Data::Xml::Dom::XmlDocument;
-    use windows::Foundation::TypedEventHandler;
-    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-    name_for_notifications()?;
-    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
-    let xml = format!(
-        r#"<toast launch="update"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
-        escape(&tf!("WallKiln {version} is ready", version = version)),
-        escape(t!("Click to restart WallKiln and update it."))
-    );
-    let document = XmlDocument::new()?;
-    document.LoadXml(&HSTRING::from(xml))?;
-    let toast = ToastNotification::CreateToastNotification(&document)?;
-    toast.Activated(&TypedEventHandler::new(move |_, _| {
+    let title = tf!("WallKiln {version} is ready", version = version);
+    toast("update", &title, t!("Click to restart WallKiln and update it."), move || {
         // Checked again: it may have been installed or changed since.
         match crate::update::ready() {
             Some((_, ready)) if ready == setup => {
@@ -1548,10 +1610,31 @@ fn notify(version: &str, setup: PathBuf) -> Result<()> {
             }
             _ => open_window_to_update(),
         }
+    })
+}
+
+/// Show a notification of Windows; `clicked` runs when the user clicks it.
+fn toast(kind: &'static str, title: &str, text: &str, clicked: impl Fn() + Send + 'static) -> Result<()> {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::Foundation::TypedEventHandler;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    name_for_notifications()?;
+    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let xml = format!(
+        r#"<toast launch="{kind}"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
+        escape(title),
+        escape(text)
+    );
+    let document = XmlDocument::new()?;
+    document.LoadXml(&HSTRING::from(xml))?;
+    let toast = ToastNotification::CreateToastNotification(&document)?;
+    toast.Activated(&TypedEventHandler::new(move |_, _| {
+        clicked();
         Ok(())
     }))?;
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(NOTICE_APP))?.Show(&toast)?;
-    *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(toast);
+    NOTICES.lock().unwrap_or_else(|e| e.into_inner()).insert(kind, toast);
     Ok(())
 }
 
