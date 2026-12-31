@@ -38,6 +38,8 @@ const MODELS_VERSION: u32 = 6;
 const SCRIPTS_VERSION: u32 = 13;
 /// Scenes that ask for bloom were drawn without it before this version.
 const BLOOM_VERSION: u32 = 14;
+/// Scenes whose camera shakes stood still before this version.
+const SHAKE_VERSION: u32 = 15;
 /// A canvas wider than this (made for several monitors) keeps only its middle in the video.
 const WIDEST: f32 = 3.0;
 pub const SECONDS: u32 = 20;
@@ -283,6 +285,47 @@ struct Cloud {
 struct Parallax {
     amount: f32,
     influence: f32,
+}
+
+/// Camera shake: the whole view sways gently.
+#[derive(Clone, Copy)]
+struct Shake {
+    amplitude: f32,
+    /// Radians a second of the slowest sway.
+    speed: f32,
+    /// How much quick trembling there is on top, 0..1.
+    roughness: f32,
+}
+
+impl Shake {
+    /// How far a flat scene moves with an amplitude of 1, as a part of its height. Wallpaper Engine
+    /// does not say; this keeps within a picture made 5% larger than the screen.
+    const FLAT: f32 = 0.025;
+
+    /// `None` when the scene does not ask for it, or nothing would move.
+    fn of(general: &Value) -> Option<Self> {
+        let number = |name: &str, default: f32| numbers(&general[name]).first().copied().unwrap_or(default);
+        let shake = Self {
+            amplitude: number("camerashakeamplitude", 0.5),
+            speed: number("camerashakespeed", 3.0),
+            roughness: number("camerashakeroughness", 1.0).clamp(0.0, 1.0),
+        };
+        (plain(&general["camerashake"]).as_bool() == Some(true) && shake.amplitude != 0.0 && shake.speed != 0.0).then_some(shake)
+    }
+
+    /// Where the camera is at `time`, right and up, within the amplitude. It is back where it was
+    /// after `period` seconds, so that the end of a video joins its start.
+    fn at(&self, time: f32, period: f32) -> [f32; 2] {
+        use std::f32::consts::TAU;
+        let sway = |times: f32, phase: f32| {
+            let turns = (self.speed.abs() * times * period / TAU).round().max(1.0);
+            (TAU * (turns * time / period).fract() + phase).sin()
+        };
+        let slow = [sway(1.0, 0.0) * 0.6 + sway(0.53, 1.3) * 0.4, sway(0.81, 2.1) * 0.6 + sway(0.47, 4.0) * 0.4];
+        let quick = [sway(3.7, 0.7) * 0.6 + sway(6.1, 2.9) * 0.4, sway(4.3, 5.1) * 0.6 + sway(5.7, 0.4) * 0.4];
+        let r = self.roughness * 0.5;
+        [0, 1].map(|i| self.amplitude * (slow[i] * (1.0 - r) + quick[i] * r))
+    }
 }
 
 /// A particle that bends the picture behind it.
@@ -899,6 +942,11 @@ struct Renderer {
     /// A live scene has seen the mouse.
     has_pointer: std::cell::Cell<bool>,
     parallax: Option<Parallax>,
+    shake: Option<Shake>,
+    /// Seconds after which the shake starts over.
+    shake_period: f32,
+    /// Where the shake has the camera in this frame.
+    swing: std::cell::Cell<[f32; 2]>,
     /// Seconds the eased mouse takes to catch up with the real one.
     delay: f32,
     items: Vec<Item>,
@@ -929,8 +977,24 @@ impl Renderer {
         }
     }
 
-    /// How far something at `depth` moves with the mouse, in canvas pixels.
+    /// How far something at `depth` moves with the mouse and the shake, in canvas pixels.
     fn shift(&self, depth: [f32; 2]) -> [f32; 2] {
+        let ([x, y], [sx, sy]) = (self.follow(depth), self.sway());
+        [x + sx, y + sy]
+    }
+
+    /// How far the shake moves everything in a flat scene, in canvas pixels.
+    fn sway(&self) -> [f32; 2] {
+        if self.camera.as_ref().is_some_and(|c| c.path.is_some()) {
+            return [0.0; 2];
+        }
+        let [x, y] = self.swing.get();
+        let k = Shake::FLAT * self.canvas.tex.h as f32;
+        [-x * k, y * k]
+    }
+
+    /// How far something at `depth` moves with the mouse, in canvas pixels.
+    fn follow(&self, depth: [f32; 2]) -> [f32; 2] {
         let Some(p) = self.parallax.filter(|_| self.has_pointer.get()) else { return [0.0; 2] };
         let [mx, my] = self.pointer.get();
         let k = p.amount * p.influence;
@@ -958,7 +1022,8 @@ impl Renderer {
     }
 
     fn place(&self, program: glow::Program, l: &Layer) {
-        let s = self.shift(l.depth);
+        // What covers the canvas would show its edges.
+        let s = if l.full { self.follow(l.depth) } else { self.shift(l.depth) };
         self.gpu.set(program, "u_center", &[l.center[0] + s[0], l.center[1] + s[1]]);
         self.gpu.set(program, "u_size", &l.size);
         self.gpu.set(program, "u_angle", &[l.angle]);
@@ -1041,7 +1106,20 @@ impl Renderer {
     fn model(&self, m: &Model, time: f32, target: Target, mirror: bool) {
         let Some(cam) = &self.camera else { return };
         let gpu = &self.gpu;
-        let (view, eye, right, up) = cam.view(time);
+        let (mut view, mut eye, right, up) = cam.view(time);
+        if self.shake.is_some() {
+            let [x, y] = if cam.path.is_some() {
+                let [x, y] = self.swing.get();
+                eye = [0, 1, 2].map(|i| eye[i] + right[i] * x + up[i] * y);
+                [-x, -y]
+            } else {
+                // From canvas pixels to units of the scene.
+                let unit = 2.0 / (cam.proj[5].abs() * self.canvas.tex.h as f32);
+                let [x, y] = self.sway();
+                [x * unit, -y * unit]
+            };
+            view = model::mul(&model::translate(x, y, 0.0), &view);
+        }
         let view_proj = model::mul(&cam.proj, &view);
         let world = if mirror { model::mul(&model::scale(1.0, -1.0, 1.0), &m.world) } else { m.world };
         let mvp = model::mul(&view_proj, &world);
@@ -1088,6 +1166,7 @@ impl Renderer {
 
     fn frame(&self, time: f32) {
         let gpu = &self.gpu;
+        self.swing.set(self.shake.map_or([0.0; 2], |s| s.at(time, self.shake_period)));
         gpu.clear(self.canvas, self.background);
         if self.camera.is_some() {
             gpu.clear_depth(self.canvas);
@@ -2146,7 +2225,9 @@ void main() {
     }
     let bg = stage.scene.background;
     let background = [bg[0], bg[1], bg[2], 1.0];
-    let (animated, loop_period, skipped) = (stage.animated, stage.loop_period, std::mem::take(&mut stage.skipped));
+    let shake = Shake::of(&root["general"]);
+    let (animated, loop_period, skipped) =
+        (stage.animated + shake.is_some() as usize, stage.loop_period, std::mem::take(&mut stage.skipped));
     if !scripted {
         // Nothing more will be made from the files.
         stage.scene.texture_data.clear();
@@ -2167,6 +2248,9 @@ void main() {
                 amount: plain(&root["general"]["cameraparallaxamount"]).as_f64().unwrap_or(0.5) as f32,
                 influence: plain(&root["general"]["cameraparallaxmouseinfluence"]).as_f64().unwrap_or(0.5) as f32,
             }),
+            shake,
+            shake_period: WRAP,
+            swing: Default::default(),
             delay: plain(&root["general"]["cameraparallaxdelay"]).as_f64().unwrap_or(0.1) as f32,
             gpu,
             items,
@@ -2331,6 +2415,7 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
         let cycle = built.loop_period * fps as f32;
         frames = ((frames as f32 / cycle).round().max(1.0) * cycle).round().max((fade * 2) as f32) as u32;
     }
+    r.shake_period = frames as f32 / fps as f32;
     // Scripts remember what they did, so frames are drawn in their order.
     let mut at = |i: u32| {
         r.step(&crate::script::Input { dt: 1.0 / fps as f32, time: i as f32 / fps as f32, ..Default::default() });
@@ -2822,14 +2907,14 @@ fn sounds_dir() -> Result<PathBuf> {
     Ok(dirs::data_dir().context("no data directory")?.join("wallkiln/sounds"))
 }
 
-/// Whether the scene places 3D models (`.mdl`), and whether it asks for bloom.
-fn uses_models_and_bloom(folder: &Path) -> (bool, bool) {
+/// Whether the scene places 3D models (`.mdl`), whether it asks for bloom and whether its camera shakes.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 3] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return (false, false) };
-    let files = Files { pkg: files, assets: None, settings: Default::default() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return (false, false) };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 3] };
+    let files = Files { pkg: files, assets: None, settings: settings.clone() };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 3] };
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
-    (models, asks_for_bloom(&root["general"]))
+    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some()]
 }
 
 /// Where the video of a scene with its present settings belongs, and where
@@ -2840,10 +2925,13 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let (models, bloom) = uses_models_and_bloom(&base);
+    let [models, bloom, shake] = uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
+    }
+    if shake {
+        version = version.max(SHAKE_VERSION);
     }
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);
@@ -2924,7 +3012,7 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{scene_id, sounds_dir, uses_models_and_bloom};
+    use super::{scene_id, sounds_dir, uses, Shake};
     use crate::we::relaxed;
 
     #[test]
@@ -2969,20 +3057,34 @@ mod tests {
     }
 
     #[test]
+    fn the_shake_stays_within_its_amplitude_and_joins_up() {
+        let general = |on: bool| serde_json::json!({"camerashake": {"value": on}, "camerashakeamplitude": 0.3, "camerashakespeed": 1.5, "camerashakeroughness": 0.1});
+        assert!(Shake::of(&general(false)).is_none());
+        let shake = Shake::of(&general(true)).unwrap();
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
+        let places: Vec<_> = (0..1200).map(|i| shake.at(i as f32 / 60.0, 20.0)).collect();
+        assert!(places.iter().flatten().all(|p| p.abs() <= 0.3));
+        assert!(places.iter().any(|p| p[0].abs() > 0.15) && places.iter().any(|p| p[1].abs() > 0.15));
+        assert!(places.windows(2).all(|p| (p[0][0] - p[1][0]).abs() < 0.02));
+        // The end of a video fades into its start, drawn at these times.
+        assert!((0..90).all(|i| near(shake.at(i as f32 / 60.0, 20.0), shake.at(20.0 + i as f32 / 60.0, 20.0))));
+    }
+
+    #[test]
     fn finds_models_in_an_unpacked_scene() {
         let dir = std::env::temp_dir().join(format!("wallkiln-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert_eq!(uses_models_and_bloom(&dir), (false, false));
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert_eq!(uses_models_and_bloom(&dir), (true, false));
+        assert_eq!(uses(&dir, &Default::default()), [true, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
-        assert_eq!(uses_models_and_bloom(&dir), (false, true));
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses_models_and_bloom(&dir), (false, true));
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses_models_and_bloom(&dir), (false, false));
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
