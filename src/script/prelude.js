@@ -359,6 +359,46 @@
         }
     }
 
+    // ── GIFs and sprite sheets that layers show ────────────────────────────
+    // Every layer follows the clock of the scene until its script sets one of its own.
+    // The renderer is told which picture to show only when that changes.
+    const gifs = new Map();
+    class Gif {
+        constructor(id, ends) {
+            const now = { own: false, at: 0, rate: 1, playing: true, told: null };
+            Object.defineProperties(this, {
+                _id: { value: id }, _ends: { value: ends }, _now: { value: now },
+                frameCount: { value: ends.length, enumerable: true }, duration: { value: ends[ends.length - 1], enumerable: true },
+            });
+        }
+        _leave() { if (!this._now.own) [this._now.at, this._now.own] = [engine.runtime % this.duration, true]; }
+        get rate() { return this._now.rate; }
+        set rate(v) { if (Number.isFinite(+v) && +v !== this._now.rate) { this._leave(); this._now.rate = +v; } }
+        play() { this._now.playing = true; }
+        pause() { this._leave(); this._now.playing = false; }
+        stop() { this.pause(); this._now.at = 0; }
+        isPlaying() { return this._now.playing; }
+        getFrame() {
+            const at = this._now.own ? this._now.at : engine.runtime % this.duration;
+            return Math.max(0, this._ends.findIndex((end) => at < end));
+        }
+        setFrame(frame) {
+            if (!Number.isFinite(+frame)) return;
+            this._leave();
+            const n = Math.max(0, Math.min(this.frameCount - 1, Math.floor(+frame)));
+            this._now.at = n ? this._ends[n - 1] : 0;
+        }
+        join() { Object.assign(this._now, { own: false, rate: 1, playing: true }); }
+        _step(dt) {
+            const now = this._now, all = this.duration;
+            if (now.own && now.playing) now.at = (((now.at + dt * now.rate) % all) + all) % all;
+        }
+        _tell() {
+            const frame = this._now.own ? this.getFrame() : null;
+            if (frame !== this._now.told) emit("gif", this._id, this._now.told = frame);
+        }
+    }
+
     // ── Layers ─────────────────────────────────────────────────────────────
     let layers = [];
     const byId = new Map();
@@ -429,6 +469,8 @@
             emit(this._object.particle ? "particles" : "sound", this.id, what);
         }
         isPlaying() { return this._playing; }
+        // The GIF or sprite sheet this layer shows, if its picture is one.
+        getTextureAnimation() { return gifs.get(this.id); }
         // The video this layer shows, if its picture is one.
         getVideoTexture() { return films.get(this.id); }
         // Whether the system runs or not, this many particles come out at once.
@@ -905,6 +947,7 @@
             byId.set(l.id, l);
         }
         for (const id in host.films || {}) films.set(+id, new Film(+id, host.films[id]));
+        for (const id in host.gifs || {}) gifs.set(+id, new Gif(+id, host.gifs[id]));
         // Scripts find each other's layers, so all layers exist first.
         layers.slice().forEach(wire);
         wireScene(general);
@@ -943,8 +986,10 @@
             try { t.f(); } catch (e) { emit("log", `timer: ${e}`); }
         }
         films.forEach((f) => f._step(engine.frametime));
+        gifs.forEach((g) => g._step(engine.frametime));
         animations.forEach((a) => a.step(engine.frametime));
         for (const s of scripts.slice()) if (s.exports.update) give(s, "update");
+        gifs.forEach((g) => g._tell());
         return take();
     };
     global.setTimeout = engine.setTimeout;

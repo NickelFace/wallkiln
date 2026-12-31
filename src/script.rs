@@ -40,6 +40,8 @@ pub enum Change {
     Order(Vec<i64>),
     /// Play, stop or pause a sound layer.
     Sound(i64, String),
+    /// Which picture of its GIF a layer shows; `None`: the one that goes with the time.
+    Gif(i64, Option<usize>),
     /// The video a layer shows is told where to be and how to play.
     Film(i64, crate::film::Order),
     /// A particle system is told to play, pause, stop, or emit that many at once.
@@ -180,6 +182,7 @@ fn change(c: &Value) -> Option<Change> {
         "destroy" => Change::Destroy(id()?),
         "order" => Change::Order(c[1].as_array()?.iter().filter_map(Value::as_i64).collect()),
         "sound" => Change::Sound(id()?, text(2)?),
+        "gif" => Change::Gif(id()?, c[2].as_u64().map(|n| n as usize)),
         "film" => Change::Film(
             id()?,
             crate::film::Order { to: c[2].as_f64(), rate: c[3].as_f64()?, playing: c[4].as_bool()?, looped: c[5].as_bool()? },
@@ -284,7 +287,6 @@ pub fn changes_scene(root: &Value) -> bool {
 const INPUT: &[&str] = &["cursorWorldPosition", "cursorScreenPosition", "cursorLeftDown"];
 /// Methods Wallpaper Engine has and the prelude does not.
 const METHODS: &[&str] = &[
-    "getTextureAnimation",
     "getAttachmentMatrix",
     "getAttachmentOrigin",
     "getAttachmentAngles",
@@ -320,6 +322,13 @@ pub fn turns_layers(objects: &Value) -> bool {
         let code = without_comments(s);
         code.contains("Mat3") || code.contains("Mat4") || LAYER_CALLS.iter().any(|n| code.contains(&format!(".{n}(")))
     })
+}
+
+/// Whether scripts of layers run their GIFs.
+pub fn runs_gifs(objects: &Value) -> bool {
+    let mut scripts = Vec::new();
+    crate::support::find_scripts(objects, &mut scripts);
+    scripts.iter().any(|s| without_comments(s).contains("getTextureAnimation"))
 }
 
 /// What a script calls that WallKiln does not have.
@@ -514,6 +523,43 @@ mod tests {
     }
 
     #[test]
+    fn scripts_run_the_gif_of_a_layer() {
+        let script = "const g = thisLayer.getTextureAnimation();
+            export function update() { const t = engine.runtime;
+                if (t === 2) g.pause(); if (t === 4) g.setFrame(2); if (t === 5) { g.rate = -1; g.play(); }
+                if (t === 7) g.stop(); if (t === 8) g.join();
+                thisScene.getLayer('says').text = [g.getFrame(), g.frameCount, g.duration, g.isPlaying()].join(' '); }";
+        let mut h = host(json!([{"id": 1, "visible": {"script": script, "value": true}}, {"id": 2, "name": "says", "text": "x"}]));
+        // Shown for 1, 1 and 2 seconds.
+        h["gifs"] = json!({"1": [1.0, 2.0, 4.0]});
+        let (s, _) = Scripts::start(&h).unwrap();
+        let at = |time: f32| {
+            let mut shown = None;
+            let mut text = String::new();
+            for c in s.frame(&Input { dt: 1.0, time, ..Default::default() }) {
+                match c {
+                    Change::Gif(1, n) => shown = Some(n),
+                    Change::Layer(2, _, v) => text = v.as_str().unwrap_or_default().to_owned(),
+                    other => panic!("{other:?}"),
+                }
+            }
+            (shown, text)
+        };
+        let says = |t: &str| t.to_owned();
+        // With the time of the scene nothing is told.
+        assert_eq!(at(1.0), (None, says("1 3 4 true")));
+        assert_eq!(at(2.0), (Some(Some(2)), says("2 3 4 false")));
+        assert_eq!(at(3.0), (None, says("")));
+        assert_eq!(at(4.0), (None, says("")));
+        assert_eq!(at(5.0), (None, says("2 3 4 true")));
+        // Backwards from 2 seconds.
+        assert_eq!(at(6.0), (Some(Some(1)), says("1 3 4 true")));
+        assert_eq!(at(7.0), (Some(Some(0)), says("0 3 4 false")));
+        assert_eq!(at(8.0), (Some(None), says("0 3 4 true")));
+        assert!(missing(script).is_empty() && runs_gifs(&h["objects"]));
+    }
+
+    #[test]
     fn scripts_play_the_video_of_a_layer() {
         let script = "const f = thisScene.getLayer('film').getVideoTexture(); let ends = 0;
             export function init() { f.addEndedCallback(() => { ends++; }); f.loop = false; f.rate = 2;
@@ -622,7 +668,7 @@ mod tests {
 
     #[test]
     fn names_wallkiln_does_not_have_are_found() {
-        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getTextureAnimation().stop(); thisScene.bloom = 1; thisScene.fogdistance = 1;";
-        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.fogdistance", "getTextureAnimation"]);
+        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBoneCount(); thisScene.bloom = 1; thisScene.fogdistance = 1;";
+        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.fogdistance", "getBoneCount"]);
     }
 }

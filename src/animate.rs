@@ -51,6 +51,8 @@ const PARTICLES_VERSION: u32 = 18;
 const LAYERS_VERSION: u32 = 19;
 /// Videos inside a scene were left out before this version.
 const FILMS_VERSION: u32 = 20;
+/// Scripts did not run the GIFs of layers before this version.
+const GIFS_VERSION: u32 = 21;
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
 const WARM_SECONDS: u32 = 5;
@@ -1102,6 +1104,8 @@ struct Renderer {
     scripts: Option<Scripts>,
     /// Covers of the track that plays and of the one before it.
     covers: [Option<Tex>; 2],
+    /// Pictures of GIFs that scripts have set, by layer.
+    frame_of: HashMap<i64, usize>,
     mix: glow::Program,
     fps: u32,
     /// The mouse over the picture (0..1 from the top left), eased; the middle without one.
@@ -1465,7 +1469,8 @@ impl Renderer {
             Source::Frames(f) => {
                 let period = f.last().map_or(1.0, |l| l.1);
                 let t = time % period;
-                f.iter().find(|x| t < x.1).unwrap_or(&f[0]).0
+                let set = self.frame_of.get(&l.id).and_then(|n| f.get(*n));
+                set.or_else(|| f.iter().find(|x| t < x.1)).unwrap_or(&f[0]).0
             }
             Source::Canvas => {
                 let ping = l.ping?;
@@ -1620,6 +1625,12 @@ impl Renderer {
                     }
                 }
                 Change::Scene(name, value) => self.set_general(&name, value),
+                Change::Gif(id, Some(n)) => {
+                    self.frame_of.insert(id, n);
+                }
+                Change::Gif(id, None) => {
+                    self.frame_of.remove(&id);
+                }
                 Change::Film(id, order) => {
                     if let Some(name) = self.stage.film_of.get(&id) {
                         self.stage.loader.films.order(name, &order, time);
@@ -1710,6 +1721,16 @@ impl Renderer {
         }
         let films: HashMap<String, f64> =
             self.stage.film_of.iter().filter_map(|(id, name)| Some((id.to_string(), self.stage.loader.films.facts(name)?.1))).collect();
+        let gifs: HashMap<String, Vec<f32>> = (self.items.iter())
+            .filter_map(|i| match i {
+                Item::Layer(l) => Some(l),
+                _ => None,
+            })
+            .filter_map(|l| match &l.source {
+                Source::Frames(f) => Some((l.id.to_string(), f.iter().map(|x| x.1).collect())),
+                _ => None,
+            })
+            .collect();
         // How large layers made later are, as far as their models say.
         let files = &self.stage.loader.files;
         let made: HashMap<&String, [f64; 2]> = files
@@ -1722,6 +1743,7 @@ impl Renderer {
             "objects": objects,
             "general": root["general"],
             "films": films,
+            "gifs": gifs,
             "camera": root["camera"],
             "settings": files.settings.values(),
             "canvas": [self.stage.cw, self.stage.ch],
@@ -2533,6 +2555,7 @@ void main() {
             stage,
             scripts: None,
             covers: [None; 2],
+            frame_of: HashMap::new(),
             mix,
             fps: quality.fps,
             pointer: std::cell::Cell::new([0.5, 0.5]),
@@ -3225,25 +3248,26 @@ fn takes_new_steps(files: &Files, file: &Value, depth: u32) -> bool {
 
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes,
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
-/// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems and whether there are
-/// videos in it.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 8] {
+/// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
+/// videos in it and whether scripts run GIFs.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 9] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 8] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 9] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 8] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 9] };
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
     let files_of: HashSet<&str> = effects.filter_map(|e| e["file"].as_str()).collect();
     let films = files.pkg.iter().any(|(n, d)| n.ends_with(".tex") && tex::is_video(d));
     let general = crate::script::changes_scene(&root);
     let layers = crate::script::turns_layers(&root["objects"]);
+    let gifs = crate::script::runs_gifs(&root["objects"]);
     let particles = root["objects"].as_array().into_iter().flatten().any(|o| takes_new_steps(&files, &o["particle"], 0));
     let commands = files_of
         .into_iter()
         .filter_map(|f| files.json(f))
         .any(|d| d["passes"].as_array().into_iter().flatten().any(|p| p["command"].is_string()));
-    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some(), commands, general, particles, layers, films]
+    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some(), commands, general, particles, layers, films, gifs]
 }
 
 /// Where the video of a scene with its present settings belongs, and where
@@ -3254,7 +3278,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs] = uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -3276,6 +3300,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if films {
         version = version.max(FILMS_VERSION);
+    }
+    if gifs {
+        version = version.max(GIFS_VERSION);
     }
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);
@@ -3438,15 +3465,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
