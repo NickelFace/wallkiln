@@ -30,6 +30,7 @@ pub fn in_use(folders: &[PathBuf]) -> (Vec<PathBuf>, bool) {
     screens.extend(crate::programs::held_text().map(|t| crate::editor::decode(&t)));
     let config = config.unwrap_or_default();
     let mut named = config.playlist.wallpapers;
+    named.extend(config.playlist.night);
     named.extend(config.programs.into_iter().filter_map(|r| r.wallpaper));
     named.extend(crate::gui::last_applied());
     let used = folders.iter().filter(|f| {

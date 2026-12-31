@@ -61,6 +61,12 @@ The tray icon keeps the time, so the playlist works while it runs, with the wind
 wallpapers are paused. **Next wallpaper** in the tray's menu, or `wallkiln next`, changes them at once, also when the playlist
 is set to **Never**.
 
+**Settings → Day and night** gives the night a playlist of its own. Choose how to tell them apart: two times of the day,
+sunrise and sunset, or the light or dark theme of the system. Then right click wallpapers and choose **Add to day playlist** or
+**Add to night playlist**. When the day or the night begins, its wallpapers come at once, also when **Change the wallpaper** is
+set to **Never**. For the sun WallKiln takes the city of your time zone, or the latitude and longitude you enter. It does not
+ask the internet. On Windows enter them yourself: until then the day is from 07:00 to 19:00.
+
 The tray's menu also has **Pause wallpapers**. The same from a terminal or a keyboard shortcut of your desktop:
 `wallkiln pause --toggle`, `wallkiln mute --toggle` and `wallkiln next` ([all commands](command-line.md)).
 
@@ -100,6 +106,7 @@ signature fits the key built into WallKiln.
 | Keep rendered scenes | How much disk space their videos may take |
 | Start at login | The wallpaper is back after a restart |
 | Change the wallpaper | How often the wallpapers of the [playlist](#playlist) take turns, and whether shuffled |
+| Day and night | One [playlist](#playlist), or one for the day and one for the night |
 | Lights follow the wallpaper | Linux: web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs [OpenRGB](https://openrgb.org) running with its SDK server on (in OpenRGB: **SDK Server → Start Server**). Off unless you turn it on |
 | Look for updates | Looks at WallKiln's releases on GitHub once an hour, from the tray and from the window. A newer one that is signed brings the **Update** button and, once for each version, a notification. See [Updates](#updates) |
 | Library folder | Move the library to another disk. Copies are checked before the old ones go to the trash |

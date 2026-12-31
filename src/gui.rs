@@ -20,6 +20,7 @@
 //! ```
 
 mod assistants;
+mod daynight;
 mod discover;
 mod displays;
 mod programs;
@@ -92,6 +93,9 @@ struct GuiSettings {
     /// Minutes a wallpaper of the playlist stays (0: until `wallkiln next`), and whether in any order.
     playlist_minutes: u32,
     playlist_shuffle: bool,
+    /// How the playlist tells day from night; kept in the settings file alone.
+    #[serde(skip)]
+    daynight: crate::daynight::DayNight,
     /// Web wallpapers may colour the lights of the keyboard and the case, through OpenRGB.
     lights: bool,
     /// What happens while a program runs; kept in the settings file alone.
@@ -115,6 +119,7 @@ impl Default for GuiSettings {
             language: String::new(),
             playlist_minutes: 0,
             playlist_shuffle: false,
+            daynight: Default::default(),
             lights: false,
             programs: Vec::new(),
         }
@@ -216,6 +221,8 @@ pub struct WallkilnApp {
     running: Vec<String>,                 // so are the programs that run
     /// The wallpapers of the playlist, as the settings file has them.
     playlist: Vec<PathBuf>,
+    /// Those for the night.
+    night_playlist: Vec<PathBuf>,
     add_folder_buf: String,        // text field for Add Folder
     daemon_process: Option<Child>, // child `wallkiln run` process
     applying: progress::Progress,  // of the scene that process renders, if it does
@@ -308,7 +315,8 @@ impl WallkilnApp {
             settings_open: false,
             sound_outputs: Vec::new(),
             running: Vec::new(),
-            playlist: crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().playlist.wallpapers,
+            playlist: Vec::new(),
+            night_playlist: Vec::new(),
             add_folder_buf: String::new(),
             daemon_process: None,
             applying: Default::default(),
@@ -351,6 +359,8 @@ impl WallkilnApp {
             hovered: None,
             state: state.clone(),
         };
+        let lists = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().playlist;
+        (app.playlist, app.night_playlist) = (lists.wallpapers, lists.night);
         // The screen chosen last time; Screen 1 at first or when that screen is gone.
         if app.screens.len() > 1 {
             let saved = state.target_screen.as_deref();
@@ -844,17 +854,23 @@ impl WallkilnApp {
             Picked::Apply => self.apply_wallpaper(&path),
             Picked::Edit => self.open_editor(ctx, Some(&path)),
             Picked::Rename => self.renaming = Some((path, entry.title.clone())),
-            Picked::Playlist => match crate::playlist::toggle(&path) {
+            Picked::Playlist | Picked::NightPlaylist => match crate::playlist::toggle(&path, picked == Picked::NightPlaylist) {
                 Ok(true) => {
-                    self.playlist.push(path);
-                    self.status_msg = if self.state.settings.playlist_minutes == 0 {
+                    let night = picked == Picked::NightPlaylist;
+                    if night { &mut self.night_playlist } else { &mut self.playlist }.push(path);
+                    let settings = &self.state.settings;
+                    self.status_msg = if night {
+                        t!("In the night playlist.").into()
+                    } else if settings.daynight.by != crate::daynight::By::Off {
+                        t!("In the day playlist.").into()
+                    } else if settings.playlist_minutes == 0 {
                         t!("In the playlist. Settings say how often the wallpaper changes.").into()
                     } else {
                         t!("In the playlist.").into()
                     };
                 }
                 Ok(false) => {
-                    self.playlist.retain(|p| *p != path);
+                    if picked == Picked::NightPlaylist { &mut self.night_playlist } else { &mut self.playlist }.retain(|p| *p != path);
                     self.status_msg = t!("Not in the playlist any more.").into();
                 }
                 Err(e) => self.status_msg = tf!("Failed: {e}", e = format!("{e:#}")),
@@ -1306,7 +1322,7 @@ impl WallkilnApp {
                 if response.secondary_clicked() {
                     self.selected = Some(idx);
                 }
-                if let Some(picked) = entry_menu(&response, self.library[idx].editable, self.playlist.contains(&self.library[idx].path)) {
+                if let Some(picked) = entry_menu(&response, self.library[idx].editable, self.lists_of(idx), self.has_night()) {
                     picked_in_menu = Some((idx, picked));
                 }
                 if response.double_clicked() {
@@ -1527,9 +1543,7 @@ impl WallkilnApp {
                         if card_response.secondary_clicked() {
                             new_selected = Some(idx);
                         }
-                        if let Some(picked) =
-                            entry_menu(&card_response, self.library[idx].editable, self.playlist.contains(&self.library[idx].path))
-                        {
+                        if let Some(picked) = entry_menu(&card_response, self.library[idx].editable, self.lists_of(idx), self.has_night()) {
                             picked_in_menu = Some((idx, picked));
                         }
                         if card_response.double_clicked() {
@@ -1679,6 +1693,8 @@ impl WallkilnApp {
                         ui.label(egui::RichText::new(tf!("{n} in the playlist", n = self.playlist.len())).weak());
                     });
                     ui.end_row();
+
+                    self.draw_daynight_row(ui);
 
                     self.draw_programs_row(ui);
 
@@ -2430,6 +2446,7 @@ fn load_gui_state() -> GuiState {
         }
         state.settings.playlist_minutes = cfg.playlist.minutes;
         state.settings.playlist_shuffle = cfg.playlist.shuffle;
+        state.settings.daynight = cfg.playlist.daynight;
         state.settings.lights = cfg.lights;
         state.settings.hdr_glow = cfg.hdr_glow;
         state.settings.programs = cfg.programs;
@@ -2483,6 +2500,7 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.video_cache_gb = settings.video_cache_gb;
         cfg.playlist.minutes = settings.playlist_minutes;
         cfg.playlist.shuffle = settings.playlist_shuffle;
+        cfg.playlist.daynight = settings.daynight.clone();
         cfg.lights = settings.lights;
         cfg.programs = settings.programs.iter().filter(|r| !r.program.trim().is_empty()).cloned().collect();
         let language = crate::i18n::known(&settings.language);
@@ -2679,25 +2697,36 @@ fn draw_picture(ui: &mut egui::Ui, texture: Option<&TextureHandle>) {
 
 /// A wallpaper in a grid: its picture, its name, and perhaps a note.
 /// A line of the menu of a wallpaper in the library.
+#[derive(Clone, Copy, PartialEq)]
 enum Picked {
     Apply,
     Edit,
     Rename,
     /// Into the playlist, or out of it.
     Playlist,
+    /// The same with the one for the night.
+    NightPlaylist,
     Remove,
 }
 
 /// The menu the right button opens on a wallpaper, and what was picked in it.
-fn entry_menu(response: &egui::Response, editable: bool, in_playlist: bool) -> Option<Picked> {
+/// `lists` says whether it is in the playlist and in the one for the night, `night` whether there is one.
+fn entry_menu(response: &egui::Response, editable: bool, lists: [bool; 2], night: bool) -> Option<Picked> {
     let mut picked = None;
     response.context_menu(|ui| {
-        let playlist = if in_playlist { t!("Remove from playlist") } else { t!("Add to playlist") };
+        let playlist = match (night, lists[0]) {
+            (false, false) => t!("Add to playlist"),
+            (false, true) => t!("Remove from playlist"),
+            (true, false) => t!("Add to day playlist"),
+            (true, true) => t!("Remove from day playlist"),
+        };
+        let nightly = if lists[1] { t!("Remove from night playlist") } else { t!("Add to night playlist") };
         let lines = [
             (Picked::Apply, t!("Apply"), true),
             (Picked::Edit, t!("Edit"), editable),
             (Picked::Rename, t!("Rename"), true),
             (Picked::Playlist, playlist, true),
+            (Picked::NightPlaylist, nightly, night),
         ];
         for (line, text, shown) in lines {
             if shown && ui.button(text).clicked() {

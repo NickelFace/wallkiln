@@ -1757,6 +1757,19 @@ fn read_registry(root: windows_sys::Win32::System::Registry::HKEY, key: &str, na
     Some(String::from_utf16_lossy(&buffer[..len]))
 }
 
+/// Whether programs should be light (Settings, Personalisation, Colours).
+pub fn apps_are_light() -> Option<bool> {
+    use windows_sys::Win32::System::Registry::*;
+    let (key, name) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("AppsUseLightTheme"));
+    let (mut value, mut size) = (1u32, 4u32);
+    let to: *mut u32 = &mut value;
+    // SAFETY: the number and its size are passed together.
+    let status = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), to.cast(), &mut size)
+    };
+    (status == 0).then_some(value != 0)
+}
+
 /// Where Steam is installed, as Steam itself records it.
 pub fn steam_path() -> Option<PathBuf> {
     use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;

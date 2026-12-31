@@ -54,6 +54,13 @@ paused = false                      # what `wallkiln pause` and the tray set
 minutes = 30                        # a wallpaper stays this long; 0: until `wallkiln next`
 shuffle = false                     # in any order
 wallpapers = ["/home/me/.local/share/wallkiln/library/Lagoon"]
+night = ["/home/me/.local/share/wallkiln/library/Vesper"]   # for the night
+
+[playlist.daynight]
+by = "sun"                          # off (one playlist), clock, sun or theme (of the system)
+day = "07:00"                       # for clock
+night = "19:00"
+place = [-33.87, 151.21]            # for sun; without it the city of the time zone (Linux)
 
 [[programs]]                        # while it runs the wallpapers pause
 program = "blender"
