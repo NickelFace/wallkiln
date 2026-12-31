@@ -33,6 +33,10 @@ pub struct Config {
     #[serde(default)]
     pub sound: bool,
 
+    /// Screens that stay silent while sound is on, by number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub muted_screens: Vec<u32>,
+
     /// PipeWire name of the output to play sound on; empty for the default one.
     #[serde(default)]
     pub sound_output: String,
@@ -139,6 +143,7 @@ impl Default for Config {
             library: None,
             catalogue: None,
             sound: false,
+            muted_screens: Vec::new(),
             sound_output: String::new(),
             render_fps: default_fps(),
             hdr_glow: false,

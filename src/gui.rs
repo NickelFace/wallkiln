@@ -21,6 +21,7 @@
 
 mod assistants;
 mod discover;
+mod displays;
 mod programs;
 mod progress;
 pub mod properties;
@@ -53,6 +54,19 @@ struct GuiState {
     /// The duplicates from before WallKiln removed them by itself are gone.
     #[serde(default)]
     duplicates_cleaned: bool,
+    /// The map of the displays opens with the window, when there are several.
+    #[serde(default = "yes")]
+    displays_on_start: bool,
+    /// Arrangements of the displays, by name.
+    #[serde(default)]
+    profiles: std::collections::BTreeMap<String, displays::Profile>,
+    /// What the displays showed before one wallpaper went over all of them.
+    #[serde(default)]
+    before_group: Option<displays::Profile>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -236,6 +250,7 @@ pub struct WallkilnApp {
     storage: storage::Storage,
     assistants: assistants::Assistants,
     discover: discover::Discover,
+    displays: displays::Displays,
     update: update::Update,
     previews: Previews,               // pictures decoded off the drawing thread
     plugin_updated: bool,             // Plasma still runs an older copy of the plugin
@@ -327,6 +342,7 @@ impl WallkilnApp {
             storage: Default::default(),
             assistants: Default::default(),
             discover: Default::default(),
+            displays: Default::default(),
             update: Default::default(),
             previews: Previews::start(cc.egui_ctx.clone()),
             plugin_updated: crate::plasma::plugin_waits_for_restart(),
@@ -365,6 +381,8 @@ impl WallkilnApp {
             if let Some(path) = state.last_applied.clone() {
                 app.apply_wallpaper(&path);
             }
+        } else if app.screens.len() > 1 && app.state.displays_on_start {
+            app.open_displays();
         }
 
         app
@@ -977,7 +995,12 @@ impl WallkilnApp {
     // ── Wallpaper control ─────────────────────────────────────────────────────
 
     fn apply_wallpaper(&mut self, path: &Path) {
-        log::info!("apply {}{}", path.display(), self.target_screen.map(|n| format!(" on screen {n}")).unwrap_or_default());
+        self.displays.queue.clear();
+        self.start_applying(path, self.target_screen, self.span);
+    }
+
+    fn start_applying(&mut self, path: &Path, screen: Option<u32>, span: bool) {
+        log::info!("apply {}{}", path.display(), screen.map(|n| format!(" on screen {n}")).unwrap_or_default());
         // Replace whatever is running: one wallpaper process at a time.
         if send_socket_cmd("stop") {
             log::info!("asked the running wallpaper process to stop");
@@ -992,8 +1015,8 @@ impl WallkilnApp {
 
         let exe = crate::desktop::executable();
         let mut command = std::process::Command::new(&exe);
-        command.arg("run").arg(path).args(self.target_screen.map(|n| format!("--screen={n}")));
-        command.args(self.span.then_some("--span"));
+        command.arg("run").arg(path).args(screen.map(|n| format!("--screen={n}")));
+        command.args(span.then_some("--span"));
         match progress::Progress::spawn(&mut command) {
             Ok((child, progress)) => {
                 log::info!("started the apply process {}", child.id());
@@ -1308,6 +1331,9 @@ impl WallkilnApp {
                 .find(|s| Some(s.index) == self.target_screen)
                 .map_or(if self.span { t!("Across all screens") } else { t!("All screens") }, |s| s.label.as_str())
                 .to_owned();
+            if ui.button(t!("Displays")).on_hover_text(t!("What each display shows")).clicked() {
+                self.open_displays();
+            }
             let before = (self.target_screen, self.span);
             let mut chosen = before;
             egui::ComboBox::from_id_salt("screen").selected_text(current).show_ui(ui, |ui| {
@@ -1319,10 +1345,7 @@ impl WallkilnApp {
                 }
             });
             if chosen != before {
-                (self.target_screen, self.span) = chosen;
-                let all = if self.span { "span" } else { "all" };
-                self.state.target_screen = Some(self.target_screen.map_or(all.to_owned(), |n| n.to_string()));
-                save_gui_state(&self.state);
+                self.set_target(chosen.0, chosen.1);
             }
         }
     }
@@ -1736,6 +1759,7 @@ impl eframe::App for WallkilnApp {
             self.status_msg =
                 if status.success() { "Wallpaper applied.".into() } else { tf!("Failed to apply ({status}).", status = status) };
             self.plugin_updated = crate::plasma::plugin_waits_for_restart();
+            self.apply_waiting();
         }
         if let Some(status) = self.exporting.as_mut().and_then(|(c, _, _, _)| c.try_wait().ok().flatten()) {
             if let Some((_, folder, zip, title)) = self.exporting.take() {
@@ -1843,6 +1867,7 @@ impl eframe::App for WallkilnApp {
         self.draw_rename(ctx);
         self.draw_storage(ctx);
         self.draw_confirm_update(ctx);
+        self.draw_displays(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

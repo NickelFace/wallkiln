@@ -121,6 +121,19 @@ pub fn set_target_screen(screen: u32) {
     let _ = SCREEN.set(screen);
 }
 
+/// The wallpaper the user chose, whatever is made of it to show it.
+static CHOSEN: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_chosen(wallpaper: &Path) {
+    let _ = CHOSEN.set(wallpaper.canonicalize().unwrap_or_else(|_| wallpaper.to_path_buf()));
+}
+
+/// The volume in a script: screens the user silenced stay silent, but one wallpaper over all of them has one sound.
+fn volume_of(volume: &str) -> String {
+    let muted = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().muted_screens;
+    format!("(d.readConfig('Span') != '1' && {muted:?}.includes(d.screen) ? '0' : '{volume}')")
+}
+
 /// One wallpaper over all monitors instead of a copy on each.
 static SPAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -314,7 +327,8 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
         // JSON is safe JavaScript.
         script.push_str(&format!(
             "for (const d of desktops()) {{ if (d.id != {id}) continue; const values = {values}; d.wallpaperPlugin = {plugin}; \
-               d.currentConfigGroup = ['Wallpaper', {plugin}, 'General']; for (const k in values) d.writeConfig(k, values[k]); }}",
+               d.currentConfigGroup = ['Wallpaper', {plugin}, 'General']; for (const k in values) d.writeConfig(k, k == 'Volume' ? {volume} : values[k]); }}",
+            volume = volume_of(volume),
             id = d["id"],
             plugin = d["plugin"],
             values = serde_json::Value::Object(values),
@@ -706,6 +720,7 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
     let page = page.canonicalize().with_context(|| format!("no page at {}", page.display()))?;
     install()?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis().to_string();
+    let (volume, output) = sound_settings();
     let (battery, lock, paused) = pause_settings();
     // With the live module a page that asks for the sound spectrum gets it.
     let program = if live_ready() {
@@ -722,6 +737,8 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
         ("LiveProgram", &program),
         ("Overlay", ""),
         ("Sound", ""),
+        ("Volume", volume),
+        ("SoundOutput", &output),
         ("WebProperties", properties),
         ("WebStamp", &stamp),
         ("PauseOnBattery", battery),
@@ -784,14 +801,14 @@ pub fn set_sound(on: bool, output: &str) -> Result<()> {
     if !is_plasma() {
         return Ok(());
     }
-    let volume = if on { "1" } else { "0" };
+    let volume = volume_of(if on { "1" } else { "0" });
     // A JSON string is also a safe JavaScript string literal.
     let output = serde_json::to_string(&output_description(output))?;
     evaluate(&format!(
         "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
            d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
            d.writeConfig('SoundOutput', {output}); \
-           d.writeConfig('Volume', '{volume}'); }}"
+           d.writeConfig('Volume', {volume}); }}"
     ))?;
     Ok(())
 }
@@ -803,13 +820,14 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
     let screen = SCREEN.get().copied();
     // What the last wallpaper left there.
     let picture = values.iter().any(|(k, _)| *k == "Image");
-    let shared = [("Span", if spans() { "1" } else { "0" }), ("Image", "")];
-    let shared = &shared[..if picture { 1 } else { 2 }];
+    let chosen = CHOSEN.get().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let shared = [("Span", if spans() { "1" } else { "0" }), ("Chosen", &chosen), ("Image", "")];
+    let shared = &shared[..if picture { 2 } else { 3 }];
     let mut script = wallpaper_script(PLUGIN, first.0, "", screen);
     script.truncate(script.len() - " }".len());
     for (key, value) in shared.iter().chain(std::iter::once(first)).chain(rest) {
         // A JSON string is also a safe JavaScript string literal.
-        let value = serde_json::to_string(value)?;
+        let value = if *key == "Volume" { volume_of(value) } else { serde_json::to_string(value)? };
         script.push_str(&format!(" d.writeConfig('{key}', {value});"));
     }
     script.push_str(" }");
@@ -822,6 +840,8 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
 pub struct Screen {
     pub index: u32,
     pub label: String,
+    /// Left, top, width and height.
+    pub rect: [i32; 4],
 }
 
 fn parse_screens(output: &str) -> Vec<Screen> {
@@ -830,7 +850,8 @@ fn parse_screens(output: &str) -> Vec<Screen> {
         .filter_map(|line| {
             let v: Vec<i64> = line.split_whitespace().filter_map(|n| n.parse().ok()).collect();
             let [index, x, y, w, h] = v[..] else { return None };
-            Some(Screen { index: u32::try_from(index).ok()?, label: format!("Screen {} ({w}x{h} at {x},{y})", index + 1) })
+            let rect = [x, y, w, h].map(|v| v as i32);
+            Some(Screen { index: u32::try_from(index).ok()?, label: format!("Screen {} ({w}x{h} at {x},{y})", index + 1), rect })
         })
         .collect();
     screens.sort_by_key(|s| s.index);
@@ -866,7 +887,7 @@ pub fn shown_anywhere() -> Option<Vec<String>> {
 pub fn shown() -> Vec<(Screen, Option<String>)> {
     let script = "print(JSON.stringify(desktops().filter(d => d.screen >= 0).map(d => { \
         d.currentConfigGroup = ['Wallpaper', d.wallpaperPlugin, 'General']; \
-        return {screen: d.screen, plugin: d.wallpaperPlugin, what: ['WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k)))}; })))";
+        return {screen: d.screen, plugin: d.wallpaperPlugin, what: ['Chosen', 'WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k)))}; })))";
     let now: Vec<serde_json::Value> =
         if is_plasma() { evaluate(script).ok().and_then(|o| serde_json::from_str(o.trim()).ok()).unwrap_or_default() } else { Vec::new() };
     let data = dirs::data_dir().map(|d| d.join("wallkiln").to_string_lossy().into_owned()).unwrap_or_default();

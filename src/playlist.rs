@@ -156,6 +156,27 @@ pub fn set_muted(muted: Option<bool>) -> Result<bool> {
     Ok(!config.sound)
 }
 
+/// Turn the sound of one of the screens `all` on or off; the others stay as they are.
+pub fn switch_sound_of(screen: u32, all: &[u32]) -> Result<()> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    (config.sound, config.muted_screens) = switched(config.sound, &config.muted_screens, screen, all);
+    config.save(&path)?;
+    crate::plasma::set_sound(config.sound, &config.sound_output)
+}
+
+/// Whether sound is on after the switch, and which screens stay silent.
+fn switched(sound: bool, muted: &[u32], screen: u32, all: &[u32]) -> (bool, Vec<u32>) {
+    let silent = |n: &u32| if *n == screen { sound && !muted.contains(n) } else { !sound || muted.contains(n) };
+    let muted: Vec<u32> = all.iter().copied().filter(silent).collect();
+    // With all of them silent sound is off, and comes back everywhere.
+    if muted.len() == all.len() {
+        (false, Vec::new())
+    } else {
+        (true, muted)
+    }
+}
+
 /// In the tray: change the wallpaper when its minutes are over. Paused
 /// wallpapers stay, and so does the time they were shown.
 pub fn watch() {
@@ -207,6 +228,14 @@ mod tests {
         assert_eq!(pick(&list, &paths(&["a", "b"]), 2, false, 0), paths(&["c", "a"]));
         // Fewer wallpapers than screens: they repeat.
         assert_eq!(pick(&paths(&["a"]), &[], 2, false, 0), paths(&["a", "a"]));
+    }
+
+    #[test]
+    fn each_screen_has_its_own_sound() {
+        assert_eq!(super::switched(false, &[], 1, &[0, 1]), (true, vec![0]));
+        assert_eq!(super::switched(true, &[0], 0, &[0, 1]), (true, vec![]));
+        assert_eq!(super::switched(true, &[], 0, &[0, 1]), (true, vec![0]));
+        assert_eq!(super::switched(true, &[0], 1, &[0, 1]), (false, vec![]));
     }
 
     #[test]

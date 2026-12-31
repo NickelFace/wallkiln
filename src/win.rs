@@ -1221,15 +1221,17 @@ impl Host {
             covered(&every)
         };
         let mut screens = Vec::new();
-        for (slot, covered) in self.slots.iter_mut().zip(covering) {
+        for (n, (slot, covered)) in self.slots.iter_mut().zip(covering).enumerate() {
+            // One wallpaper over all monitors has one sound.
+            let quiet = !config.sound || (whole.is_none() && config.muted_screens.contains(&(n as u32)));
             let mut page = None;
             if let Some(slot) = slot {
                 slot.pause(everywhere || covered, covered || locked);
                 // A page paused in view is not asleep: its timers might still play something.
                 let silent = matches!(slot.view, View::Web(_)) && (everywhere || covered);
-                slot.mute(!config.sound || silent);
+                slot.mute(quiet || silent);
                 if let (View::Web(_), Show::Page { page: file, .. }) = (&slot.view, &slot.show) {
-                    page = Some((file.clone(), !config.sound || everywhere || covered));
+                    page = Some((file.clone(), quiet || everywhere || covered));
                 }
             }
             screens.push(page);
