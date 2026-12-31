@@ -4,12 +4,17 @@
 # On a version tag (v0.2.0): build the .deb, wallkiln.exe and its installer and put them on
 # a GitHub pre-release, with the notes from docs/releases/<tag>.md. Make it a
 # full release by hand once it has run on a real Windows desktop.
+#
+# Before a tag, try it: `gh workflow run release.yml` builds everything the same
+# way and publishes nothing. What comes from other servers is asked for again
+# when they fail, as shared runners run into their limits.
 
 name: Release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,7 +23,24 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A tag that does not fit Cargo.toml or has no notes ends here, not after the builds.
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: read
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Cargo.toml says $version"; exit 1; }
+            [ -f "docs/releases/v$version.md" ] || { echo "::error::no docs/releases/v$version.md"; exit 1; }
+          fi
+
   deb:
+    needs: version
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -41,6 +63,9 @@ jobs:
           path: target/deb/*.deb
 
   windows:
+    needs: version
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -50,7 +75,9 @@ jobs:
         with:
           targets: x86_64-pc-windows-gnu
       - name: MinGW
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-mingw-w64-x86-64
+        run: |
+          echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries
+          sudo apt-get update -qq && sudo apt-get install -y -qq gcc-mingw-w64-x86-64
       - name: Build wallkiln.exe
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
@@ -61,14 +88,14 @@ jobs:
           cp LICENSE out/
           # A GNU build loads the WebView2 loader as a DLL; it comes with the webview2-com-sys crate.
           cp "$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -path '*webview2-com-sys-*/x64/WebView2Loader.dll' | head -n 1)" out/
-          cd out && zip -q "../wallkiln-${GITHUB_REF_NAME}-windows-x86_64.zip" wallkiln.exe WebView2Loader.dll LICENSE
+          cd out && zip -q "../wallkiln-v${VERSION}-windows-x86_64.zip" wallkiln.exe WebView2Loader.dll LICENSE
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: wallkiln-*-windows-x86_64.zip
 
   installer:
-    needs: windows
+    needs: [version, windows]
     runs-on: windows-latest
     defaults:
       run:
@@ -86,11 +113,15 @@ jobs:
           $ErrorActionPreference = 'Stop'
           # Downloads the one asset that matches and checks it against the digest GitHub gives.
           function Get-Asset($repo, $pattern, $which = "latest") {
-            $release = gh api "repos/$repo/releases/$which" | ConvertFrom-Json
+            foreach ($try in 1..5) {
+              $release = gh api "repos/$repo/releases/$which" | ConvertFrom-Json
+              if ($release.assets) { break }
+              Start-Sleep ($try * 15)
+            }
             $asset = $release.assets | Where-Object name -match $pattern | Select-Object -First 1
             if (-not $asset) { throw "no $pattern in $repo" }
             $file = "$env:RUNNER_TEMP\$($asset.name)"
-            Invoke-WebRequest $asset.browser_download_url -OutFile $file
+            Invoke-WebRequest $asset.browser_download_url -OutFile $file -MaximumRetryCount 5 -RetryIntervalSec 20
             $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
             if ($asset.digest -ne "sha256:$hash") { throw "wrong checksum of $($asset.name)" }
             [pscustomobject]@{ File = $file; Note = "$($asset.browser_download_url)`n  sha256 $hash" }
@@ -107,12 +138,16 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup -y --no-progress
+            foreach ($try in 1..4) {
+              choco install innosetup -y --no-progress
+              if (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") { break }
+              Start-Sleep ($try * 30)
+            }
           }
           Expand-Archive (Get-Item in\*.zip).FullName app
           windows\installer\build.ps1 -WallKiln app\wallkiln.exe -License LICENSE `
             -Mpv "$env:RUNNER_TEMP\tools\mpv.exe" -Ffmpeg "$env:RUNNER_TEMP\tools\ffmpeg.exe" -WebView2Loader app\WebView2Loader.dll `
-            -Version $env:GITHUB_REF_NAME.TrimStart('v') -Icon assets\wallkiln.ico `
+            -Version '${{ needs.version.outputs.version }}' -Icon assets\wallkiln.ico `
             -Sources (Get-Content "$env:RUNNER_TEMP\sources.txt" -Raw)
       - name: Install it and look for what WallKiln needs
         run: |
@@ -127,6 +162,7 @@ jobs:
           path: windows/installer/output/*.exe
 
   release:
+    if: github.ref_type == 'tag'
     needs: [deb, windows, installer]
     runs-on: ubuntu-24.04
     permissions:
@@ -142,7 +178,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           notes="docs/releases/${GITHUB_REF_NAME}.md"
-          [ -f "$notes" ] || notes=/dev/null
           # Windows gets one file, the installer: the ZIP lacks mpv and ffmpeg.
           rm dist/*-windows-x86_64.zip
           (cd dist && sha256sum * > SHA256SUMS)
