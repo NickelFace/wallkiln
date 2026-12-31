@@ -11,6 +11,7 @@ use crate::fx::{Blend, Depth, Gpu, MeshBuf, Target, Tex};
 use crate::model::{self, Mat};
 use crate::particles::{Spawn, Sprite, System};
 use crate::pkg::{Node, PkgLayer, ScenePkg};
+use crate::puppet::{Play, Puppet};
 use crate::script::{Change, Scripts};
 use crate::tex;
 use crate::text;
@@ -53,6 +54,8 @@ const LAYERS_VERSION: u32 = 19;
 const FILMS_VERSION: u32 = 20;
 /// Scripts did not run the GIFs of layers before this version.
 const GIFS_VERSION: u32 = 21;
+/// Puppets stood still, in the pose they were drawn in, before this version.
+const PUPPETS_VERSION: u32 = 22;
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
 const WARM_SECONDS: u32 = 5;
@@ -321,6 +324,7 @@ struct Layer {
     hidden: bool,
     text: Option<Writing>,
     source: Source,
+    puppet: Option<Moving>,
     effects: Vec<Effect>,
     /// Made only for layers that need them.
     ping: Option<[Target; 2]>,
@@ -331,6 +335,13 @@ struct Layer {
     additive: bool,
     /// How far the layer moves with the mouse (`parallaxDepth`).
     depth: [f32; 2],
+}
+
+/// A picture on triangles that bones move.
+struct Moving {
+    puppet: Puppet,
+    plays: Vec<Play>,
+    mesh: MeshBuf,
 }
 
 /// How the particles of one system are drawn: their material.
@@ -1038,6 +1049,8 @@ fn asks_for_bloom(general: &Value) -> bool {
     plain(&general["bloom"]).as_bool() == Some(true)
 }
 
+const PUT: &str = "#version 130\nuniform sampler2D g_Texture0; uniform vec4 u_tint; in vec2 v_uv;\nvoid main() { gl_FragColor = texture2D(g_Texture0, v_uv) * u_tint; }";
+
 /// Mixes a layer with what is behind it, by Wallpaper Engine's numbers for
 /// the usual blend modes.
 const MIX: &str = "#version 130
@@ -1107,6 +1120,8 @@ struct Renderer {
     /// Pictures of GIFs that scripts have set, by layer.
     frame_of: HashMap<i64, usize>,
     mix: glow::Program,
+    /// `put` and `mix` for puppets.
+    warped: [glow::Program; 2],
     fps: u32,
     /// The mouse over the picture (0..1 from the top left), eased; the middle without one.
     pointer: std::cell::Cell<[f32; 2]>,
@@ -1373,16 +1388,27 @@ impl Renderer {
                 }
                 Item::Layer(l) => {
                     let Some(picture) = self.picture(l, time, &mut done, 0) else { continue };
-                    let program = if l.mode == 0 { self.put } else { self.mix };
+                    let program = match (&l.puppet, l.mode) {
+                        (Some(_), mode) => self.warped[(mode != 0) as usize],
+                        (None, 0) => self.put,
+                        (None, _) => self.mix,
+                    };
+                    if let Some(p) = &l.puppet {
+                        gpu.refill(p.mesh, &p.puppet.vertices(&p.plays, time, l.own));
+                    }
+                    let draw = |textures: &[Tex], blend: Blend| match &l.puppet {
+                        Some(p) => gpu.draw_mesh(program, self.canvas, textures, blend, p.mesh, Depth::NONE),
+                        None => gpu.draw(program, self.canvas, textures, blend),
+                    };
                     self.place(program, l);
                     gpu.set(program, "u_tint", &l.tint);
                     gpu.set(program, "u_uv", &[0.0, 1.0]);
                     if l.mode == 0 {
-                        gpu.draw(program, self.canvas, &[picture], if l.additive { Blend::Additive } else { Blend::Alpha });
+                        draw(&[picture], if l.additive { Blend::Additive } else { Blend::Alpha });
                     } else {
                         self.copy_behind();
                         gpu.set(program, "u_mode", &[l.mode as f32]);
-                        gpu.draw(program, self.canvas, &[picture, self.behind.tex], Blend::Replace);
+                        draw(&[picture, self.behind.tex], Blend::Replace);
                     }
                 }
                 Item::Cloud(c) if !c.hidden => self.cloud(c, time, &mut sprites),
@@ -1941,9 +1967,36 @@ impl Stage {
         }
         let mut made = self.layer(object, layer.clone(), source, effects, size, buffer)?;
         made.anchor = alignment(&layer.alignment, size);
+        if !on_canvas && !solid {
+            made.puppet = self.puppet(&model, object, &layer.name);
+        }
         made.full = fullscreen || layer.model.contains("fullscreenlayer");
         self.place(&mut made);
         Ok(Some(made))
+    }
+
+    /// The bones of a picture, if it has any.
+    fn puppet(&mut self, model: &Value, object: &Value, name: &str) -> Option<Moving> {
+        let file = model["puppet"].as_str()?;
+        let data = self.loader.files.get(file).with_context(|| format!("missing {file}"));
+        let made = data.and_then(|d| Puppet::read(&d)).and_then(|puppet| {
+            let plays = Play::all(object);
+            let vertices = puppet.vertices(&plays, 0.0, (1.0, 1.0));
+            let mesh = self.gpu.mesh(&vertices, 5, &[(0, 3, 0), (1, 2, 3)], &puppet.indices)?;
+            Ok(Moving { puppet, plays, mesh })
+        });
+        match made {
+            Ok(m) => {
+                // Even one that stands still may do so in another pose than the picture.
+                self.animated += 1;
+                self.loop_period = self.loop_period.max(m.puppet.period(&m.plays));
+                Some(m)
+            }
+            Err(err) => {
+                self.skipped.push(format!("{name}: bones: {err:#}"));
+                None
+            }
+        }
     }
 
     fn add_effects(&mut self, object: &Value, name: &str, buffer: (u32, u32), effects: &mut Vec<Effect>, wanted: &dyn Fn(&Value) -> bool) {
@@ -1990,6 +2043,7 @@ impl Stage {
             hidden: false,
             text: None,
             source,
+            puppet: None,
             effects,
             ping,
             center: [0.0; 2],
@@ -2244,6 +2298,9 @@ impl Stage {
         if let (true, Source::Picture(t)) = (l.text.is_some(), &l.source) {
             self.gpu.forget(*t);
         }
+        if let Some(p) = &l.puppet {
+            self.gpu.forget_mesh(p.mesh);
+        }
         l.ping
             .into_iter()
             .flatten()
@@ -2393,7 +2450,7 @@ fn build(original: &Path, quality: Quality, live: bool) -> Result<Built> {
     let white = gpu.texture(1, 1, Some(&[255; 4]), true)?;
     let put = gpu.program(
         &format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; uniform vec2 u_uv;\n{PLACE}void main() {{ v_uv = vec2(a_TexCoord.x, u_uv.x + a_TexCoord.y * u_uv.y); gl_Position = vec4(place(a_TexCoord) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}"),
-        "#version 130\nuniform sampler2D g_Texture0; uniform vec4 u_tint; in vec2 v_uv;\nvoid main() { gl_FragColor = texture2D(g_Texture0, v_uv) * u_tint; }",
+        PUT,
     )?;
     let grab = gpu.program(
         &format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv;\n{PLACE}void main() {{ v_uv = place(a_TexCoord) / u_canvas; gl_Position = vec4(a_Position.xy, 0.0, 1.0); }}"),
@@ -2425,6 +2482,8 @@ void main() {
         &format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; uniform vec2 u_uv;\n{PLACE}void main() {{ v_uv = a_TexCoord; gl_Position = vec4(place(a_TexCoord) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}"),
         MIX,
     )?;
+    let warp = format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv;\n{PLACE}void main() {{ v_uv = a_TexCoord; gl_Position = vec4(place(a_Position.xy) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}");
+    let warped = [gpu.program(&warp, PUT)?, gpu.program(&warp, MIX)?];
     let loader = Loader {
         gpu: gpu.clone(),
         files,
@@ -2557,6 +2616,7 @@ void main() {
             covers: [None; 2],
             frame_of: HashMap::new(),
             mix,
+            warped,
             fps: quality.fps,
             pointer: std::cell::Cell::new([0.5, 0.5]),
             pointer_last: std::cell::Cell::new([0.5, 0.5]),
@@ -3251,11 +3311,11 @@ fn takes_new_steps(files: &Files, file: &Value, depth: u32) -> bool {
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
 /// videos in it and whether scripts run GIFs.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 9] {
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 10] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 9] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 10] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 9] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 10] };
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
     let files_of: HashSet<&str> = effects.filter_map(|e| e["file"].as_str()).collect();
@@ -3263,12 +3323,25 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 9] {
     let general = crate::script::changes_scene(&root);
     let layers = crate::script::turns_layers(&root["objects"]);
     let gifs = crate::script::runs_gifs(&root["objects"]);
+    let pictures = root["objects"].as_array().into_iter().flatten().filter_map(|o| files.json(o["image"].as_str()?));
+    let puppets = pictures.into_iter().any(|m| m["puppet"].is_string());
     let particles = root["objects"].as_array().into_iter().flatten().any(|o| takes_new_steps(&files, &o["particle"], 0));
     let commands = files_of
         .into_iter()
         .filter_map(|f| files.json(f))
         .any(|d| d["passes"].as_array().into_iter().flatten().any(|p| p["command"].is_string()));
-    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some(), commands, general, particles, layers, films, gifs]
+    [
+        models,
+        asks_for_bloom(&root["general"]),
+        Shake::of(&root["general"]).is_some(),
+        commands,
+        general,
+        particles,
+        layers,
+        films,
+        gifs,
+        puppets,
+    ]
 }
 
 /// Where the video of a scene with its present settings belongs, and where
@@ -3279,7 +3352,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets] = uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -3304,6 +3377,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if gifs {
         version = version.max(GIFS_VERSION);
+    }
+    if puppets {
+        version = version.max(PUPPETS_VERSION);
     }
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);
@@ -3466,15 +3542,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false, false]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
