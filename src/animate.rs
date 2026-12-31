@@ -13,6 +13,7 @@ use crate::particles::{Spawn, Sprite, System};
 use crate::pkg::{Node, PkgLayer, ScenePkg};
 use crate::puppet::{Play, Puppet};
 use crate::script::{Change, Scripts};
+use crate::swing::{Air, Swinging};
 use crate::tex;
 use crate::text;
 use crate::we::{numbers, plain, vec3, Files};
@@ -58,6 +59,8 @@ const GIFS_VERSION: u32 = 21;
 const PUPPETS_VERSION: u32 = 22;
 /// Texts had no outline, shadow, blur, background or stretched lines before this version.
 const TEXTS_VERSION: u32 = 23;
+/// Bones did not swing by themselves before this version.
+const SWINGS_VERSION: u32 = 24;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -539,6 +542,33 @@ struct Moving {
     puppet: Puppet,
     plays: Vec<Play>,
     mesh: MeshBuf,
+    swinging: RefCell<Hanging>,
+}
+
+/// What swinging bones remember, and how the layer they are on has moved.
+#[derive(Default)]
+struct Hanging {
+    bones: Swinging,
+    center: Option<[f32; 2]>,
+    /// In points of the picture.
+    way: [f32; 2],
+}
+
+impl Moving {
+    fn vertices(&self, l: &Layer, time: f32, general: &Value) -> Vec<f32> {
+        if !self.puppet.swings() {
+            return self.puppet.vertices(&self.plays, time, l.own, None);
+        }
+        let mut hanging = self.swinging.borrow_mut();
+        let hanging = &mut *hanging;
+        let before = hanging.center.replace(l.center).unwrap_or(l.center);
+        let (dx, dy) = (l.center[0] - before[0], l.center[1] - before[1]);
+        let (sin, cos) = l.angle.sin_cos();
+        let points = |v: f32, own: f32, shown: f32| if shown.abs() < 1e-3 { 0.0 } else { v * own / shown };
+        hanging.way[0] += points(dx * cos - dy * sin, l.own.0, l.size[0]);
+        hanging.way[1] -= points(dx * sin + dy * cos, l.own.1, l.size[1]);
+        self.puppet.vertices(&self.plays, time, l.own, Some((&mut hanging.bones, hanging.way, &Air::of(general))))
+    }
 }
 
 fn to_opacity(img: &mut image::RgbaImage) {
@@ -1754,7 +1784,7 @@ impl Renderer {
                         (None, _) => self.mix,
                     };
                     if let Some(p) = &l.puppet {
-                        gpu.refill(p.mesh, &p.puppet.vertices(&p.plays, time, l.own));
+                        gpu.refill(p.mesh, &p.vertices(l, time, &self.general));
                     }
                     let draw = |textures: &[Tex], blend: Blend| match &l.puppet {
                         Some(p) => gpu.draw_mesh(program, self.canvas, textures, blend, p.mesh, Depth::NONE),
@@ -1820,6 +1850,11 @@ impl Renderer {
     }
 
     /// Let such effects get going on the first frame.
+    /// Whether bones swing, which goes on from picture to picture.
+    fn swings(&self) -> bool {
+        self.items.iter().any(|i| matches!(i, Item::Layer(l) if l.puppet.as_ref().is_some_and(|p| p.puppet.swings())))
+    }
+
     fn warm_up(&self) {
         if self.remembers() {
             (0..WARM_SECONDS * self.fps).for_each(|_| self.frame(0.0));
@@ -2347,9 +2382,9 @@ impl Stage {
         let data = self.loader.files.get(file).with_context(|| format!("missing {file}"));
         let made = data.and_then(|d| Puppet::read(&d)).and_then(|puppet| {
             let plays = Play::all(object);
-            let vertices = puppet.vertices(&plays, 0.0, (1.0, 1.0));
+            let vertices = puppet.vertices(&plays, 0.0, (1.0, 1.0), None);
             let mesh = self.gpu.mesh(&vertices, 5, &[(0, 3, 0), (1, 2, 3)], &puppet.indices)?;
-            Ok(Moving { puppet, plays, mesh })
+            Ok(Moving { puppet, plays, mesh, swinging: RefCell::default() })
         });
         match made {
             Ok(m) => {
@@ -3608,7 +3643,7 @@ pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
         if i == 0 {
             r.warm_up();
         }
-        if r.remembers() {
+        if r.remembers() || r.swings() {
             r.frame(i as f32 * dt);
         }
     }
@@ -3700,12 +3735,13 @@ fn takes_new_steps(files: &Files, file: &Value, depth: u32) -> bool {
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes,
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
-/// videos in it, whether scripts run GIFs, puppets and what else changed with them, and whether texts have `TEXT_LOOKS`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 11] {
+/// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
+/// and whether bones swing.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 12] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 11] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 12] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 11] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 12] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -3714,14 +3750,15 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 11] {
     let general = crate::script::changes_scene(&root);
     let layers = crate::script::turns_layers(&root["objects"]);
     let gifs = crate::script::runs_gifs(&root["objects"]);
-    let pictures = root["objects"].as_array().into_iter().flatten().filter_map(|o| files.json(o["image"].as_str()?));
+    let pictures: Vec<Value> = root["objects"].as_array().into_iter().flatten().filter_map(|o| files.json(o["image"].as_str()?)).collect();
+    let swings = pictures.iter().filter_map(|m| files.get(m["puppet"].as_str()?)).any(|d| Puppet::read(&d).is_ok_and(|p| p.swings()));
     let texts = root["objects"]
         .as_array()
         .into_iter()
         .flatten()
         .any(|o| !o["text"].is_null() && o["effects"].as_array().is_some_and(|e| !e.is_empty()));
     let mut clouds = root["objects"].as_array().into_iter().flatten().map(|o| &o["particle"]);
-    let puppets = pictures.into_iter().any(|m| m["puppet"].is_string()) || clouds.any(|p| has_new_opacity(&files, p, 0)) || texts || mended;
+    let puppets = pictures.iter().any(|m| m["puppet"].is_string()) || clouds.any(|p| has_new_opacity(&files, p, 0)) || texts || mended;
     let particles = root["objects"].as_array().into_iter().flatten().any(|o| takes_new_steps(&files, &o["particle"], 0));
     let commands = files_of
         .into_iter()
@@ -3739,6 +3776,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 11] {
         gifs,
         puppets,
         root["objects"].as_array().into_iter().flatten().any(has_looks),
+        swings,
     ]
 }
 
@@ -3750,7 +3788,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings] = uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -3781,6 +3819,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if looks {
         version = version.max(TEXTS_VERSION);
+    }
+    if swings {
+        version = version.max(SWINGS_VERSION);
     }
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);
@@ -4015,15 +4056,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false, false, false, false]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

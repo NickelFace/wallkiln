@@ -315,7 +315,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
             }
             if let Some(data) = model["puppet"].as_str().and_then(|p| files.get(p)) {
                 match Puppet::read(&data) {
-                    Ok(p) if p.swings => drop(swinging.insert(name.clone())),
+                    Ok(p) if p.chains => drop(swinging.insert(name.clone())),
                     Err(_) if crate::model::has_animations(&data) => drop(skeletons.insert(name.clone())),
                     _ => {}
                 }
@@ -402,7 +402,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
     line("child particle systems left out", children);
     line("videos inside the scene left out", videos);
     line("movement of a skeleton left out", skeletons);
-    line("bones that swing by themselves only follow the others", swinging);
+    line("ropes and limbs of bones that reach for a point only follow the others", swinging);
     line("effects left out", effects);
     (gaps, reacts)
 }
