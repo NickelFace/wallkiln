@@ -237,12 +237,11 @@ pub struct WallkilnApp {
     assistants: assistants::Assistants,
     discover: discover::Discover,
     update: update::Update,
-    confirm_program: Option<(PathBuf, PathBuf)>, // a wallpaper that is a program, and the program, waiting for "allow?"
-    previews: Previews,                          // pictures decoded off the drawing thread
-    plugin_updated: bool,                        // Plasma still runs an older copy of the plugin
-    props: Option<properties::Panel>,            // settings of the selected wallpaper
-    logo: Option<TextureHandle>,                 // for the top bar and the empty library
-    hovered: Option<usize>,                      // card under the mouse in the last frame
+    previews: Previews,               // pictures decoded off the drawing thread
+    plugin_updated: bool,             // Plasma still runs an older copy of the plugin
+    props: Option<properties::Panel>, // settings of the selected wallpaper
+    logo: Option<TextureHandle>,      // for the top bar and the empty library
+    hovered: Option<usize>,           // card under the mouse in the last frame
 }
 
 /// What an editor window tells this one.
@@ -329,7 +328,6 @@ impl WallkilnApp {
             assistants: Default::default(),
             discover: Default::default(),
             update: Default::default(),
-            confirm_program: None,
             previews: Previews::start(cc.egui_ctx.clone()),
             plugin_updated: crate::plasma::plugin_waits_for_restart(),
             props: None,
@@ -978,48 +976,8 @@ impl WallkilnApp {
 
     // ── Wallpaper control ─────────────────────────────────────────────────────
 
-    /// A wallpaper that is a program runs only after the user said yes to it.
-    fn draw_confirm_program(&mut self, ctx: &egui::Context) {
-        let Some((folder, program)) = self.confirm_program.clone() else { return };
-        let title = folder_info(&folder).0;
-        egui::Window::new(t!("Run a program?")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
-            ctx,
-            |ui| {
-                ui.label(tf!(
-                    "\"{title}\" is not a picture or a page but a program:\n{program}\n\n\
-                     WallKiln would start it behind your desktop icons. It runs with your rights and can do \
-                     whatever a program you start yourself can do, so allow it only if you trust where it came from. \
-                     WallKiln asks again if the program changes.",
-                    title = title,
-                    program = program.display()
-                ));
-                ui.horizontal(|ui| {
-                    if ui.add(theme::primary(t!("Allow and apply"))).clicked() {
-                        self.confirm_program = None;
-                        #[cfg(windows)]
-                        match crate::win::allow_program(&program) {
-                            Ok(()) => self.apply_wallpaper(&folder),
-                            Err(e) => self.status_msg = tf!("Could not allow {title}: {e}", title = title, e = format!("{e:#}")),
-                        }
-                    }
-                    if ui.button(t!("Cancel")).clicked() {
-                        self.confirm_program = None;
-                    }
-                });
-            },
-        );
-    }
-
     fn apply_wallpaper(&mut self, path: &Path) {
         log::info!("apply {}{}", path.display(), self.target_screen.map(|n| format!(" on screen {n}")).unwrap_or_default());
-        #[cfg(windows)]
-        if let Some(program) = wallpaper_program(path) {
-            if !crate::win::program_allowed(&program) {
-                log::info!("waiting for the user to allow the program {}", program.display());
-                self.confirm_program = Some((path.to_path_buf(), program));
-                return;
-            }
-        }
         // Replace whatever is running: one wallpaper process at a time.
         if send_socket_cmd("stop") {
             log::info!("asked the running wallpaper process to stop");
@@ -1885,7 +1843,6 @@ impl eframe::App for WallkilnApp {
         self.draw_rename(ctx);
         self.draw_storage(ctx);
         self.draw_confirm_update(ctx);
-        self.draw_confirm_program(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -2085,34 +2042,15 @@ fn check_status(original: &Path) -> WallpaperStatus {
                     WallpaperStatus::Partial(gaps)
                 }
             }
-            "application" => application_status(path),
+            "application" => WallpaperStatus::NotSupported(
+                t!("it is a program (.exe), and WallKiln does not run those: they can do anything on this computer").into(),
+            ),
             "" => WallpaperStatus::NotSupported(t!("project.json does not say what kind of wallpaper it is").into()),
             other => WallpaperStatus::NotSupported(tf!("Unsupported WE type: {other}", other = other)),
         };
     }
 
     WallpaperStatus::NotSupported(t!("Not a recognized wallpaper folder").into())
-}
-
-/// A Windows program runs through Wine, drawn by the live module.
-#[cfg(target_os = "linux")]
-fn application_status(path: &Path) -> WallpaperStatus {
-    if crate::program::program(path).is_none() {
-        return WallpaperStatus::NotSupported(t!("the Windows program is missing").into());
-    }
-    match crate::program::missing() {
-        Some(why) => WallpaperStatus::NotSupported(tf!("a Windows program; {why}", why = why)),
-        None => WallpaperStatus::Works,
-    }
-}
-
-/// It runs after the user allows it, and pauses and is muted like the others.
-#[cfg(windows)]
-fn application_status(path: &Path) -> WallpaperStatus {
-    match wallpaper_program(path) {
-        Some(_) => WallpaperStatus::Works,
-        None => WallpaperStatus::NotSupported(t!("the program it names is missing").into()),
-    }
 }
 
 /// What tells copies of one wallpaper apart.
@@ -2290,18 +2228,6 @@ pub(crate) fn move_to_trash(path: &Path) -> anyhow::Result<()> {
 #[cfg(windows)]
 pub(crate) fn move_to_trash(path: &Path) -> anyhow::Result<()> {
     crate::win::move_to_recycle_bin(path)
-}
-
-/// The program of a wallpaper that is one (Wallpaper Engine's "application").
-#[cfg(windows)]
-pub(crate) fn wallpaper_program(folder: &Path) -> Option<PathBuf> {
-    let base = crate::library::resolve_preset(folder).0;
-    let project = crate::library::read_project(&base).ok()?;
-    if crate::library::project_kind(&project) != "application" {
-        return None;
-    }
-    let program = crate::library::inside(&base, project["file"].as_str()?)?;
-    (program.is_file() && program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))).then_some(program)
 }
 
 fn find_ext(dir: &Path, exts: &[&str]) -> Option<PathBuf> {

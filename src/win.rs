@@ -158,8 +158,6 @@ pub enum Show {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scene: Option<PathBuf>,
     },
-    /// A wallpaper that is a program of its own (Wallpaper Engine's "application").
-    Program { program: PathBuf },
     /// A scene that reacts to sound or to the mouse, drawn live by
     /// `wallkiln live`; its rendered video plays when that cannot run.
     Live {
@@ -190,7 +188,6 @@ impl Show {
         match self {
             Show::File(f) => f,
             Show::Page { page, .. } => page,
-            Show::Program { program } => program,
             Show::Live { video, .. } => video,
             Show::Scene { file, .. } => file,
         }
@@ -248,7 +245,24 @@ impl Shown {
     }
 
     fn load() -> Self {
-        std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .and_then(|v| Self::read(v).ok())
+            .unwrap_or_default()
+    }
+
+    /// The list of any version. Up to 0.20 wallpapers could be programs, which are not run any more: their
+    /// monitors show nothing, the others keep their wallpapers.
+    fn read(mut list: serde_json::Value) -> Result<Self> {
+        let program = |show: &serde_json::Value| show.get("program").is_some();
+        if program(&list["all"]) {
+            list["all"] = serde_json::Value::Null;
+        }
+        if let Some(screens) = list["screens"].as_object_mut() {
+            screens.retain(|_, show| !program(show));
+        }
+        Ok(serde_json::from_value(list)?)
     }
 
     fn get(&self, screen: u32) -> Option<&Show> {
@@ -417,7 +431,7 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
     if !after.is_null() && snapshot()? != *after {
         return Ok(());
     }
-    serde_json::from_value::<Shown>(before.clone())?.save()
+    Shown::read(before.clone())?.save()
 }
 
 /// The file names of all running programs.
@@ -466,48 +480,6 @@ pub fn shown_text() -> Option<String> {
 /// No wallpaper was ever applied.
 pub fn nothing_shown_yet() -> bool {
     matches!(Shown::path().try_exists(), Ok(false))
-}
-
-// ── Wallpaper programs need the user's yes ────────────────────────────────────
-
-/// A program the user allowed to run as a wallpaper, as it was then.
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-struct Allowed {
-    path: PathBuf,
-    size: u64,
-    modified: u64,
-}
-
-fn allowed_path() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("wallkiln/programs.json")
-}
-
-fn allowed_entry(program: &Path) -> Option<Allowed> {
-    let path = crate::plasma::plain(&program.canonicalize().ok()?);
-    let meta = std::fs::metadata(&path).ok()?;
-    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    Some(Allowed { path, size: meta.len(), modified })
-}
-
-fn allowed_list() -> Vec<Allowed> {
-    std::fs::read_to_string(allowed_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
-}
-
-/// Whether the user allowed this program, and it has not changed since.
-pub fn program_allowed(program: &Path) -> bool {
-    allowed_entry(program).is_some_and(|e| allowed_list().contains(&e))
-}
-
-/// Remember that the user allows this program to run as a wallpaper.
-pub fn allow_program(program: &Path) -> Result<()> {
-    let entry = allowed_entry(program).with_context(|| format!("no program at {}", program.display()))?;
-    let mut list = allowed_list();
-    list.retain(|e| e.path != entry.path);
-    list.push(entry);
-    let path = allowed_path();
-    std::fs::create_dir_all(path.parent().context("bad path")?)?;
-    std::fs::write(path, serde_json::to_string_pretty(&list)?)?;
-    Ok(())
 }
 
 // ── Web wallpapers reach the internet only with the user's yes ────────────────
@@ -735,12 +707,6 @@ enum View {
         pipe: String,
     },
     Web(Box<crate::win_web::Web>),
-    /// A wallpaper program. A program that is not built with Unity makes a
-    /// window of its own, which is moved into ours (`adopted`).
-    Program {
-        child: Child,
-        adopted: bool,
-    },
     /// A scene drawn live by `wallkiln live` into a window of its own in ours.
     Live {
         child: Child,
@@ -752,7 +718,7 @@ enum View {
 impl Drop for View {
     fn drop(&mut self) {
         // A paused program is ended as it is: ending a process needs no resuming.
-        if let View::Mpv { child, .. } | View::Program { child, .. } | View::Live { child, .. } = self {
+        if let View::Mpv { child, .. } | View::Live { child, .. } = self {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -836,11 +802,8 @@ impl Slot {
                 crate::win_web::Web::new(windows::Win32::Foundation::HWND(window), to_rect(&area), &page, muted)
                     .map(|w| View::Web(Box::new(w)))
             }
-            Show::Program { program } => Self::program(window, program, start),
             Show::Live { live, .. } => Self::live(window, live, start),
         };
-        // A program starts with its sound on, and is muted once it plays.
-        let muted = muted && !matches!(view, Ok(View::Program { .. }));
         let window = OwnedWindow(window);
         Ok(Self {
             view: view?,
@@ -970,26 +933,6 @@ impl Slot {
         Ok(View::Mpv { child, pipe })
     }
 
-    fn program(window: HWND, program: &Path, start: &Start) -> Result<View> {
-        anyhow::ensure!(
-            program_allowed(program),
-            "{} was not allowed to run as a wallpaper, or it changed since; apply it again in the window",
-            program.display()
-        );
-        let dir = program.parent().context("bad program path")?;
-        let stem = program.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let unity = dir.join("UnityPlayer.dll").is_file() || dir.join(format!("{stem}_Data")).is_dir();
-        let mut command = std::process::Command::new(program);
-        command.current_dir(dir);
-        if unity {
-            // Unity draws into the window it is given, filling it.
-            command.arg("-parentHWND").arg((window as isize).to_string());
-        }
-        let child = command.spawn().with_context(|| format!("cannot start {}", program.display()))?;
-        assign(start.job, &child);
-        Ok(View::Program { child, adopted: unity })
-    }
-
     /// `out_of_sight`: covered or behind the lock screen, not just paused.
     fn pause(&mut self, pause: bool, out_of_sight: bool) {
         if let Some(before) = &mut self.before {
@@ -1007,7 +950,6 @@ impl Slot {
         let done = match &mut self.view {
             View::Mpv { pipe, .. } => mpv_command(pipe, &format!("{{\"command\":[\"set_property\",\"pause\",{pause}]}}")),
             View::Web(_) => true,
-            View::Program { child, .. } => suspend(child, pause),
             View::Live { .. } => {
                 let name = wide(PAUSE_PROPERTY);
                 // SAFETY: a property of our own window; the value is only a flag.
@@ -1036,11 +978,6 @@ impl Slot {
                 web.mute(muted);
                 true
             }
-            // A program may begin to play a while after it starts: tried
-            // again with each update for a minute.
-            View::Program { child, .. } => {
-                crate::audio::mute_process(child.id(), muted) || self.started.elapsed() > Duration::from_secs(60)
-            }
             // A live scene plays nothing.
             View::Live { .. } => true,
         };
@@ -1054,28 +991,18 @@ impl Slot {
         // SAFETY: only asks whether the handle is still a window.
         let lost = unsafe { IsWindow(self.window.0) == 0 };
         lost || match &mut self.view {
-            View::Mpv { child, .. } | View::Program { child, .. } => child.try_wait().ok().flatten().is_some(),
+            View::Mpv { child, .. } => child.try_wait().ok().flatten().is_some(),
             // Its video takes over instead (`fall_back`).
             View::Web(_) | View::Live { .. } => false,
         }
     }
 
-    /// Run the page's timers and mouse; move a program's window into ours.
+    /// Run the page's timers and mouse.
     /// `false` when the view has died.
     fn tick(&mut self, now: Instant) -> bool {
         self.come_forward();
         match &mut self.view {
             View::Web(web) => web.tick(now),
-            View::Program { child, adopted } if !*adopted => {
-                if let Some(found) = top_window_of(child.id()) {
-                    adopt(self.window.0, found, &self.rect);
-                    *adopted = true;
-                } else if self.started.elapsed() > Duration::from_secs(30) {
-                    // It never made a window: it draws by itself somehow.
-                    *adopted = true;
-                }
-                true
-            }
             _ => true,
         }
     }
@@ -1085,73 +1012,11 @@ fn to_rect(r: &RECT) -> windows::Win32::Foundation::RECT {
     windows::Win32::Foundation::RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
 }
 
-/// Stop or go on with every thread of a wallpaper program, as a debugger does.
-fn suspend(child: &Child, pause: bool) -> bool {
-    #[link(name = "ntdll")]
-    extern "system" {
-        fn NtSuspendProcess(process: HANDLE) -> i32;
-        fn NtResumeProcess(process: HANDLE) -> i32;
-    }
-    use std::os::windows::io::AsRawHandle;
-    let handle = child.as_raw_handle() as HANDLE;
-    // SAFETY: the handle belongs to the child, which we started with full rights.
-    let status = unsafe {
-        if pause {
-            NtSuspendProcess(handle)
-        } else {
-            NtResumeProcess(handle)
-        }
-    };
-    status >= 0
-}
-
 fn assign(job: HANDLE, child: &Child) {
     // SAFETY: the handle belongs to the child just started.
     unsafe {
         use std::os::windows::io::AsRawHandle;
         AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE);
-    }
-}
-
-/// The main visible window of a process, if it has made one.
-fn top_window_of(pid: u32) -> Option<HWND> {
-    struct Find {
-        pid: u32,
-        found: HWND,
-    }
-    unsafe extern "system" fn each(window: HWND, find: LPARAM) -> BOOL {
-        let find = &mut *(find as *mut Find);
-        let mut owner = 0;
-        GetWindowThreadProcessId(window, &mut owner);
-        if owner == find.pid && IsWindowVisible(window) != 0 && GetWindow(window, GW_OWNER).is_null() {
-            find.found = window;
-            return FALSE;
-        }
-        TRUE
-    }
-    let mut find = Find { pid, found: std::ptr::null_mut() };
-    // SAFETY: the callback only runs during the call.
-    unsafe { EnumWindows(Some(each), &mut find as *mut _ as LPARAM) };
-    (!find.found.is_null()).then_some(find.found)
-}
-
-/// Put a program's window into a wallpaper window, without frame, filling it.
-fn adopt(parent: HWND, child: HWND, rect: &RECT) {
-    // SAFETY: window calls on handles that are checked by Windows.
-    unsafe {
-        let style = GetWindowLongW(child, GWL_STYLE) as u32;
-        let style = (style & !(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_CHILD;
-        SetWindowLongW(child, GWL_STYLE, style as i32);
-        SetParent(child, parent);
-        SetWindowPos(
-            child,
-            std::ptr::null_mut(),
-            0,
-            0,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
-            SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-        );
     }
 }
 
@@ -1982,7 +1847,17 @@ mod tests {
     }
 
     #[test]
-    fn pages_and_programs_survive_a_round_trip() {
+    fn a_program_of_an_earlier_version_takes_no_other_wallpaper_with_it() {
+        let old = serde_json::json!({
+            "all": {"program": "C:\\p\\sheep.exe"},
+            "screens": {"0": {"program": "C:\\p\\sheep.exe"}, "1": "C:\\a\\v.mp4"}
+        });
+        let shown = Shown::read(old).unwrap();
+        assert_eq!((shown.get(0), shown.get(1)), (None, Some(&Show::File(PathBuf::from(r"C:\a\v.mp4")))));
+    }
+
+    #[test]
+    fn pages_survive_a_round_trip() {
         let shown = Shown {
             all: Some(Show::Page {
                 page: "C:\\w\\index.html".into(),
@@ -1992,7 +1867,7 @@ mod tests {
                 internet: false,
                 scene: None,
             }),
-            screens: [(2, Show::Program { program: "C:\\p\\sheep.exe".into() })].into(),
+            screens: [(2, Show::File("C:\\p\\sheep.mp4".into()))].into(),
             span: false,
         };
         let back: Shown = serde_json::from_str(&serde_json::to_string(&shown).unwrap()).unwrap();

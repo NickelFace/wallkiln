@@ -432,17 +432,6 @@ fn web_folder(page: &Path) -> Option<PathBuf> {
     Some(root.join(relative.components().next()?))
 }
 
-/// Run a wallpaper that is a program, after the user has allowed it.
-pub fn apply_program(program: &Path) -> Result<()> {
-    let program = real(program)?;
-    anyhow::ensure!(
-        crate::win::program_allowed(&program),
-        "this wallpaper is a program ({}); it runs only after you allow it: apply it in the WallKiln window, or add --allow-program",
-        program.display()
-    );
-    show(Show::Program { program })
-}
-
 /// `file:///C:/…` URL with every unusual byte percent-encoded.
 pub(crate) fn file_url(path: &Path) -> String {
     let mut url = String::from("file:///");

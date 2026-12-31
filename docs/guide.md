@@ -36,7 +36,7 @@ An archive or folder may have up to 4 GB and 20,000 files.
   react to sound or the mouse are drawn live. `wallkiln check <folder>` says which parts of a scene are not supported.
 - **Web page** runs in an embedded browser. It sees only its own files. A page reaches the internet only when you allow it in its
   settings on Windows. On Linux see [Plasma plugins](plugins.md).
-- **Program** runs with your rights, so WallKiln asks before it starts one. Say yes only to programs you trust.
+- **Program** (`.exe`) is not run: a program can do anything on the computer. The library shows it as not supported.
 
 ## Settings of a wallpaper
 
