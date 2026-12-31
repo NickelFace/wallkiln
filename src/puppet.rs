@@ -13,6 +13,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 use crate::model::{self, Mat, Reader};
+use crate::swing::{Air, Swing, Swinging};
 use crate::we::{numbers, plain};
 
 /// Where a bone is, seen from its parent: position, angles, size.
@@ -56,8 +57,10 @@ pub struct Puppet {
     animations: Vec<Animation>,
     points: Vec<Point>,
     pub indices: Vec<u16>,
-    /// Some of its bones should swing by themselves; they only follow the others here.
-    pub swings: bool,
+    /// How bones swing by themselves.
+    swings: Vec<Option<Swing>>,
+    /// Some are chains that reach for a point or hang as a rope; they only follow the others here.
+    pub chains: bool,
 }
 
 /// An animation that a scene plays on a puppet.
@@ -201,7 +204,7 @@ impl Puppet {
         }
         let mut parents = Vec::new();
         let mut bound = Vec::new();
-        let mut swings = false;
+        let (mut swings, mut chains) = (Vec::new(), false);
         for i in 0..count {
             r.text()?;
             r.u32()?;
@@ -210,9 +213,9 @@ impl Puppet {
                 bail!("a bone has a wrong size");
             }
             bound.push(floats::<16>(&mut r)?);
-            // How it swings: one that does has a mass.
-            let swing: Value = serde_json::from_str(&r.text()?).unwrap_or_default();
-            swings |= swing["m"].is_number();
+            let settings: Value = serde_json::from_str(&r.text()?).unwrap_or_default();
+            swings.push(Swing::of(&settings));
+            chains |= settings["ik"] == true;
             parents.push(match parent {
                 p if p < i => Some(p),
                 0xffff_ffff => None,
@@ -251,7 +254,7 @@ impl Puppet {
         if points.iter().flat_map(|p| p.pulls).any(|(bone, weight)| bone >= count && weight != 0.0) {
             bail!("the triangles follow bones that are not there");
         }
-        Ok(Puppet { bones, animations, points, indices: mesh.indices.clone(), swings })
+        Ok(Puppet { bones, animations, points, indices: mesh.indices.clone(), swings, chains })
     }
 
     /// Seconds after which all of it starts over, as far as one number can say it.
@@ -264,8 +267,12 @@ impl Puppet {
         self.animations.iter().find(|a| a.id == play.animation)
     }
 
-    /// How each bone has moved the picture at `time`.
-    fn moved(&self, plays: &[Play], time: f32) -> Vec<Mat> {
+    pub fn swings(&self) -> bool {
+        self.swings.iter().any(Option::is_some)
+    }
+
+    /// Where each bone is at `time`, seen from its parent.
+    fn posed(&self, plays: &[Play], time: f32) -> Vec<Mat> {
         let plays: Vec<_> = plays.iter().filter_map(|p| Some((p, self.animation(p)?))).collect();
         let poses = self.bones.iter().enumerate().map(|(i, bone)| {
             let mut now = bone.rest;
@@ -285,15 +292,18 @@ impl Puppet {
             }
             matrix(&now)
         });
-        let parents: Vec<_> = self.bones.iter().map(|b| b.parent).collect();
-        let world = in_picture(&parents, &poses.collect::<Vec<_>>());
-        world.iter().zip(&self.bones).map(|(w, b)| model::mul(w, &b.unbind)).collect()
+        poses.collect()
     }
 
     /// The points at `time` as `x y z u v`, the position in parts of a picture of this size, from its
-    /// top left.
-    pub fn vertices(&self, plays: &[Play], time: f32, size: (f32, f32)) -> Vec<f32> {
-        let bones = self.moved(plays, time);
+    /// top left. `swinging` is what its bones remember, and with it the place of the picture in its own points.
+    pub fn vertices(&self, plays: &[Play], time: f32, size: (f32, f32), swinging: Option<(&mut Swinging, [f32; 2], &Air)>) -> Vec<f32> {
+        let parents: Vec<_> = self.bones.iter().map(|b| b.parent).collect();
+        let world = match swinging {
+            Some((s, body, air)) if self.swings() => s.at(time, body, air, &parents, &self.swings, |t| self.posed(plays, t)),
+            _ => in_picture(&parents, &self.posed(plays, time)),
+        };
+        let bones: Vec<Mat> = world.iter().zip(&self.bones).map(|(w, b)| model::mul(w, &b.unbind)).collect();
         let mut out = Vec::with_capacity(self.points.len() * 5);
         for Point { at: [x, y], uv, pulls } in &self.points {
             let mut to = [0.0; 2];
@@ -388,7 +398,7 @@ pub(crate) mod tests {
 
     /// Where the top right corner is, in points of the square from its middle.
     fn corner(p: &Puppet, plays: &[Play], time: f32) -> [f32; 2] {
-        let v = p.vertices(plays, time, (100.0, 100.0));
+        let v = p.vertices(plays, time, (100.0, 100.0), None);
         assert_eq!((v[0], v[1]), (0.0, 0.0), "the left half stays");
         [(v[5] - 0.5) * 100.0, (0.5 - v[6]) * 100.0].map(|v| (v * 100.0).round() / 100.0)
     }
@@ -396,7 +406,7 @@ pub(crate) mod tests {
     #[test]
     fn points_follow_their_bones() {
         let p = Puppet::read(&file(false, &[(7, "loop", 20.0), (8, "mirror", 20.0), (9, "single", 20.0)])).unwrap();
-        assert_eq!((p.bones.len(), p.animations.len(), p.indices.len(), p.swings), (2, 3, 6, false));
+        assert_eq!((p.bones.len(), p.animations.len(), p.indices.len(), p.swings(), p.chains), (2, 3, 6, false, false));
         assert_eq!(corner(&p, &[], 1.0), [50.0, 50.0]);
         assert_eq!(corner(&p, &[play(5, false, 1.0, 1.0)], 1.0), [50.0, 50.0], "an animation that is not there");
         let at = |id, time| corner(&p, &[play(id, false, 1.0, 1.0)], time)[0];

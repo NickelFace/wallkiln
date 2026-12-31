@@ -62,6 +62,7 @@ mod sound;
 mod standin;
 mod storage;
 mod support;
+mod swing;
 #[cfg(target_os = "linux")]
 mod system;
 mod tex;
