@@ -64,16 +64,15 @@ In scenes made for Wallpaper Engine:
   and bones that swing by themselves do so, but ropes and limbs that reach for a point only follow the others, and other
   layers cannot be fixed to a bone.
 - Some particle steps. 44 kinds work. Flocks (`boids`), collisions with models and particles from a picture are among those left out.
-- Scripts that move bones.
 - Fog, wind and gravity of a scene, and the zoom of a flat scene's camera, set from a script.
-- More than four lights in a 3D scene, and lamps shining on the fluid effect.
+- In 3D scenes shadows, and spotlights, tubes and suns: every light shines as a bulb. Lamps do not shine on the fluid effect.
 
 Wallpapers that are programs (`.exe`, Wallpaper Engine's type "application") are not run on either system: a program can do
 anything on the computer. The library shows them as not supported.
 
 The desktop widget is a part of Plasma, so there is none on Windows.
 
-`wallkiln check <folder>` says which of these a scene needs, apart from the number of lights.
+`wallkiln check <folder>` says which of these a scene needs, apart from the lights.
 
 ## Install
 

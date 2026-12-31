@@ -387,7 +387,9 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
         }
     }
 
-    let reacts = !sound.is_empty() || !mouse.is_empty() || !scripts.is_empty();
+    // A camera with several flights takes minutes to come back to the first one.
+    let tours = plain(&root["general"]["orthogonalprojection"]).is_null() && crate::animate::flights(&files, &root["camera"]) > 1;
+    let reacts = !sound.is_empty() || !mouse.is_empty() || !scripts.is_empty() || tours;
     let mut gaps = Vec::new();
     let mut line = |what: &str, names: BTreeSet<String>| {
         if !names.is_empty() {

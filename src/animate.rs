@@ -137,12 +137,14 @@ const PRELUDE: &str = "#version 130
 const LIT: &str = "WALLKILN_LIGHTS";
 /// Newer shaders of models leave the lights to Wallpaper Engine (`#require LightingV1`). Here they are
 /// round lights and matt surfaces, without shadows.
+const MOST_LIGHTS: usize = 32;
 const LIGHTS: &str = "
-uniform vec3 u_lightAt[4];
-uniform vec4 u_lightColor[4];
+uniform int u_lights;
+uniform vec3 u_lightAt[32];
+uniform vec4 u_lightColor[32];
 vec3 PerformLighting_V1(vec3 at, vec3 albedo, vec3 normal, vec3 view, vec3 tint, vec3 f0, float roughness, float metallic) {
     vec3 sum = vec3(0.0);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 32 && i < u_lights; i++) {
         vec3 to = u_lightAt[i] - at;
         float far = max(length(to), 1e-4);
         float near = clamp(1.0 - far / max(u_lightColor[i].w, 1e-4), 0.0, 1.0);
@@ -747,15 +749,25 @@ struct Look {
     up: [f32; 3],
 }
 
+/// One flight of the camera and how many seconds it lasts; after its last point it stands still.
+struct Flight {
+    looks: Vec<Look>,
+    length: f32,
+}
+
+/// How long the picture takes to go, and as long to come back, when the camera goes on to its next flight.
+/// Wallpaper Engine does not say how long it takes there.
+const CAMERA_FADE: f32 = 1.0;
+
 /// How the scene is looked at, for drawing 3D models.
 struct Camera {
     /// Projection, already turned upside down like the stored pictures.
     proj: Mat,
     /// `None` for a flat scene drawn in pixels.
-    path: Option<Vec<Look>>,
+    path: Option<Vec<Flight>>,
     ambient: [f32; 3],
     skylight: [f32; 3],
-    /// Position, then colour and radius, of up to four lights.
+    /// Position, then colour and radius, of up to `MOST_LIGHTS` lights.
     lights: Vec<([f32; 3], [f32; 4])>,
 }
 
@@ -1601,6 +1613,8 @@ struct Renderer {
     grab: glow::Program,
     /// Copies a whole picture as it is.
     same: glow::Program,
+    /// One colour over everything.
+    plain: glow::Program,
     bend: glow::Program,
     /// A copy of the canvas for particles that read what is behind them.
     behind: Target,
@@ -1827,9 +1841,13 @@ impl Renderer {
             gpu.set(program, "g_ViewUp", &up);
             gpu.set(program, "g_LightAmbientColor", &cam.ambient);
             gpu.set(program, "g_LightSkylightColor", &cam.skylight);
+            gpu.set(program, "u_lights", &[cam.lights.len() as f32]);
             for (i, (pos, color)) in cam.lights.iter().enumerate() {
-                gpu.set(program, &format!("g_LightsPosition[{i}]"), pos);
-                gpu.set(program, &format!("g_LightsColorRadius[{i}]"), color);
+                // Older shaders know four.
+                if i < 4 {
+                    gpu.set(program, &format!("g_LightsPosition[{i}]"), pos);
+                    gpu.set(program, &format!("g_LightsColorRadius[{i}]"), color);
+                }
                 gpu.set(program, &format!("u_lightAt[{i}]"), pos);
                 gpu.set(program, &format!("u_lightColor[{i}]"), color);
             }
@@ -1898,6 +1916,14 @@ impl Renderer {
         }
         if let Some(bloom) = self.bloom.as_ref().filter(|b| b.on) {
             bloom.draw(gpu, self.canvas);
+        }
+        let fades = plain(&self.general["camerafade"]).as_bool() == Some(true);
+        let covered = self.camera.as_ref().filter(|_| fades).map_or(0.0, |c| c.covered(time));
+        if covered > 0.0 {
+            // As its own shader for this does: the colour of the scheme, a little darker.
+            let scheme = self.stage.loader.files.settings.get("schemecolor").map_or([0.0; 3], |v| vec3(v, [0.0; 3]));
+            gpu.set(self.plain, "u_colour", &[scheme[0] * 0.7, scheme[1] * 0.7, scheme[2] * 0.7, covered]);
+            gpu.draw(self.plain, self.canvas, &[], Blend::Alpha);
         }
         if let Some(c) = &self.colours {
             c.draw(gpu, self.same, self.canvas);
@@ -2191,7 +2217,7 @@ impl Renderer {
                 Change::Camera(eye, center, up, _) => {
                     // A flat scene has no such camera.
                     if let Some(path) = self.camera.as_mut().and_then(|c| c.path.as_mut()) {
-                        *path = vec![Look { time: 0.0, eye, center, up }];
+                        *path = vec![Flight { looks: vec![Look { time: 0.0, eye, center, up }], length: 0.0 }];
                     }
                 }
                 Change::Effect(id, index, visible) => {
@@ -3115,6 +3141,7 @@ void main() {
         WHOLE,
         "#version 130\nuniform sampler2D g_Texture0; in vec2 v_uv;\nvoid main() { gl_FragColor = texture2D(g_Texture0, v_uv); }",
     )?;
+    let covering = gpu.program(WHOLE, "#version 130\nuniform vec4 u_colour;\nvoid main() { gl_FragColor = u_colour; }")?;
     let behind = gpu.target(canvas.tex.w, canvas.tex.h)?;
     let black = gpu.texture(1, 1, Some(&[0, 0, 0, 255]), true)?;
     let mix = gpu.program(
@@ -3269,6 +3296,7 @@ void main() {
             put,
             grab,
             same,
+            plain: covering,
             bend,
             behind,
             camera,
@@ -3328,9 +3356,36 @@ fn object_matrix(objects: &HashMap<i64, Value>, object: &Value) -> Option<Mat> {
 }
 
 impl Camera {
+    /// The flight at a moment, the time within it, and how long it lasts. They follow each other, over and over.
+    fn flight(&self, time: f32) -> Option<(&[Look], f32, f32)> {
+        let all = self.path.as_deref()?;
+        if all.len() < 2 {
+            return Some((&all.first()?.looks, time, f32::INFINITY));
+        }
+        let mut left = time.max(0.0) % all.iter().map(|f| f.length).sum::<f32>();
+        let one = all.iter().find(|f| {
+            let here = left < f.length;
+            left -= if here { 0.0 } else { f.length };
+            here
+        });
+        one.or(all.last()).map(|f| (&f.looks[..], left, f.length))
+    }
+
+    /// How much of the picture is covered at a moment because the camera is about to leave, or has just come.
+    fn covered(&self, time: f32) -> f32 {
+        match (self.flight(time), &self.path) {
+            (Some((_, at, length)), Some(all)) if all.len() > 1 => {
+                // Nothing goes before the very first picture.
+                let come = if time < all[0].length { 1.0 } else { at / CAMERA_FADE };
+                1.0 - come.min((length - at) / CAMERA_FADE).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        }
+    }
+
     /// View matrix, eye, right and up at a moment of the camera's path.
     fn view(&self, time: f32) -> (Mat, [f32; 3], [f32; 3], [f32; 3]) {
-        let Some(path) = &self.path else {
+        let Some((path, time, _)) = self.flight(time) else {
             return (model::IDENTITY, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         };
         let next = path.iter().position(|k| k.time > time).unwrap_or(path.len());
@@ -3349,23 +3404,31 @@ impl Camera {
     }
 }
 
-/// The camera's first recorded flight (`camera.paths`), or where it stands.
-fn camera_path(files: &Files, camera: &Value) -> Vec<Look> {
+/// How many flights of the camera a scene has: with more than one it is drawn live, as no video lasts that long.
+pub fn flights(files: &Files, camera: &Value) -> usize {
+    camera_path(files, camera).len()
+}
+
+/// The camera's recorded flights (`camera.paths`), or where it stands.
+fn camera_path(files: &Files, camera: &Value) -> Vec<Flight> {
     let look = |t: &Value, time: f32| Look {
         time,
         eye: vec3(&t["eye"], [0.0, 0.0, 1.0]),
         center: vec3(&t["center"], [0.0; 3]),
         up: vec3(&t["up"], [0.0, 1.0, 0.0]),
     };
-    let flight =
-        camera["paths"].as_array().into_iter().flatten().filter_map(|p| files.json(p.as_str()?)).find_map(|f| f["paths"].get(0).cloned());
-    let path: Vec<Look> = flight
-        .iter()
-        .flat_map(|p| p["transforms"].as_array().cloned().unwrap_or_default())
-        .map(|t| look(&t, numbers(&t["timestamp"]).first().copied().unwrap_or(0.0)))
+    let number = |v: &Value| numbers(v).first().copied().filter(|n| n.is_finite());
+    let written = camera["paths"].as_array().into_iter().flatten().filter_map(|p| files.json(p.as_str()?));
+    let paths = written.flat_map(|f| f["paths"].as_array().cloned().unwrap_or_default());
+    let path: Vec<Flight> = paths
+        .filter_map(|p| {
+            let looks: Vec<Look> = p["transforms"].as_array()?.iter().map(|t| look(t, number(&t["timestamp"]).unwrap_or(0.0))).collect();
+            let length = number(&p["duration"]).unwrap_or(0.0).max(looks.last()?.time).max(0.1);
+            Some(Flight { looks, length })
+        })
         .collect();
     if path.is_empty() {
-        vec![look(camera, 0.0)]
+        vec![Flight { looks: vec![look(camera, 0.0)], length: 0.0 }]
     } else {
         path
     }
@@ -3404,7 +3467,7 @@ fn scene_camera(root: &Value, files: &Files, objects: &HashMap<i64, Value>, scen
             let radius = numbers(&o["radius"]).first().copied().unwrap_or(1.0);
             Some(([m[12], m[13], m[14]], [r * k, g * k, b * k, radius]))
         })
-        .take(4)
+        .take(MOST_LIGHTS)
         .collect();
     Camera { proj, path, ambient: vec3(&general["ambientcolor"], [0.3; 3]), skylight: vec3(&general["skylightcolor"], [0.3; 3]), lights }
 }
@@ -4044,7 +4107,9 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
         puppets,
         root["objects"].as_array().into_iter().flatten().any(has_looks),
         swings,
-        crate::script::has_new_calls(&root),
+        // Or more lights than were drawn before that version.
+        crate::script::has_new_calls(&root)
+            || root["objects"].as_array().into_iter().flatten().filter(|o| o["light"].is_string()).count() > 4,
     ]
 }
 
@@ -4369,5 +4434,35 @@ mod tests {
         let key = |q| super::settings_key(&crate::we::Settings::from_project(&serde_json::json!({})), q);
         assert_ne!(key(q), key(super::Quality { ultra: true, ..q }));
         assert_ne!(of(zoom(1.0)), super::settings_key(&crate::we::Settings::from_project(&zoom(1.0)), smooth));
+    }
+
+    #[test]
+    fn the_camera_goes_from_flight_to_flight() {
+        use super::{camera_path, model, Camera, Files, Value};
+        use std::collections::HashMap;
+        let point = |time: f32, x: f32| serde_json::json!({"timestamp": time, "eye": format!("{x} 0 5"), "center": format!("{x} 0 0"), "up": "0 1 0"});
+        let flights = serde_json::json!({"paths": [
+            {"duration": 10, "transforms": [point(0.0, 0.0), point(10.0, 10.0)]}, {"duration": 30, "transforms": [point(0.0, 100.0), point(20.0, 200.0)]}]});
+        let files = Files {
+            pkg: HashMap::from([("a.json".to_owned(), flights.to_string().into_bytes())]),
+            assets: None,
+            settings: Default::default(),
+        };
+        let camera = |paths: Value| Camera {
+            proj: model::IDENTITY,
+            path: Some(camera_path(&files, &serde_json::json!({"eye": "7 0 1", "paths": paths}))),
+            ambient: [0.0; 3],
+            skylight: [0.0; 3],
+            lights: Vec::new(),
+        };
+        let tour = camera(serde_json::json!(["a.json"]));
+        for (time, x) in [(0.0, 0.0), (5.0, 5.0), (10.0, 100.0), (20.0, 150.0), (35.0, 200.0), (45.0, 5.0)] {
+            assert_eq!(tour.view(time).1[0], x, "after {time} s");
+        }
+        for (time, covered) in [(0.0, 0.0), (5.0, 0.0), (9.5, 0.5), (10.0, 1.0), (10.25, 0.75), (39.5, 0.5), (40.0, 1.0)] {
+            assert!((tour.covered(time) - covered).abs() < 1e-3, "after {time} s: {}", tour.covered(time));
+        }
+        let still = camera(Value::Null);
+        assert_eq!((still.view(99.0).1[0], still.covered(0.0)), (7.0, 0.0));
     }
 }
