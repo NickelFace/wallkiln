@@ -21,6 +21,7 @@ pub struct Layout {
     pub bones: Option<usize>,
     pub uv: Option<usize>,
     pub uv2: Option<usize>,
+    pub color: Option<usize>,
 }
 
 impl Layout {
@@ -38,18 +39,68 @@ impl Layout {
         // 0x20 brings a second pair of texture coordinates, and the first with it.
         let uv = take(8 | 0x20, 2);
         let uv2 = take(0x20, 2);
-        Layout { stride: at, normal, tangent, bones, uv, uv2 }
+        Layout { stride: at, normal, tangent, bones, uv, uv2, color: None }
+    }
+
+    /// The parts as scripts name them (`IModelData.POSITION` and the others), in their order.
+    pub fn named(format: &[&str]) -> Result<Layout> {
+        let mut l = Layout { stride: 0, normal: None, tangent: None, bones: None, uv: None, uv2: None, color: None };
+        for (i, part) in format.iter().enumerate() {
+            let at = l.stride;
+            l.stride += match *part {
+                "position" if i == 0 => 3,
+                "normal" => {
+                    l.normal = Some(at);
+                    3
+                }
+                "tangentSigned" => {
+                    l.tangent = Some(at);
+                    4
+                }
+                "uv" => {
+                    l.uv = Some(at);
+                    2
+                }
+                "uvVec4" => {
+                    (l.uv, l.uv2) = (Some(at), Some(at + 2));
+                    4
+                }
+                "color" => {
+                    l.color = Some(at);
+                    4
+                }
+                other => bail!("vertices with {other} in place {i}"),
+            };
+        }
+        if l.stride == 0 {
+            bail!("vertices without a position");
+        }
+        Ok(l)
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Mesh {
     pub material: String,
     /// The material of each skin, the first being `material`; a scene object picks one (`skin`).
     pub skins: Vec<String>,
     pub layout: Layout,
     pub vertices: Vec<f32>,
-    pub indices: Vec<u16>,
+    pub indices: Vec<u32>,
+}
+
+impl Mesh {
+    /// Whether its vertices are whole and its triangles have all their corners.
+    pub fn check(&self) -> Result<()> {
+        if !self.vertices.len().is_multiple_of(self.layout.stride) {
+            bail!("{} numbers are not whole vertices of {}", self.vertices.len(), self.layout.stride);
+        }
+        let n = self.vertices.len() / self.layout.stride;
+        if self.indices.iter().any(|&i| i as usize >= n) {
+            bail!("triangles point past the {n} vertices");
+        }
+        Ok(())
+    }
 }
 
 pub struct Reader<'a> {
@@ -130,7 +181,7 @@ fn read(data: &[u8], per_mesh_flags: bool) -> Result<Vec<Mesh>> {
         }
         let vertices: Vec<f32> = r.bytes(size)?.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
         let size = r.u32()? as usize;
-        let indices: Vec<u16> = r.bytes(size)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        let indices: Vec<u32> = r.bytes(size)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c) as u32).collect();
         let n = vertices.len() / layout.stride;
         if indices.iter().any(|&i| i as usize >= n) {
             bail!("triangles of {material} point past its vertices");
@@ -295,7 +346,7 @@ mod tests {
         let meshes = parse(&model(0x9, &v, &[0, 1, 2, 0, 2, 3])).unwrap();
         assert_eq!(meshes.len(), 1);
         assert_eq!(meshes[0].material, "materials/a.json");
-        assert_eq!(meshes[0].layout, Layout { stride: 5, normal: None, tangent: None, bones: None, uv: Some(3), uv2: None });
+        assert_eq!(meshes[0].layout, Layout { stride: 5, normal: None, tangent: None, bones: None, uv: Some(3), uv2: None, color: None });
         assert_eq!(meshes[0].vertices.len(), 20);
         assert_eq!(meshes[0].indices, [0, 1, 2, 0, 2, 3]);
     }
@@ -378,12 +429,15 @@ mod tests {
     #[test]
     fn knows_vertex_layouts() {
         assert_eq!(Layout::from_flags(0xb).stride, 8);
-        assert_eq!(Layout::from_flags(0xf), Layout { stride: 12, normal: Some(3), tangent: Some(6), bones: None, uv: Some(10), uv2: None });
+        assert_eq!(
+            Layout::from_flags(0xf),
+            Layout { stride: 12, normal: Some(3), tangent: Some(6), bones: None, uv: Some(10), uv2: None, color: None }
+        );
         assert_eq!(Layout::from_flags(0x27).stride, 14);
         assert_eq!(Layout::from_flags(0x27).uv2, Some(12));
         assert_eq!(
             Layout::from_flags(0x0180_0009),
-            Layout { stride: 13, normal: None, tangent: None, bones: Some(3), uv: Some(11), uv2: None }
+            Layout { stride: 13, normal: None, tangent: None, bones: Some(3), uv: Some(11), uv2: None, color: None }
         );
     }
 

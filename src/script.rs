@@ -35,6 +35,10 @@ pub enum Change {
     /// The camera: where it is, what it looks at, which way is up, and its zoom.
     Camera([f32; 3], [f32; 3], [f32; 3], f32),
     Create(Value),
+    /// The shapes scripts made for models, by their number; `None`: no longer needed.
+    Model(i64, Option<Vec<crate::model::Mesh>>),
+    /// New vertices or triangles for one of these shapes.
+    Mesh(i64, usize, Option<Vec<f32>>, Option<Vec<u32>>),
     Destroy(i64),
     /// All layers, from back to front.
     Order(Vec<i64>),
@@ -159,6 +163,26 @@ fn changes(text: &str) -> Vec<Change> {
     list.iter().filter_map(change).collect()
 }
 
+fn floats(v: &Value) -> Vec<f32> {
+    v.as_array().into_iter().flatten().map(|n| n.as_f64().unwrap_or(0.0) as f32).collect()
+}
+
+fn whole(v: &Value) -> Vec<u32> {
+    v.as_array().into_iter().flatten().map(|n| n.as_f64().map_or(u32::MAX, |n| n as u32)).collect()
+}
+
+/// A shape of `createModelData`. Without `indices` every three vertices are a triangle.
+fn shape(v: &Value) -> Result<crate::model::Mesh> {
+    use crate::model::{Layout, Mesh};
+    let format: Vec<&str> = v["format"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let layout = Layout::named(&format)?;
+    let vertices = floats(&v["vertices"]);
+    let indices = if v["indices"].is_array() { whole(&v["indices"]) } else { (0..(vertices.len() / layout.stride) as u32).collect() };
+    let mesh = Mesh { material: v["material"].as_str().unwrap_or_default().to_owned(), skins: Vec::new(), layout, vertices, indices };
+    mesh.check()?;
+    Ok(mesh)
+}
+
 fn change(c: &Value) -> Option<Change> {
     let id = || c[1].as_i64();
     let index = |i: usize| c[i].as_u64().map(|n| n as usize);
@@ -179,6 +203,20 @@ fn change(c: &Value) -> Option<Change> {
             Change::Camera(three(1)?, three(2)?, three(3)?, c[4].as_f64()? as f32)
         }
         "create" => Change::Create(c[1].clone()),
+        "model" => {
+            let shapes = c[2].as_array().map(|s| s.iter().map(shape).collect::<Result<Vec<_>>>());
+            match shapes.transpose() {
+                Ok(shapes) => Change::Model(id()?, shapes),
+                Err(e) => {
+                    log::warn!("a model made by a script cannot be drawn: {e:#}");
+                    return None;
+                }
+            }
+        }
+        "mesh" => {
+            let indices = c[4].is_array().then(|| whole(&c[4]));
+            Change::Mesh(id()?, index(2)?, c[3].is_array().then(|| floats(&c[3])), indices)
+        }
         "destroy" => Change::Destroy(id()?),
         "order" => Change::Order(c[1].as_array()?.iter().filter_map(Value::as_i64).collect()),
         "sound" => Change::Sound(id()?, text(2)?),
@@ -226,6 +264,8 @@ const ENGINE: &[&str] = &[
     "setTimeout",
     "setInterval",
     "openUserShortcut",
+    "animate",
+    "isObjectValid",
     "isDesktopDevice",
     "isMobileDevice",
     "isWallpaper",
@@ -244,6 +284,9 @@ const SCENE: &[&str] = &[
     "enumerateLayers",
     "getInitialLayerConfig",
     "createLayer",
+    "duplicateLayer",
+    "createModelData",
+    "destroyModelData",
     "destroyLayer",
     "sortLayer",
     "getAnimation",
@@ -311,6 +354,12 @@ const METHODS: &[&str] = &[
     "setBlendShapeWeight",
     "applyBonePhysicsImpulse",
     "transformAttachmentToTexture",
+    "setBlendParameter",
+    "getBlendParameter",
+    "resetBlendParameter",
+    "resetBlendParameters",
+    "requestTarget",
+    "executeMaterialFunction",
 ];
 /// What scripts could not do with layers and particles before `LAYERS_VERSION` of the videos.
 const LAYER_CALLS: &[&str] = &["emitParticles", "lookAt", "lookAtYaw", "getTransformMatrix", "rotateObjectSpace", "play", "pause", "stop"];
@@ -321,6 +370,26 @@ pub fn turns_layers(objects: &Value) -> bool {
     scripts.iter().any(|s| {
         let code = without_comments(s);
         code.contains("Mat3") || code.contains("Mat4") || LAYER_CALLS.iter().any(|n| code.contains(&format!(".{n}(")))
+    })
+}
+
+/// What scripts could not do before `CALLS_VERSION` of the videos. New layers took no vectors.
+const NEW_CALLS: &[&str] = &[
+    "engine.animate",
+    "isObjectValid(",
+    "duplicateLayer(",
+    "createLayer(",
+    "createModelData(",
+    "lookAtSmooth(",
+    "lookAtYawSmooth(",
+    "setMaterialProperty(",
+];
+pub fn has_new_calls(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    crate::support::find_scripts(root, &mut scripts);
+    scripts.iter().any(|s| {
+        let code = without_comments(s);
+        NEW_CALLS.iter().any(|n| code.contains(n))
     })
 }
 
@@ -635,6 +704,90 @@ mod tests {
             ]
         );
         assert_eq!(s.frame(&at(0.0)), vec![Change::Destroy(8)]);
+    }
+
+    #[test]
+    fn a_value_changes_over_time_and_says_when_it_is_done() {
+        let script = "let log = []; const say = () => { thisLayer.text = log.join(' '); };
+            export function init() {
+                const o = {seconds: 1, onComplete: () => log.push('done'), onCancelled: () => log.push('stopped')};
+                engine.animate(thisLayer, 'alpha', 0, o).then(() => { log.push('then'); say(); });
+                engine.animate(thisLayer, 'scale', new Vec3(1), new Vec3(3), {milliseconds: 1000, easing: IEngineAnimationOptions.EASING_EASE_IN});
+                const stop = engine.animate(() => 0, (v) => log.push(v), 1, o);
+                log.push(stop(), stop());
+                try { engine.animate(thisLayer, 'alpha', 1, {seconds: -1}); } catch (e) { log.push(e.name); }
+                engine.animate(thisLayer, 'pointsize', 40, {seconds: 0, delayseconds: 1});
+            }";
+        let (s, first) = Scripts::start(&host(json!([{"id": 1, "text": {"script": script, "value": ""}}]))).unwrap();
+        assert!(first.is_empty(), "{first:?}");
+        let layer = |name: &str, v: Value| Change::Layer(1, name.into(), v);
+        assert_eq!(s.frame(&at(0.5)), vec![layer("alpha", json!(0.5)), layer("scale", json!([1.5, 1.5, 1.5]))]);
+        let words = layer("text", json!("true false TypeError stopped done then"));
+        assert_eq!(
+            s.frame(&at(1.0)),
+            vec![layer("alpha", json!(0)), words, layer("scale", json!([3, 3, 3])), layer("pointsize", json!(40))]
+        );
+        assert!(s.frame(&at(1.5)).is_empty());
+    }
+
+    #[test]
+    fn layers_are_copied_with_their_children_and_scripts() {
+        let counts = "export function init() { shared.n = (shared.n || 0) + 1; }";
+        let script = "export function init() {
+                const a = thisScene.getLayer('a'); a.origin = new Vec3(5, 6, 0); a.angles = new Vec3(0, 0, 180);
+                const b = thisScene.duplicateLayer(a);
+                const near = thisScene.createLayer({text: 'x', origin: a.origin}, IScene.BEFORE);
+                thisScene.destroyLayer(a);
+                thisLayer.text = [shared.n, b.id, b.origin, Math.round(b.angles.z), b.getChildren().map((c) => c.id), near.origin,
+                    thisScene.enumerateLayers().map((l) => l.id), engine.isObjectValid(a), engine.isObjectValid(b)].join('|');
+            }";
+        let objects = json!([
+            {"id": 1, "name": "a", "origin": {"script": counts, "value": "1 2 0"}},
+            {"id": 2, "parent": 1, "image": "models/coin.json"},
+            {"id": 3, "text": {"script": script, "value": ""}},
+        ]);
+        let (_, first) = Scripts::start(&host(objects)).unwrap();
+        let text = first.iter().rev().find_map(|c| if let Change::Layer(3, _, v) = c { v.as_str() } else { None });
+        assert_eq!(text, Some("2|4|5 6 0|180|5|5 6 0|2,4,5,6,3|false|true"));
+        let made: Vec<i64> = first.iter().filter_map(|c| if let Change::Create(o) = c { o["id"].as_i64() } else { None }).collect();
+        assert_eq!(made, [4, 5, 6]);
+    }
+
+    #[test]
+    fn layers_turn_slowly_and_keep_their_place_under_a_new_parent() {
+        let script = "export function init() { thisLayer.setParent('p', true); thisLayer.name; }
+            export function update() { const t = thisScene.getLayer('t'); t.lookAtSmooth(new Vec3(100, 0, 0), 90);
+                const at = thisLayer.getTransformMatrix().translation();
+                thisLayer.text = [t.angles.y.toFixed(1), at.x.toFixed(2), at.y.toFixed(2), thisLayer.origin.x.toFixed(2)].join(' '); }";
+        let objects = json!([
+            {"id": 1, "origin": "30 10 0", "text": {"script": script, "value": ""}},
+            {"id": 2, "name": "p", "origin": "10 10 0", "scale": "2 2 2", "angles": "0 0 1"},
+            {"id": 3, "name": "t"},
+        ]);
+        let (s, _) = Scripts::start(&host(objects)).unwrap();
+        let text =
+            |out: Vec<Change>| out.iter().find_map(|c| if let Change::Layer(1, _, v) = c { v.as_str().map(str::to_owned) } else { None });
+        assert_eq!(text(s.frame(&at(0.5))).as_deref(), Some("45.0 30.00 10.00 5.40"));
+        assert_eq!(text(s.frame(&at(1.0))).as_deref(), Some("90.0 30.00 10.00 5.40"));
+    }
+
+    #[test]
+    fn scripts_make_shapes() {
+        let script = "let data; export function init() {
+                data = thisScene.createModelData({shapes: [{vertexFormat: [IModelData.POSITION, IModelData.COLOR], material: engine.registerAsset('materials/a.json'),
+                    vertexBuffer: new Float32Array([0,0,0,1,1,1,1, 9,0,0,1,1,1,1, 0,9,0,1,1,1,1]), indexBuffer: new Uint16Array([0, 1, 2])}]});
+                thisScene.createLayer({model: data, perspective: true});
+            }
+            export function update() { data.applyData({indexBuffer: new Uint16Array([2, 1, 0])}); try { data.replaceData({}); } catch (e) { thisLayer.text = 'no'; } }
+            export function destroy() {}";
+        let (s, first) = Scripts::start(&host(json!([{"id": 1, "text": {"script": script, "value": ""}}]))).unwrap();
+        let [Change::Model(1, Some(shapes)), Change::Create(object)] = &first[..] else { panic!("{first:?}") };
+        assert_eq!((shapes[0].layout.stride, shapes[0].layout.color, &shapes[0].material[..]), (7, Some(3), "materials/a.json"));
+        assert_eq!((shapes[0].vertices.len(), &shapes[0].indices[..], &object["model"]), (21, &[0, 1, 2][..], &json!({"made": 1})));
+        let out = s.frame(&at(0.5));
+        assert_eq!(out, vec![Change::Mesh(1, 0, None, Some(vec![2, 1, 0])), Change::Layer(1, "text".into(), json!("no"))]);
+        // A triangle without a corner is not drawn.
+        assert!(changes(r#"[["model", 1, [{"format": ["position"], "vertices": [0, 0, 0], "indices": [0, 1, 2]}]]]"#).is_empty());
     }
 
     #[test]

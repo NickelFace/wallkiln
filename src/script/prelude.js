@@ -319,6 +319,8 @@
     // ── Videos that layers show ────────────────────────────────────────────
     // The renderer plays them by the same clock, and is told only of changes.
     const films = new Map();
+    // Copies of layers with a video, and the layers they were made from.
+    const shown = new Map();
     class Film {
         constructor(id, duration) {
             const now = { at: 0, rate: 1, loop: true, playing: true, ended: [] };
@@ -464,10 +466,15 @@
         get parallaxDepth() { const n = numbers(plain(this._object.parallaxDepth)); return new Vec2(n[0] || 0, n[1] || 0); }
         getParent() { return this._parent === null ? undefined : byId.get(this._parent); }
         getChildren() { return layers.filter((l) => l._parent === this.id); }
-        setParent(to) {
+        setParent(to, stay) {
+            const before = this.getTransformMatrix();
             const parent = typeof to === "object" && to ? to : to === undefined || to === null ? null : scene.getLayer(to);
             this._parent = parent ? parent.id : null;
             emit("layer", this.id, "parent", this._parent);
+            if (!stay) return;
+            const over = this.getParent(), own = over ? over.getTransformMatrix().inverse().multiply(before) : before;
+            const { translation, rotation, scale } = own.decompose();
+            [this.origin, this.angles, this.scale] = [translation, rotation, scale];
         }
         getEffect(which) {
             return typeof which === "number" ? this._effects[which] : this._effects.find((e) => e.name === which);
@@ -484,7 +491,7 @@
         // The GIF or sprite sheet this layer shows, if its picture is one.
         getTextureAnimation() { return gifs.get(this.id); }
         // The video this layer shows, if its picture is one.
-        getVideoTexture() { return films.get(this.id); }
+        getVideoTexture() { return films.get(shown.get(this.id) ?? this.id); }
         // Whether the system runs or not, this many particles come out at once.
         emitParticles(count) {
             if (this._object.particle) emit("particles", this.id, "emit", Math.max(1, Math.floor(+count) || 1));
@@ -502,7 +509,10 @@
         lookAt(center, up) { this._face(center, up, false); }
         // The same, but it only turns around `up`.
         lookAtYaw(center, up) { this._face(center, up, true); }
-        _face(center, up, level) {
+        // The same two, at so many degrees a second at most.
+        lookAtSmooth(center, speed, up) { this._face(center, up, false, speed ?? 360); }
+        lookAtYawSmooth(center, speed, up) { this._face(center, up, true, speed ?? 360); }
+        _face(center, up, level, speed) {
             const top = new Vec3(up ?? "0 1 0").normalize();
             let to = new Vec3(center).subtract(this.getTransformMatrix().translation());
             if (level) to = to.subtract(top.multiply(to.dot(top)));
@@ -510,9 +520,21 @@
             // No way to turn to its own place, or straight up.
             if (!(to.length() > 1e-6) || !(side.length() > 1e-6 * to.length())) return;
             const front = to.normalize(), x = side.normalize();
-            const turn = Mat4.fromBasis(x, front.cross(x), front), parent = this.getParent();
+            const parent = this.getParent();
+            let turn = Mat4.fromBasis(x, front.cross(x), front);
+            if (speed !== undefined) turn = turnTowards(this.getTransformMatrix().turn(), turn, Math.max(0, +speed || 0) * engine.frametime);
             this.angles = (parent ? parent.getTransformMatrix().turn().transpose().multiply(turn) : turn).extractEuler();
         }
+    }
+    // From one turn to another, by so many degrees at most.
+    function turnTowards(from, to, most) {
+        const by = to.multiply(from.transpose()), m = by.m;
+        const angle = Math.acos(Math.max(-1, Math.min(1, (m[0] + m[5] + m[10] - 1) / 2))) * DEG;
+        if (angle <= most) return to;
+        let axis = new Vec3(m[6] - m[9], m[8] - m[2], m[1] - m[4]);
+        // Half a turn has no such axis: any at a right angle to the front will do.
+        if (axis.length() < 1e-6) axis = from.up();
+        return Mat4.fromRotation(most, axis).multiply(from);
     }
     const defineVectors = (type, names) => {
         for (const k in names) Object.defineProperty(type.prototype, k, {
@@ -567,6 +589,13 @@
             emit("effect", this._layer.id, this._index, v);
         }
         getMaterialCount() { return (this._object.passes || []).length; }
+        // In every pass that has it.
+        setMaterialProperty(name, value) {
+            for (let i = 0; i < this.getMaterialCount(); i++) {
+                const material = this.getMaterial(i);
+                if (name in material) material[name] = value;
+            }
+        }
         // The shader values of one pass, by the names the scene gives them.
         getMaterial(i) {
             if (!this._materials[i]) {
@@ -595,6 +624,99 @@
 
     // ── The scene ──────────────────────────────────────────────────────────
     const order = () => emit("order", layers.map((l) => l.id));
+
+    // Shapes that scripts make themselves. The renderer keeps them by their numbers.
+    let modelId = 0;
+    const list = (v) => (v === undefined || v === null ? null : Array.from(v));
+    const shapesOf = (v) => (Array.isArray(v) ? v : v && Array.isArray(v.shapes) ? v.shapes : [v]);
+    class IModelData {
+        constructor(shapes) {
+            Object.defineProperties(this, { _id: { value: ++modelId }, _shapes: { value: [], writable: true } });
+            this._take(shapes);
+        }
+        _take(shapes) {
+            const before = this._shapes;
+            this._shapes = shapesOf(shapes).map((s, i) => s && { ...before[i], ...s }).filter(Boolean);
+            emit("model", this._id, this._shapes.map((s) => ({
+                material: (s.material && s.material.file) || (typeof s.material === "string" ? s.material : ""),
+                format: s.vertexFormat || ["position", "normal", "uv"],
+                vertices: list(s.vertexBuffer) || [], indices: list(s.indexBuffer),
+            })));
+        }
+        applyData(shapes) {
+            shapesOf(shapes).forEach((s, i) => {
+                if (!s || !this._shapes[i]) return;
+                for (const k of ["vertexBuffer", "indexBuffer"]) if (s[k]) this._shapes[i][k] = s[k];
+                emit("mesh", this._id, i, list(s.vertexBuffer), list(s.indexBuffer));
+            });
+        }
+        replaceData(shapes) {
+            if (updating) throw new Error("replaceData must not be called in update()");
+            this._take(shapes);
+        }
+    }
+    Object.assign(IModelData, { POSITION: "position", NORMAL: "normal", TANGENT_SIGNED: "tangentSigned", UV: "uv", UV_VEC4: "uvVec4", COLOR: "color" });
+    const IScene = { BEFORE: "before", AFTER: "after" };
+
+    // What scripts give for a new layer, as the scene would write it.
+    function written(v, k) {
+        if (v instanceof IModelData) return { made: v._id };
+        // Layers have their angles in degrees, scenes in radians.
+        if (v instanceof Vec2 || v instanceof Vec3 || v instanceof Vec4) return String(k === "angles" ? v.divide(DEG) : v);
+        if (Array.isArray(v)) return v.map((x) => written(x));
+        if (!v || typeof v !== "object") return v;
+        return Object.fromEntries(Object.entries(v).map(([n, x]) => [n, written(x, n)]));
+    }
+    // The place of a new layer in the order; `undefined` for a neighbour of no layer.
+    function placeOf(index) {
+        if (index === undefined || index === null) return layers.length;
+        if (index !== IScene.BEFORE && index !== IScene.AFTER) return Math.max(0, Math.min(layers.length, Math.floor(+index) || 0));
+        const at = current && current.layer ? layers.indexOf(current.layer) : -1;
+        return at < 0 ? undefined : at + (index === IScene.AFTER ? 1 : 0);
+    }
+    let making = 0; // layers whose scripts make layers whose scripts...
+    function addLayers(objects, at) {
+        if (making >= 16) throw new Error("layers make each other without end");
+        const made = objects.map(layerOf), last = at >= layers.length;
+        layers.splice(at, 0, ...made);
+        for (const l of made) {
+            byId.set(l.id, l);
+            emit("create", l._object);
+        }
+        if (!last) order();
+        const known = new Set(scripts);
+        making++;
+        try {
+            made.forEach(wire);
+            for (const s of scripts.filter((s) => !known.has(s))) {
+                give(s, "init");
+                call(s, "applyUserProperties", engine.userProperties);
+            }
+        } finally {
+            making--;
+        }
+        return made;
+    }
+    // The object of a layer as it is now.
+    function nowOf(layer) {
+        const object = JSON.parse(JSON.stringify(layer._object));
+        for (const k in layer._p) {
+            const now = written(layer._p[k], k);
+            // What the scene does not say and nobody changed stays unsaid.
+            const usual = k in VECTORS ? VECTORS[k] : k in TEXT_VECTORS ? TEXT_VECTORS[k] : DEFAULTS[k] ?? TEXT_DEFAULTS[k];
+            if (object[k] === undefined && now === usual) continue;
+            const old = object[k];
+            if (old && typeof old === "object" && !Array.isArray(old) && "value" in old) {
+                delete old.user;
+                old.value = now;
+            } else {
+                object[k] = now;
+            }
+        }
+        if (layer._parent === null) delete object.parent;
+        else object.parent = layer._parent;
+        return object;
+    }
     const scene = {
         getLayer(which) {
             if (which instanceof Layer) return which;
@@ -605,23 +727,45 @@
         getLayerIndex: (which) => layers.indexOf(scene.getLayer(which)),
         enumerateLayers: () => layers.slice(),
         getInitialLayerConfig(which) { const l = scene.getLayer(which); return l ? JSON.parse(JSON.stringify(l._object)) : undefined; },
-        createLayer(what) {
+        createLayer(what, index) {
+            const at = placeOf(index);
+            if (at === undefined) return null;
             let object = {};
-            if (typeof what === "string" || (what && what.file)) {
+            if (what instanceof IModelData) {
+                object = written({ model: what });
+            } else if (typeof what === "string" || (what && what.file)) {
                 const file = what.file || what;
                 object[file.startsWith("particles/") ? "particle" : file.startsWith("sounds/") ? "sound" : "image"] = file;
             } else {
-                object = JSON.parse(JSON.stringify(what || {}));
+                object = written(what || {});
             }
             object.id = nextId++;
             const size = host.sizes[object.image];
             if (!object.size && size) object.size = size.join(" ");
-            const layer = layerOf(object);
-            layers.push(layer);
-            byId.set(object.id, layer);
-            emit("create", object);
-            return layer;
+            return addLayers([object], at)[0];
         },
+        // With its children and scripts, right in front of them.
+        duplicateLayer(which) {
+            const layer = scene.getLayer(which);
+            if (!layer) return null;
+            const family = [layer];
+            for (const l of family) family.push(...l.getChildren().filter((c) => !family.includes(c)));
+            family.sort((a, b) => layers.indexOf(a) - layers.indexOf(b));
+            const ids = new Map(family.map((l) => [l.id, nextId++]));
+            const objects = family.map((l) => {
+                const object = nowOf(l), id = ids.get(l.id);
+                object.id = id;
+                if (l !== layer) object.parent = ids.get(l._parent);
+                if (gifs.has(l.id)) gifs.set(id, new Gif(id, gifs.get(l.id)._ends));
+                // Layers with the same video show it at the same moment.
+                if (films.has(l.id)) shown.set(id, l.id);
+                return object;
+            });
+            const made = addLayers(objects, layers.indexOf(family[family.length - 1]) + 1);
+            return made[family.indexOf(layer)];
+        },
+        createModelData: (what) => new IModelData(what),
+        destroyModelData(data) { if (data instanceof IModelData) emit("model", data._id, null); },
         destroyLayer(which) {
             const layer = scene.getLayer(which);
             if (!layer) return false;
@@ -700,13 +844,118 @@
     let timers = [];
     let timerId = 0;
     function timer(f, ms, repeat) {
-        const t = { id: ++timerId, f, at: engine.runtime + (+ms || 0) / 1000, every: repeat ? Math.max(+ms || 0, 1) / 1000 : 0 };
+        const t = { id: ++timerId, f, owner: current, at: engine.runtime + (+ms || 0) / 1000, every: repeat ? Math.max(+ms || 0, 1) / 1000 : 0 };
         timers.push(t);
         const cancel = () => { timers = timers.filter((x) => x !== t); };
         cancel.id = t.id;
         return cancel;
     }
     const clear = (t) => { if (typeof t === "function") t(); };
+    // ── Changes over time (`engine.animate`) ───────────────────────────────
+    const EASINGS = {
+        linear: (t) => t,
+        easeIn: (t) => t * t,
+        easeOut: (t) => t * (2 - t),
+        easeInOut: (t) => (t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t)),
+    };
+    const IEngineAnimationOptions = { EASING_LINEAR: "linear", EASING_EASE_IN: "easeIn", EASING_EASE_OUT: "easeOut", EASING_EASE_IN_OUT: "easeInOut" };
+    let changing = [];
+    let ended = []; // what is still to be told about those that were stopped
+    let picture = 0;
+    // The first of these times that is given, in seconds.
+    function seconds(options, names) {
+        const k = names.find((n) => options[n] !== undefined);
+        if (k === undefined) return undefined;
+        const v = options[k];
+        if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new TypeError(`engine.animate: ${k} must be a number, zero or more`);
+        return k.endsWith("seconds") && !k.endsWith("milliseconds") ? v : v / 1000;
+    }
+    const isVector = (v) => v instanceof Vec2 || v instanceof Vec3 || v instanceof Vec4;
+    const steady = (v) => (isVector(v) ? v.isFinite() : typeof v === "number" && Number.isFinite(v));
+    function change(target, key, ...rest) {
+        const options = rest.pop(), to = copyOf(rest.pop()), start = rest.length ? copyOf(rest[0]) : undefined;
+        if (!options || typeof options !== "object") throw new TypeError("engine.animate: options are missing");
+        const lasts = seconds(options, ["milliseconds", "seconds", "duration"]);
+        const delay = seconds(options, ["delaymilliseconds", "delayseconds", "delay"]) ?? 0;
+        if (lasts === undefined) throw new TypeError("engine.animate: how long is missing");
+        if (!steady(to) || (rest.length && !steady(start))) throw new TypeError("engine.animate: only numbers and vectors can change");
+        const ease = EASINGS[options.easing ?? "linear"];
+        if (!ease) throw new TypeError(`engine.animate: no easing ${options.easing}`);
+        const own = typeof target === "function";
+        const a = {
+            target, key, owner: current, state: "waits", from: start, thens: [], at: engine.runtime + delay, spent: 0, seen: picture,
+            read: own ? target : () => target[key],
+            write: own ? key : (v) => { target[key] = v; },
+        };
+        const stop = () => {
+            if (a.state === "done" || a.state === "stopped") return false;
+            a.state = "stopped";
+            changing = changing.filter((x) => x !== a);
+            if (typeof options.onCancelled === "function") ended.push([a.owner, options.onCancelled]);
+            return true;
+        };
+        a.begin = () => {
+            a.state = "runs";
+            a.seen = picture;
+            if (start === undefined) {
+                a.from = copyOf(a.read());
+                if (!steady(a.from)) throw new TypeError("engine.animate: only numbers and vectors can change");
+            }
+            a.to = isVector(a.from) ? new a.from.constructor(to) : +to;
+            if (start !== undefined) a.write(copyOf(a.from));
+        };
+        a.step = (dt) => {
+            if (a.state === "waits") {
+                if (engine.runtime < a.at) return;
+                a.begin();
+                // A given start is seen for one picture.
+                if (start !== undefined || lasts > 0) return;
+            } else if (a.seen === picture) {
+                return;
+            }
+            a.spent += dt;
+            const part = lasts > 0 ? Math.min(1, a.spent / lasts) : 1, k = ease(part);
+            a.write(part >= 1 ? copyOf(a.to) : isVector(a.from) ? a.from.mix(a.to, k) : a.from + (a.to - a.from) * k);
+            // What it wrote to may have stopped it.
+            if (part < 1 || a.state !== "runs") return;
+            changing = changing.filter((x) => x !== a);
+            a.state = "done";
+            const told = [options.onComplete, ...a.thens].filter((f) => typeof f === "function");
+            for (const f of told) as(a.owner, "the end of a change", f);
+        };
+        const handle = () => stop();
+        a.stop = stop;
+        handle.then = (f) => {
+            if (a.state === "done") as(a.owner, "the end of a change", f);
+            else if (a.state !== "stopped") a.thens.push(f);
+            return handle;
+        };
+        changing.filter((x) => x.target === target && x.key === key).forEach((x) => x.stop());
+        if (delay === 0) a.begin();
+        changing.push(a);
+        return handle;
+    }
+    const alive = (owner) => !owner || scripts.includes(owner);
+    // Run something of a script, as that script.
+    function as(owner, where, f) {
+        if (!alive(owner) || typeof f !== "function") return;
+        const before = current;
+        current = owner;
+        try { f(); } catch (e) { emit("log", `${where}: ${e}`); } finally { current = before; }
+    }
+    function stepChanges(dt) {
+        changing = changing.filter((a) => alive(a.owner));
+        for (const a of changing.slice()) {
+            if (a.state !== "waits" && a.state !== "runs") continue;
+            const before = current;
+            current = a.owner;
+            try { a.step(dt); } catch (e) { emit("log", `engine.animate: ${e}`); a.stop(); } finally { current = before; }
+        }
+        const tell = ended;
+        ended = [];
+        for (const [owner, f] of tell) as(owner, "the stop of a change", f);
+    }
+
     const buffers = [];
     const engine = {
         frametime: 0,
@@ -727,6 +976,12 @@
         },
         setTimeout: (f, ms) => timer(f, ms, false),
         setInterval: (f, ms) => timer(f, ms, true),
+        animate: change,
+        // Whether a layer or an effect is still in the scene.
+        isObjectValid(o) {
+            const layer = o instanceof Effect ? o._layer : o;
+            return layer instanceof Layer ? byId.has(layer.id) : !!layer && typeof layer === "object";
+        },
         openUserShortcut(name) { emit("open", String(name)); },
         isDesktopDevice: () => true,
         isMobileDevice: () => false,
@@ -765,6 +1020,8 @@
         "cursorEnter", "cursorLeave", "cursorMove", "cursorDown", "cursorUp", "cursorClick",
         "mediaStatusChanged", "mediaPropertiesChanged", "mediaPlaybackChanged", "mediaThumbnailChanged", "mediaTimelineChanged"];
     let scripts = [];
+    let current; // the script that runs now
+    let updating = false;
 
     // Scripts declare their settings; the scene carries the chosen values.
     function propertiesBuilder(given) {
@@ -804,11 +1061,15 @@
     function call(script, event, argument) {
         const f = script.exports && script.exports[event];
         if (!f) return undefined;
+        const before = [current, updating];
+        [current, updating] = [script, event === "update"];
         try {
             return f(argument);
         } catch (e) {
             fail(script, e);
             return undefined;
+        } finally {
+            [current, updating] = before;
         }
     }
 
@@ -816,11 +1077,15 @@
     function attach(layer, value, where, object, read, write) {
         if (!value || typeof value !== "object" || typeof value.script !== "string") return;
         const script = { layer, where: `${layer ? layer.name || layer.id : "the scene"}: ${where}`, read, write };
+        const before = current;
+        current = script;
         try {
             script.exports = compile(value.script)(MODULES, layer, object, propertiesBuilder(value.scriptproperties || {}));
         } catch (e) {
             fail(script, e);
             return;
+        } finally {
+            current = before;
         }
         scripts.push(script);
         if (layer && ["cursorEnter", "cursorLeave", "cursorMove", "cursorDown", "cursorUp", "cursorClick"].some((e) => script.exports[e])) layer._handlers.push(script);
@@ -958,7 +1223,8 @@
             engine.userProperties[k] = typeof v === "string" && color.test(v) ? new Vec3(v) : v;
         }
         if (typeof host.clock === "number") fakeClock(host.clock);
-        Object.assign(global, { Vec2, Vec3, Vec4, Mat3, Mat4, MediaPlaybackEvent, engine, input, shared, localStorage, console, thisScene: scene });
+        Object.assign(global, { Vec2, Vec3, Vec4, Mat3, Mat4, MediaPlaybackEvent, engine, input, shared, localStorage, console, thisScene: scene,
+            IScene, IModelData, IEngineAnimationOptions });
         input.cursorWorldPosition = new Vec3(host.canvas[0] / 2, host.canvas[1] / 2, 0);
         const general = host.general || {};
         for (const k in SETTINGS) settings[k] = setting(k, plain(general[k])) ?? setting(k, SETTINGS[k]);
@@ -985,6 +1251,7 @@
 
     global.__frame = function (text) {
         const now = JSON.parse(text);
+        picture++;
         engine.frametime = now.dt;
         engine.runtime = now.time;
         const d = new Date();
@@ -1008,11 +1275,14 @@
             if (t.at > engine.runtime || !timers.includes(t)) continue;
             if (t.every) t.at = engine.runtime + t.every;
             else timers = timers.filter((x) => x !== t);
-            try { t.f(); } catch (e) { emit("log", `timer: ${e}`); }
+            const before = current;
+            current = t.owner;
+            try { t.f(); } catch (e) { emit("log", `timer: ${e}`); } finally { current = before; }
         }
         films.forEach((f) => f._step(engine.frametime));
         gifs.forEach((g) => g._step(engine.frametime));
         animations.forEach((a) => a.step(engine.frametime));
+        stepChanges(engine.frametime);
         for (const s of scripts.slice()) if (s.exports.update) give(s, "update");
         gifs.forEach((g) => g._tell());
         return take();
