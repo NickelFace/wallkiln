@@ -108,7 +108,7 @@ fn civil(days: i64) -> (i64, u32, u32) {
 
 /// How far local time is from UTC, in seconds.
 #[cfg(windows)]
-fn offset_seconds() -> i64 {
+pub(crate) fn offset_seconds() -> i64 {
     use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
     let mut tz: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
     let id = unsafe { GetTimeZoneInformation(&mut tz) };
@@ -117,21 +117,17 @@ fn offset_seconds() -> i64 {
 }
 
 #[cfg(not(windows))]
-fn offset_seconds() -> i64 {
-    // `date +%z` gives +hhmm; the journal is still useful in UTC without it.
-    std::process::Command::new("date")
-        .arg("+%z")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|z| {
-            let z = z.trim();
-            let sign = if z.starts_with('-') { -1 } else { 1 };
-            let digits = z.trim_start_matches(['+', '-']);
-            let (h, m) = (digits.get(..2)?.parse::<i64>().ok()?, digits.get(2..4)?.parse::<i64>().ok()?);
-            Some(sign * (h * 3600 + m * 60))
-        })
-        .unwrap_or(0)
+pub(crate) fn offset_seconds() -> i64 {
+    // SAFETY: both arguments are ours and live through the call.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut local: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut local).is_null() {
+            0
+        } else {
+            local.tm_gmtoff
+        }
+    }
 }
 
 /// The last `lines` lines of the journal, the older file first if needed.

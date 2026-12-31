@@ -24,6 +24,7 @@ mod check;
 mod clock;
 mod compose;
 mod config;
+mod daynight;
 mod desktop;
 mod doctor;
 mod duplicates;

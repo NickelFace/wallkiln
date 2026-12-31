@@ -118,6 +118,33 @@ pub struct Playlist {
     /// Folders of wallpapers, or videos.
     #[serde(default)]
     pub wallpapers: Vec<PathBuf>,
+
+    /// Those for the night; `wallpapers` are for the day then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub night: Vec<PathBuf>,
+
+    /// How day and night are told apart. After the lists: it is a table.
+    #[serde(default)]
+    pub daynight: crate::daynight::DayNight,
+}
+
+impl Playlist {
+    /// Whether the wallpapers for the night are the ones to take now.
+    pub fn at_night(&self) -> bool {
+        self.daynight.is_night() == Some(true)
+    }
+
+    /// The wallpapers of that part of the day which are still there. A part without any takes those of the other.
+    pub fn of(&self, night: bool) -> Vec<PathBuf> {
+        let there = |list: &[PathBuf]| -> Vec<PathBuf> { list.iter().filter(|p| p.exists()).cloned().collect() };
+        let (first, second) = if night { (&self.night, &self.wallpapers) } else { (&self.wallpapers, &self.night) };
+        let list = there(first);
+        if list.is_empty() && self.daynight.by != crate::daynight::By::Off {
+            there(second)
+        } else {
+            list
+        }
+    }
 }
 
 fn default_language() -> String {

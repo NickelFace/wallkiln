@@ -22,6 +22,21 @@ struct Turn {
     shown: Vec<PathBuf>,
     #[serde(default)]
     changed: u64,
+    /// The part of the day they are for, when the playlist tells day from night.
+    #[serde(default)]
+    night: Option<bool>,
+    /// What was shown last in the other part: its turn goes on there.
+    #[serde(default)]
+    other: Vec<PathBuf>,
+}
+
+impl Turn {
+    fn begin(&mut self, night: bool) {
+        if self.night == Some(!night) {
+            std::mem::swap(&mut self.shown, &mut self.other);
+        }
+        self.night = Some(night);
+    }
 }
 
 fn turn_path() -> Option<PathBuf> {
@@ -74,11 +89,11 @@ fn pick(list: &[PathBuf], shown: &[PathBuf], count: usize, shuffle: bool, mut se
     picked
 }
 
-/// Put the wallpaper in the playlist, or take it out. Says whether it is in now.
-pub fn toggle(wallpaper: &Path) -> Result<bool> {
+/// Put the wallpaper in the playlist, or in the one for the night, or take it out. Says whether it is in now.
+pub fn toggle(wallpaper: &Path, night: bool) -> Result<bool> {
     let path = Config::system_path();
     let mut config = Config::load(&path)?;
-    let list = &mut config.playlist.wallpapers;
+    let list = if night { &mut config.playlist.night } else { &mut config.playlist.wallpapers };
     let was = list.len();
     list.retain(|p| p != wallpaper);
     let added = list.len() == was;
@@ -93,8 +108,8 @@ pub fn toggle(wallpaper: &Path) -> Result<bool> {
 /// on every screen. Returns what was shown.
 pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
     let config = Config::load(&Config::system_path())?;
-    // A wallpaper removed from the library is passed over.
-    let list: Vec<PathBuf> = config.playlist.wallpapers.iter().filter(|p| p.exists()).cloned().collect();
+    let night = config.playlist.at_night();
+    let list = config.playlist.of(night);
     anyhow::ensure!(!list.is_empty(), "the playlist is empty: add wallpapers to it in the window (right click, Add to playlist)");
     // One wallpaper over all screens is followed by one over all of them.
     let span = screen.is_none() && crate::plasma::spanned_now();
@@ -111,6 +126,7 @@ pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
         }
     };
     let mut turn = read_turn();
+    turn.begin(night);
     let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
     let picked = pick(&list, &turn.shown, screens.len(), config.playlist.shuffle, seed);
     // Written first: a wallpaper that fails is not tried again every minute.
@@ -184,10 +200,21 @@ pub fn watch() {
         std::thread::sleep(Duration::from_secs(15));
         let Ok(config) = Config::load(&Config::system_path()) else { continue };
         let playlist = &config.playlist;
-        if playlist.minutes == 0 || config.paused || playlist.wallpapers.is_empty() || crate::programs::holding().is_some() {
+        let part = playlist.daynight.is_night();
+        let nothing = playlist.wallpapers.is_empty() && playlist.night.is_empty();
+        if playlist.minutes == 0 && part.is_none() || config.paused || nothing || crate::programs::holding().is_some() {
             continue;
         }
         let mut turn = read_turn();
+        // The day or the night begins: its wallpapers come at once, unless both parts have the same.
+        if part.is_some() && part != turn.night && playlist.of(true) != playlist.of(false) {
+            log::info!("playlist: the {} begins", if part == Some(true) { "night" } else { "day" });
+            show_next();
+            continue;
+        }
+        if playlist.minutes == 0 {
+            continue;
+        }
         if turn.changed == 0 || turn.changed > now() {
             // Turned on just now: the first change comes after the minutes.
             turn.changed = now();
@@ -195,11 +222,15 @@ pub fn watch() {
             continue;
         }
         if now() - turn.changed >= u64::from(playlist.minutes) * 60 {
-            match next(None) {
-                Ok(shown) => log::info!("playlist: {}", shown.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")),
-                Err(e) => log::warn!("playlist: {e:#}"),
-            }
+            show_next();
         }
+    }
+}
+
+fn show_next() {
+    match next(None) {
+        Ok(shown) => log::info!("playlist: {}", shown.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")),
+        Err(e) => log::warn!("playlist: {e:#}"),
     }
 }
 
@@ -254,6 +285,30 @@ mod tests {
     }
 
     #[test]
+    fn day_and_night_keep_their_turns() {
+        let mut turn = Turn { shown: paths(&["day 2"]), ..Turn::default() };
+        turn.begin(false);
+        assert_eq!(turn.shown, paths(&["day 2"]));
+        turn.begin(true);
+        assert!(turn.shown.is_empty());
+        turn.shown = paths(&["night 1"]);
+        turn.begin(true);
+        assert_eq!(turn.shown, paths(&["night 1"]));
+        turn.begin(false);
+        assert_eq!((turn.shown, turn.other), (paths(&["day 2"]), paths(&["night 1"])));
+    }
+
+    #[test]
+    fn a_part_without_wallpapers_takes_the_other_ones() {
+        let here = vec![std::env::temp_dir()];
+        let mut list = crate::config::Playlist { wallpapers: here.clone(), night: paths(&["/not/there"]), ..Default::default() };
+        // Nobody asked for a night: an old list stays one list.
+        assert!(!list.at_night() && list.of(false) == here && list.of(true).is_empty());
+        list.daynight.by = crate::daynight::By::Clock;
+        assert_eq!(list.of(true), here);
+    }
+
+    #[test]
     fn an_old_settings_file_has_no_playlist_and_is_not_paused() {
         let config: Config = toml::from_str("sound = true\n").unwrap();
         assert!(!config.paused && config.playlist.minutes == 0 && config.playlist.wallpapers.is_empty());
@@ -263,5 +318,9 @@ mod tests {
         let again: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
         assert_eq!(again.playlist.minutes, 30);
         assert_eq!(again.playlist.wallpapers, paths(&["/library/a"]));
+        config.playlist.night = paths(&["/library/b"]);
+        config.playlist.daynight.place = Some([-33.9, 151.2]);
+        let again: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
+        assert_eq!((again.playlist.night, again.playlist.daynight), (config.playlist.night, config.playlist.daynight));
     }
 }
