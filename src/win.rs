@@ -571,6 +571,8 @@ pub fn over_desktop(at: POINT) -> bool {
 
 /// Set on a wallpaper window while its live scene (`wallkiln live`) is to pause.
 pub const PAUSE_PROPERTY: &str = "WallKilnPause";
+/// The same for its sounds.
+pub const MUTE_PROPERTY: &str = "WallKilnMute";
 
 fn class_name(window: HWND) -> String {
     let mut class = [0u16; 64];
@@ -918,6 +920,7 @@ impl Slot {
 
     fn live(window: HWND, folder: &Path, start: &Start) -> Result<View> {
         let exe = std::env::current_exe().context("where is wallkiln.exe")?;
+        flag(window, MUTE_PROPERTY, !start.config.sound);
         let child = std::process::Command::new(exe)
             .arg("live")
             .arg(folder)
@@ -1055,18 +1058,7 @@ impl Slot {
         let done = match &mut self.view {
             View::Mpv { pipe, .. } => mpv_command(pipe, &format!("{{\"command\":[\"set_property\",\"pause\",{pause}]}}")),
             View::Web(_) => true,
-            View::Live { .. } => {
-                let name = wide(PAUSE_PROPERTY);
-                // SAFETY: a property of our own window; the value is only a flag.
-                unsafe {
-                    if pause {
-                        SetPropW(self.window.0, name.as_ptr(), 1 as HANDLE) != 0
-                    } else {
-                        RemovePropW(self.window.0, name.as_ptr());
-                        true
-                    }
-                }
-            }
+            View::Live { .. } => flag(self.window.0, PAUSE_PROPERTY, pause),
         };
         if done {
             self.paused = pause;
@@ -1083,8 +1075,7 @@ impl Slot {
                 web.mute(muted);
                 true
             }
-            // A live scene plays nothing.
-            View::Live { .. } => true,
+            View::Live { .. } => flag(self.window.0, MUTE_PROPERTY, muted),
         };
         if done {
             self.muted = muted;
@@ -1139,6 +1130,19 @@ fn job() -> HANDLE {
             std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         );
         job
+    }
+}
+
+/// Set or remove a property of one of our windows, which `wallkiln live` looks at.
+fn flag(window: HWND, name: &str, on: bool) -> bool {
+    let name = wide(name);
+    // SAFETY: a window of ours; the value is only a flag.
+    unsafe {
+        if on {
+            return SetPropW(window, name.as_ptr(), 1 as HANDLE) != 0;
+        }
+        RemovePropW(window, name.as_ptr());
+        true
     }
 }
 
@@ -1210,6 +1214,7 @@ struct Host {
 impl Host {
     fn update(&mut self, paused_by_user: bool) {
         self.settings.refresh();
+        crate::win_web::allow_lights(self.settings.config.lights);
         let worker = match self.worker {
             // SAFETY: only asks whether the handle is still a window.
             Some(w) if unsafe { IsWindow(w) } != 0 => w,

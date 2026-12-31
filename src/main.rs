@@ -34,6 +34,9 @@ mod fx;
 mod grade;
 mod gui;
 mod journal;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod jukebox;
 mod led;
 mod particles;
 mod pkg;

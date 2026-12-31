@@ -3580,7 +3580,14 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
     anyhow::ensure!(!window.is_null(), "no window to draw the scene into");
     let screen = r.gpu.screen(window)?;
     let mut spectrum = crate::audio::Spectrum::start();
-    let property: Vec<u16> = format!("{}\0", crate::win::PAUSE_PROPERTY).encode_utf16().collect();
+    let [property, muted] =
+        [crate::win::PAUSE_PROPERTY, crate::win::MUTE_PROPERTY].map(|p| format!("{p}\0").encode_utf16().collect::<Vec<u16>>());
+    let tracks = sounds_dir().and_then(|d| crate::sound::tracks(folder, &d.join(scene_id(folder)))).unwrap_or_else(|e| {
+        log::warn!("the sounds cannot be played: {e:#}");
+        None
+    });
+    let output = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().sound_output;
+    let mut jukebox: Option<crate::jukebox::Jukebox> = None;
     let start = Instant::now();
     let step = Duration::from_secs_f32(1.0 / quality.fps as f32);
     let (cw, ch) = (r.canvas.tex.w as f32, r.canvas.tex.h as f32);
@@ -3588,7 +3595,7 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
     let mut stored = Stored { file: stored_file(folder), waiting: None, since: start };
     // What scripts count: how long the scene was drawn, without pauses.
     let (mut runtime, mut last) = (0.0f32, start);
-    let mut held = false;
+    let (mut held, mut resting) = (false, false);
     loop {
         let began = Instant::now();
         // SAFETY: the usual message loop and window queries of this thread.
@@ -3604,6 +3611,10 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
             if !GetPropW(parent, property.as_ptr()).is_null() {
                 // Nothing is listened to while nothing is drawn.
                 spectrum = None;
+                if let Some(j) = &jukebox {
+                    j.rest(true);
+                }
+                resting = true;
                 std::thread::sleep(Duration::from_millis(200));
                 last = Instant::now();
                 continue;
@@ -3611,6 +3622,18 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
         }
         if spectrum.is_none() {
             spectrum = crate::audio::Spectrum::start();
+        }
+        // As in Plasma its sounds begin anew when sound is turned on.
+        // SAFETY: only asks for a property of a window.
+        if unsafe { !GetPropW(parent, muted.as_ptr()).is_null() } {
+            jukebox = None;
+        } else if jukebox.is_none() {
+            jukebox = tracks.as_deref().and_then(|t| crate::jukebox::Jukebox::start(t, &output));
+        }
+        if std::mem::take(&mut resting) {
+            if let Some(j) = &jukebox {
+                j.rest(false);
+            }
         }
         let now = size(parent);
         if now != (w, h) {
@@ -3673,7 +3696,11 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
         last = Instant::now();
         for a in asked.drain(..) {
             match a {
-                Change::Sound(layer, what) => log::debug!("sound {layer} ({what}): scripts play no sounds on Windows yet"),
+                Change::Sound(layer, what) => {
+                    if let Some(j) = &jukebox {
+                        j.command(layer, &what);
+                    }
+                }
                 Change::Open(name) => open_chosen(folder, &name),
                 Change::Store(all) => stored.waiting = Some(all),
                 _ => {}
