@@ -72,6 +72,18 @@ pub struct Config {
     #[serde(default = "yes")]
     pub pause_on_lock: bool,
 
+    /// How a new wallpaper takes the place of the old one (`transition::KINDS`, or "random"); empty: at once.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub transition: String,
+
+    /// How long that lasts, in milliseconds.
+    #[serde(default = "default_transition_ms")]
+    pub transition_ms: u32,
+
+    /// Screens that show their wallpaper as in a mirror, by number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flipped_screens: Vec<u32>,
+
     /// Language of the window, the tray and the editor (`i18n::LANGUAGES`).
     #[serde(default = "default_language")]
     pub language: String,
@@ -160,6 +172,9 @@ fn default_size() -> u32 {
 fn default_cache() -> u32 {
     2
 }
+fn default_transition_ms() -> u32 {
+    1500
+}
 fn yes() -> bool {
     true
 }
@@ -180,6 +195,9 @@ impl Default for Config {
             ai_folders: Vec::new(),
             pause_on_battery: true,
             pause_on_lock: true,
+            transition: String::new(),
+            transition_ms: default_transition_ms(),
+            flipped_screens: Vec::new(),
             language: default_language(),
             lights: false,
             paused: false,

@@ -748,7 +748,74 @@ struct Slot {
     before: Option<Box<Slot>>,
     /// When this one was first found to have a window to draw into.
     drawing: Option<Instant>,
+    /// How `before` goes, when it is another wallpaper.
+    parting: Option<Parting>,
     window: OwnedWindow,
+}
+
+/// Cells of a transition across and down the screen.
+const CELLS: [u32; 2] = [96, 54];
+
+/// The old wallpaper on its way out: its window is cut smaller and smaller.
+struct Parting {
+    /// When each cell goes, from 0 to 255.
+    order: Vec<u8>,
+    lasts: Duration,
+    begun: Option<Instant>,
+}
+
+impl Parting {
+    fn new(config: &crate::config::Config) -> Option<Self> {
+        use crate::transition::{order, KINDS, RANDOM};
+        let kind = match &config.transition[..] {
+            "" => return None,
+            RANDOM => {
+                let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as usize);
+                KINDS[now % KINDS.len()].0
+            }
+            kind => kind,
+        };
+        // Windows cannot move the picture of a window, only cut it: these are the nearest.
+        let nearest = match kind {
+            "slide-h" => "fade-h",
+            "slide-v" => "fade-v",
+            "zoom" | "door" | "twister" | "hole" | "crt" => "circle",
+            _ => "mosaic",
+        };
+        let order = order(kind, CELLS[0], CELLS[1]).or_else(|| order(nearest, CELLS[0], CELLS[1]))?;
+        Some(Self { order, lasts: Duration::from_millis(config.transition_ms.clamp(100, 10_000).into()), begun: None })
+    }
+
+    /// Cut `window`; `false` when nothing of it is left.
+    fn step(&mut self, window: HWND, rect: &RECT) -> bool {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        let part = self.begun.get_or_insert_with(Instant::now).elapsed().as_secs_f32() / self.lasts.as_secs_f32();
+        if part >= 1.0 {
+            return false;
+        }
+        let at = |n: u32, of: u32, size: i32| (i64::from(n) * i64::from(size) / i64::from(of)) as i32;
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        // SAFETY: regions of our own; the window takes the last one, the others are deleted.
+        unsafe {
+            let left = CreateRectRgn(0, 0, 0, 0);
+            for (y, row) in self.order.chunks_exact(CELLS[0] as usize).enumerate() {
+                let stays = |v: &u8| f32::from(*v) / 255.0 > part;
+                let mut x = 0;
+                for run in row.chunk_by(|a, b| stays(a) == stays(b)) {
+                    let end = x + run.len() as u32;
+                    if stays(&run[0]) {
+                        let (top, bottom) = (at(y as u32, CELLS[1], h), at(y as u32 + 1, CELLS[1], h));
+                        let piece = CreateRectRgn(at(x, CELLS[0], w), top, at(end, CELLS[0], w), bottom);
+                        CombineRgn(left, left, piece, RGN_OR);
+                        DeleteObject(piece);
+                    }
+                    x = end;
+                }
+            }
+            SetWindowRgn(window, left, 1);
+        }
+        true
+    }
 }
 
 /// The pipe that commands an mpv.
@@ -814,6 +881,7 @@ impl Slot {
             started: Instant::now(),
             before: None,
             drawing: None,
+            parting: None,
             window,
         })
     }
@@ -856,6 +924,11 @@ impl Slot {
         }
         let needs = Duration::from_millis(if matches!(self.view, View::Web(_)) { 2000 } else { 800 });
         if self.drawing.is_some_and(|d| d.elapsed() > needs) || self.started.elapsed() > Duration::from_secs(20) {
+            if let (Some(parting), Some(before)) = (&mut self.parting, &self.before) {
+                if parting.step(before.window.0, &before.rect) {
+                    return;
+                }
+            }
             if let Some(before) = self.before.take() {
                 // Ending what plays in it takes a moment, in which it would be seen empty.
                 // SAFETY: a window of this thread.
@@ -1169,7 +1242,14 @@ impl Host {
             }
             let old = self.slots[i].take();
             let Some(show) = wanted else { continue };
-            let old = old.filter(|o| show.scene().is_some() && o.show.scene() == show.scene() && same_rect(&o.rect, rect));
+            let mut old = old.filter(|o| same_rect(&o.rect, rect));
+            let parting = if old.as_ref().is_some_and(|o| show.scene().is_some() && o.show.scene() == show.scene()) {
+                None
+            } else {
+                let parting = if self.why.is_none() { Parting::new(&self.settings.config) } else { None };
+                old = old.filter(|_| parting.is_some());
+                parting
+            };
             if self.failed.get(&i).is_some_and(|(s, when)| s == show && when.elapsed() < Duration::from_secs(60)) {
                 log::debug!("tray: screen {}: failed less than a minute ago, not tried again yet", i + 1);
                 continue;
@@ -1179,6 +1259,7 @@ impl Host {
             match Slot::new(&start, show) {
                 Ok(mut slot) => {
                     if let Some(old) = old {
+                        slot.parting = parting;
                         slot.begin_behind(old);
                     }
                     self.slots[i] = Some(slot)

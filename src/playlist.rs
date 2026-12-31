@@ -181,6 +181,19 @@ pub fn switch_sound_of(screen: u32, all: &[u32]) -> Result<()> {
     crate::plasma::set_sound(config.sound, &config.sound_output)
 }
 
+/// Show the wallpaper of a screen as in a mirror, or as it is again.
+pub fn turn_around(screen: u32) -> Result<()> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    let was = config.flipped_screens.len();
+    config.flipped_screens.retain(|n| *n != screen);
+    if config.flipped_screens.len() == was {
+        config.flipped_screens.push(screen);
+    }
+    config.save(&path)?;
+    crate::plasma::set_looks()
+}
+
 /// Whether sound is on after the switch, and which screens stay silent.
 fn switched(sound: bool, muted: &[u32], screen: u32, all: &[u32]) -> (bool, Vec<u32>) {
     let silent = |n: &u32| if *n == screen { sound && !muted.contains(n) } else { !sound || muted.contains(n) };

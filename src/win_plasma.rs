@@ -97,6 +97,11 @@ pub fn set_pauses(_battery: bool, _lock: bool) -> Result<()> {
     Ok(())
 }
 
+/// The tray reads the transition from the settings file itself.
+pub fn set_looks() -> Result<()> {
+    Ok(())
+}
+
 /// The tray process reads the user's pause from the settings itself.
 pub fn set_paused(_paused: bool) -> Result<()> {
     Ok(())

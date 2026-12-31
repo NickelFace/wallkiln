@@ -51,6 +51,7 @@ pub(super) struct Displays {
     spanned: bool,
     sound: bool,
     muted: Vec<u32>,
+    flipped: Vec<u32>,
     pub queue: std::collections::VecDeque<Waiting>,
     /// The name being typed for a profile.
     naming: Option<String>,
@@ -60,6 +61,7 @@ enum Do {
     Change(Option<u32>),
     Remove(Option<u32>),
     Sound(u32),
+    Flip(u32),
     Lay(Layout),
     Everywhere(PathBuf, Layout),
     Save(String),
@@ -156,6 +158,7 @@ impl WallkilnApp {
         self.displays.spanned = crate::plasma::spanned_now();
         let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
         (self.displays.sound, self.displays.muted) = (config.sound, config.muted_screens);
+        self.displays.flipped = config.flipped_screens;
         self.state.settings.sound = config.sound;
     }
 
@@ -317,7 +320,11 @@ impl WallkilnApp {
             painter.rect_filled(place, 4.0, theme::CARD);
             if let Some(texture) = entry.and_then(|e| e.texture.as_ref()) {
                 let part = if self.displays.spanned { whole } else { place };
-                painter.image(texture.id(), place, seen(texture.size_vec2(), part, place), Color32::WHITE);
+                let mut uv = seen(texture.size_vec2(), part, place);
+                if self.displays.flipped.contains(&n) && !self.displays.spanned && cfg!(target_os = "linux") {
+                    (uv.min.x, uv.max.x) = (uv.max.x, uv.min.x);
+                }
+                painter.image(texture.id(), place, uv, Color32::WHITE);
             }
             let edge = if response.hovered() && idle { (2.5_f32, theme::EMBER) } else { (1.0_f32, theme::LINE) };
             painter.rect_stroke(place, 4.0, egui::Stroke::new(edge.0, edge.1));
@@ -367,7 +374,7 @@ impl WallkilnApp {
             if let Some((words, sign)) = label {
                 let font = egui::TextStyle::Button.resolve(ui.style());
                 let wide = painter.layout_no_wrap(words.to_owned(), font, Color32::WHITE).size().x + 24.0;
-                let fits = wide <= place.width() - 76.0;
+                let fits = wide <= place.width() - 140.0;
                 let size = Vec2::new(if fits { wide } else { 30.0 }, 27.0);
                 let middle = egui::Rect::from_center_size(egui::pos2(place.center().x, line + 13.5), size);
                 if ui.put(middle, theme::primary(if fits { words } else { sign })).on_hover_text(words).clicked() {
@@ -386,6 +393,15 @@ impl WallkilnApp {
                 let hint = if on { t!("Turn its sound off") } else { t!("Turn its sound on") };
                 if ui.put(corner(place.left() + 5.0), dark(if on { "🔊" } else { "🔇" })).on_hover_text(hint).clicked() {
                     *todo = Some(Do::Sound(n));
+                }
+            }
+            // Windows shows them as they are.
+            if cfg!(target_os = "linux") && !self.displays.spanned {
+                let on = self.displays.flipped.contains(&n);
+                let hint = if on { t!("Show it as it is") } else { t!("Show it as in a mirror") };
+                let button = dark("⬌").fill(if on { theme::EMBER } else { Color32::from_black_alpha(200) });
+                if ui.put(corner(place.left() + 37.0), button).on_hover_text(hint).clicked() {
+                    *todo = Some(Do::Flip(n));
                 }
             }
             if layout == Layout::Each
@@ -500,6 +516,12 @@ impl WallkilnApp {
                 };
                 if let Err(e) = done {
                     self.status_msg = tf!("The sound could not be changed: {e}", e = format!("{e:#}"));
+                }
+                self.read_displays();
+            }
+            Do::Flip(n) => {
+                if let Err(e) = crate::playlist::turn_around(n) {
+                    self.status_msg = tf!("The display cannot be turned around: {e}", e = format!("{e:#}"));
                 }
                 self.read_displays();
             }
