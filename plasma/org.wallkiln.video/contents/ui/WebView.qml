@@ -457,6 +457,11 @@ Item {
 
         interval: 500
         onTriggered: {
+            // A frozen page would never say its size: see open().
+            if (web.source !== "" && !web.sized) {
+                restart()
+                return
+            }
             view.visible = false
             view.lifecycleState = WebEngineView.LifecycleState.Frozen
         }
@@ -573,11 +578,12 @@ Item {
         Component.onCompleted: {
             web.guardUp()
             web.prepare()
-            if (web.source !== "")
-                url = web.source
+            web.open()
         }
 
         onNavigationRequested: request => {
+            if (!web.sized && request.url.toString() === "about:blank")
+                return
             // Both as the engine writes them: the page's own address has
             // %20 for a space, the request a plain space.
             const page = Qt.resolvedUrl(web.source).toString()
@@ -613,6 +619,11 @@ Item {
             request.dialogReject()
         }
         onLoadingChanged: info => {
+            if (!web.sized) {
+                if (info.status === WebEngineView.LoadSucceededStatus)
+                    measure.restart()
+                return
+            }
             if (info.status === WebEngineView.LoadSucceededStatus) {
                 web.wantsAudio = false
                 web.wantsMedia = false
@@ -627,10 +638,38 @@ Item {
         }
     }
 
+    // The engine gives its view a size only after the first page has begun, so
+    // that page would start in a window of 0 x 0: a canvas made then stays one
+    // pixel. An empty page goes first, and the wallpaper once that has a size.
+    property bool sized: false
+    function open() {
+        if (source === "")
+            return
+        if (sized)
+            view.url = source
+        else if (view.url.toString() !== "about:blank")
+            view.url = "about:blank"
+    }
+    onSizedChanged: open()
+
+    Timer {
+        id: measure
+
+        property int tries: 0
+
+        interval: 16
+        onTriggered: view.runJavaScript("innerWidth > 0 && innerHeight > 0", there => {
+            // After two seconds it opens anyway, as without any size.
+            if (there === true || ++tries > 120)
+                web.sized = true
+            else
+                restart()
+        })
+    }
+
     onSourceChanged: {
         allow()
-        if (source !== "")
-            view.url = source
+        open()
     }
     onPropertiesChanged: {
         allow()
