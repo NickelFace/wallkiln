@@ -13,7 +13,10 @@ use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 22] = [
+const FILES: [(&str, &str); 25] = [
+    ("contents/ui/Saver.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Saver.qml")),
+    ("contents/ui/SaverLayer.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SaverLayer.qml")),
+    ("contents/ui/SaverWindow.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SaverWindow.qml")),
     ("contents/ui/Transitions.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Transitions.js")),
     ("contents/ui/Curtain.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Curtain.qml")),
     ("contents/ui/Span.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Span.js")),
@@ -747,6 +750,49 @@ pub fn play(at: Option<(i32, i32)>, open: Option<&str>, data: Option<&str>) -> R
         command.stderr(Stdio::null()).spawn().with_context(starting)?;
     }
     Ok(())
+}
+
+/// Open the wallpapers of all screens over all windows. `None`: no wallpaper of WallKiln is shown, or a
+/// window like this, or a game, is open.
+pub fn saver() -> Result<Option<std::process::Child>> {
+    let keys = [
+        ("video", "VideoUrl"),
+        ("web", "WebUrl"),
+        ("live", "LiveScene"),
+        ("image", "Image"),
+        ("overlay", "Overlay"),
+        ("properties", "WebProperties"),
+        ("program", "LiveProgram"),
+        ("off", "LiveOff"),
+        ("flip", "Flip"),
+        ("span", "Span"),
+    ];
+    let read: String = keys.iter().map(|(k, key)| format!(", {k}: d.readConfig('{key}')")).collect();
+    let script = format!(
+        "const out = []; for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}' || d.screen < 0) continue; \
+           const g = screenGeometry(d.screen); d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           out.push(JSON.stringify({{x: g.x, y: g.y{read}}})); }} \
+         print(out.join('\\n'));"
+    );
+    let mut desktops: Vec<serde_json::Value> = evaluate(&script)?.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    desktops.iter_mut().for_each(|d| d["language"] = crate::i18n::current().into());
+    if desktops.is_empty() || Command::new("pgrep").args(["-x", "wallkiln-play"]).output().is_ok_and(|o| o.status.success()) {
+        return Ok(None);
+    }
+    let module = live_module().context("the org.wallkiln.live module is not installed: run live/install.sh")?;
+    let launcher = module.join("org/wallkiln/live/wallkiln-play");
+    install()?;
+    let page = dirs::data_dir().context("no data directory")?.join("plasma/wallpapers").join(PLUGIN).join("contents/ui/Saver.qml");
+    let child = Command::new(&launcher)
+        .arg(&page)
+        .env("WALLKILN_PLAY_KIND", "saver")
+        .env("WALLKILN_PLAY_SOURCE", serde_json::to_string(&desktops)?)
+        .env("WALLKILN_PLAY_PROGRAM", crate::desktop::executable())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .with_context(|| format!("starting {}", launcher.display()))?;
+    Ok(Some(child))
 }
 
 /// Show a web page with the user properties of its project.

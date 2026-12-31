@@ -93,8 +93,14 @@ Window {
 
     Component.onCompleted: {
         for (const s of Qt.application.screens) {
-            if (s.virtualX === play.x && s.virtualY === play.y)
+            if (s.virtualX === play.x && s.virtualY === play.y) {
+                // A window opens on the screen its place is on, whatever its `screen` says.
+                win.x = s.virtualX
+                win.y = s.virtualY
+                win.width = s.width
+                win.height = s.height
                 win.screen = s
+            }
         }
         win.showFullScreen()
     }

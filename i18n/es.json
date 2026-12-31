@@ -997,5 +997,10 @@
  "Boiling over": "Ebullición",
  "Show it as it is": "Mostrarlo tal cual",
  "Show it as in a mirror": "Mostrarlo como en un espejo",
- "The display cannot be turned around: {e}": "No se puede reflejar la pantalla: {e}"
+ "The display cannot be turned around: {e}": "No se puede reflejar la pantalla: {e}",
+ "Screensaver:": "Salvapantallas:",
+ "The wallpapers come before all windows while nobody uses the computer. The tray icon has to run": "Los fondos se muestran sobre todas las ventanas mientras nadie usa el ordenador. El icono de la bandeja debe estar activo",
+ "After {n} min": "Tras {n} min",
+ "Show now": "Mostrar ahora",
+ "No screen shows a wallpaper of WallKiln.": "Ninguna pantalla muestra un fondo de WallKiln."
 }

@@ -15,6 +15,8 @@ Item {
     // Silent until told otherwise: on the desktop it is heard while sound is on
     // in WallKiln, and a game in its own window always.
     property bool muted: true
+    // Whether the page is shown as the screensaver.
+    property bool saver: false
     // Whether this is the screen that plays the music of the page.
     property bool leads: true
     // One store per monitor: two engine profiles must not share one. Set it
@@ -268,7 +270,7 @@ Item {
             } } };
 
             window.wallpaperGetUtilities = function () {
-                return { isScreensaver: function () { return false; }, isWallpaper: function () { return true; } };
+                return { isScreensaver: function () { return ${saver}; }, isWallpaper: function () { return ${!saver}; } };
             };
 
             // Folders the user chose for settings of the kind "directory". A page

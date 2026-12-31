@@ -125,6 +125,8 @@ signature fits the key built into WallKiln.
 | Scene smoothness, Scene size | How scenes are rendered: 30 or 60 fps, and the longer side in pixels |
 | Keep rendered scenes | How much disk space their videos may take |
 | Start at login | The wallpaper is back after a restart |
+| Screensaver | After so many minutes without the mouse and the keyboard the wallpapers come before all windows, without sound of their own. Any key, click or move of the mouse ends it. It waits while a program keeps the screen on, such as a video player, and while the wallpapers are paused. It needs the tray icon, and on Linux a Wayland session. It does not lock the screen: that stays with the settings of the system |
+| Transition | See [Transitions](#transitions) |
 | Change the wallpaper | How often the wallpapers of the [playlist](#playlist) take turns, and whether shuffled |
 | Day and night | One [playlist](#playlist), or one for the day and one for the night |
 | Lights follow the wallpaper | Linux: web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs [OpenRGB](https://openrgb.org) running with its SDK server on (in OpenRGB: **SDK Server → Start Server**). Off unless you turn it on |
