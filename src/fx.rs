@@ -253,9 +253,21 @@ impl Gpu {
     }
 
     pub fn target(&self, w: u32, h: u32) -> Result<Target> {
+        self.target_of(w, h, false)
+    }
+
+    /// A target for `target`; a `fine` one holds fractions and numbers below 0 and above 1.
+    pub fn target_of(&self, w: u32, h: u32, fine: bool) -> Result<Target> {
         let (w, h) = (w.max(1), h.max(1));
         let tex = self.texture(w, h, None, false)?;
         let gl = &self.gl;
+        if fine {
+            // SAFETY: tex is a valid texture of this context; no pixels are given.
+            unsafe {
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex.id));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA16F as i32, w as i32, h as i32, 0, glow::RGBA, glow::HALF_FLOAT, None);
+            }
+        }
         // SAFETY: tex is a valid texture of this context.
         unsafe {
             let fbo = gl.create_framebuffer().map_err(|e| anyhow!(e))?;
