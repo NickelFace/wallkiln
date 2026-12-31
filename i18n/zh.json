@@ -897,5 +897,7 @@
  "Program": "程序",
  "Runs now": "正在运行",
  "Pause": "暂停",
- "Paused while {program} runs": "{program} 运行时已暂停"
+ "Paused while {program} runs": "{program} 运行时已暂停",
+ "Across all screens": "横跨所有屏幕",
+ "One wallpaper over all screens together, each showing its part": "一张壁纸覆盖所有屏幕，每个屏幕显示其中一部分"
 }

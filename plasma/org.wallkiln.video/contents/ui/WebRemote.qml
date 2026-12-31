@@ -20,6 +20,15 @@ Item {
     property string language: "en-AU"
     property point corner
     readonly property bool available: scene.available()
+    // One page over several monitors: this one shows the frames of `leader`,
+    // another WebRemote. `spans` says whether the module knows how.
+    property bool follows: false
+    property var leader: null
+    readonly property var view: scene
+    readonly property bool spans: "follows" in scene
+
+    onFollowsChanged: if (spans) scene.follows = follows
+    onLeaderChanged: if (spans) scene.leader = leader ? leader.view : null
 
     signal playAsked(string query, string data)
 

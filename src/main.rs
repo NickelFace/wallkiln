@@ -101,6 +101,9 @@ enum Command {
         /// Plasma screen number, starting at 0 (default: every screen)
         #[arg(long)]
         screen: Option<u32>,
+        /// One wallpaper over all screens together instead of a copy on each.
+        #[arg(long, conflicts_with = "screen")]
+        span: bool,
         /// Allow a wallpaper that is a program (Windows) to run from now on
         #[arg(long)]
         allow_program: bool,
@@ -379,7 +382,10 @@ fn main() -> Result<()> {
     let cli = if double_clicked { Cli::parse_from(["wallkiln", "gui"]) } else { Cli::parse() };
 
     match cli.command {
-        Command::Run { path, screen, allow_program, allow_internet } => {
+        Command::Run { path, screen, span, allow_program, allow_internet } => {
+            if span {
+                plasma::span_screens();
+            }
             if let Some(n) = screen {
                 plasma::set_target_screen(n);
             }

@@ -199,11 +199,27 @@ private:
             m_held = held;
         }
         const quint32 last = quint32(webframe::at<quint64>(m_map, webframe::TextureAt).load() % 8) + 1;
+        const auto free = [&](quint32 i) { return i != held && !more(i) && (i != last || m_seq == 0); };
         for (quint32 i = 1; i <= webframe::Textures; i++) {
-            if (i != held && i != m_heldBefore && (i != last || m_seq == 0))
+            if (free(i) && i != m_heldBefore)
+                return int(i) - 1;
+        }
+        // Several screens hold different ones: the one shown before will do.
+        for (quint32 i = 1; i <= webframe::Textures; i++) {
+            if (free(i))
                 return int(i) - 1;
         }
         return 0;
+    }
+
+    // Whether one of the other screens that show this page holds `what`.
+    bool more(quint32 what) const
+    {
+        for (int i = 0; i < webframe::MoreHeld; i++) {
+            if (webframe::at<quint32>(m_map, webframe::MoreHeldAt + 4 * i).load() == what)
+                return true;
+        }
+        return false;
     }
 
     Q_SLOT void ask()
@@ -241,7 +257,7 @@ private:
         }
         // Textures die with this process, so the file gets a frame now and
         // then as well: Plasma shows that one after a crash.
-        m_toFile = m_target < 0 || m_fileSeq == 0 || m_sinceFile.elapsed() > qBound<qint64>(500, m_age.elapsed() / 2, StillMs);
+        m_toFile = m_target < 0 || m_fileSeq == 0 || more(webframe::File) || m_sinceFile.elapsed() > qBound<qint64>(500, m_age.elapsed() / 2, StillMs);
         if (m_toFile) {
             m_sinceFile.start();
             // Copied aside first, so that nothing here waits for the card.
