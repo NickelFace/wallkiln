@@ -48,6 +48,8 @@ pub enum Change {
     Gif(i64, Option<usize>),
     /// The video a layer shows is told where to be and how to play.
     Film(i64, crate::film::Order),
+    /// What scripts do with the bones of a layer.
+    Bones(i64, crate::puppet::Order),
     /// A particle system is told to play, pause, stop, or emit that many at once.
     Particles(i64, crate::particles::Order),
     /// Open what the user chose for a setting of kind `usershortcut`.
@@ -78,6 +80,8 @@ pub struct Scripts {
     deadline: Rc<Cell<Instant>>,
     /// Some script asked for the sound spectrum.
     pub listens: bool,
+    /// Some script asks for bones or their animations.
+    pub bones: bool,
 }
 
 /// Whether any value in `v` has a script.
@@ -120,11 +124,17 @@ impl Scripts {
             Ok((Persistent::save(&ctx, frame), text))
         })?;
         let listens = ["objects", "general"].iter().any(|k| host[*k].to_string().contains("registerAudioBuffers"));
-        Ok((Scripts { frame: Some(frame), context, _runtime: runtime, deadline, listens }, changes(&text)))
+        Ok((Scripts { frame: Some(frame), context, _runtime: runtime, deadline, listens, bones: moves_bones(host) }, changes(&text)))
     }
 
     /// Run what is due for one picture.
+    #[cfg(test)]
     pub fn frame(&self, input: &Input) -> Vec<Change> {
+        self.frame_with(input, Value::Null)
+    }
+
+    /// What the scripts change in the next picture. `bones` has the matrices of the bones of each layer.
+    pub fn frame_with(&self, input: &Input, bones: Value) -> Vec<Change> {
         let Some(frame) = &self.frame else { return Vec::new() };
         self.deadline.set(Instant::now() + PATIENCE);
         let [x, y] = input.mouse.unwrap_or_default();
@@ -134,6 +144,7 @@ impl Scripts {
             "mouse": {"known": input.mouse.is_some(), "x": x, "y": y, "buttons": input.buttons},
             "audio": input.audio,
             "events": input.events,
+            "bones": bones,
         })
         .to_string();
         let out = self.context.with(|ctx: Ctx| -> Result<String> {
@@ -225,6 +236,20 @@ fn change(c: &Value) -> Option<Change> {
             id()?,
             crate::film::Order { to: c[2].as_f64(), rate: c[3].as_f64()?, playing: c[4].as_bool()?, looped: c[5].as_bool()? },
         ),
+        "bones" => {
+            use crate::puppet::{Order, Play};
+            let bone = || c[3].as_u64().map(|n| n as usize);
+            let matrix = |v: &Value| Some((v[0].as_u64()? as usize, <[f32; 16]>::try_from(floats(&v[1])).ok()?));
+            Change::Bones(
+                id()?,
+                match c[2].as_str()? {
+                    "plays" => Order::Plays(Play::all(&json!({"animationlayers": c[3]}))),
+                    "force" => Order::Force(c[3].as_array()?.iter().filter_map(matrix).collect()),
+                    "push" => Order::Push(bone(), <[f32; 2]>::try_from(floats(&c[4])).ok()?, c[5].as_f64()? as f32),
+                    _ => Order::Still(bone()),
+                },
+            )
+        }
         "particles" => {
             use crate::particles::Order;
             Change::Particles(
@@ -334,25 +359,9 @@ const METHODS: &[&str] = &[
     "getAttachmentOrigin",
     "getAttachmentAngles",
     "getAttachmentIndex",
-    "getBoneCount",
-    "getBoneTransform",
-    "setBoneTransform",
-    "getLocalBoneTransform",
-    "setLocalBoneTransform",
-    "getLocalBoneAngles",
-    "setLocalBoneAngles",
-    "getLocalBoneOrigin",
-    "setLocalBoneOrigin",
-    "getBoneIndex",
-    "getAnimationLayer",
-    "getAnimationLayerCount",
-    "createAnimationLayer",
-    "playSingleAnimation",
-    "destroyAnimationLayer",
     "getBlendShapeIndex",
     "getBlendShapeWeight",
     "setBlendShapeWeight",
-    "applyBonePhysicsImpulse",
     "transformAttachmentToTexture",
     "setBlendParameter",
     "getBlendParameter",
@@ -384,7 +393,23 @@ const NEW_CALLS: &[&str] = &[
     "lookAtYawSmooth(",
     "setMaterialProperty(",
 ];
+
+/// Whether scripts ask for bones or their animations.
+pub fn moves_bones(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    for part in ["objects", "general"] {
+        crate::support::find_scripts(&root[part], &mut scripts);
+    }
+    scripts.iter().any(|s| {
+        let code = without_comments(s);
+        code.contains("Bone") || code.contains("AnimationLayer") || code.contains("playSingleAnimation")
+    })
+}
+
 pub fn has_new_calls(root: &Value) -> bool {
+    if moves_bones(root) {
+        return true;
+    }
     let mut scripts = Vec::new();
     crate::support::find_scripts(root, &mut scripts);
     scripts.iter().any(|s| {
@@ -664,6 +689,41 @@ mod tests {
     }
 
     #[test]
+    fn scripts_reach_bones_and_their_animations() {
+        use crate::puppet::{Order, Play};
+        let script = "let a; export function init() { a = thisLayer.getAnimationLayer('Idle'); thisLayer.playSingleAnimation('Jump', {blend: 0.5}); }
+            export function update() {
+                if (engine.runtime === 1) { a.rate = 2; a.setFrame(3); }
+                if (engine.runtime === 2) {
+                    thisLayer.text = [thisLayer.getAnimationLayerCount(), a.getFrame(), thisLayer.getBoneCount(), thisLayer.getBoneIndex('hand'),
+                        thisLayer.getBoneParentIndex('hand'), thisLayer.getBoneTransform('hand').translation()].join(' ');
+                    thisLayer.setLocalBoneOrigin('hand', new Vec3(1, 2, 0));
+                    thisLayer.applyBonePhysicsImpulse(1, new Vec3(3, 4, 0), new Vec3(0, 0, 180));
+                }
+            }";
+        let plays = json!([{"animation": 7, "name": "Idle", "rate": 1.0, "visible": true}]);
+        let mut host = host(json!([{"id": 1, "image": "models/a.json", "origin": "100 0 0", "animationlayers": plays,
+            "visible": {"script": script, "value": true}}]));
+        let still = |x: f32| crate::model::translate(x, 0.0, 0.0);
+        host["puppets"] = json!({"models/a.json": {"bones": [["", -1, still(0.0)], ["hand", 0, still(10.0)]], "animations": [
+            {"id": 7, "name": "Wave", "mode": "loop", "fps": 10.0, "frames": 20}, {"id": 8, "name": "Jump", "mode": "loop", "fps": 10.0, "frames": 5}]}});
+        let (s, first) = Scripts::start(&host).unwrap();
+        assert!(s.bones);
+        let layer = |animation, blend, rate, from| json!({"animation": animation, "blend": blend, "rate": rate, "from": from});
+        let told = |layers: Value| Change::Bones(1, Order::Plays(Play::all(&json!({"animationlayers": layers}))));
+        assert_eq!(first, vec![told(json!([layer(7, 1.0, 1.0, 0.0), layer(8, 0.5, 1.0, 0.0)]))]);
+        // The jump is over after half a second.
+        assert_eq!(s.frame(&at(0.5)), vec![told(json!([layer(7, 1.0, 1.0, 0.0)]))]);
+        assert_eq!(s.frame(&at(1.0)), vec![told(json!([layer(7, 1.0, 2.0, -1.7)]))]);
+        let out = s.frame_with(&Input { dt: 1.0, ..at(2.0) }, json!({"1": [still(0.0), still(20.0)]}));
+        let text = Change::Layer(1, "text".into(), json!("1 3 2 1 0 120 0 0"));
+        let force = Change::Bones(1, Order::Force(vec![(1, crate::model::translate(1.0, 2.0, 0.0))]));
+        assert_eq!(out, vec![text, Change::Bones(1, Order::Push(Some(1), [3.0, 4.0], std::f32::consts::PI)), force]);
+        // What was set counts for one picture.
+        assert_eq!(s.frame(&at(2.5)), vec![Change::Bones(1, Order::Force(Vec::new()))]);
+    }
+
+    #[test]
     fn an_endless_script_is_stopped() {
         let objects = json!([{"id": 1, "alpha": {"script": "export function update(v) { while (true) {} }", "value": 1}}]);
         let (s, _) = Scripts::start(&host(objects)).unwrap();
@@ -821,7 +881,7 @@ mod tests {
 
     #[test]
     fn names_wallkiln_does_not_have_are_found() {
-        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBoneCount(); thisScene.bloom = 1; thisScene.fogdistance = 1;";
-        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.fogdistance", "getBoneCount"]);
+        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBlendShapeWeight(); thisScene.bloom = 1; thisScene.fogdistance = 1;";
+        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.fogdistance", "getBlendShapeWeight"]);
     }
 }

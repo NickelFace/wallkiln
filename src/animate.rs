@@ -2118,7 +2118,15 @@ impl Renderer {
     /// renderer cannot do itself (sounds, programs, storage) is returned.
     fn step(&mut self, input: &crate::script::Input) -> Vec<Change> {
         let Some(scripts) = &self.scripts else { return Vec::new() };
-        let changes = scripts.frame(input);
+        let mut bones = serde_json::Map::new();
+        if scripts.bones {
+            for item in &self.items {
+                if let Item::Layer(Layer { id, puppet: Some(p), .. }) = item {
+                    bones.insert(id.to_string(), serde_json::json!(p.puppet.posed(&p.plays, input.time)));
+                }
+            }
+        }
+        let changes = scripts.frame_with(input, bones.into());
         self.change(changes, input.time)
     }
 
@@ -2154,6 +2162,21 @@ impl Renderer {
                 Change::Film(id, order) => {
                     if let Some(name) = self.stage.film_of.get(&id) {
                         self.stage.loader.films.order(name, &order, time);
+                    }
+                }
+                Change::Bones(id, order) => {
+                    use crate::puppet::Order;
+                    let layers = self.items.iter_mut().filter_map(|i| match i {
+                        Item::Layer(l) if l.id == id => l.puppet.as_mut(),
+                        _ => None,
+                    });
+                    for p in layers {
+                        match &order {
+                            Order::Plays(plays) => p.plays.clone_from(plays),
+                            Order::Force(bones) => p.puppet.force(bones.clone()),
+                            Order::Push(bone, by, turn) => p.swinging.get_mut().bones.push(*bone, *by, *turn),
+                            Order::Still(bone) => p.swinging.get_mut().bones.still(*bone),
+                        }
                     }
                 }
                 Change::Particles(id, order) => {
@@ -2322,7 +2345,18 @@ impl Renderer {
             .filter(|n| n.starts_with("models/") && n.ends_with(".json"))
             .filter_map(|n| files.json(n).and_then(|m| Some((n, [m["width"].as_f64()?, m["height"].as_f64()?]))))
             .collect();
+        // By the models they belong to, as layers made later have them too.
+        let mut puppets = serde_json::Map::new();
+        if crate::script::moves_bones(root) {
+            for name in files.pkg.keys().filter(|n| n.starts_with("models/") && n.ends_with(".json")) {
+                let data = files.json(name).and_then(|m| files.get(m["puppet"].as_str()?));
+                if let Some(Ok(p)) = data.map(|d| Puppet::read(&d)) {
+                    puppets.insert(name.clone(), p.facts());
+                }
+            }
+        }
         let host = serde_json::json!({
+            "puppets": puppets,
             "objects": objects,
             "general": root["general"],
             "films": films,
