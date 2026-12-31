@@ -222,6 +222,26 @@ fn places(properties: &str) -> Vec<(String, PathBuf, String)> {
     out
 }
 
+/// Let a view load what the user chose for its page. A page that is open already does not see it before it
+/// is loaded again.
+fn serve(view: &ICoreWebView2, places: &[(String, PathBuf, String)]) {
+    for (_, folder, _) in places {
+        // SAFETY: COM calls on a live view.
+        let served = unsafe {
+            view.cast::<ICoreWebView2_3>().and_then(|v| {
+                v.SetVirtualHostNameToFolderMapping(
+                    &HSTRING::from(host_name(folder)),
+                    &HSTRING::from(folder.as_path()),
+                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+                )
+            })
+        };
+        if let Err(e) = served {
+            log::warn!("web: the page does not get {}: {e}", folder.display());
+        }
+    }
+}
+
 /// A folder with this file only.
 fn alone(file: &Path) -> Result<PathBuf> {
     let about = std::fs::metadata(file)?;
@@ -375,6 +395,8 @@ pub struct Web {
     view: ICoreWebView2,
     events: Rc<Events>,
     properties: String,
+    /// What the user chose for the page, as `places` found it.
+    places: Vec<(String, PathBuf, String)>,
     mouse_on: bool,
     /// Corner of the monitor; the cursor is measured from there.
     corner: POINT,
@@ -570,6 +592,8 @@ impl Web {
                 Box::new(|error, _| error),
             )
             .map_err(|e| anyhow::anyhow!("preparing the page: {e:?}"))?;
+            let places = places(&page.properties);
+            serve(&view, &places);
             view.Navigate(&HSTRING::from(start))?;
             controller.SetIsVisible(true)?;
 
@@ -578,6 +602,7 @@ impl Web {
                 view,
                 events,
                 properties: page.properties.clone(),
+                places,
                 mouse_on: page.mouse,
                 corner: POINT { x: area.left, y: area.top },
                 size,
@@ -615,26 +640,8 @@ impl Web {
             let files = property.as_object_mut().and_then(|p| p.remove("wallkilnFiles")).unwrap_or_else(|| serde_json::json!([]));
             folders.insert(name.clone(), serde_json::json!({"files": files, "all": property["mode"] == "fetchall"}));
         }
-        let mut hosts = serde_json::Map::new();
-        for (from, folder, rest) in places(&self.properties) {
-            let host = host_name(&folder);
-            // SAFETY: COM calls on a live view.
-            let served = unsafe {
-                self.view.cast::<ICoreWebView2_3>().and_then(|v| {
-                    v.SetVirtualHostNameToFolderMapping(
-                        &HSTRING::from(host.as_str()),
-                        &HSTRING::from(folder.as_path()),
-                        COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
-                    )
-                })
-            };
-            match served {
-                Ok(()) => {
-                    hosts.insert(from, format!("https://{host}/{rest}").into());
-                }
-                Err(e) => log::warn!("web: the page does not get {}: {e}", folder.display()),
-            }
-        }
+        let hosts: serde_json::Map<_, _> =
+            self.places.iter().map(|(from, folder, rest)| (from.clone(), format!("https://{}/{rest}", host_name(folder)).into())).collect();
         self.run(&format!(
             "if (window.wallkilnPlaces) window.wallkilnPlaces({}); if (window.wallpaperPropertyListener) {{ const l = window.wallpaperPropertyListener; \
              if (l.applyGeneralProperties) l.applyGeneralProperties({{fps: 30}}); \
@@ -650,6 +657,16 @@ impl Web {
     pub fn set_properties(&mut self, properties: &str) {
         if self.properties != properties {
             self.properties = properties.to_owned();
+            let places = places(properties);
+            if places != self.places {
+                self.places = places;
+                serve(&self.view, &self.places);
+                // It gets its settings again when it has loaded.
+                // SAFETY: COM call on a live view.
+                if unsafe { self.view.Reload() }.is_ok() {
+                    return;
+                }
+            }
             self.configure();
         }
     }
@@ -975,22 +992,38 @@ mod tests {
             unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 200, 100, None, None, None, None) }.unwrap();
         let shown = Page { folders: vec![page.clone()], page: page.join("index.html"), properties, mouse: false, internet: false };
         let mut web = Web::new(window, RECT { left: 0, top: 0, right: 200, bottom: 100 }, &shown, true).unwrap();
-        let begun = Instant::now();
-        let mut title = String::new();
-        while begun.elapsed() < Duration::from_secs(40) && !(title.contains("many") && title.contains("single")) {
-            // SAFETY: the usual message loop of this thread.
-            unsafe {
-                let mut message = MSG::default();
-                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
-                    DispatchMessageW(&message);
-                }
-                title = text(|p| web.view.DocumentTitle(p)).unwrap_or_default();
+        let other = root.join("other pictures");
+        std::fs::create_dir_all(&other).unwrap();
+        dot.save(other.join("b.png")).unwrap();
+        // First as it was applied, then after the user chose another folder.
+        for turn in 0..2 {
+            if turn == 1 {
+                let mut all: serde_json::Value = serde_json::from_str(&shown.properties).unwrap();
+                all["many"]["value"] = other.to_string_lossy().into();
+                all["many"]["wallkilnFiles"] = serde_json::json!([other.join("b.png").to_string_lossy().replace('\\', "/")]);
+                // SAFETY: COM call on a live view.
+                unsafe { web.view.ExecuteScript(w!("document.title = ''"), None) }.unwrap();
+                web.set_properties(&all.to_string());
             }
-            assert!(web.tick(Instant::now()));
-            std::thread::sleep(Duration::from_millis(20));
+            let begun = Instant::now();
+            let mut title = String::new();
+            while begun.elapsed() < Duration::from_secs(40)
+                && (begun.elapsed() < Duration::from_secs(2) || !(title.contains("many") && title.contains("single")))
+            {
+                // SAFETY: the usual message loop of this thread.
+                unsafe {
+                    let mut message = MSG::default();
+                    while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&message);
+                    }
+                    title = text(|p| web.view.DocumentTitle(p)).unwrap_or_default();
+                }
+                assert!(web.tick(Instant::now()));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let seen: serde_json::Value = serde_json::from_str(&title).unwrap_or_default();
+            assert_eq!(seen, serde_json::json!({"single": "3x2 255", "many": "3x2 255"}), "{title}");
         }
-        let seen: serde_json::Value = serde_json::from_str(&title).unwrap_or_default();
-        assert_eq!(seen, serde_json::json!({"single": "3x2 255", "many": "3x2 255"}), "{title}");
         drop(web);
         let _ = std::fs::remove_dir_all(&root);
     }
