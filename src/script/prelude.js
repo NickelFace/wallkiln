@@ -401,6 +401,119 @@
         }
     }
 
+    // ── Bones of pictures ──────────────────────────────────────────────────
+    // An animation layer keeps its own time and tells it as one line through the clock of the
+    // scene, so the renderer hears of it only when a script changes something.
+    class AnimationLayer {
+        constructor(puppet, animation, o, once) {
+            const value = (k, or) => plain(o[k]) ?? or;
+            this.name = value("name", animation.name);
+            this.rate = +value("rate", 1);
+            this.blend = +value("blend", 1);
+            this.visible = value("visible", true) !== false;
+            Object.defineProperties(this, {
+                _animation: { value: animation }, _additive: { value: value("additive", false) === true }, _once: { value: once },
+                _fade: { value: [value("blendin", false), value("blendout", false)].map((on) => (on === true ? +value("blendtime", 0.5) : 0)) },
+                _now: { value: { at: 0, playing: true, end: null } },
+                fps: { value: animation.fps, enumerable: true }, frameCount: { value: animation.frames, enumerable: true },
+                duration: { value: animation.frames / animation.fps, enumerable: true },
+            });
+        }
+        get _ends() { return this._once || this._animation.mode === "single"; }
+        play() {
+            if (this._ends && this._now.at >= this.duration) this._now.at = 0;
+            this._now.playing = true;
+        }
+        pause() { this._now.playing = false; }
+        stop() { this._now.playing = false; this._now.at = 0; }
+        isPlaying() { return this._now.playing; }
+        getFrame() {
+            const all = this.frameCount, at = Math.round(this._now.at * this.fps * 1e6) / 1e6;
+            if (this._ends) return Math.max(0, Math.min(all, at));
+            if (this._animation.mode !== "mirror") return ((at % all) + all) % all;
+            const there = ((at % (2 * all)) + 2 * all) % (2 * all);
+            return Math.min(there, 2 * all - there);
+        }
+        setFrame(frame) { if (Number.isFinite(+frame)) this._now.at = +frame / this.fps; }
+        // Only animations that blend parameters or state machines mix have these.
+        setBlendParameter() { return false; }
+        resetBlendParameter() { return false; }
+        resetBlendParameters() { return false; }
+        requestTarget() { return false; }
+        getTarget() { return ""; }
+        getState() { return ""; }
+        _step(dt) {
+            const now = this._now;
+            if (!now.playing) return;
+            now.at += dt * this.rate;
+            if (this._ends && now.at >= this.duration) [now.at, now.playing] = [this.duration, false];
+        }
+        _said() {
+            const now = this._now, [into, out] = this._fade;
+            let blend = this.blend;
+            if (into > 0) blend *= Math.max(0, Math.min(1, now.at / into));
+            if (out > 0 && this._ends) blend *= Math.max(0, Math.min(1, (this.duration - now.at) / out));
+            const rate = now.playing ? this.rate : 0;
+            // Rounded, or the same line would look new in every picture.
+            const from = Math.round((now.at - engine.runtime * rate) * 1e4) / 1e4;
+            return { animation: this._animation.id, additive: this._additive, visible: this.visible, blend, rate, from };
+        }
+    }
+    const puppets = new Map();
+    class Puppet {
+        constructor(layer, facts) {
+            this.id = layer.id;
+            this.bones = facts.bones;
+            this.animations = facts.animations;
+            this.pose = facts.bones.map((b) => new Mat4(b[2]));
+            this.forced = new Map();
+            this.told = null;
+            this.plays = (layer._object.animationlayers || []).map((o) => {
+                const animation = this.animation(plain(o.animation));
+                return animation && new AnimationLayer(this, animation, o, false);
+            }).filter(Boolean);
+            this.told = this.said();
+        }
+        animation(which) { return this.animations.find((a) => a.name === which) ?? this.animations.find((a) => a.id === +which); }
+        bone(which) {
+            const n = typeof which === "string" ? this.bones.findIndex((b) => b[0] === which) : which;
+            return Number.isInteger(n) && n >= 0 && n < this.bones.length ? n : -1;
+        }
+        own(n) { return this.forced.get(n) ?? this.pose[n]; }
+        inPicture(n) { return n < 0 ? new Mat4() : this.inPicture(this.bones[n][1]).multiply(this.own(n)); }
+        force(n, m) { if (n >= 0 && m instanceof Mat4 && m.m.every(Number.isFinite)) this.forced.set(n, m.copy()); }
+        play(which) {
+            if (which instanceof AnimationLayer) return this.plays.includes(which) ? which : undefined;
+            return typeof which === "number" ? this.plays[which] : this.plays.find((p) => p.name === which);
+        }
+        add(which, config, once) {
+            const o = { ...(which && typeof which === "object" ? which : { animation: which }), ...config };
+            const animation = this.animation(o.animation);
+            if (!animation) return null;
+            const made = new AnimationLayer(this, animation, o, once);
+            this.plays.push(made);
+            return made;
+        }
+        step(dt, pose) {
+            if (pose) this.pose = pose.map((m) => new Mat4(m));
+            this.plays.forEach((p) => p._step(dt));
+            this.plays = this.plays.filter((p) => !p._once || p._now.playing);
+        }
+        said() { return JSON.stringify(this.plays.map((p) => p._said())); }
+        tell() {
+            const said = this.said();
+            if (said !== this.told) emit("bones", this.id, "plays", JSON.parse(this.told = said));
+            if (this.forced.size || this.held) emit("bones", this.id, "force", [...this.forced].map(([n, m]) => [n, m.m]));
+            this.held = this.forced.size > 0;
+            this.forced = new Map();
+        }
+    }
+    function puppetOf(layer) {
+        const facts = (host.puppets || {})[layer._object.image];
+        if (!puppets.has(layer.id) && facts && byId.get(layer.id) === layer) puppets.set(layer.id, new Puppet(layer, facts));
+        return puppets.get(layer.id);
+    }
+
     // ── Layers ─────────────────────────────────────────────────────────────
     let layers = [];
     const byId = new Map();
@@ -492,6 +605,54 @@
         getTextureAnimation() { return gifs.get(this.id); }
         // The video this layer shows, if its picture is one.
         getVideoTexture() { return films.get(shown.get(this.id) ?? this.id); }
+        // The animations that move its bones.
+        getAnimationLayerCount() { return puppetOf(this)?.plays.length ?? 0; }
+        getAnimationLayer(which) { return puppetOf(this)?.play(which) ?? null; }
+        createAnimationLayer(which, config) { return puppetOf(this)?.add(which, config, false) ?? null; }
+        playSingleAnimation(which, config) { return puppetOf(this)?.add(which, config, true) ?? null; }
+        destroyAnimationLayer(which) {
+            const puppet = puppetOf(this), play = puppet?.play(which);
+            if (play) puppet.plays = puppet.plays.filter((p) => p !== play);
+            return !!play;
+        }
+        // Its bones, by name or number. What is set counts for one picture.
+        getBoneCount() { return puppetOf(this)?.bones.length ?? 0; }
+        getBoneIndex(name) { return puppetOf(this)?.bone(String(name)) ?? -1; }
+        getBoneParentIndex(which) {
+            const puppet = puppetOf(this), n = puppet?.bone(which) ?? -1;
+            return n < 0 ? -1 : puppet.bones[n][1];
+        }
+        getLocalBoneTransform(which) {
+            const puppet = puppetOf(this), n = puppet?.bone(which) ?? -1;
+            return n < 0 ? new Mat4() : puppet.own(n).copy();
+        }
+        setLocalBoneTransform(which, m) { const puppet = puppetOf(this); puppet?.force(puppet.bone(which), m); }
+        getBoneTransform(which) {
+            const puppet = puppetOf(this), n = puppet?.bone(which) ?? -1;
+            return n < 0 ? this.getTransformMatrix() : this.getTransformMatrix().multiply(puppet.inPicture(n));
+        }
+        setBoneTransform(which, m) {
+            const puppet = puppetOf(this), n = puppet?.bone(which) ?? -1;
+            if (n < 0 || !(m instanceof Mat4)) return;
+            puppet.force(n, this.getTransformMatrix().multiply(puppet.inPicture(puppet.bones[n][1])).inverse().multiply(m));
+        }
+        getLocalBoneOrigin(which) { return this.getLocalBoneTransform(which).translation(); }
+        setLocalBoneOrigin(which, v) { this.setLocalBoneTransform(which, this.getLocalBoneTransform(which).translation(new Vec3(v))); }
+        // In radians, unlike the angles of layers.
+        getLocalBoneAngles(which) { return this.getLocalBoneTransform(which).decompose().rotation.divide(DEG); }
+        setLocalBoneAngles(which, v) {
+            const { translation, scale } = this.getLocalBoneTransform(which).decompose();
+            this.setLocalBoneTransform(which, Mat4.compose(translation, new Vec3(v).multiply(DEG), scale));
+        }
+        applyBonePhysicsImpulse(which, way, turn) {
+            const n = which === undefined || which === null ? null : puppetOf(this)?.bone(which) ?? -1;
+            const by = new Vec3(way), about = new Vec3(turn);
+            if (n !== -1 && by.isFinite() && about.isFinite()) emit("bones", this.id, "push", n, [by.x, by.y], about.z / DEG);
+        }
+        resetBonePhysicsSimulation(which) {
+            const n = which === undefined || which === null ? null : puppetOf(this)?.bone(which) ?? -1;
+            if (n !== -1) emit("bones", this.id, "still", n);
+        }
         // Whether the system runs or not, this many particles come out at once.
         emitParticles(count) {
             if (this._object.particle) emit("particles", this.id, "emit", Math.max(1, Math.floor(+count) || 1));
@@ -1246,6 +1407,7 @@
         // script has been loaded before the first `init`.
         for (const s of scripts.slice()) give(s, "init");
         for (const s of scripts.slice()) call(s, "applyUserProperties", engine.userProperties);
+        puppets.forEach((p) => p.tell());
         return take();
     };
 
@@ -1281,10 +1443,12 @@
         }
         films.forEach((f) => f._step(engine.frametime));
         gifs.forEach((g) => g._step(engine.frametime));
+        puppets.forEach((p, id) => (byId.has(id) ? p.step(engine.frametime, (now.bones || {})[id]) : puppets.delete(id)));
         animations.forEach((a) => a.step(engine.frametime));
         stepChanges(engine.frametime);
         for (const s of scripts.slice()) if (s.exports.update) give(s, "update");
         gifs.forEach((g) => g._tell());
+        puppets.forEach((p) => p.tell());
         return take();
     };
     global.setTimeout = engine.setTimeout;
