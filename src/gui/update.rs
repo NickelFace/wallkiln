@@ -73,7 +73,11 @@ impl Update {
     /// is found.
     pub fn install_when_found(&mut self, ctx: &egui::Context) {
         self.ask_when_found = true;
-        self.ask(ctx);
+        // The window looks as it opens. Two at once would share a folder, and the first to
+        // finish would take the files of the other away.
+        if self.asked.is_none() {
+            self.ask(ctx);
+        }
     }
 }
 
@@ -209,5 +213,20 @@ impl WallkilnApp {
                 });
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_that_is_under_way_is_not_doubled() {
+        let (send, receive) = channel();
+        let mut update = Update { asked: Some(receive), ..Default::default() };
+        update.install_when_found(&egui::Context::default());
+        assert!(update.ask_when_found);
+        send.send(None).unwrap();
+        assert!(matches!(update.asked.unwrap().try_recv(), Ok(None)));
     }
 }
