@@ -1223,6 +1223,8 @@ if (typeof WALLKILN_DESIGN !== 'undefined') {
     const player = new WallKilnPlayer(canvas, WALLKILN_DESIGN, { version: new URL(document.currentScript.src).search });
     const fit = () => player.resize(Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio));
     addEventListener('resize', () => fit());
+    // A page that starts in a window without a size is not always told by `resize` when it gets one.
+    new ResizeObserver(() => fit()).observe(document.documentElement);
     addEventListener('mousemove', e => {
         player.point(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1);
     });
