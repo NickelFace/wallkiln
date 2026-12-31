@@ -436,7 +436,7 @@ impl Listed {
 
     /// Whether `what` (from `plasma::shown`) is this wallpaper: it names its
     /// folder, or the copy of its page.
-    fn is_shown_by(&self, what: &str) -> bool {
+    pub(crate) fn is_shown_by(&self, what: &str) -> bool {
         let even = |t: &str| t.replace('\\', "/").to_lowercase();
         let what = even(what);
         let ends = |rest: &str| rest.is_empty() || rest.starts_with(['/', '\n']);

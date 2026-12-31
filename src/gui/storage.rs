@@ -5,13 +5,15 @@
 
 use super::*;
 
-/// A copy in the library of a wallpaper that Steam has too.
+/// A copy in the library of a wallpaper that Steam or the library has too.
 pub struct Double {
     path: PathBuf,
     title: String,
     bytes: u64,
-    /// What Steam's copy is, when it is not simply the same.
-    note: &'static str,
+    /// The other copy, when that one is in the library.
+    kept: Option<PathBuf>,
+    /// What the other copy is.
+    note: String,
     /// It has files that Steam's copy lacks, so "All" leaves it out.
     own_files: bool,
     marked: bool,
@@ -70,7 +72,7 @@ impl WallkilnApp {
         ui.end_row();
 
         ui.label(t!("Duplicates:"));
-        if ui.button(t!("Show…")).on_hover_text(t!("Wallpapers that are in the library and in Steam")).clicked() {
+        if ui.button(t!("Show…")).on_hover_text(t!("Wallpapers that are in the library twice, or in Steam too")).clicked() {
             self.storage.doubles = Some(self.find_doubles());
             self.settings_open = false;
         }
@@ -85,10 +87,11 @@ impl WallkilnApp {
             (p.clone(), self.listed_as(p, &own), own)
         });
         let all: Vec<_> = listed.chain(hidden).collect();
+        let mut found = self.find_second_copies(&all);
         let key = |title: &str| title.trim().to_lowercase();
         let there: std::collections::HashMap<String, PathBuf> =
             all.iter().filter(|a| steam.contains(&a.0)).map(|a| (key(&a.2), a.0.clone())).collect();
-        let mut found: Vec<Double> = all
+        let in_steam: Vec<Double> = all
             .into_iter()
             .filter(|(path, _, _)| !steam.contains(path) && in_library(path))
             .filter_map(|(path, title, own)| {
@@ -99,12 +102,54 @@ impl WallkilnApp {
                     (true, _) => t!("video; Steam has the scene"),
                     (_, true) => t!("has files Steam lacks"),
                     _ => "",
-                };
-                Some(Double { bytes: crate::storage::bytes(&path), path, title, note, own_files, marked: false })
+                }
+                .to_string();
+                Some(Double { bytes: crate::storage::bytes(&path), path, title, kept: None, note, own_files, marked: false })
             })
             .collect();
+        for double in in_steam {
+            if found.iter().all(|f| f.path != double.path) {
+                found.push(double);
+            }
+        }
         found.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.title.cmp(&b.title)));
         found.dedup_by(|a, b| a.path == b.path);
+        found
+    }
+
+    /// The same wallpaper in several folders of the library: all of them but
+    /// the one that stays.
+    fn find_second_copies(&self, all: &[(PathBuf, String, String)]) -> Vec<Double> {
+        let mut own: Vec<_> = all.iter().filter(|(p, _, _)| in_library(p)).collect();
+        // First, and so kept: what is in use, then what has settings of the user.
+        let screens: Vec<String> = crate::plasma::shown().into_iter().filter_map(|(_, what)| what).collect();
+        let listed = crate::gui::listed();
+        let mut used: Vec<&PathBuf> = listed.iter().filter(|l| screens.iter().any(|s| l.is_shown_by(s))).map(|l| &l.folder).collect();
+        used.extend(&self.playlist);
+        own.sort_by_key(|(p, _, _)| (!used.contains(&p), !crate::we::user_file(p).is_some_and(|f| f.is_file()), p.clone()));
+        own.dedup_by(|a, b| a.0 == b.0);
+        let mut kept: Vec<&PathBuf> = Vec::new();
+        let mut found = Vec::new();
+        for (path, title, _) in own {
+            let Some(other) = kept.iter().find(|k| crate::storage::same_wallpaper(k, path)) else {
+                kept.push(path);
+                continue;
+            };
+            // On another screen, or in the playlist.
+            if used.contains(&path) {
+                continue;
+            }
+            let name = other.file_name().unwrap_or_default().to_string_lossy();
+            found.push(Double {
+                bytes: crate::storage::bytes(path),
+                path: path.clone(),
+                title: title.clone(),
+                kept: Some(other.to_path_buf()),
+                note: tf!("the same as {name}", name = name),
+                own_files: false,
+                marked: false,
+            });
+        }
         found
     }
 
@@ -200,16 +245,12 @@ impl WallkilnApp {
         let (mut close, mut remove) = (false, false);
         window(t!("Duplicates")).min_width(560.0).show(ctx, |ui| {
             if doubles.is_empty() {
-                ui.label(t!("No wallpaper is both in the library and in Steam."));
+                ui.label(t!("There are no duplicates."));
                 close = ui.button(t!("Close")).clicked();
                 return;
             }
             let all: u64 = doubles.iter().map(|d| d.bytes).sum();
-            ui.label(tf!(
-                "{count} wallpapers in the library are in Steam too: {size}. Steam's copies stay.",
-                count = doubles.len(),
-                size = size(all)
-            ));
+            ui.label(tf!("{count} duplicates: {size}. The other copy of each stays.", count = doubles.len(), size = size(all)));
             let mut every = doubles.iter().all(|d| d.marked || d.own_files);
             if ui.checkbox(&mut every, t!("All")).changed() {
                 doubles.iter_mut().for_each(|d| d.marked = every && !d.own_files);
@@ -228,7 +269,7 @@ impl WallkilnApp {
                         };
                         cell(270.0, egui::Label::new(&d.title));
                         cell(60.0, egui::Label::new(RichText::new(size(d.bytes)).weak()));
-                        ui.label(RichText::new(d.note).weak());
+                        ui.label(RichText::new(&d.note).weak());
                     });
                 }
             });
@@ -255,7 +296,8 @@ impl WallkilnApp {
                 if !d.marked {
                     return true;
                 }
-                if let Err(e) = move_to_trash(&d.path) {
+                let marked = d.kept.as_ref().map_or(Ok(()), |kept| crate::catalogue::take_origin(kept, &d.path));
+                if let Err(e) = marked.and_then(|_| move_to_trash(&d.path)) {
                     log::warn!("{}: {e:#}", d.path.display());
                     failed += 1;
                     return true;

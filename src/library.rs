@@ -95,9 +95,13 @@ fn importable(path: &Path) -> bool {
 
 /// Folders of everything imported so far.
 pub fn folders() -> Vec<PathBuf> {
-    let Some(root) = root() else { return Vec::new() };
+    root().map(|r| folders_of(&r)).unwrap_or_default()
+}
+
+/// The wallpapers in the library `root`.
+pub fn folders_of(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    for dir in [root.join(WE_FOLDER), root] {
+    for dir in [root.join(WE_FOLDER), root.to_path_buf()] {
         let mut here: Vec<PathBuf> =
             std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join("project.json").is_file()).collect();
         // Unfinished imports (".name.part") are not wallpapers yet.
@@ -250,8 +254,29 @@ pub fn keep(folders: &[PathBuf], root: &Path) -> Result<Vec<PathBuf>> {
     folders.iter().map(|f| copy_from_steam(f, &target)).collect()
 }
 
-/// Import anything supported and return the wallpaper folders it gave.
+/// Import anything supported and return the wallpaper folders it gave. What
+/// the library has already, from wherever it came, is not put there again.
 pub fn import(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
+    let before = folders_of(root);
+    let mut found: Vec<PathBuf> = Vec::new();
+    for folder in import_all(path, root)? {
+        let folder = if before.contains(&folder) { folder } else { once(folder, &before)? };
+        if !found.contains(&folder) {
+            found.push(folder);
+        }
+    }
+    Ok(found)
+}
+
+/// The new wallpaper `folder`, or the one of `others` that is the same: then
+/// the new one is removed.
+pub fn once(folder: PathBuf, others: &[PathBuf]) -> Result<PathBuf> {
+    let Some(same) = others.iter().find(|o| **o != folder && crate::storage::same_wallpaper(o, &folder)) else { return Ok(folder) };
+    std::fs::remove_dir_all(&folder)?;
+    Ok(same.clone())
+}
+
+fn import_all(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     let path = path.canonicalize().with_context(|| format!("not found: {}", path.display()))?;
     if path.is_dir() {
         return folder(&path, root);
@@ -298,7 +323,7 @@ fn folder(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
                 Err(e) => log::warn!("{}: {e:#}", entry.display()),
             }
         } else if importable(&entry) {
-            match import(&entry, root) {
+            match import_all(&entry, root) {
                 Ok(more) => found.extend(more),
                 Err(e) => log::warn!("{}: {e:#}", entry.display()),
             }
@@ -722,7 +747,7 @@ fn archive(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
             let entry = entry?;
             let file = entry.path();
             if entry.file_type()?.is_file() && importable(&file) && extension(&file) != "zip" {
-                found.extend(import(&file, root)?);
+                found.extend(import_all(&file, root)?);
             }
         }
         anyhow::ensure!(!found.is_empty(), "no wallpapers in the archive");
@@ -850,6 +875,29 @@ mod tests {
         assert_eq!(import(&tmp.join("in/rain.mp4"), &tmp.join("lib")).unwrap(), first);
         assert_ne!(import(&tmp.join("other/rain.mp4"), &tmp.join("lib")).unwrap(), first);
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_wallpaper_from_two_places_is_in_the_library_once() {
+        let tmp = temp("twice");
+        for (at, title, page, sound) in
+            [("a", "Lake", "<p>", true), ("b", "My lake", "<p>", true), ("c", "Lake", "<b>", true), ("d", "Lake", "<p>", false)]
+        {
+            let folder = tmp.join(at);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("w.html"), page).unwrap();
+            let project = serde_json::json!({"title": title, "type": "web", "file": "w.html", "general": {"properties": {"sound": {"value": sound}}}});
+            std::fs::write(folder.join("project.json"), project.to_string()).unwrap();
+        }
+        let lib = tmp.join("lib");
+        let first = import(&tmp.join("a"), &lib).unwrap();
+        assert_eq!(import(&tmp.join("b"), &lib).unwrap(), first, "the same files under another title");
+        assert_eq!(folders_of(&lib), first);
+        // Other files, and other settings, are another wallpaper.
+        assert_ne!(import(&tmp.join("c"), &lib).unwrap(), first);
+        assert_ne!(import(&tmp.join("d"), &lib).unwrap(), first);
+        assert_eq!(folders_of(&lib).len(), 3);
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     // Uses Unix sockets, symlinks or the zip and unzip programs.

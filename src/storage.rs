@@ -154,6 +154,20 @@ fn same_files(item: &Item, copy: &Path, read: &mut dyn FnMut(u64)) -> Result<boo
     Ok(true)
 }
 
+/// Whether two folders hold one wallpaper: the same files and settings. Where
+/// each came from, its title and its description may differ.
+pub fn same_wallpaper(a: &Path, b: &Path) -> bool {
+    let (Ok(x), Ok(y)) = (crate::library::read_project(a), crate::library::read_project(b)) else { return false };
+    // A preset has no file of its own: what it is lies in project.json only.
+    let own_file = x["file"].as_str().is_some_and(|f| a.join(f).is_file());
+    if !own_file || ["file", "type", "preset", "dependency", "general"].iter().any(|k| x[k] != y[k]) {
+        return false;
+    }
+    let content = |folder: &Path| files(folder).map(|f| f.into_iter().filter(|(n, _)| n != Path::new("project.json")).collect::<Vec<_>>());
+    let (Ok(one), Ok(other)) = (content(a), content(b)) else { return false };
+    one == other && one.iter().all(|(name, _)| same_file(&a.join(name), &b.join(name), &mut |_| {}).unwrap_or(false))
+}
+
 /// Copy a wallpaper into the new library and check the copy; gives its folder.
 fn bring(item: &Item, done: &mut dyn FnMut(u64)) -> Result<PathBuf> {
     let name = item.from.file_name().context("bad wallpaper folder")?.to_string_lossy().into_owned();

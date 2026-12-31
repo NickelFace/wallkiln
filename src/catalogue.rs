@@ -265,8 +265,10 @@ pub fn checksum(file: &Path) -> Result<(u64, String)> {
 fn install(zip: &Path, item: &Item, root: &Path) -> Result<PathBuf> {
     let name: String = item.title.chars().take(60).map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect();
     let source = format!("{SOURCE}{}", item.id);
-    // Another version takes the place of the one that is there.
-    crate::library::write_wallpaper(root, None, name.trim(), &source, |to| {
+    let others = crate::library::folders_of(root);
+    // Another version takes the place of the one that is there, whatever its folder is called.
+    let old = others.iter().find(|f| origin(f).is_some_and(|(id, _)| id == item.id));
+    let made = crate::library::write_wallpaper(root, old.map(|p| p.as_path()), name.trim(), &source, |to| {
         crate::library::unpack(zip, to)?;
         check_wallpaper(to)?;
         let mut project = crate::library::read_project(to)?;
@@ -274,7 +276,34 @@ fn install(zip: &Path, item: &Item, root: &Path) -> Result<PathBuf> {
         project["catalogue"] = serde_json::json!({"id": item.id, "version": item.version, "author": item.author, "license": item.license});
         std::fs::write(to.join("project.json"), serde_json::to_string_pretty(&project)?)?;
         Ok(())
-    })
+    })?;
+    if old.is_some() {
+        return Ok(made);
+    }
+    // It may be there already, added from a folder or a ZIP.
+    let mark = crate::library::read_project(&made)?["catalogue"].take();
+    let kept = crate::library::once(made, &others)?;
+    set_origin(&kept, mark)?;
+    Ok(kept)
+}
+
+/// Let `kept` count as downloaded when `copy`, the same wallpaper, was.
+pub fn take_origin(kept: &Path, copy: &Path) -> Result<()> {
+    if origin(kept).is_none() && origin(copy).is_some() {
+        set_origin(kept, crate::library::read_project(copy)?["catalogue"].take())?;
+    }
+    Ok(())
+}
+
+fn set_origin(folder: &Path, mark: serde_json::Value) -> Result<()> {
+    let mut project = crate::library::read_project(folder)?;
+    if project["catalogue"] != mark {
+        project["catalogue"] = mark;
+        let part = folder.join(".project.json.part");
+        std::fs::write(&part, serde_json::to_string_pretty(&project)?)?;
+        std::fs::rename(&part, folder.join("project.json"))?;
+    }
+    Ok(())
 }
 
 /// Only wallpapers of known kinds, and no programs among their files.
@@ -439,6 +468,30 @@ mod tests {
         bytes[10] ^= 1;
         std::fs::write(&zip, bytes).unwrap();
         assert!(check_file(&zip, &second).is_err());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_download_of_what_is_there_already_makes_no_second_copy() {
+        let tmp = temp("once");
+        let (server, library) = (tmp.join("server"), tmp.join("library"));
+        let own = library.join("Lake");
+        made_here(&own, "Lake");
+        let first = prepare(&own, &server, &about()).unwrap();
+        let zip = |i: &Item| server.join(format!("v1/wallpapers/{}.zip", i.name()));
+        assert_eq!(install(&zip(&first), &first, &library).unwrap(), own);
+        assert_eq!(origin(&own), Some(("lake".into(), 1)));
+        assert_eq!(crate::library::read_project(&own).unwrap()["source"], "wallkiln-editor:1", "the editor still knows it");
+        assert_eq!(std::fs::read_dir(&library).unwrap().count(), 1);
+
+        // A new version, with another title too, takes the place of that copy.
+        let next = tmp.join("next");
+        made_here(&next, "Deep lake");
+        std::fs::write(next.join("wallpaper-1.html"), "<b>").unwrap();
+        let second = prepare(&next, &server, &About { id: Some("lake".into()), ..about() }).unwrap();
+        assert_eq!(install(&zip(&second), &second, &library).unwrap(), own);
+        assert_eq!(origin(&own), Some(("lake".into(), 2)));
+        assert_eq!(std::fs::read_dir(&library).unwrap().count(), 1);
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
