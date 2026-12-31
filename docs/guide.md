@@ -47,6 +47,10 @@ on the desktop at once, except in rendered scenes, which are rendered again. **R
 
 Choose the screen before you apply a wallpaper, or leave it at every screen. Each one can have its own.
 
+**Across all screens** shows one wallpaper over all of them together, and each screen has its part. A wallpaper is cut to the
+shape of all screens, so with two monitors side by side the top and the bottom of a usual one are missing. For a sharp scene
+choose a larger **Settings → Scene size**.
+
 ## Playlist
 
 Wallpapers can take turns. Right click a wallpaper and choose **Add to playlist**; do so for each one you want. Then

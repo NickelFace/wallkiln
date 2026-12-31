@@ -209,6 +209,7 @@ pub struct WallkilnApp {
     status_msg: String,            // status bar message
     screens: Vec<crate::plasma::Screen>,
     target_screen: Option<u32>, // None = every monitor
+    span: bool,                 // then one wallpaper over all of them
     filter: &'static str,       // wallpaper type shown, "all" for every one
     search: String,             // words the title or folder name must contain
     focus_search: bool,
@@ -301,6 +302,7 @@ impl WallkilnApp {
             status_msg: String::new(),
             screens: crate::plasma::screens(),
             target_screen: None,
+            span: false,
             filter: "all",
             search: String::new(),
             focus_search: false,
@@ -335,8 +337,9 @@ impl WallkilnApp {
         // The screen chosen last time; Screen 1 at first or when that screen is gone.
         if app.screens.len() > 1 {
             let saved = state.target_screen.as_deref();
+            app.span = saved == Some("span");
             app.target_screen = match saved {
-                Some("all") => None,
+                Some("all" | "span") => None,
                 _ => saved
                     .and_then(|n| n.parse().ok())
                     .filter(|n| app.screens.iter().any(|s| s.index == *n))
@@ -1029,6 +1032,7 @@ impl WallkilnApp {
         let exe = crate::desktop::executable();
         let mut command = std::process::Command::new(&exe);
         command.arg("run").arg(path).args(self.target_screen.map(|n| format!("--screen={n}")));
+        command.args(self.span.then_some("--span"));
         match progress::Progress::spawn(&mut command) {
             Ok((child, progress)) => {
                 log::info!("started the apply process {}", child.id());
@@ -1341,17 +1345,22 @@ impl WallkilnApp {
                 .screens
                 .iter()
                 .find(|s| Some(s.index) == self.target_screen)
-                .map_or(t!("All screens"), |s| s.label.as_str())
+                .map_or(if self.span { t!("Across all screens") } else { t!("All screens") }, |s| s.label.as_str())
                 .to_owned();
-            let before = self.target_screen;
+            let before = (self.target_screen, self.span);
+            let mut chosen = before;
             egui::ComboBox::from_id_salt("screen").selected_text(current).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.target_screen, None, t!("All screens"));
+                ui.selectable_value(&mut chosen, (None, false), t!("All screens"));
+                ui.selectable_value(&mut chosen, (None, true), t!("Across all screens"))
+                    .on_hover_text(t!("One wallpaper over all screens together, each showing its part"));
                 for s in &self.screens {
-                    ui.selectable_value(&mut self.target_screen, Some(s.index), &s.label);
+                    ui.selectable_value(&mut chosen, (Some(s.index), false), &s.label);
                 }
             });
-            if self.target_screen != before {
-                self.state.target_screen = Some(self.target_screen.map_or("all".to_owned(), |n| n.to_string()));
+            if chosen != before {
+                (self.target_screen, self.span) = chosen;
+                let all = if self.span { "span" } else { "all" };
+                self.state.target_screen = Some(self.target_screen.map_or(all.to_owned(), |n| n.to_string()));
                 save_gui_state(&self.state);
             }
         }

@@ -897,5 +897,7 @@
  "Program": "Програма",
  "Runs now": "Зараз працює",
  "Pause": "Пауза",
- "Paused while {program} runs": "Пауза, поки працює {program}"
+ "Paused while {program} runs": "Пауза, поки працює {program}",
+ "Across all screens": "На всі екрани разом",
+ "One wallpaper over all screens together, each showing its part": "Одні шпалери на всі екрани, кожен показує свою частину"
 }

@@ -25,6 +25,10 @@ class LiveScene : public QQuickItem
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     // Where the mouse is over the item, for scenes that follow it.
     Q_PROPERTY(QPointF pointer READ pointer WRITE setPointer NOTIFY pointerChanged)
+    // One scene over several monitors: this one starts nothing of its own and
+    // shows the frames of `leader`, once there is one.
+    Q_PROPERTY(bool follows READ follows WRITE setFollows NOTIFY followsChanged)
+    Q_PROPERTY(LiveScene *leader READ leader WRITE setLeader NOTIFY leaderChanged)
 
 public:
     explicit LiveScene(QQuickItem *parent = nullptr);
@@ -41,8 +45,16 @@ public:
     void setPointer(const QPointF &pointer);
     // The left button went down or up over the item.
     Q_INVOKABLE void button(bool down);
+    bool follows() const { return m_follows; }
+    void setFollows(bool follows);
+    LiveScene *leader() const { return m_leader; }
+    void setLeader(LiveScene *leader);
 
 Q_SIGNALS:
+    void followsChanged();
+    void leaderChanged();
+    // There is a new frame, or none any more.
+    void shown();
     void folderChanged();
     void programChanged();
     void pausedChanged();
@@ -64,7 +76,10 @@ private:
     void setRunning(bool running);
     void writePointer();
     void listen();
+    void follow();
 
+    bool m_follows = false;
+    QPointer<LiveScene> m_leader;
     QString m_folder;
     QString m_program;
     bool m_paused = false;

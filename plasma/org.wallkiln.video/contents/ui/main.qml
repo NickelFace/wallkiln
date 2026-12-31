@@ -6,6 +6,7 @@ import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
 import "Heard.js" as Heard
+import "Span.js" as Span
 
 WallpaperItem {
     id: root
@@ -30,8 +31,54 @@ WallpaperItem {
         return [free.y, w - free.x - free.width, h - free.y - free.height, free.x].map(v => Math.max(0, Math.round(v)))
     }
     onInsetsChanged: console.info("WallKiln: panels cover", insets.join(" "), "on", screenRect.x + "," + screenRect.y)
+
+    // One wallpaper over all monitors: as large as all of them together, of
+    // which this desktop shows its part.
+    readonly property bool span: root.configuration.Span === "1" && allScreens.width > 0
+        && (allScreens.width > screenRect.width || allScreens.height > screenRect.height)
+    readonly property rect allScreens: {
+        let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
+        const screens = Application.screens
+        for (let i = 0; i < screens.length; i++) {
+            const s = screens[i]
+            left = Math.min(left, s.virtualX)
+            top = Math.min(top, s.virtualY)
+            right = Math.max(right, s.virtualX + s.width)
+            bottom = Math.max(bottom, s.virtualY + s.height)
+        }
+        return screens.length > 0 ? Qt.rect(left, top, right - left, bottom - top) : Qt.rect(0, 0, 0, 0)
+    }
+    // The desktop that plays it, unless this one does.
+    property var spanLeader: null
+    property bool spanRests: false
+    property var spanInsets: [0, 0, 0, 0]
+    readonly property bool follows: span && spanLeader !== null
+    // What the others show of this one.
+    readonly property alias spanVideo: video
+    readonly property var spanLive: live.item
+    readonly property var spanWeb: web.item
+    readonly property string spanKey: span ? [page, root.configuration.LiveScene, root.configuration.VideoUrl, root.configuration.Image, off].join("\n") : ""
+    // Panels matter to it at the outer sides.
+    readonly property var outerInsets: {
+        const s = screenRect, a = allScreens
+        return [s.y === a.y, s.x + s.width === a.x + a.width, s.y + s.height === a.y + a.height, s.x === a.x]
+            .map((outer, i) => outer ? insets[i] : 0)
+    }
+
+    function saySpan() {
+        Span.say(root, spanKey, resting, outerInsets, (leader, rests, sides) => {
+            root.spanLeader = leader
+            root.spanRests = rests
+            root.spanInsets = sides
+        })
+    }
+
+    onSpanKeyChanged: saySpan()
+    onRestingChanged: saySpan()
+    onOuterInsetsChanged: saySpan()
+
     // New on every Apply, so choosing a wallpaper again gives it another try.
-    readonly property string attempt: page + " " + root.configuration.WebStamp
+    readonly property string attempt: page + " " + root.configuration.WebStamp + (span ? " span" : "")
 
     // A wallpaper that takes the mouse can be started again, explained and
     // turned off from the desktop's menu (right click).
@@ -54,6 +101,10 @@ WallpaperItem {
 
     function restart() {
         rulesShown = false
+        if (follows) {
+            spanLeader.restart()
+            return
+        }
         if (page !== "") {
             load()
             return
@@ -282,34 +333,61 @@ WallpaperItem {
         onRunningChanged: if (!running) root.locked = false
     }
 
-    // Everything that plays stops together.
-    readonly property bool paused: watcher.covered
+    // Everything that plays stops together, over several monitors when all of them may.
+    readonly property bool paused: span ? spanRests : resting
+    readonly property bool resting: watcher.covered
         || root.configuration.Paused === "1"
         || (root.configuration.PauseOnBattery !== "0" && root.onBattery)
         || (root.configuration.PauseOnLock !== "0" && root.locked)
 
     readonly property bool liveShown: live.item !== null && live.item.running
 
+    // What the wallpaper is drawn on: this monitor, or all of them.
+    Item {
+        id: stage
+
+        x: root.span ? root.allScreens.x - root.screenRect.x : 0
+        y: root.span ? root.allScreens.y - root.screenRect.y : 0
+        width: root.span ? root.allScreens.width : root.width
+        height: root.span ? root.allScreens.height : root.height
+    }
+
     VideoView {
-        anchors.fill: parent
+        id: video
+
+        anchors.fill: stage
+        leader: root.follows ? root.spanLeader.spanVideo : null
         // Kept shown under a live scene, which covers it: hidden and shown
         // again, it was black until the scene's first frame.
         visible: root.page === ""
         source: root.configuration.VideoUrl
         // Under a live scene the video only waits, in case the scene fails.
         paused: root.paused || root.liveShown
-        volume: root.volume
+        volume: root.follows ? 0 : root.volume
         output: root.configuration.SoundOutput
+    }
+
+    Image {
+        anchors.fill: stage
+        source: root.configuration.Image
+        visible: source.toString() !== ""
+        asynchronous: true
+        fillMode: Image.PreserveAspectCrop
     }
 
     // A scene that reacts to sound, drawn live over the video it replaces.
     Loader {
         id: live
 
-        anchors.fill: parent
+        anchors.fill: stage
         active: root.hasLive && !root.off && !root.restarting
         source: "LiveView.qml"
         onLoaded: {
+            // First: one that follows starts no renderer.
+            if ("follows" in item) {
+                item.follows = Qt.binding(() => root.follows)
+                item.leader = Qt.binding(() => root.follows ? root.spanLeader.spanLive : null)
+            }
             item.program = Qt.binding(() => root.configuration.LiveProgram)
             item.folder = Qt.binding(() => root.configuration.LiveScene)
             item.paused = Qt.binding(() => root.paused)
@@ -321,7 +399,7 @@ WallpaperItem {
     Loader {
         id: sounds
 
-        active: root.page === "" && root.configuration.Sound !== "" && root.volume > 0 && !root.off && !root.restarting
+        active: root.page === "" && root.configuration.Sound !== "" && root.volume > 0 && !root.follows && !root.off && !root.restarting
         sourceComponent: SoundPlayer {
             description: root.configuration.Sound
             volume: root.volume
@@ -340,7 +418,7 @@ WallpaperItem {
     }
 
     ClockOverlay {
-        anchors.fill: parent
+        anchors.fill: stage
         // A live scene draws its clocks itself.
         description: root.liveShown ? "" : root.configuration.Overlay
         paused: root.paused
@@ -350,13 +428,14 @@ WallpaperItem {
     // has crashed the engine, which inside Plasma takes the panel with it.
     onAttemptChanged: load()
     Component.onCompleted: {
+        saySpan()
         load()
         sayHeard()
     }
 
     // Of the screens with the same page one plays its music.
     property bool leads: true
-    readonly property bool unheard: volume <= 0 || paused
+    readonly property bool unheard: volume <= 0 || paused || follows
 
     function sayHeard() {
         Heard.say(root, page, unheard, value => root.leads = value)
@@ -364,13 +443,16 @@ WallpaperItem {
 
     onPageChanged: sayHeard()
     onUnheardChanged: sayHeard()
-    Component.onDestruction: Heard.say(root, "", true, null)
+    Component.onDestruction: {
+        Heard.say(root, "", true, null)
+        Span.say(root, "", true, null, null)
+    }
 
     // Loaded only when needed: the web engine costs a lot of memory.
     Loader {
         id: web
 
-        anchors.fill: parent
+        anchors.fill: stage
         active: false
         source: root.webInside ? "WebView.qml" : "WebRemote.qml"
 
@@ -384,16 +466,18 @@ WallpaperItem {
         onStatusChanged: if (status === Loader.Error && !root.webInside) inside("the org.wallkiln.live module is missing or old")
 
         onLoaded: {
-            const screen = root.screenRect
+            const screen = root.span ? root.allScreens : root.screenRect
             if (!root.webInside) {
                 if (!item.available) {
                     inside("wallkiln-web is not installed")
                     return
                 }
                 item.corner = Qt.point(screen.x, screen.y)
+                item.follows = Qt.binding(() => root.follows)
+                item.leader = Qt.binding(() => root.follows ? root.spanLeader.spanWeb : null)
             }
-            item.store = "wallkiln-" + screen.x + "-" + screen.y
-            item.insets = Qt.binding(() => root.insets)
+            item.store = root.span ? "wallkiln-span" : "wallkiln-" + screen.x + "-" + screen.y
+            item.insets = Qt.binding(() => root.span ? root.spanInsets : root.insets)
             item.language = Qt.binding(() => root.words["language"] || "en-AU")
             item.source = Qt.binding(() => root.page)
             item.properties = Qt.binding(() => root.configuration.WebProperties)

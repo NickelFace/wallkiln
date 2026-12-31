@@ -13,7 +13,8 @@ use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 19] = [
+const FILES: [(&str, &str); 20] = [
+    ("contents/ui/Span.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Span.js")),
     ("contents/ui/Heard.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Heard.js")),
     ("contents/ui/Play.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Play.qml")),
     ("contents/ui/LiveView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/LiveView.qml")),
@@ -118,6 +119,26 @@ static SCREEN: OnceLock<u32> = OnceLock::new();
 
 pub fn set_target_screen(screen: u32) {
     let _ = SCREEN.set(screen);
+}
+
+/// One wallpaper over all monitors instead of a copy on each.
+static SPAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn span_screens() {
+    SPAN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn spans() -> bool {
+    SPAN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether one wallpaper is shown over all monitors now.
+pub fn spanned_now() -> bool {
+    let script = format!(
+        "print(desktops().some(d => {{ d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           return d.screen >= 0 && d.wallpaperPlugin == '{PLUGIN}' && d.readConfig('Span') == '1'; }}))"
+    );
+    is_plasma() && evaluate(&script).is_ok_and(|o| o.trim() == "true")
 }
 
 pub fn is_plasma() -> bool {
@@ -305,6 +326,26 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
 
 /// Show a still picture.
 pub fn apply_image(image: &Path) -> Result<()> {
+    if spans() {
+        // Plasma's own plugin knows only its monitor.
+        install()?;
+        let (battery, lock, paused) = pause_settings();
+        return show(&[
+            ("VideoUrl", ""),
+            ("WebUrl", ""),
+            ("LiveScene", ""),
+            ("Overlay", ""),
+            ("Sound", ""),
+            ("PauseOnBattery", battery),
+            ("PauseOnLock", lock),
+            ("Paused", paused),
+            ("Rules", ""),
+            ("Game", "0"),
+            ("LiveOff", "0"),
+            ("Words", &words()),
+            ("Image", &file_url(image)),
+        ]);
+    }
     set_wallpaper("org.kde.image", "Image", image)
 }
 
@@ -760,9 +801,13 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
     let (first, rest) = values.split_first().context("nothing to show")?;
     remember_previous();
     let screen = SCREEN.get().copied();
+    // What the last wallpaper left there.
+    let picture = values.iter().any(|(k, _)| *k == "Image");
+    let shared = [("Span", if spans() { "1" } else { "0" }), ("Image", "")];
+    let shared = &shared[..if picture { 1 } else { 2 }];
     let mut script = wallpaper_script(PLUGIN, first.0, "", screen);
     script.truncate(script.len() - " }".len());
-    for (key, value) in std::iter::once(first).chain(rest) {
+    for (key, value) in shared.iter().chain(std::iter::once(first)).chain(rest) {
         // A JSON string is also a safe JavaScript string literal.
         let value = serde_json::to_string(value)?;
         script.push_str(&format!(" d.writeConfig('{key}', {value});"));

@@ -89,7 +89,53 @@ void LiveScene::setPointer(const QPointF &pointer)
         return;
     m_pointer = pointer;
     Q_EMIT pointerChanged();
+    if (m_follows) {
+        // Both are as large as all the monitors together.
+        if (m_leader)
+            m_leader->setPointer(pointer);
+        return;
+    }
     writePointer();
+}
+
+void LiveScene::setFollows(bool follows)
+{
+    if (follows == m_follows)
+        return;
+    m_follows = follows;
+    Q_EMIT followsChanged();
+    if (isComponentComplete())
+        restart();
+}
+
+void LiveScene::setLeader(LiveScene *leader)
+{
+    if (leader == this)
+        leader = nullptr;
+    if (leader == m_leader)
+        return;
+    if (m_leader)
+        m_leader->disconnect(this);
+    m_leader = leader;
+    if (leader) {
+        connect(leader, &LiveScene::shown, this, &LiveScene::follow);
+        connect(leader, &LiveScene::runningChanged, this, &LiveScene::follow);
+    }
+    Q_EMIT leaderChanged();
+    follow();
+}
+
+void LiveScene::follow()
+{
+    if (!m_follows)
+        return;
+    // Without a leader the last frame stays until the next one is chosen.
+    if (m_leader && !m_leader->m_frame.isNull()) {
+        m_frame = m_leader->m_frame;
+        m_dirty = true;
+        update();
+    }
+    setRunning(m_leader && m_leader->m_running);
 }
 
 void LiveScene::writePointer()
@@ -106,6 +152,11 @@ void LiveScene::writePointer()
 // The renderer reads when it draws: counts keep a quick click that a flag would lose.
 void LiveScene::button(bool down)
 {
+    if (m_follows) {
+        if (m_leader)
+            m_leader->button(down);
+        return;
+    }
     if (!m_map || down == m_down)
         return;
     m_down = down;
@@ -141,6 +192,10 @@ void LiveScene::setRunning(bool running)
 void LiveScene::restart()
 {
     stop();
+    if (m_follows) {
+        follow();
+        return;
+    }
     if (m_folder.isEmpty() || m_program.isEmpty())
         return;
     static int count = 0;
@@ -259,6 +314,7 @@ void LiveScene::poll()
     m_dirty = true;
     setRunning(true);
     update();
+    Q_EMIT shown();
 }
 
 QSGNode *LiveScene::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)

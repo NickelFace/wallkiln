@@ -897,5 +897,7 @@
  "Program": "Programma",
  "Runs now": "In esecuzione ora",
  "Pause": "Pausa",
- "Paused while {program} runs": "In pausa mentre {program} è in esecuzione"
+ "Paused while {program} runs": "In pausa mentre {program} è in esecuzione",
+ "Across all screens": "Su tutti gli schermi insieme",
+ "One wallpaper over all screens together, each showing its part": "Un solo sfondo per tutti gli schermi insieme, ognuno ne mostra una parte"
 }

@@ -96,7 +96,10 @@ pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
     // A wallpaper removed from the library is passed over.
     let list: Vec<PathBuf> = config.playlist.wallpapers.iter().filter(|p| p.exists()).cloned().collect();
     anyhow::ensure!(!list.is_empty(), "the playlist is empty: add wallpapers to it in the window (right click, Add to playlist)");
+    // One wallpaper over all screens is followed by one over all of them.
+    let span = screen.is_none() && crate::plasma::spanned_now();
     let screens: Vec<Option<u32>> = match screen {
+        None if span => vec![None],
         Some(n) => vec![Some(n)],
         None => {
             let all = crate::plasma::screens();
@@ -118,7 +121,7 @@ pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
     crate::gui::send_socket_cmd("stop");
     for (wallpaper, screen) in picked.iter().zip(&screens) {
         let mut command = std::process::Command::new(crate::desktop::executable());
-        command.arg("run").arg(wallpaper).args(screen.map(|n| format!("--screen={n}")));
+        command.arg("run").arg(wallpaper).args(screen.map(|n| format!("--screen={n}"))).args(span.then_some("--span"));
         let status = command.status().context("starting wallkiln run")?;
         anyhow::ensure!(status.success(), "{} could not be shown", wallpaper.display());
     }

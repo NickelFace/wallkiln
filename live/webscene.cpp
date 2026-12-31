@@ -130,12 +130,87 @@ WebScene::WebScene(QQuickItem *parent)
 
 WebScene::~WebScene()
 {
+    setLeader(nullptr);
     stop();
 }
 
 bool WebScene::available() const
 {
     return QFileInfo(program()).isExecutable();
+}
+
+void WebScene::setFollows(bool follows)
+{
+    if (follows == m_follows)
+        return;
+    m_follows = follows;
+    Q_EMIT followsChanged();
+    if (!isComponentComplete())
+        return;
+    stop();
+    m_soon.start(0);
+}
+
+void WebScene::setLeader(WebScene *leader)
+{
+    if (leader == this)
+        leader = nullptr;
+    if (leader == m_leader)
+        return;
+    if (m_leader) {
+        m_leader->disconnect(this);
+        if (m_place >= 0) {
+            if (m_leader->m_map)
+                at<quint32>(m_leader->m_map, MoreHeldAt + 4 * m_place).store(0);
+            m_leader->m_places &= ~(1u << m_place);
+        }
+    }
+    m_place = -1;
+    m_leader = leader;
+    if (leader) {
+        for (int i = 0; i < MoreHeld && m_place < 0; i++) {
+            if (!(leader->m_places & (1u << i)))
+                m_place = i;
+        }
+        if (m_place >= 0)
+            leader->m_places |= 1u << m_place;
+        connect(leader, &WebScene::shown, this, &WebScene::follow);
+        connect(leader, &WebScene::runningChanged, this, &WebScene::follow);
+        // Another process, whose textures are not those of the last leader.
+        m_generation = 0;
+        m_refused = false;
+    }
+    Q_EMIT leaderChanged();
+    follow();
+}
+
+void WebScene::follow()
+{
+    if (!m_follows)
+        return;
+    // Without a leader the last frame stays until the next one is chosen.
+    if (m_leader && !m_leader->m_frame.isNull()) {
+        m_frame = m_leader->m_frame;
+        m_dirty = true;
+    }
+    setRunning(m_leader && m_leader->m_running);
+    update();
+}
+
+// Where this one says which texture it shows.
+std::atomic<quint32> *WebScene::held()
+{
+    WebScene *from = m_follows ? m_leader.data() : this;
+    if (!from || !from->m_map || (m_follows && m_place < 0))
+        return nullptr;
+    return &at<quint32>(from->m_map, m_follows ? MoreHeldAt + 4 * m_place : HeldAt);
+}
+
+// Draw again, here and where the page is shown too.
+void WebScene::renew()
+{
+    update();
+    Q_EMIT shown();
 }
 
 void WebScene::componentComplete()
@@ -174,6 +249,12 @@ void WebScene::say(const QVariantMap &what)
 
 void WebScene::call(const QString &name, const QVariantList &with)
 {
+    if (m_follows) {
+        // Both are as large as all the monitors together.
+        if (m_leader)
+            m_leader->call(name, with);
+        return;
+    }
     // Not kept for later: by then the mouse is elsewhere.
     if (m_running)
         say({{QStringLiteral("call"), name}, {QStringLiteral("with"), with}});
@@ -181,6 +262,10 @@ void WebScene::call(const QString &name, const QVariantList &with)
 
 void WebScene::start()
 {
+    if (m_follows) {
+        follow();
+        return;
+    }
     const QSize size = this->size().toSize();
     if (m_host.isEmpty() || m_store.isEmpty() || size.isEmpty() || !window()) {
         // The window comes a little after the item.
@@ -261,10 +346,12 @@ void WebScene::stop()
             close(fd);
         fd = -1;
     }
-    m_generation++;
+    // Told apart on every screen, also when the leader changes.
+    static int generations = 0;
+    m_generation = ++generations;
     m_refused = false;
-    update();
     m_seq = 0;
+    renew();
     setRunning(false);
 }
 
@@ -374,7 +461,7 @@ void WebScene::news()
     const quint64 texture = at<quint64>(m_map, TextureAt).load();
     if (texture != 0 && at<quint32>(m_map, HeldAt).load() != 0) {
         setRunning(true);
-        update();
+        renew();
         return;
     }
     copyFrame();
@@ -399,34 +486,43 @@ void WebScene::copyFrame()
     m_frame = image;
     m_dirty = true;
     setRunning(true);
-    update();
+    renew();
 }
 
 QSGNode *WebScene::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 {
     auto *node = static_cast<Node *>(old);
+    // The one that has the process; the main thread waits meanwhile.
+    WebScene *from = m_follows ? m_leader.data() : this;
+    std::atomic<quint32> *mine = held();
     if (width() <= 0 || height() <= 0) {
-        if (m_map)
-            at<quint32>(m_map, HeldAt).store(0);
+        if (mine)
+            mine->store(0);
         delete node;
         return nullptr;
     }
 
     // Asked for once a process, on the thread that has the graphics, when a
     // copied frame is there to show until the first texture is finished.
-    if (m_map && m_seq != 0 && m_fds[0] >= 0 && !m_refused && (!node || node->generation != m_generation)) {
+    if (m_follows && from && m_generation != from->m_generation) {
+        m_generation = from->m_generation;
+        m_refused = false;
+    }
+    if (mine && from->m_seq != 0 && from->m_fds[0] >= 0 && !m_refused && (!node || node->generation != m_generation)) {
         const bool can = window()->rendererInterface()->graphicsApi() == QSGRendererInterface::OpenGL;
         auto *fresh = new Node;
-        if (can && fresh->open(window(), m_offer, m_fds)) {
+        if (can && fresh->open(window(), from->m_offer, from->m_fds)) {
             fresh->generation = m_generation;
             fresh->setFiltering(QSGTexture::Linear);
-            at<quint32>(m_map, HeldAt).store(None);
+            mine->store(None);
             m_dirty = true;
             delete node;
             node = fresh;
         } else {
             delete fresh;
             m_refused = true;
+            if (m_follows)
+                mine->store(File);
         }
         const bool direct = !m_refused;
         if (direct != m_direct) {
@@ -437,13 +533,12 @@ QSGNode *WebScene::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             qInfo("WallKiln web: frames are copied, the graphics cannot share them");
     }
 
-    if (node && node->generation == m_generation && !node->textures.isEmpty() && m_map) {
-        auto &held = at<quint32>(m_map, HeldAt);
-        auto &last = at<quint64>(m_map, TextureAt);
+    if (node && node->generation == m_generation && !node->textures.isEmpty() && mine) {
+        auto &last = at<quint64>(from->m_map, TextureAt);
         // Said first, then looked at again: the page does not draw into the
         // one that is held.
         for (quint64 now = last.load(); now != 0;) {
-            held.store(quint32(now % 8) + 1);
+            mine->store(quint32(now % 8) + 1);
             const quint64 after = last.load();
             if (after == now) {
                 QSGTexture *texture = node->textures[int(now % 8) % Textures];

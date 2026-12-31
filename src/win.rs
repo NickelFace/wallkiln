@@ -237,6 +237,9 @@ struct Shown {
     all: Option<Show>,
     /// By monitor number, counted from the left.
     screens: BTreeMap<u32, Show>,
+    /// `all` is one wallpaper over all monitors instead of a copy on each.
+    #[serde(default)]
+    span: bool,
 }
 
 impl Shown {
@@ -264,8 +267,9 @@ impl Shown {
 }
 
 /// Write down what one monitor, or all of them, shows.
-pub fn set_shown(screen: Option<u32>, show: Show) -> Result<()> {
+pub fn set_shown(screen: Option<u32>, show: Show, span: bool) -> Result<()> {
     let mut shown = Shown::load();
+    shown.span = span && screen.is_none();
     match screen {
         Some(n) => {
             shown.screens.insert(n, show);
@@ -376,6 +380,7 @@ pub fn replace_scene(folder: &Path, new: &Show) -> Result<()> {
 /// nothing was shown there.
 pub fn clear_shown(screen: Option<u32>) -> Result<bool> {
     let mut shown = Shown::load();
+    shown.span = false;
     let had = match screen {
         Some(n) => shown.screens.remove(&n).is_some() || shown.all.is_some(),
         None => shown.all.take().is_some() | !std::mem::take(&mut shown.screens).is_empty(),
@@ -436,6 +441,21 @@ pub fn process_names() -> Vec<String> {
         CloseHandle(list);
     }
     names
+}
+
+/// Whether one wallpaper is shown over all monitors.
+pub fn spanned_now() -> bool {
+    Shown::load().span
+}
+
+/// The rectangle around all monitors.
+fn around(monitors: &[RECT]) -> Option<RECT> {
+    monitors.iter().copied().reduce(|a, b| RECT {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    })
 }
 
 /// The list as text, for telling which cached videos are in use.
@@ -1243,6 +1263,10 @@ impl Host {
             self.missing.clear();
         }
         let shown = Shown::load();
+        // One wallpaper over all monitors is one window as large as all of them.
+        let every = monitors;
+        let whole = if shown.span { around(&every) } else { None };
+        let monitors = whole.map_or_else(|| every.clone(), |whole| vec![whole]);
         self.slots.resize_with(monitors.len().max(self.slots.len()), || None);
         self.slots.truncate(monitors.len());
         for (i, rect) in monitors.iter().enumerate() {
@@ -1323,7 +1347,14 @@ impl Host {
         let everywhere = why.is_some();
         // For checking wallpapers behind windows: WALLKILN_KEEP_PLAYING=1 never pauses for a covering window.
         let keep_playing = std::env::var_os("WALLKILN_KEEP_PLAYING").is_some_and(|v| v == "1");
-        let covering = if keep_playing { vec![false; monitors.len()] } else { covered(&monitors) };
+        let covering = if keep_playing {
+            vec![false; monitors.len()]
+        } else if whole.is_some() {
+            // It rests only when nobody sees any part of it.
+            vec![covered(&every).iter().all(|c| *c)]
+        } else {
+            covered(&every)
+        };
         let mut screens = Vec::new();
         for (slot, covered) in self.slots.iter_mut().zip(covering) {
             let mut page = None;
@@ -1962,6 +1993,7 @@ mod tests {
                 scene: None,
             }),
             screens: [(2, Show::Program { program: "C:\\p\\sheep.exe".into() })].into(),
+            span: false,
         };
         let back: Shown = serde_json::from_str(&serde_json::to_string(&shown).unwrap()).unwrap();
         assert_eq!(back.all, shown.all);
@@ -1989,7 +2021,7 @@ mod tests {
         let scene = Path::new("C:\\scene");
         let video = |n: &str| Show::Scene { scene: scene.into(), file: n.into() };
         let other = Show::File("other.mp4".into());
-        let mut shown = Shown { all: Some(video("a.mp4")), screens: [(1, other.clone())].into() };
+        let mut shown = Shown { all: Some(video("a.mp4")), screens: [(1, other.clone())].into(), span: false };
         assert_eq!(shown.try_live(Path::new("C:\\else"), 1), Tried::NotShown);
         assert_eq!(shown.try_live(scene, 1), Tried::UntilRendered);
         let first = shown.all.clone().unwrap();

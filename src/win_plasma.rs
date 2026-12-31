@@ -20,6 +20,18 @@ pub fn set_target_screen(screen: u32) {
     let _ = SCREEN.set(screen);
 }
 
+/// One wallpaper over all monitors instead of a copy on each.
+static SPAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn span_screens() {
+    SPAN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether one wallpaper is shown over all monitors now.
+pub fn spanned_now() -> bool {
+    crate::win::spanned_now()
+}
+
 /// Windows always has a desktop to show wallpapers on.
 pub fn is_plasma() -> bool {
     true
@@ -70,7 +82,7 @@ fn show(what: Show) -> Result<()> {
     if let (true, Some(scene)) = (REFRESH.load(std::sync::atomic::Ordering::Relaxed), scene) {
         return crate::win::replace_scene(scene, &what);
     }
-    crate::win::set_shown(SCREEN.get().copied(), what)?;
+    crate::win::set_shown(SCREEN.get().copied(), what, SPAN.load(std::sync::atomic::Ordering::Relaxed))?;
     crate::win::ensure_host();
     Ok(())
 }
