@@ -294,7 +294,7 @@ impl WallkilnApp {
             status_msg: String::new(),
             screens: crate::plasma::screens(),
             target_screen: None,
-            filter: "scene",
+            filter: "all",
             search: String::new(),
             focus_search: false,
             list_view: false,
