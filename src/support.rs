@@ -30,6 +30,8 @@ const PARTICLE_STEPS: &[&str] = &[
     "rotationrandom",
     "angularvelocityrandom",
     "turbulentvelocityrandom",
+    "mapsequencearoundcontrolpoint",
+    "mapsequencebetweencontrolpoints",
     // operators
     "movement",
     "alphafade",
@@ -41,6 +43,8 @@ const PARTICLE_STEPS: &[&str] = &[
     "colorchange",
     "turbulence",
     "controlpointattract",
+    "vortex",
+    "oscillatesize",
     // renderers
     "sprite",
     "spritetrail",

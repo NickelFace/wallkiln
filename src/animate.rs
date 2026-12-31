@@ -44,6 +44,9 @@ const SHAKE_VERSION: u32 = 15;
 const MEMORY_VERSION: u32 = 16;
 /// Scripts and animations did not reach the scene's own settings before this version.
 const GENERAL_VERSION: u32 = 17;
+/// Particles did not take these steps before this version, and ropes had one width and colour.
+const PARTICLES_VERSION: u32 = 18;
+const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
 const WARM_SECONDS: u32 = 5;
 /// A canvas wider than this (made for several monitors) keeps only its middle in the video.
@@ -3155,22 +3158,33 @@ fn sounds_dir() -> Result<PathBuf> {
     Ok(dirs::data_dir().context("no data directory")?.join("wallkiln/sounds"))
 }
 
+/// Whether a particle system, or one that belongs to it, takes one of `NEW_STEPS`.
+fn takes_new_steps(files: &Files, file: &Value, depth: u32) -> bool {
+    let Some(def) = file.as_str().filter(|_| depth < 4).and_then(|f| files.json(f)) else { return false };
+    let steps = ["initializer", "operator"].into_iter().flat_map(|g| def[g].as_array().into_iter().flatten());
+    steps.filter_map(|s| s["name"].as_str()).any(|n| NEW_STEPS.contains(&n))
+        || def["renderer"][0]["name"] == "rope"
+        || def["children"].as_array().into_iter().flatten().any(|c| takes_new_steps(files, &c["name"], depth + 1))
+}
+
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes
-/// whether an effect has commands and whether scripts change the scene's own settings.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 5] {
+/// whether an effect has commands, whether scripts change the scene's own settings and whether
+/// particles take `NEW_STEPS`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 6] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 5] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 6] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 5] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 6] };
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
     let files_of: HashSet<&str> = effects.filter_map(|e| e["file"].as_str()).collect();
     let general = crate::script::changes_scene(&root);
+    let particles = root["objects"].as_array().into_iter().flatten().any(|o| takes_new_steps(&files, &o["particle"], 0));
     let commands = files_of
         .into_iter()
         .filter_map(|f| files.json(f))
         .any(|d| d["passes"].as_array().into_iter().flatten().any(|p| p["command"].is_string()));
-    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some(), commands, general]
+    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some(), commands, general, particles]
 }
 
 /// Where the video of a scene with its present settings belongs, and where
@@ -3181,7 +3195,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles] = uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -3194,6 +3208,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if general {
         version = version.max(GENERAL_VERSION);
+    }
+    if particles {
+        version = version.max(PARTICLES_VERSION);
     }
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);
@@ -3356,15 +3373,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
