@@ -290,12 +290,15 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
                 continue;
             }
             let Some(def) = effect["file"].as_str().and_then(|f| files.json(f)) else { continue };
-            for (i, pass) in def["passes"].as_array().into_iter().flatten().enumerate() {
+            // Scenes count passes without commands.
+            let mut i = 0;
+            for pass in def["passes"].as_array().into_iter().flatten() {
                 if let Some(m) = pass["material"].as_str() {
                     material_shaders(&files, m, &effect["passes"][i]["combos"], &mut shaders);
                     video |= material_has_video(&files, m) || names_video(&files, &effect["passes"][i]["textures"]);
-                } else {
-                    // A command such as `copy`: `animate.rs` leaves the whole effect out.
+                    i += 1;
+                } else if !matches!(pass["command"].as_str(), Some("copy" | "swap")) {
+                    // `animate.rs` leaves the whole effect out.
                     effects.insert(name.clone());
                 }
             }
@@ -583,12 +586,14 @@ mod tests {
             analyse(&dir).0
         };
         let copy = r#"{"command": "copy", "source": "a", "target": "b"}"#;
+        let unknown = r#"{"command": "dance"}"#;
         let plain = r#"{"material": "materials/film.json"}"#;
         assert_eq!(scene(0, 0, plain, true), Vec::<String>::new());
         assert_eq!(scene(1, 0, plain, true), ["videos inside the scene left out: Hero"]);
         assert_eq!(scene(0, 2, plain, true), ["movement of a skeleton left out: Hero"]);
-        assert_eq!(scene(0, 0, copy, true), ["effects left out: Hero"]);
-        assert_eq!(scene(1, 2, copy, false), Vec::<String>::new(), "a hidden layer is not missed");
+        assert_eq!(scene(0, 0, copy, true), Vec::<String>::new());
+        assert_eq!(scene(0, 0, unknown, true), ["effects left out: Hero"]);
+        assert_eq!(scene(1, 2, unknown, false), Vec::<String>::new(), "a hidden layer is not missed");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

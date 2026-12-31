@@ -64,10 +64,9 @@ In scenes made for Wallpaper Engine:
 
 - Videos used as a texture inside a scene. The layer is left out.
 - Skeletons: bones and animations of 3D models, and puppet warp. The picture or model is shown without that movement.
-- Effects that use a copy command. The effect is left out.
 - Some particle steps. 24 kinds work, and the others are left out.
 - Scripts that move bones, or control texture animations and videos inside a scene.
-- More than four lights in a 3D scene.
+- More than four lights in a 3D scene, and lamps shining on the fluid effect.
 
 On Windows:
 

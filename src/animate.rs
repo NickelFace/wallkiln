@@ -40,6 +40,10 @@ const SCRIPTS_VERSION: u32 = 13;
 const BLOOM_VERSION: u32 = 14;
 /// Scenes whose camera shakes stood still before this version.
 const SHAKE_VERSION: u32 = 15;
+/// Effects that remember the last frame (`copy` and `swap` commands) were left out before this version.
+const MEMORY_VERSION: u32 = 16;
+/// Such effects run this long on the first frame, so that a video starts with them going.
+const WARM_SECONDS: u32 = 5;
 /// A canvas wider than this (made for several monitors) keeps only its middle in the video.
 const WIDEST: f32 = 3.0;
 pub const SECONDS: u32 = 20;
@@ -170,6 +174,8 @@ struct Pass {
     uniforms: Vec<(String, Vec<f32>)>,
     /// The names scenes and scripts give to uniforms.
     names: Vec<(String, String)>,
+    /// What its shaders were made with.
+    combos: HashMap<String, i64>,
 }
 
 #[derive(Clone)]
@@ -201,8 +207,70 @@ struct Effect {
     /// Its place in the scene's list; `None` for the shader of the layer itself.
     index: Option<usize>,
     visible: bool,
+    /// As scenes and scripts count them: without commands.
     passes: Vec<Pass>,
-    buffers: HashMap<String, Target>,
+    /// What is done in a frame, in order.
+    steps: Vec<Step>,
+    /// Those of commands change places and keep what they hold until the next frame.
+    buffers: RefCell<HashMap<String, Target>>,
+}
+
+impl Effect {
+    /// Whether it goes on from what it drew in the last frame.
+    fn remembers(&self) -> bool {
+        self.steps.iter().any(|s| !matches!(s, Step::Pass(_)))
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Draw with the pass of this number.
+    Pass(usize),
+    /// Copy the first buffer into the second.
+    Copy(String, String),
+    /// Give each of two buffers the other's name.
+    Swap(String, String),
+}
+
+/// The steps of an effect whose shaders were made with `combos`: its passes, without those whose
+/// conditions are not met, and its commands. An error names a command that is not known.
+fn steps(def: &Value, combos: &HashMap<String, i64>) -> Result<Vec<Step>> {
+    let mut out = Vec::new();
+    let mut number = 0;
+    for p in def["passes"].as_array().context("effect without passes")? {
+        let met = conditions_met(&p["conditions"], combos);
+        let step = if p["material"].is_string() {
+            number += 1;
+            Step::Pass(number - 1)
+        } else {
+            let name = |k: &str| p[k].as_str().map(str::to_owned).with_context(|| format!("effect command without {k}"));
+            match p["command"].as_str() {
+                Some("copy") => Step::Copy(name("source")?, name("target")?),
+                Some("swap") => Step::Swap(name("source")?, name("target")?),
+                other => bail!("effect uses an unknown command ({})", other.unwrap_or("?")),
+            }
+        };
+        if met {
+            out.push(step);
+        }
+    }
+    Ok(out)
+}
+
+/// `[{"LIGHTING": 1}]`, or `{"op": "ge", "value": 2}` in place of the number: all of them hold.
+fn conditions_met(conditions: &Value, combos: &HashMap<String, i64>) -> bool {
+    conditions.as_array().into_iter().flatten().filter_map(Value::as_object).flatten().all(|(name, want)| {
+        let have = combos.get(&name.to_uppercase()).copied().unwrap_or(0);
+        let number = want["value"].as_i64().or(want.as_i64()).unwrap_or(1);
+        match want["op"].as_str() {
+            Some("ge") => have >= number,
+            Some("gt") => have > number,
+            Some("le") => have <= number,
+            Some("lt") => have < number,
+            Some("ne") => have != number,
+            _ => have == number,
+        }
+    })
 }
 
 enum Source {
@@ -658,7 +726,7 @@ impl Loader {
             let lenient = |src: &str| format!("{head}{LENIENT}{}", whole_numbers(src));
             self.gpu.program(&lenient(&vert), &lenient(&frag)).map_err(|_| strict)
         })?;
-        Ok(Pass { program, inputs, target: None, uniforms, names })
+        Ok(Pass { program, inputs, target: None, uniforms, names, combos })
     }
 
     /// A mesh of a model, ready to draw with its material.
@@ -706,15 +774,31 @@ impl Loader {
     fn effect(&mut self, object: &Value, index: usize, own: i64, w: u32, h: u32) -> Result<Effect> {
         let file = object["file"].as_str().context("effect without file")?;
         let def = self.files.json(file).with_context(|| format!("missing {file}"))?;
+        let commands = def["passes"].as_array().into_iter().flatten().any(|p| p["command"].is_string());
         let mut buffers = HashMap::new();
         for f in def["fbos"].as_array().into_iter().flatten() {
-            let scale = f["scale"].as_u64().unwrap_or(1).max(1) as u32;
             let name = f["name"].as_str().unwrap_or_default().to_owned();
-            buffers.insert(name, self.gpu.target(w / scale, h / scale)?);
+            let (w, h) = match f["fit"].as_u64() {
+                // The longer side gets this size.
+                Some(fit) => {
+                    let k = fit as f32 / w.max(h).max(1) as f32;
+                    ((w as f32 * k).round() as u32, (h as f32 * k).round() as u32)
+                }
+                None => {
+                    let scale = f["scale"].as_u64().unwrap_or(1).max(1) as u32;
+                    (w / scale, h / scale)
+                }
+            };
+            // What lasts from frame to frame fades to nothing only with fractions.
+            let fine = f["unique"] == true || f["format"].as_str().is_some_and(|f| f.ends_with('f'));
+            let target = self.gpu.target_of(w, h, fine)?;
+            let clear = numbers(&f["clear"]);
+            self.gpu.clear(target, [0, 1, 2, 3].map(|i| clear.get(i).copied().unwrap_or(0.0)));
+            buffers.insert(name, target);
         }
         let mut passes = Vec::new();
-        for (i, p) in def["passes"].as_array().context("effect without passes")?.iter().enumerate() {
-            let material = p["material"].as_str().context("effect uses a copy command, which is not supported")?;
+        for (i, p) in def["passes"].as_array().context("effect without passes")?.iter().filter(|p| p["material"].is_string()).enumerate() {
+            let material = p["material"].as_str().unwrap_or_default();
             let material = self.files.json(material).with_context(|| format!("missing {material}"))?;
             let binds: Vec<(usize, String)> = p["bind"]
                 .as_array()
@@ -722,11 +806,33 @@ impl Loader {
                 .flatten()
                 .filter_map(|b| Some((b["index"].as_u64()? as usize, b["name"].as_str()?.to_owned())))
                 .collect();
-            let mut pass = self.pass(&material["passes"][0], &object["passes"][i], &binds, own)?;
+            let mut chosen = object["passes"][i].clone();
+            if commands && plain(&chosen["combos"]["LIGHTING"]).as_i64().unwrap_or(0) != 0 {
+                // Effects are not told of the scene's lamps: a lit fluid would be black.
+                chosen["combos"]["LIGHTING"] = 0.into();
+            }
+            let mut pass = self.pass(&material["passes"][0], &chosen, &binds, own)?;
             pass.target = p["target"].as_str().map(str::to_owned);
             passes.push(pass);
         }
-        Ok(Effect { index: Some(index), visible: plain(&object["visible"]).as_bool().unwrap_or(true), passes, buffers })
+        // A condition may ask for what another pass was made with.
+        let mut combos = HashMap::new();
+        for (k, v) in passes.iter().flat_map(|p: &Pass| &p.combos) {
+            let had = combos.entry(k.clone()).or_insert(*v);
+            if *had == 0 {
+                *had = *v;
+            }
+        }
+        let steps = steps(&def, &combos)?;
+        for step in &steps {
+            if let Step::Copy(a, b) | Step::Swap(a, b) = step {
+                for name in [a, b] {
+                    buffers.get(name).with_context(|| format!("effect command with an unknown buffer {name}"))?;
+                }
+            }
+        }
+        let visible = plain(&object["visible"]).as_bool().unwrap_or(true);
+        Ok(Effect { index: Some(index), visible, passes, steps, buffers: RefCell::new(buffers) })
     }
 }
 
@@ -939,6 +1045,8 @@ struct Renderer {
     fps: u32,
     /// The mouse over the picture (0..1 from the top left), eased; the middle without one.
     pointer: std::cell::Cell<[f32; 2]>,
+    /// Where it was a frame before.
+    pointer_last: std::cell::Cell<[f32; 2]>,
     /// A live scene has seen the mouse.
     has_pointer: std::cell::Cell<bool>,
     parallax: Option<Parallax>,
@@ -954,6 +1062,8 @@ struct Renderer {
     background: [f32; 4],
     put: glow::Program,
     grab: glow::Program,
+    /// Copies a whole picture as it is.
+    same: glow::Program,
     bend: glow::Program,
     /// A copy of the canvas for particles that read what is behind them.
     behind: Target,
@@ -1003,9 +1113,11 @@ impl Renderer {
 
     /// Ease the mouse towards `to` (`None`: not known) over `dt` seconds.
     fn set_pointer(&self, to: Option<[f32; 2]>, dt: f32) {
+        self.pointer_last.set(self.pointer.get());
         let Some(to) = to else { return };
         if !self.has_pointer.get() {
             self.has_pointer.set(true);
+            self.pointer_last.set(to);
             self.pointer.set(to);
             return;
         }
@@ -1018,6 +1130,7 @@ impl Renderer {
         let [mx, my] = self.pointer.get();
         let influence = self.parallax.map_or(1.0, |p| p.influence);
         self.gpu.set(program, "g_PointerPosition", &[mx, my]);
+        self.gpu.set(program, "g_PointerPositionLast", &self.pointer_last.get());
         self.gpu.set(program, "g_ParallaxPosition", &[0.5 + (mx - 0.5) * influence, 0.5 + (0.5 - my) * influence]);
     }
 
@@ -1216,6 +1329,18 @@ impl Renderer {
         }
     }
 
+    /// Whether an effect goes on from the last frame, so that no frame may be left out.
+    fn remembers(&self) -> bool {
+        self.items.iter().any(|i| matches!(i, Item::Layer(l) if l.effects.iter().any(Effect::remembers)))
+    }
+
+    /// Let such effects get going on the first frame.
+    fn warm_up(&self) {
+        if self.remembers() {
+            (0..WARM_SECONDS * self.fps).for_each(|_| self.frame(0.0));
+        }
+    }
+
     /// Whether a layer that is shown draws with the picture of layer `id`.
     fn used(&self, id: i64) -> bool {
         let shown = self.items.iter().filter_map(|i| if let Item::Layer(l) = i { (!l.hidden).then_some(l) } else { None });
@@ -1264,9 +1389,26 @@ impl Renderer {
         let mut next = 0;
         for effect in l.effects.iter().filter(|e| e.visible) {
             let previous = current;
-            for pass in &effect.passes {
+            let mut buffers = effect.buffers.borrow_mut();
+            for step in &effect.steps {
+                let pass = match step {
+                    Step::Pass(i) => &effect.passes[*i],
+                    Step::Copy(from, to) => {
+                        if let (Some(from), Some(to)) = (buffers.get(from), buffers.get(to)) {
+                            gpu.draw(self.same, *to, &[from.tex], Blend::Replace);
+                        }
+                        continue;
+                    }
+                    Step::Swap(a, b) => {
+                        if let (Some(x), Some(y)) = (buffers.get(a).copied(), buffers.get(b).copied()) {
+                            buffers.insert(a.clone(), y);
+                            buffers.insert(b.clone(), x);
+                        }
+                        continue;
+                    }
+                };
                 let out = match &pass.target {
-                    Some(name) => match effect.buffers.get(name) {
+                    Some(name) => match buffers.get(name) {
                         Some(b) => *b,
                         None => continue,
                     },
@@ -1281,7 +1423,7 @@ impl Renderer {
                 };
                 let found = |i: &Input| match i {
                     Input::Previous => previous,
-                    Input::Buffer(n) => effect.buffers.get(n).map_or(previous, |b| b.tex),
+                    Input::Buffer(n) => buffers.get(n).map_or(previous, |b| b.tex),
                     Input::Fixed(t) => *t,
                     Input::Layer(id) => done.get(id).copied().unwrap_or(self.stage.loader.black),
                     Input::Cover { .. } => self.stage.loader.black,
@@ -1619,7 +1761,13 @@ impl Stage {
                 .any(|ext| files.get(&format!("shaders/{shader}.{ext}")).is_some_and(|d| String::from_utf8_lossy(&d).contains("g_Time")));
             match material.map(|m| self.loader.pass(&m["passes"][0], &Value::Null, &[], layer.id)) {
                 Some(Ok(pass)) => {
-                    effects.push(Effect { index: None, visible: true, passes: vec![pass], buffers: HashMap::new() });
+                    effects.push(Effect {
+                        index: None,
+                        visible: true,
+                        passes: vec![pass],
+                        steps: vec![Step::Pass(0)],
+                        buffers: Default::default(),
+                    });
                     if moves {
                         self.animated += 1;
                     }
@@ -1942,7 +2090,7 @@ impl Stage {
         l.ping
             .into_iter()
             .flatten()
-            .chain(l.effects.iter().flat_map(|e| e.buffers.values().copied()))
+            .chain(l.effects.iter().flat_map(|e| e.buffers.borrow().values().copied().collect::<Vec<_>>()))
             .for_each(|t| self.gpu.forget_target(t));
         for p in l.effects.iter().flat_map(|e| &e.passes) {
             self.gpu.forget_program(p.program);
@@ -2110,6 +2258,10 @@ void main() {
     gl_FragColor = color;
 }",
     )?;
+    let same = gpu.program(
+        WHOLE,
+        "#version 130\nuniform sampler2D g_Texture0; in vec2 v_uv;\nvoid main() { gl_FragColor = texture2D(g_Texture0, v_uv); }",
+    )?;
     let behind = gpu.target(canvas.tex.w, canvas.tex.h)?;
     let black = gpu.texture(1, 1, Some(&[0, 0, 0, 255]), true)?;
     let mix = gpu.program(
@@ -2243,6 +2395,7 @@ void main() {
             mix,
             fps: quality.fps,
             pointer: std::cell::Cell::new([0.5, 0.5]),
+            pointer_last: std::cell::Cell::new([0.5, 0.5]),
             has_pointer: std::cell::Cell::new(false),
             parallax: (plain(&root["general"]["cameraparallax"]).as_bool() == Some(true)).then(|| Parallax {
                 amount: plain(&root["general"]["cameraparallaxamount"]).as_f64().unwrap_or(0.5) as f32,
@@ -2258,6 +2411,7 @@ void main() {
             background,
             put,
             grab,
+            same,
             bend,
             behind,
             camera,
@@ -2419,6 +2573,9 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
     // Scripts remember what they did, so frames are drawn in their order.
     let mut at = |i: u32| {
         r.step(&crate::script::Input { dt: 1.0 / fps as f32, time: i as f32 / fps as f32, ..Default::default() });
+        if i == 0 {
+            r.warm_up();
+        }
         r.frame(i as f32 / fps as f32);
         let mut px = vec![0u8; (w * h * 4) as usize];
         r.gpu.read(r.canvas, &mut px);
@@ -2860,6 +3017,12 @@ pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
     let dt = 1.0 / quality.fps as f32;
     for i in 0..=(time / dt) as u32 {
         r.step(&crate::script::Input { dt, time: i as f32 * dt, ..Default::default() });
+        if i == 0 {
+            r.warm_up();
+        }
+        if r.remembers() {
+            r.frame(i as f32 * dt);
+        }
     }
     r.frame(time);
     let mut px = vec![0u8; (w * h * 4) as usize];
@@ -2907,14 +3070,21 @@ fn sounds_dir() -> Result<PathBuf> {
     Ok(dirs::data_dir().context("no data directory")?.join("wallkiln/sounds"))
 }
 
-/// Whether the scene places 3D models (`.mdl`), whether it asks for bloom and whether its camera shakes.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 3] {
+/// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes
+/// and whether an effect has commands.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 4] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 3] };
-    let files = Files { pkg: files, assets: None, settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 3] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 4] };
+    let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 4] };
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
-    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some()]
+    let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
+    let files_of: HashSet<&str> = effects.filter_map(|e| e["file"].as_str()).collect();
+    let commands = files_of
+        .into_iter()
+        .filter_map(|f| files.json(f))
+        .any(|d| d["passes"].as_array().into_iter().flatten().any(|p| p["command"].is_string()));
+    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some(), commands]
 }
 
 /// Where the video of a scene with its present settings belongs, and where
@@ -2925,13 +3095,16 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake] = uses(&base, &settings);
+    let [models, bloom, shake, commands] = uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
     }
     if shake {
         version = version.max(SHAKE_VERSION);
+    }
+    if commands {
+        version = version.max(MEMORY_VERSION);
     }
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);
@@ -3012,8 +3185,9 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{scene_id, sounds_dir, uses, Shake};
+    use super::{scene_id, sounds_dir, steps, uses, Shake, Step};
     use crate::we::relaxed;
+    use std::collections::HashMap;
 
     #[test]
     fn button_counts_become_presses_and_releases() {
@@ -3057,6 +3231,23 @@ mod tests {
     }
 
     #[test]
+    fn commands_and_conditions_of_an_effect() {
+        let effect = serde_json::json!({"passes": [
+            {"material": "a"},
+            {"command": "copy", "source": "x", "target": "y"},
+            {"material": "b", "conditions": [{"LIGHTING": 1}]},
+            {"material": "c", "conditions": [{"COUNT": {"op": "ge", "value": 2}}]},
+            {"command": "swap", "source": "x", "target": "y"},
+        ]});
+        let (x, y) = (|| "x".to_owned(), || "y".to_owned());
+        let of = |light: i64, count: i64| steps(&effect, &HashMap::from([("LIGHTING".into(), light), ("COUNT".into(), count)])).unwrap();
+        // Passes keep their numbers when one is left out.
+        assert_eq!(of(0, 3), [Step::Pass(0), Step::Copy(x(), y()), Step::Pass(2), Step::Swap(x(), y())]);
+        assert_eq!(of(1, 1), [Step::Pass(0), Step::Copy(x(), y()), Step::Pass(1), Step::Swap(x(), y())]);
+        assert!(steps(&serde_json::json!({"passes": [{"command": "dance"}]}), &HashMap::new()).is_err());
+    }
+
+    #[test]
     fn the_shake_stays_within_its_amplitude_and_joins_up() {
         let general = |on: bool| serde_json::json!({"camerashake": {"value": on}, "camerashakeamplitude": 0.3, "camerashakespeed": 1.5, "camerashakeroughness": 0.1});
         assert!(Shake::of(&general(false)).is_none());
@@ -3076,15 +3267,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [true, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
