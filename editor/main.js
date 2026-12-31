@@ -60,7 +60,7 @@ function showStart() {
     cards.replaceChildren(...TEMPLATES.map(([name, make]) => el('button', { onclick: () => {
         d.close();
         if (make) { begin(make()); dirty = !!design.layers.length; if (design.layers.some(l => l.keys)) play(true); }
-        else browse(TYPES.image.pick + ',' + TYPES.video.pick, names => { for (const n of names) add(kindOf(n), { asset: n }); });
+        else browse(TYPES.image.pick + ',' + TYPES.video.pick, names => { for (const n of names) add(kindOf(n), { asset: n }); if (names.length === 1 && quickFor()) showQuick(); });
     } }, sample(make), el('span', { textContent: name }))));
     d.showModal();
 }
@@ -102,7 +102,7 @@ function actions() {
     $('title').oninput = () => { title = $('title').value; dirty = true; };
 }
 async function main() {
-    words(); actions(); startView(); startTimeline(); startCoding(); startObjects();
+    words(); actions(); startView(); startTimeline(); startCoding(); startObjects(); startQuick();
     addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
     addEventListener('pagehide', () => navigator.sendBeacon('bye'));
     const ping = () => fetch('ping', { method: 'POST' });

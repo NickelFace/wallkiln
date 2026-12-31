@@ -51,6 +51,12 @@ Choose the screen before you apply a wallpaper, or leave it at every screen. Eac
 shape of all screens, so with two monitors side by side the top and the bottom of a usual one are missing. For a sharp scene
 choose a larger **Settings → Scene size**.
 
+## Colours of a scene
+
+Click a scene in the library. Below its own settings are **Colour filter** with 25 filters and their strength, and **Change the
+colours** with brightness, contrast, saturation and hue. Then **Apply to desktop**. They work for scenes made for Wallpaper
+Engine. For a picture or a video open the editor, which has colours for every layer.
+
 ## Playlist
 
 Wallpapers can take turns. Right click a wallpaper and choose **Add to playlist**; do so for each one you want. Then
