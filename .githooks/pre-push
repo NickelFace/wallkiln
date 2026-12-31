@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: WallKiln Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The same check as the fmt job of CI. Turn it on once per clone:
+#   git config core.hooksPath .githooks
+
+cargo fmt --check || {
+  echo "pre-push: run 'cargo fmt' and commit the result." >&2
+  exit 1
+}
