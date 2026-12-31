@@ -36,6 +36,8 @@ const VERSION: u32 = 12;
 const MODELS_VERSION: u32 = 6;
 /// Scripts, text, blend modes and layers used as masks were left out before this version.
 const SCRIPTS_VERSION: u32 = 13;
+/// Scenes that ask for bloom were drawn without it before this version.
+const BLOOM_VERSION: u32 = 14;
 /// A canvas wider than this (made for several monitors) keeps only its middle in the video.
 const WIDEST: f32 = 3.0;
 pub const SECONDS: u32 = 20;
@@ -738,6 +740,92 @@ vec2 place(vec2 uv) {
 }
 ";
 
+/// Covers the whole target, with (0, 0) of the picture at the bottom left.
+const WHOLE: &str = "#version 130
+in vec3 a_Position; out vec2 v_uv;
+void main() { v_uv = a_Position.xy * 0.5 + 0.5; gl_Position = vec4(a_Position.xy, 0.0, 1.0); }";
+
+/// The glow around the bright parts of a scene (`bloom` in its general settings), made the way
+/// Wallpaper Engine makes it without HDR: what is brighter than the threshold is kept at a
+/// quarter of the size, blurred both ways at an eighth, and added to the picture.
+struct Bloom {
+    bright: glow::Program,
+    blur: glow::Program,
+    add: glow::Program,
+    quarter: Target,
+    eighth: [Target; 2],
+    strength: f32,
+    threshold: f32,
+    tint: [f32; 3],
+}
+
+impl Bloom {
+    /// `None` when the scene does not ask for bloom, or asks for the HDR kind, which is not made yet.
+    fn of(gpu: &Gpu, general: &Value, canvas: Target) -> Result<Option<Self>> {
+        if !asks_for_bloom(general) {
+            return Ok(None);
+        }
+        let number = |name: &str, default: f32| numbers(&general[name]).first().copied().unwrap_or(default);
+        let (w, h) = (canvas.tex.w, canvas.tex.h);
+        Ok(Some(Self {
+            bright: gpu.program(
+                WHOLE,
+                "#version 130
+uniform sampler2D g_Texture0; uniform vec2 u_texel, u_glow; uniform vec3 u_tint; in vec2 v_uv;
+void main() {
+    vec3 c = (texture2D(g_Texture0, v_uv - u_texel).rgb + texture2D(g_Texture0, v_uv + u_texel).rgb
+        + texture2D(g_Texture0, v_uv + vec2(-u_texel.x, u_texel.y)).rgb + texture2D(g_Texture0, v_uv + vec2(u_texel.x, -u_texel.y)).rgb) * 0.25;
+    c *= clamp(max(c.r, max(c.g, c.b)) - u_glow.y, 0.0, 1.0);
+    c = c * 2.0 - dot(c, vec3(0.2989, 0.587, 0.114));
+    gl_FragColor = vec4(max(c * u_glow.x * u_tint, vec3(0.0)), 1.0);
+}",
+            )?,
+            // A bell curve over thirteen points, 2.33 points wide.
+            blur: gpu.program(
+                WHOLE,
+                "#version 130
+uniform sampler2D g_Texture0; uniform vec2 u_step; in vec2 v_uv;
+void main() {
+    vec3 sum = vec3(0.0);
+    float total = 0.0;
+    for (int i = -6; i <= 6; i++) {
+        float w = exp(-float(i * i) / 10.9);
+        sum += texture2D(g_Texture0, v_uv + u_step * float(i)).rgb * w;
+        total += w;
+    }
+    gl_FragColor = vec4(sum / total, 1.0);
+}",
+            )?,
+            add: gpu.program(WHOLE, "#version 130\nuniform sampler2D g_Texture0; in vec2 v_uv;\nvoid main() { gl_FragColor = vec4(texture2D(g_Texture0, v_uv).rgb, 1.0); }")?,
+            quarter: gpu.target(w / 4, h / 4)?,
+            eighth: [gpu.target(w / 8, h / 8)?, gpu.target(w / 8, h / 8)?],
+            strength: number("bloomstrength", 2.0),
+            threshold: number("bloomthreshold", 0.65),
+            tint: vec3(&general["bloomtint"], [1.0; 3]),
+        }))
+    }
+
+    /// Add the glow of what is on `canvas` to it.
+    fn draw(&self, gpu: &Gpu, canvas: Target) {
+        let [a, b] = self.eighth;
+        gpu.set(self.bright, "u_texel", &[1.0 / canvas.tex.w as f32, 1.0 / canvas.tex.h as f32]);
+        gpu.set(self.bright, "u_glow", &[self.strength, self.threshold]);
+        gpu.set(self.bright, "u_tint", &self.tint);
+        gpu.draw(self.bright, self.quarter, &[canvas.tex], Blend::Replace);
+        gpu.set(self.blur, "u_step", &[1.0 / a.tex.w as f32, 0.0]);
+        gpu.draw(self.blur, a, &[self.quarter.tex], Blend::Replace);
+        gpu.set(self.blur, "u_step", &[0.0, 1.0 / b.tex.h as f32]);
+        gpu.draw(self.blur, b, &[a.tex], Blend::Replace);
+        gpu.draw(self.add, canvas, &[b.tex], Blend::Additive);
+    }
+}
+
+/// Whether the general settings of a scene ask for the bloom that `Bloom` makes.
+fn asks_for_bloom(general: &Value) -> bool {
+    let on = |name: &str| plain(&general[name]).as_bool() == Some(true);
+    on("bloom") && !on("hdr")
+}
+
 /// Mixes a layer with what is behind it, by Wallpaper Engine's numbers for
 /// the usual blend modes.
 const MIX: &str = "#version 130
@@ -825,6 +913,7 @@ struct Renderer {
     camera: Option<Camera>,
     /// The reflected models seen in a mirror at the floor (height 0).
     reflection: Option<Target>,
+    bloom: Option<Bloom>,
     /// What is playing, as `audio::Spectrum` gives it; silence in a video.
     audio: RefCell<Vec<f32>>,
 }
@@ -1042,6 +1131,9 @@ impl Renderer {
                 Item::Model(m) if !m.hidden => self.model(m, time, self.canvas, false),
                 _ => {}
             }
+        }
+        if let Some(bloom) = &self.bloom {
+            bloom.draw(gpu, self.canvas);
         }
     }
 
@@ -2061,6 +2153,7 @@ void main() {
         stage.loader.files.pkg.clear();
         stage.pictures.clear();
     }
+    let bloom = Bloom::of(&gpu, &root["general"], canvas)?;
     let mut built = Built {
         renderer: Renderer {
             stage,
@@ -2085,6 +2178,7 @@ void main() {
             behind,
             camera,
             reflection,
+            bloom,
             audio: RefCell::new(vec![0.0; crate::audio::VALUES]),
         },
         animated,
@@ -2728,13 +2822,14 @@ fn sounds_dir() -> Result<PathBuf> {
     Ok(dirs::data_dir().context("no data directory")?.join("wallkiln/sounds"))
 }
 
-/// Whether the scene places 3D models (`.mdl`).
-fn uses_models(folder: &Path) -> bool {
+/// Whether the scene places 3D models (`.mdl`), and whether it asks for bloom.
+fn uses_models_and_bloom(folder: &Path) -> (bool, bool) {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return false };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return (false, false) };
     let files = Files { pkg: files, assets: None, settings: Default::default() };
-    let root = files.json("scene.json").or_else(|| files.json("gifscene.json"));
-    root.is_some_and(|r| r["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl"))))
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return (false, false) };
+    let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
+    (models, asks_for_bloom(&root["general"]))
 }
 
 /// Where the video of a scene with its present settings belongs, and where
@@ -2745,7 +2840,11 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let mut version = if uses_models(&base) { VERSION.max(MODELS_VERSION) } else { VERSION };
+    let (models, bloom) = uses_models_and_bloom(&base);
+    let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
+    if bloom {
+        version = version.max(BLOOM_VERSION);
+    }
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);
     }
@@ -2825,7 +2924,7 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{scene_id, sounds_dir, uses_models};
+    use super::{scene_id, sounds_dir, uses_models_and_bloom};
     use crate::we::relaxed;
 
     #[test]
@@ -2875,9 +2974,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert!(!uses_models(&dir));
+        assert_eq!(uses_models_and_bloom(&dir), (false, false));
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert!(uses_models(&dir));
+        assert_eq!(uses_models_and_bloom(&dir), (true, false));
+        // The HDR kind of bloom is not made, so the video of such a scene stays as it was.
+        std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
+        assert_eq!(uses_models_and_bloom(&dir), (false, true));
+        std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
+        assert_eq!(uses_models_and_bloom(&dir), (false, false));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
