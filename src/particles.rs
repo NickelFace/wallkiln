@@ -353,7 +353,7 @@ pub struct System {
     burst: u32,
     /// The most that may be alive at once.
     most: usize,
-    orders: RefCell<Orders>,
+    orders: Box<RefCell<Orders>>,
     life: (f32, f32),
     size_scale: f32,
     speed_scale: f32,
@@ -612,7 +612,7 @@ impl System {
             rate,
             burst,
             most: most as usize,
-            orders: RefCell::default(),
+            orders: Box::default(),
             life,
             size_scale: num(&o["size"], 1.0),
             speed_scale: num(&o["speed"], 1.0),

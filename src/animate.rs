@@ -345,7 +345,7 @@ struct Cloud {
     hidden: bool,
     /// When it was made: scripts make some later than the scene.
     start: f32,
-    system: Box<System>,
+    system: System,
     /// The system's own style first, then those of its child systems.
     styles: Vec<Style>,
     /// Canvas position of the origin, pixels per unit on each axis, rotation.
@@ -2282,7 +2282,7 @@ impl Stage {
             id,
             hidden: false,
             start,
-            system: Box::new(system),
+            system,
             styles,
             origin: [0.0; 2],
             scale: [1.0; 2],
