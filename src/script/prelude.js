@@ -127,6 +127,118 @@
         if (n.some(Number.isNaN)) return v;
         return n.length === 1 ? n[0] : n.length === 2 ? new Vec2(...n) : n.length === 3 ? new Vec3(...n) : new Vec4(...n);
     }
+
+    // ── Matrices, stored column by column ──────────────────────────────────
+    // `Mat3` is a 2D transform and `Mat4` a 3D one; angles are in degrees.
+    function matrix(n) {
+        const last = n - 1, solid = n === 4;
+        const Move = solid ? Vec3 : Vec2, Full = solid ? Vec4 : Vec3;
+        const parts = (v, z) => (typeof v === "number" ? Array(last).fill(v) : solid ? [v.x, v.y, v.z ?? z] : [v.x, v.y]);
+        const at = (f) => new M(Array.from({ length: n * n }, (_, i) => f(Math.floor(i / n), i % n)));
+        const det = (rows) => (rows.length === 1 ? rows[0][0] : rows[0].reduce((sum, x, c) =>
+            sum + (c % 2 ? -x : x) * det(rows.slice(1).map((r) => r.filter((_, k) => k !== c))), 0));
+        class M {
+            constructor(v) {
+                const list = v instanceof M ? v.m : typeof v === "string" ? numbers(v) : v;
+                this.m = Array.isArray(list) && list.length === n * n ? list.map(Number)
+                    : Array.from({ length: n * n }, (_, i) => +(i % (n + 1) === 0));
+            }
+            static identity() { return new M(); }
+            static fromTranslation(v) { return new M().translation(v); }
+            static fromScale(v) { const s = parts(v, 1); return at((c, r) => (c !== r ? 0 : c < last ? s[c] : 1)); }
+            column(c) { return new Vec3(this.m[c * n], this.m[c * n + 1], this.m[c * n + 2]); }
+            right() { return this.column(0); }
+            up() { return this.column(1); }
+            forward() { return this.column(2); }
+            translation(v) {
+                if (v === undefined) return new Move(...this.m.slice(last * n, last * n + last));
+                if (v instanceof Vec2 || (solid && v instanceof Vec3)) parts(v, 0).forEach((x, i) => { this.m[last * n + i] = x; });
+                return this;
+            }
+            add(o) { return new M(this.m.map((x, i) => x + o.m[i])); }
+            subtract(o) { return new M(this.m.map((x, i) => x - o.m[i])); }
+            multiply(o) {
+                const row = (r, column) => column.reduce((sum, x, k) => sum + this.m[k * n + r] * x, 0);
+                if (typeof o === "number") return new M(this.m.map((x) => x * o));
+                if (o instanceof M) return at((c, r) => row(r, o.m.slice(c * n, c * n + n)));
+                if (o instanceof Full) return new Full(...o.toArray().map((_, r) => row(r, o.toArray())));
+                return undefined;
+            }
+            translate(v) { return this.multiply(M.fromTranslation(v)); }
+            rotate(...a) { return this.multiply(M.fromRotation(...a)); }
+            scale(v) { return this.multiply(M.fromScale(v)); }
+            transformPoint(v) { return new Move(...this.multiply(new Full(...parts(v, 0), 1)).toArray().slice(0, last)); }
+            transformDirection(v) { return new Move(...this.multiply(new Full(...parts(v, 0), 0)).toArray().slice(0, last)); }
+            transpose() { return at((c, r) => this.m[r * n + c]); }
+            rows() { return Array.from({ length: n }, (_, r) => Array.from({ length: n }, (_, c) => this.m[c * n + r])); }
+            determinant() { return det(this.rows()); }
+            inverse() {
+                const rows = this.rows(), d = det(rows);
+                const without = (r, c) => rows.filter((_, i) => i !== r).map((x) => x.filter((_, i) => i !== c));
+                return at((c, r) => ((r + c) % 2 ? -1 : 1) * det(without(c, r)) / d);
+            }
+            // The lengths of the axes; a mirrored matrix has the first one negative.
+            sizes() {
+                const s = Array.from({ length: last }, (_, c) => Math.hypot(...this.m.slice(c * n, c * n + last)));
+                if (this.determinant() < 0) s[0] = -s[0];
+                return s;
+            }
+            // Its turn alone, without the scale and the place.
+            turn() {
+                const s = this.sizes();
+                return at((c, r) => (c < last && r < last ? this.m[c * n + r] / (s[c] || 1) : +(c === r)));
+            }
+            copy() { return new M(this); }
+            equals(o) { return o instanceof M && this.m.every((x, i) => Math.abs(x - o.m[i]) < 1e-5); }
+            toString() { return this.m.join(" "); }
+        }
+        return M;
+    }
+    const Mat3 = matrix(3), Mat4 = matrix(4);
+    Mat3.fromRotation = (angle) => {
+        const c = Math.cos(angle / DEG), s = Math.sin(angle / DEG);
+        return new Mat3([c, s, 0, -s, c, 0, 0, 0, 1]);
+    };
+    Mat3.fromBasis = (x, y) => new Mat3([x.x, x.y, 0, y.x, y.y, 0, 0, 0, 1]);
+    Mat3.fromMat4 = (o) => new Mat3([0, 1, 2, 4, 5, 6, 8, 9, 10].map((i) => o.m[i]));
+    Mat3.compose = (t, r, s) => Mat3.fromTranslation(t).rotate(r).scale(s);
+    // Made for textures: a quarter turn more than the angle of the x axis.
+    Mat3.prototype.angle = function () {
+        const a = Math.atan2(this.m[1], this.m[0]) * DEG + 90;
+        return a > 180 ? a - 360 : a;
+    };
+    Mat3.prototype.decompose = function () {
+        const t = this.turn().m;
+        return { translation: this.translation(), rotation: Math.atan2(t[1], t[0]) * DEG, scale: new Vec2(...this.sizes()) };
+    };
+    Mat4.fromRotation = (angle, axis) => {
+        const { x, y, z } = new Vec3(axis).normalize();
+        const c = Math.cos(angle / DEG), s = Math.sin(angle / DEG), t = 1 - c;
+        return new Mat4([t * x * x + c, t * x * y + s * z, t * x * z - s * y, 0, t * x * y - s * z, t * y * y + c, t * y * z + s * x, 0,
+            t * x * z + s * y, t * y * z - s * x, t * z * z + c, 0, 0, 0, 0, 1]);
+    };
+    // Around x first, then y, then z, as layers turn.
+    Mat4.fromEuler = (x, y, z) => {
+        if (typeof x === "object") ({ x, y, z } = x);
+        return Mat4.fromRotation(z, new Vec3(0, 0, 1)).rotate(y, new Vec3(0, 1, 0)).rotate(x, new Vec3(1, 0, 0));
+    };
+    Mat4.fromBasis = (x, y, z) => new Mat4([...x.toArray(), 0, ...y.toArray(), 0, ...z.toArray(), 0, 0, 0, 0, 1]);
+    Mat4.compose = (t, r, s) => Mat4.fromTranslation(t).multiply(Mat4.fromEuler(r)).scale(s);
+    Mat4.lookAt = (eye, center, up) => {
+        const back = eye.subtract(center).normalize(), side = up.cross(back).normalize();
+        return Mat4.fromBasis(side, back.cross(side), back).transpose().translate(eye.negate());
+    };
+    Mat4.prototype.extractEuler = function () {
+        const m = this.m, y = Math.asin(Math.max(-1, Math.min(1, -m[2] / Math.hypot(m[0], m[1], m[2]))));
+        // Looking straight along an axis, x and z turn the same way: x takes it all.
+        const [x, z] = Math.cos(y) < 1e-6 ? [Math.atan2(-m[9], m[5]), 0] : [Math.atan2(m[6], m[10]), Math.atan2(m[1], m[0])];
+        return new Vec3(x, y, z).multiply(DEG);
+    };
+    Mat4.prototype.normalMatrix = function () { return Mat3.fromMat4(this).inverse().transpose(); };
+    Mat4.prototype.decompose = function () {
+        return { translation: this.translation(), rotation: this.turn().extractEuler(), scale: new Vec3(...this.sizes()) };
+    };
+
     const copyOf = (v) => (v && typeof v === "object" && v.copy ? v.copy() : v);
     const flat = (v) => (typeof v === "number" ? [v] : typeof v === "boolean" ? [+v] : v && v.toArray ? v.toArray() : null);
     const finite = (list) => !!list && list.length > 0 && list.every(Number.isFinite);
@@ -266,10 +378,42 @@
             return typeof which === "number" ? this._effects[which] : this._effects.find((e) => e.name === which);
         }
         getEffectCount() { return this._effects.length; }
-        play() { this._playing = true; emit("sound", this.id, "play"); }
-        stop() { this._playing = false; emit("sound", this.id, "stop"); }
-        pause() { this._playing = false; emit("sound", this.id, "pause"); }
+        play() { this._run("play", true); }
+        stop() { this._run("stop", false); }
+        pause() { this._run("pause", false); }
+        _run(what, playing) {
+            this._playing = playing;
+            emit(this._object.particle ? "particles" : "sound", this.id, what);
+        }
         isPlaying() { return this._playing; }
+        // Whether the system runs or not, this many particles come out at once.
+        emitParticles(count) {
+            if (this._object.particle) emit("particles", this.id, "emit", Math.max(1, Math.floor(+count) || 1));
+        }
+        // Where the layer is in the scene, through its parents.
+        getTransformMatrix() {
+            const p = this._p, parent = this.getParent(), own = Mat4.compose(p.origin, p.angles, p.scale);
+            return parent ? parent.getTransformMatrix().multiply(own) : own;
+        }
+        // Around the layer's own axes, in radians, unlike `angles`.
+        rotateObjectSpace(by) {
+            this.angles = Mat4.fromEuler(this._p.angles).multiply(Mat4.fromEuler(new Vec3(by).multiply(DEG))).extractEuler();
+        }
+        // Turn the z axis of the layer to a point of the scene.
+        lookAt(center, up) { this._face(center, up, false); }
+        // The same, but it only turns around `up`.
+        lookAtYaw(center, up) { this._face(center, up, true); }
+        _face(center, up, level) {
+            const top = new Vec3(up ?? "0 1 0").normalize();
+            let to = new Vec3(center).subtract(this.getTransformMatrix().translation());
+            if (level) to = to.subtract(top.multiply(to.dot(top)));
+            const side = top.cross(to);
+            // No way to turn to its own place, or straight up.
+            if (!(to.length() > 1e-6) || !(side.length() > 1e-6 * to.length())) return;
+            const front = to.normalize(), x = side.normalize();
+            const turn = Mat4.fromBasis(x, front.cross(x), front), parent = this.getParent();
+            this.angles = (parent ? parent.getTransformMatrix().turn().transpose().multiply(turn) : turn).extractEuler();
+        }
     }
     for (const k in VECTORS) {
         Object.defineProperty(Layer.prototype, k, {
@@ -702,7 +846,7 @@
             engine.userProperties[k] = typeof v === "string" && color.test(v) ? new Vec3(v) : v;
         }
         if (typeof host.clock === "number") fakeClock(host.clock);
-        Object.assign(global, { Vec2, Vec3, Vec4, MediaPlaybackEvent, engine, input, shared, localStorage, console, thisScene: scene });
+        Object.assign(global, { Vec2, Vec3, Vec4, Mat3, Mat4, MediaPlaybackEvent, engine, input, shared, localStorage, console, thisScene: scene });
         input.cursorWorldPosition = new Vec3(host.canvas[0] / 2, host.canvas[1] / 2, 0);
         const general = host.general || {};
         for (const k in SETTINGS) settings[k] = setting(k, plain(general[k])) ?? setting(k, SETTINGS[k]);

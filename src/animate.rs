@@ -46,6 +46,8 @@ const MEMORY_VERSION: u32 = 16;
 const GENERAL_VERSION: u32 = 17;
 /// Particles did not take these steps before this version, and ropes had one width and colour.
 const PARTICLES_VERSION: u32 = 18;
+/// Scripts could not turn layers or run particle systems before this version.
+const LAYERS_VERSION: u32 = 19;
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
 const WARM_SECONDS: u32 = 5;
@@ -343,7 +345,7 @@ struct Cloud {
     hidden: bool,
     /// When it was made: scripts make some later than the scene.
     start: f32,
-    system: System,
+    system: Box<System>,
     /// The system's own style first, then those of its child systems.
     styles: Vec<Style>,
     /// Canvas position of the origin, pixels per unit on each axis, rotation.
@@ -351,6 +353,18 @@ struct Cloud {
     scale: [f32; 2],
     angle: f32,
     depth: [f32; 2],
+}
+
+impl Cloud {
+    /// Its own time. The scene's starts over now and then.
+    fn age(&self, time: f32) -> f32 {
+        let age = time - self.start;
+        if age < 0.0 {
+            age + WRAP
+        } else {
+            age
+        }
+    }
 }
 
 /// Camera parallax: layers move against the mouse, each by its depth.
@@ -1208,9 +1222,7 @@ impl Renderer {
             [x / c.scale[0].abs().max(1e-6) * c.scale[0].signum(), y / c.scale[1].abs().max(1e-6) * c.scale[1].signum()]
         });
         c.system.set_mouse(mouse);
-        // The scene's time starts over now and then.
-        let age = time - c.start;
-        c.system.sprites(if age < 0.0 { age + WRAP } else { age }, sprites);
+        c.system.sprites(c.age(time), sprites);
         let canvas = [self.canvas.tex.w as f32, self.canvas.tex.h as f32];
         // Plain particles first; those that bend the picture see them.
         for bending in [false, true] {
@@ -1597,6 +1609,15 @@ impl Renderer {
                     }
                 }
                 Change::Scene(name, value) => self.set_general(&name, value),
+                Change::Particles(id, order) => {
+                    for item in &self.items {
+                        if let Item::Cloud(c) = item {
+                            if c.id == id {
+                                c.system.order(order, c.age(time));
+                            }
+                        }
+                    }
+                }
                 Change::Camera(eye, center, up, _) => {
                     // A flat scene has no such camera.
                     if let Some(path) = self.camera.as_mut().and_then(|c| c.path.as_mut()) {
@@ -2261,7 +2282,7 @@ impl Stage {
             id,
             hidden: false,
             start,
-            system,
+            system: Box::new(system),
             styles,
             origin: [0.0; 2],
             scale: [1.0; 2],
@@ -3168,23 +3189,24 @@ fn takes_new_steps(files: &Files, file: &Value, depth: u32) -> bool {
 }
 
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes
-/// whether an effect has commands, whether scripts change the scene's own settings and whether
-/// particles take `NEW_STEPS`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 6] {
+/// whether an effect has commands, whether scripts change the scene's own settings whether
+/// particles take `NEW_STEPS` and whether scripts turn layers or run particle systems.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 7] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 6] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 7] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 6] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 7] };
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
     let files_of: HashSet<&str> = effects.filter_map(|e| e["file"].as_str()).collect();
     let general = crate::script::changes_scene(&root);
+    let layers = crate::script::turns_layers(&root["objects"]);
     let particles = root["objects"].as_array().into_iter().flatten().any(|o| takes_new_steps(&files, &o["particle"], 0));
     let commands = files_of
         .into_iter()
         .filter_map(|f| files.json(f))
         .any(|d| d["passes"].as_array().into_iter().flatten().any(|p| p["command"].is_string()));
-    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some(), commands, general, particles]
+    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some(), commands, general, particles, layers]
 }
 
 /// Where the video of a scene with its present settings belongs, and where
@@ -3195,7 +3217,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles, layers] = uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -3211,6 +3233,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if particles {
         version = version.max(PARTICLES_VERSION);
+    }
+    if layers {
+        version = version.max(LAYERS_VERSION);
     }
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);
@@ -3373,15 +3398,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
