@@ -70,6 +70,8 @@ Q_SIGNALS:
     void shown();
     // The page wants a window of its own.
     void playAsked(const QString &query, const QString &data);
+    // The page wants the keyboard, or no longer.
+    void keysAsked(bool wants);
 
 protected:
     void componentComplete() override;

@@ -361,6 +361,22 @@ WallpaperItem {
         }
     }
 
+    // The keys, for a page that wants them, while the desktop itself has the keyboard.
+    Loader {
+        id: keyboard
+
+        active: web.item !== null && web.item.wantsKeys === true && !root.paused
+        source: "Keyboard.qml"
+        onLoaded: item.window = Qt.binding(() => root.Window.window)
+    }
+    Connections {
+        target: keyboard.item
+        function onKey(down, code, letter) {
+            if (web.item)
+                web.item.key(down, code, letter)
+        }
+    }
+
     WindowWatcher {
         id: watcher
 

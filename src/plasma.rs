@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 25] = [
+const FILES: [(&str, &str); 26] = [
     ("contents/ui/Saver.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Saver.qml")),
     ("contents/ui/SaverLayer.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SaverLayer.qml")),
     ("contents/ui/SaverWindow.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SaverWindow.qml")),
@@ -31,6 +31,7 @@ const FILES: [(&str, &str); 25] = [
     ("contents/ui/WebRemote.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebRemote.qml")),
     ("contents/ui/WebAudio.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebAudio.qml")),
     ("contents/ui/WebMedia.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebMedia.qml")),
+    ("contents/ui/Keyboard.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Keyboard.qml")),
     ("contents/ui/WebSystem.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebSystem.qml")),
     ("contents/ui/WebLed.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebLed.qml")),
     ("contents/ui/ClockOverlay.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/ClockOverlay.qml")),

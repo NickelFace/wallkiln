@@ -71,13 +71,7 @@ In scenes made for Wallpaper Engine:
 Wallpapers that are programs (`.exe`, Wallpaper Engine's type "application") are not run on either system: a program can do
 anything on the computer. The library shows them as not supported.
 
-On Windows:
-
-- Sounds played by scene scripts.
-- Random files from a folder for web wallpapers that ask for them.
-- Lights of the keyboard and mouse through OpenRGB, and the desktop widget.
-
-In the editor, code cannot draw freely, use shaders of its own or read the keyboard.
+The desktop widget is a part of Plasma, so there is none on Windows.
 
 `wallkiln check <folder>` says which of these a scene needs, apart from the number of lights.
 

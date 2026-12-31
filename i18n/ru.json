@@ -1002,5 +1002,22 @@
  "The wallpapers come before all windows while nobody uses the computer. The tray icon has to run": "Обои выходят поверх всех окон, пока компьютером никто не пользуется. Нужен значок в трее",
  "After {n} min": "Через {n} мин",
  "Show now": "Показать сейчас",
- "No screen shows a wallpaper of WallKiln.": "Ни на одном экране нет обоев WallKiln."
+ "No screen shows a wallpaper of WallKiln.": "Ни на одном экране нет обоев WallKiln.",
+ "g is a canvas as in a web page. It is empty before each picture.": "g — холст, как на веб-странице. Перед каждым кадром он пустой.",
+ "Drawn by code": "Рисунок из кода",
+ "Shader of my own": "Свой шейдер",
+ "Value 1": "Значение 1",
+ "Value 2": "Значение 2",
+ "Value 3": "Значение 3",
+ "Value 4": "Значение 4",
+ "The function draw of its code makes the picture. Press ☝ above the timeline to see it move.": "Картинку рисует функция draw в его коде. Нажмите ☝ над шкалой времени, чтобы увидеть её в движении.",
+ "Second picture…": "Вторая картинка…",
+ "Shader": "Шейдер",
+ "Write vec4 paint(vec2 uv) for a new colour, or vec2 bend(vec2 uv) for how many pixels to look away. at(uv) is the picture, time counts seconds, mouse is where the mouse is, bass is the music. value1 to value4, color and color2 are the fields above.": "Напишите vec4 paint(vec2 uv), чтобы задать новый цвет, или vec2 bend(vec2 uv), чтобы сдвинуть картинку на столько пикселей. at(uv) — картинка, time — секунды, mouse — где курсор, bass — музыка. value1–value4, color и color2 — поля выше.",
+ "makes the picture of a layer “Drawn by code”; g is a canvas, empty each time; return false keeps the last one": "рисует слой «Рисунок из кода»; g — холст, каждый раз пустой; return false оставляет прошлую картинку",
+ "the keyboard, after a click on the desktop; k.code is the key, k.key its letter": "клавиатура после щелчка по рабочему столу; k.code — клавиша, k.key — её буква",
+ "Steered with the arrow keys": "Управляется стрелками",
+ "Click the desktop first: then the keys are for the wallpaper.": "Сначала щёлкните по рабочему столу: тогда клавиши достаются обоям.",
+ "Draws a trail of the mouse": "Рисует след курсора",
+ "For a layer “Drawn by code” as large as the wallpaper.": "Для слоя «Рисунок из кода» размером со все обои."
 }

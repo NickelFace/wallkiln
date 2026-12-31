@@ -1002,5 +1002,22 @@
  "The wallpapers come before all windows while nobody uses the computer. The tray icon has to run": "无人使用电脑时，壁纸显示在所有窗口之上。需要运行托盘图标",
  "After {n} min": "{n} 分钟后",
  "Show now": "立即显示",
- "No screen shows a wallpaper of WallKiln.": "没有屏幕显示 WallKiln 壁纸。"
+ "No screen shows a wallpaper of WallKiln.": "没有屏幕显示 WallKiln 壁纸。",
+ "g is a canvas as in a web page. It is empty before each picture.": "g 是画布，与网页中的相同。每次绘制前都是空的。",
+ "Drawn by code": "由代码绘制",
+ "Shader of my own": "自定义着色器",
+ "Value 1": "数值 1",
+ "Value 2": "数值 2",
+ "Value 3": "数值 3",
+ "Value 4": "数值 4",
+ "The function draw of its code makes the picture. Press ☝ above the timeline to see it move.": "图像由其代码中的 draw 函数绘制。点击时间轴上方的 ☝ 查看动态效果。",
+ "Second picture…": "第二张图片…",
+ "Shader": "着色器",
+ "Write vec4 paint(vec2 uv) for a new colour, or vec2 bend(vec2 uv) for how many pixels to look away. at(uv) is the picture, time counts seconds, mouse is where the mouse is, bass is the music. value1 to value4, color and color2 are the fields above.": "编写 vec4 paint(vec2 uv) 给出新颜色，或编写 vec2 bend(vec2 uv) 给出偏移的像素数。at(uv) 是图像，time 是秒数，mouse 是鼠标位置，bass 是音乐低音。value1 至 value4、color 和 color2 对应上方的字段。",
+ "makes the picture of a layer “Drawn by code”; g is a canvas, empty each time; return false keeps the last one": "绘制“由代码绘制”图层；g 是画布，每次都是空的；return false 保留上一张",
+ "the keyboard, after a click on the desktop; k.code is the key, k.key its letter": "点击桌面后的键盘输入；k.code 是按键，k.key 是对应字母",
+ "Steered with the arrow keys": "用方向键控制",
+ "Click the desktop first: then the keys are for the wallpaper.": "请先点击桌面，之后按键才会传给壁纸。",
+ "Draws a trail of the mouse": "绘制鼠标轨迹",
+ "For a layer “Drawn by code” as large as the wallpaper.": "用于与壁纸同样大小的“由代码绘制”图层。"
 }

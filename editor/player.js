@@ -38,6 +38,8 @@
 //   anchor: the edge or corner of the screen a layer keeps its distance to.
 // Format 11 has SVG pictures. Format 12 adds the type music, which is heard and not seen (music.js): files, volume,
 //   order ('round', 'mixed' or 'once'), overlap (seconds of the change between two files), duck (silent while a media player plays).
+// Format 13 adds the type canvas, drawn by the function `draw` of its code; the effect 'shader' with GLSL of its own in `code`;
+//   and code that wants the keyboard.
 'use strict';
 class WallKilnPlayer {
     constructor(canvas, design, options) {
@@ -59,6 +61,10 @@ class WallKilnPlayer {
         this.last = 0;
         this.start = performance.now();
         this.sheets = new Map(); // layer → canvases for its effects
+        this.drawn = new Map(); // layer → what its code drew last
+        this.wrong = new Map(); // 'layer effect' → what is wrong with a shader of one's own
+        this.placed_ = {}; // how much larger than the design a layer that draws itself is seen
+        this.keysDown = new Map();
         this.drops = []; // where the mouse was, for the effect that makes waves
         this.voices = new Map(); // sound file → audio elements that play it, a few at a time
         this.held = null; // the layer whose code got the button going down
@@ -91,10 +97,19 @@ class WallKilnPlayer {
             this.media.delete(name);
         }
         for (const id of this.sheets.keys()) if (!design.layers.some(l => l.id === id && (this.special(l) || (l.effects || []).length))) this.sheets.delete(id);
+        for (const [id, m] of this.drawn) if (!design.layers.some(l => l.id === id && l.type === 'canvas')) { m.close(); this.drawn.delete(id); }
         this.startCode();
         this.tune();
         this.wake();
     }
+    picture(id, bitmap) { const was = this.drawn.get(id); if (was) was.close(); this.drawn.set(id, bitmap); }
+    // The keyboard, while the wallpaper has it. Held keys come once.
+    key(down, code, key) {
+        if (!code || down === this.keysDown.has(code)) return;
+        if (down) this.keysDown.set(code, key); else this.keysDown.delete(code);
+        if (this.scripts) this.scripts.key(down, code, key);
+    }
+    letGo() { for (const [code, key] of [...this.keysDown]) this.key(false, code, key); }
 
     // ── Music ──
     tune() {
@@ -305,6 +320,7 @@ class WallKilnPlayer {
     }
     setPaused(p) {
         this.paused = !!p;
+        if (p) this.letGo();
         if (p) for (const all of this.voices.values()) for (const a of all) a.pause();
         for (const m of this.media.values()) if (m.pause) p ? m.pause() : m.play().catch(() => {});
         this.tune();
@@ -599,7 +615,7 @@ class WallKilnPlayer {
             if (x < 1 && l.click === 'bounce') p.size *= 1 + Math.sin(x * Math.PI * 3) * 0.16 * (1 - x) ** 2;
             else if (x < 1 && l.click === 'spin') p.rot += WallKilnPlayer.ease('in-out', x) * Math.PI * 2;
         }
-        this.turned = p.rot; this.placed = p;
+        this.turned = p.rot; this.placed = p; if (l.type === 'canvas') this.placed_[l.id] = p.size;
         if (l.type === 'particles') this.pulled = l.pull && this.pointed ? { ...WallKilnPlayer.within(p, this.inDesign(this.look)), by: Math.max(-1, Math.min(1, l.pull / 100)) } : null;
         g.translate(this.left, this.top);
         g.scale(k, k);
@@ -621,7 +637,7 @@ class WallKilnPlayer {
     // ── Effects ──
     // A layer with a list of effects: everything else it has is drawn on a sheet, and the effects make new pictures of that.
     drawStack(g, l, scale, stack, p) {
-        const engine = WallKilnEffects.engine(), box = this.box(l), full = ['image', 'video', 'particles', 'adjust'].includes(l.type) || (l.type === 'shape' && l.shape !== 'ellipse' && !l.radius && !l.stroke);
+        const engine = WallKilnEffects.engine(), box = this.box(l), full = ['image', 'video', 'particles', 'adjust', 'canvas'].includes(l.type) || (l.type === 'shape' && l.shape !== 'ellipse' && !l.radius && !l.stroke);
         const rim = (full ? 0 : (l.stroke || 0) * 2 + (l.size || 0) * 0.3 + 2 + WallKilnEffects.reach(stack) + (this.bends(l) ? Math.min(400, Math.abs(l.warpAmount == null ? 12 : l.warpAmount)) * 2 : 0) + (l.type === 'model' ? Math.max(l.w, l.h) / 2 * (this.modelReach(l, l.blur || 0) - 1) : 0)) + (l.glow || 0) * 2 + (l.blur || 0) * 3 + WallKilnEffects.room(stack, box);
         const w = box.w + rim * 2, h = box.h + rim * 2, s = Math.max(0.01, Math.min(scale, engine.most / Math.max(w, h))), pw = Math.max(1, Math.round(w * s)), ph = Math.max(1, Math.round(h * s));
         const a = this.sheet(l, 'stack', pw, ph), was = this.scale;
@@ -639,13 +655,21 @@ class WallKilnPlayer {
             if (k.asset) o.other = this.otherOf(l, e, i, box, s);
             if (k.mouse) o.drops = this.dropsFor(p, w, h);
             if (k.lamps) o.lamps = this.lampsFor(l, p, w, h);
+            if (k.own) { const [x, y] = this.pointed ? this.onSheet(p, this.inDesign(this.look), w, h) : [w / 2, h / 2]; o.mouse = [x / w, y / h]; }
             return o;
         });
         let out;
         // A browser that opens the page as a file gives its pictures to no shader. Then the layer is seen without its effects.
-        try { out = engine.run({ picture: a.canvas, pw, ph, w, h, rim, time: this.time, look: this.look, effects: stack, more }); }
+        try { out = engine.run({ picture: a.canvas, pw, ph, w, h, rim, time: this.time, look: this.look, bass: Math.max(0, Math.min(1, this.bass)), effects: stack, more, tell: (e, wrong) => this.tellShader(l, e, wrong) }); }
         catch (e) { if (e.name !== 'SecurityError') throw e; if (!this.barred) console.warn('This browser keeps effects from files.'); this.barred = true; out = { canvas: a.canvas, top: 0 }; }
         g.drawImage(out.canvas, 0, out.top, pw, ph, -w / 2, -h / 2, w, h);
+    }
+    // What is wrong with a shader is said once.
+    tellShader(l, e, wrong) {
+        const name = (l.of || l.id) + ' ' + e.id; if ((this.wrong.get(name) || '') === wrong) return;
+        this.wrong.set(name, wrong);
+        if (this.options.shader) this.options.shader(name, wrong);
+        else if (wrong) (this.options.say || (m => console.error('shader of ' + m.id + ': ' + m.text)))({ kind: 'error', id: l.of || l.id, text: 'shader: ' + wrong });
     }
     // The second picture of an effect, fitted to the box like the first one.
     otherOf(l, e, i, box, s) {
@@ -735,7 +759,7 @@ class WallKilnPlayer {
     drawSpecial(g, l, scale, filter) {
         const box = this.box(l);
         // What fills its box to the edge must not come loose from it; the rest gets room to bend.
-        const full = ['image', 'video', 'particles', 'adjust'].includes(l.type) || (l.type === 'shape' && l.shape !== 'ellipse' && !l.radius && !l.stroke);
+        const full = ['image', 'video', 'particles', 'adjust', 'canvas'].includes(l.type) || (l.type === 'shape' && l.shape !== 'ellipse' && !l.radius && !l.stroke);
         const bent = this.bends(l) ? Math.min(400, Math.abs(l.warpAmount == null ? 12 : l.warpAmount)) * 2 : 0;
         const rim = full ? 0 : (l.stroke || 0) * 2 + bent + (l.size || 0) * 0.3 + (l.mask ? (l.blur || 0) * 2 : 0) + 2 + (l.type === 'model' ? Math.max(l.w, l.h) / 2 * (this.modelReach(l, l.blur || 0) - 1) : 0);
         const w = box.w + rim * 2, h = box.h + rim * 2, far = this.blurs(l) ? l.blur * this.scale / scale : 0, whole = Math.max(0.01, Math.min(scale, 4096 / Math.max(w, h)));
@@ -933,6 +957,14 @@ class WallKilnPlayer {
         return { w: l.w, h: l.h };
     }
 
+    // Drawn by its code; in the editor it can be found before that has run.
+    draw_canvas(g, l) {
+        const m = this.drawn.get(l.of || l.id);
+        if (m) { g.drawImage(m, -l.w / 2, -l.h / 2, l.w, l.h); return; }
+        if (!this.options.editing) return;
+        g.strokeStyle = '#ffc24b'; g.lineWidth = 3; g.setLineDash([14, 10]); g.strokeRect(-l.w / 2 + 2, -l.h / 2 + 2, l.w - 4, l.h - 4); g.setLineDash([]);
+        g.fillStyle = '#ffc24b'; g.font = '600 ' + Math.max(12, Math.min(48, l.w / 12)) + 'px monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('draw()', 0, 0);
+    }
     draw_image(g, l) { if (l.cover) this.drawCover(g, l); else this.drawPicture(g, l, this.media.get(l.asset)); }
     drawPicture(g, l, m) {
         const W = m && (m.naturalWidth || m.videoWidth), H = m && (m.naturalHeight || m.videoHeight);
@@ -1236,6 +1268,12 @@ if (typeof WALLKILN_DESIGN !== 'undefined') {
         if (e.button) return;
         player.point(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1); player.release();
     });
+    // The desktop hands its keys only to a page that says so.
+    if (WallKilnScripts.keyed(WALLKILN_DESIGN)) {
+        window.wallkilnWantsKeys = true;
+        for (const kind of ['keydown', 'keyup']) addEventListener(kind, e => { if (!e.repeat) player.key(kind === 'keydown', e.code, e.key); });
+        addEventListener('blur', () => player.letGo());
+    }
     window.wallpaperPropertyListener = {
         applyUserProperties: p => player.applyProperties(p),
         setPaused: p => player.setPaused(p),

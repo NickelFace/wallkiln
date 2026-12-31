@@ -133,6 +133,9 @@ is not known is `null` (`gpu` with Intel's driver). Look first whether the funct
 On Linux, `window.wallkilnFree` says how many pixels Plasma's panels cover at each side: `{ top, right, bottom, left }`. The
 window gets a `wallkilnpanels` event when they change, and `screen.availHeight` and the like follow them.
 
+A page that sets `window.wallkilnWantsKeys = true` gets `keydown` and `keyup` events while the desktop itself has the keyboard, that is
+after a click on an empty place of it. Keys together with Ctrl, Alt or Meta, Esc, Tab, Delete and F1 to F12 are left out.
+
 On Linux a page with a game can ask, on a click, for a window of its own over the whole screen, where the keyboard, the wheel and
 the right button are its own too. `window.wallkilnPlay(query, data)` opens the page there with `?query`; `data` is an object that
 becomes its `localStorage`. In that window `window.wallkilnWindow` is true, and `window.wallkilnQuit()` or Esc closes it. The page on

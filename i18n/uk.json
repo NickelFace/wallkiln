@@ -1002,5 +1002,22 @@
  "The wallpapers come before all windows while nobody uses the computer. The tray icon has to run": "Шпалери виходять поверх усіх вікон, поки комп'ютером ніхто не користується. Потрібен значок у треї",
  "After {n} min": "Через {n} хв",
  "Show now": "Показати зараз",
- "No screen shows a wallpaper of WallKiln.": "На жодному екрані немає шпалер WallKiln."
+ "No screen shows a wallpaper of WallKiln.": "На жодному екрані немає шпалер WallKiln.",
+ "g is a canvas as in a web page. It is empty before each picture.": "g — полотно, як на вебсторінці. Перед кожним кадром воно порожнє.",
+ "Drawn by code": "Малюнок із коду",
+ "Shader of my own": "Власний шейдер",
+ "Value 1": "Значення 1",
+ "Value 2": "Значення 2",
+ "Value 3": "Значення 3",
+ "Value 4": "Значення 4",
+ "The function draw of its code makes the picture. Press ☝ above the timeline to see it move.": "Картинку малює функція draw у його коді. Натисніть ☝ над шкалою часу, щоб побачити її в русі.",
+ "Second picture…": "Друга картинка…",
+ "Shader": "Шейдер",
+ "Write vec4 paint(vec2 uv) for a new colour, or vec2 bend(vec2 uv) for how many pixels to look away. at(uv) is the picture, time counts seconds, mouse is where the mouse is, bass is the music. value1 to value4, color and color2 are the fields above.": "Напишіть vec4 paint(vec2 uv), щоб задати новий колір, або vec2 bend(vec2 uv), щоб зсунути картинку на стільки пікселів. at(uv) — картинка, time — секунди, mouse — де курсор, bass — музика. value1–value4, color і color2 — поля вище.",
+ "makes the picture of a layer “Drawn by code”; g is a canvas, empty each time; return false keeps the last one": "малює шар «Малюнок із коду»; g — полотно, щоразу порожнє; return false лишає попередню картинку",
+ "the keyboard, after a click on the desktop; k.code is the key, k.key its letter": "клавіатура після клацання по стільниці; k.code — клавіша, k.key — її літера",
+ "Steered with the arrow keys": "Керується стрілками",
+ "Click the desktop first: then the keys are for the wallpaper.": "Спершу клацніть по стільниці: тоді клавіші дістаються шпалерам.",
+ "Draws a trail of the mouse": "Малює слід курсора",
+ "For a layer “Drawn by code” as large as the wallpaper.": "Для шару «Малюнок із коду» розміром з усі шпалери."
 }

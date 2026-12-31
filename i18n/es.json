@@ -1002,5 +1002,22 @@
  "The wallpapers come before all windows while nobody uses the computer. The tray icon has to run": "Los fondos se muestran sobre todas las ventanas mientras nadie usa el ordenador. El icono de la bandeja debe estar activo",
  "After {n} min": "Tras {n} min",
  "Show now": "Mostrar ahora",
- "No screen shows a wallpaper of WallKiln.": "Ninguna pantalla muestra un fondo de WallKiln."
+ "No screen shows a wallpaper of WallKiln.": "Ninguna pantalla muestra un fondo de WallKiln.",
+ "g is a canvas as in a web page. It is empty before each picture.": "g es un lienzo como en una página web. Está vacío antes de cada imagen.",
+ "Drawn by code": "Dibujado por código",
+ "Shader of my own": "Sombreador propio",
+ "Value 1": "Valor 1",
+ "Value 2": "Valor 2",
+ "Value 3": "Valor 3",
+ "Value 4": "Valor 4",
+ "The function draw of its code makes the picture. Press ☝ above the timeline to see it move.": "La función draw de su código crea la imagen. Pulse ☝ sobre la línea de tiempo para verla en movimiento.",
+ "Second picture…": "Segunda imagen…",
+ "Shader": "Sombreador",
+ "Write vec4 paint(vec2 uv) for a new colour, or vec2 bend(vec2 uv) for how many pixels to look away. at(uv) is the picture, time counts seconds, mouse is where the mouse is, bass is the music. value1 to value4, color and color2 are the fields above.": "Escriba vec4 paint(vec2 uv) para un color nuevo, o vec2 bend(vec2 uv) para indicar cuántos píxeles desplazar la imagen. at(uv) es la imagen, time cuenta los segundos, mouse es la posición del ratón y bass es la música. value1 a value4, color y color2 son los campos de arriba.",
+ "makes the picture of a layer “Drawn by code”; g is a canvas, empty each time; return false keeps the last one": "crea la imagen de una capa «Dibujado por código»; g es un lienzo, vacío cada vez; return false conserva la anterior",
+ "the keyboard, after a click on the desktop; k.code is the key, k.key its letter": "el teclado, tras un clic en el escritorio; k.code es la tecla y k.key su letra",
+ "Steered with the arrow keys": "Se dirige con las flechas",
+ "Click the desktop first: then the keys are for the wallpaper.": "Primero haga clic en el escritorio: entonces las teclas son para el fondo.",
+ "Draws a trail of the mouse": "Dibuja el rastro del ratón",
+ "For a layer “Drawn by code” as large as the wallpaper.": "Para una capa «Dibujado por código» tan grande como el fondo."
 }

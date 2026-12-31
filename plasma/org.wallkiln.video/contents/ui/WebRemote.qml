@@ -52,6 +52,20 @@ Item {
         scene.call("button", [down, position.x, position.y])
     }
 
+    // Whether the page wants the keyboard. A module from before does not say.
+    property bool ownKeys: false
+    readonly property bool wantsKeys: follows && leader ? leader.ownKeys : ownKeys
+    function key(down, code, letter) {
+        scene.call("key", [down, code, letter])
+    }
+    Connections {
+        target: scene
+        ignoreUnknownSignals: true
+        function onKeysAsked(wants) {
+            remote.ownKeys = wants
+        }
+    }
+
     function played(json) {
         scene.call("played", [json])
     }

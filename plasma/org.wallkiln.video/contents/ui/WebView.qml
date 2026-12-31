@@ -45,6 +45,7 @@ Item {
     property bool wantsMedia: false
     property bool wantsSystem: false
     property bool wantsLed: false
+    property bool wantsKeys: false
 
     // PageGuard, when its module is installed: then, and only then, the page
     // may reach the network (https and wss), and of the disk only its own copy
@@ -304,6 +305,13 @@ Item {
                 answer(name, address(folder.last));
             };
 
+            // The keys, while the desktop has the keyboard and the page wants them
+            // (window.wallkilnWantsKeys = true).
+            window.wallkilnKey = function (down, code, key) {
+                const to = document.activeElement || document.body || document;
+                to.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code: code, key: key, bubbles: true, cancelable: true, composed: true, view: window }));
+            };
+
             // Desktop icons take the real mouse, so WallKiln replays it here.
             let over = null, pressed = null;
             function chain(e) { const all = []; for (; e; e = e.parentElement) all.push(e); return all; }
@@ -407,6 +415,11 @@ Item {
         pointerNew = true
     }
 
+    function key(down, code, letter) {
+        if (!paused || !down)
+            view.runJavaScript("if (window.wallkilnKey) window.wallkilnKey(" + down + ", " + JSON.stringify(code) + ", " + JSON.stringify(letter) + ")")
+    }
+
     function pointerButton(down, position) {
         if (paused || down === pointerDown)
             return
@@ -484,6 +497,7 @@ Item {
         view.runJavaScript("!!window.wallkilnWantsAudio", wants => web.wantsAudio = wants === true)
         view.runJavaScript("!!window.wallkilnWantsMedia", wants => web.wantsMedia = wants === true)
         view.runJavaScript("!!window.wallkilnWantsSystem", wants => web.wantsSystem = wants === true)
+        view.runJavaScript("window.wallkilnWantsKeys === true", wants => web.wantsKeys = wants === true)
         view.runJavaScript("!!window.wallpaperPluginListener", wants => web.wantsLed = wants === true)
     }
 
@@ -631,6 +645,7 @@ Item {
                 web.wantsMedia = false
                 web.wantsSystem = false
                 web.wantsLed = false
+                web.wantsKeys = false
                 web.configure()
                 web.sayLeads()
                 web.askWishes()
