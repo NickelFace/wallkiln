@@ -56,6 +56,9 @@ const FILMS_VERSION: u32 = 20;
 const GIFS_VERSION: u32 = 21;
 /// Before this version puppets stood still, some particles were too opaque, and effects blurred texts too much.
 const PUPPETS_VERSION: u32 = 22;
+/// Texts had no outline, shadow, blur, background or stretched lines before this version.
+const TEXTS_VERSION: u32 = 23;
+const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
 const WARM_SECONDS: u32 = 5;
@@ -432,6 +435,74 @@ struct Writing {
     valign: String,
     /// Effects work on it: drawn as large as the scene says, on black that is see-through.
     worked: bool,
+    looks: text::Looks,
+    color: [f32; 3],
+    /// What the scene and its scripts say of the layer, to read all this again.
+    object: Value,
+}
+
+impl Writing {
+    fn of(object: &Value) -> Writing {
+        let number = |k: &str, d: f32| numbers(&object[k]).first().copied().unwrap_or(d);
+        let pair = |k: &str, d: [f32; 2]| match numbers(&object[k])[..] {
+            [] => d,
+            [x] => [x, x],
+            [x, y, ..] => [x, y],
+        };
+        let on = |k: &str| plain(&object[k]).as_bool() == Some(true);
+        let word = |k: &str| plain(&object[k]).as_str().unwrap_or("center").to_owned();
+        let said = plain(&object["text"]);
+        // The effects are made from distance fields, which a scene may turn off.
+        let fields = plain(&object["msdf"]).as_bool() != Some(false);
+        // Wallpaper Engine leaves usual values out of the scene and does not say what they are: these are guesses.
+        let looks = text::Looks {
+            outline: (fields && on("outline")).then(|| (number("outlinethickness", 2.0), vec3(&object["outlinecolor"], [0.0; 3]))),
+            blur: (fields && on("blur")).then(|| number("blursize", 2.0)),
+            shadow: (fields && on("dropshadow")).then(|| text::Shadow {
+                size: number("dropshadowsize", 2.0),
+                opacity: number("dropshadowopacity", 1.0),
+                color: vec3(&object["dropshadowcolor"], [0.0; 3]),
+                offset: pair("dropshadowoffset", [2.0; 2]),
+            }),
+            background: on("opaquebackground")
+                .then(|| vec3(&object["backgroundcolor"], [0.0; 3]).map(|c| c * number("backgroundbrightness", 1.0))),
+        };
+        Writing {
+            style: text::Style {
+                text: said.as_str().map_or_else(|| said.to_string(), str::to_owned),
+                font: plain(&object["font"]).as_str().unwrap_or("").to_owned(),
+                points: number("pointsize", 32.0),
+                align: word("horizontalalign"),
+                spacing: pair("spacing", [0.0; 2]),
+                width: on("limitwidth").then(|| number("maxwidth", 0.0)),
+                rows: on("limitrows").then(|| number("maxrows", 1.0) as usize),
+                ellipsis: on("limituseellipsis"),
+                justify: on("blockalign"),
+            },
+            padding: pair("padding", [0.0; 2]),
+            halign: word("horizontalalign"),
+            valign: word("verticalalign"),
+            worked: object["effects"].as_array().is_some_and(|e| e.iter().any(|e| plain(&e["visible"]).as_bool().unwrap_or(true))),
+            looks,
+            color: vec3(&object["color"], [1.0; 3]),
+            object: object.clone(),
+        }
+    }
+
+    /// The room around the letters: the padding, and what an outline or a shadow needs beyond it.
+    /// Effects of the layer work on a picture of the size the scene gives it.
+    fn room(&self) -> [f32; 2] {
+        let extra = self.extra();
+        self.padding.map(|p| p + extra)
+    }
+
+    fn extra(&self) -> f32 {
+        if self.worked {
+            0.0
+        } else {
+            self.looks.room(self.style.points).ceil()
+        }
+    }
 }
 
 struct Layer {
@@ -1090,7 +1161,7 @@ fn text_alignment(w: &Writing, size: (f32, f32)) -> [f32; 2] {
             0.0
         }
     };
-    [side(&w.halign, "left", "right", size.0, w.padding[0]), side(&w.valign, "bottom", "top", size.1, w.padding[1])]
+    [side(&w.halign, "left", "right", size.0, w.room()[0]), side(&w.valign, "bottom", "top", size.1, w.room()[1])]
 }
 
 /// Where a layer lands on the canvas, in pixels from the top left.
@@ -2399,31 +2470,7 @@ impl Stage {
         if !self.scripted && (!at.visible || at.opacity <= 0.0 || world_transform(&self.scene, &at).is_none()) {
             return Ok(None);
         }
-        let number = |k: &str, d: f32| numbers(&object[k]).first().copied().unwrap_or(d);
-        let pair = |k: &str| {
-            let n = numbers(&object[k]);
-            let x = n.first().copied().unwrap_or(0.0);
-            [x, n.get(1).copied().unwrap_or(x)]
-        };
-        let on = |k: &str| plain(&object[k]).as_bool() == Some(true);
-        let word = |k: &str| plain(&object[k]).as_str().unwrap_or("center").to_owned();
-        let said = plain(&object["text"]);
-        let text = Writing {
-            style: text::Style {
-                text: said.as_str().map_or_else(|| said.to_string(), str::to_owned),
-                font: plain(&object["font"]).as_str().unwrap_or("").to_owned(),
-                points: number("pointsize", 32.0),
-                align: word("horizontalalign"),
-                spacing: pair("spacing"),
-                width: on("limitwidth").then(|| number("maxwidth", 0.0)),
-                rows: on("limitrows").then(|| number("maxrows", 1.0) as usize),
-                ellipsis: on("limituseellipsis"),
-            },
-            padding: pair("padding"),
-            halign: word("horizontalalign"),
-            valign: word("verticalalign"),
-            worked: object["effects"].as_array().is_some_and(|e| e.iter().any(|e| plain(&e["visible"]).as_bool().unwrap_or(true))),
-        };
+        let text = Writing::of(object);
         let Some((picture, own)) = self.write(&text, &at)? else { return Ok(None) };
         let buffer = (picture.w, picture.h);
         let mut effects = Vec::new();
@@ -2452,7 +2499,11 @@ impl Stage {
         let fonts = text::Fonts(own.into_iter().chain(spare).collect());
         let scale = transform(&self.scene, at);
         let zoom = (self.k * scale.scale_x.abs().max(scale.scale_y.abs())).clamp(if w.worked { 1.0 } else { 0.01 }, 4.0);
-        let Some((mut picture, size)) = text::draw(&w.style, &fonts, zoom, w.padding) else { return Ok(None) };
+        let Some((mut picture, size)) = text::draw(&w.style, &fonts, zoom, w.room()) else { return Ok(None) };
+        if !w.looks.is_plain() {
+            let zoom = picture.width() as f32 / size[0].max(1.0);
+            text::dress(&mut picture, &w.looks, w.color, w.style.points * text::PIXELS_PER_POINT * zoom, w.extra() * zoom);
+        }
         if w.worked {
             for p in picture.pixels_mut() {
                 let [r, g, b, a] = p.0.map(u32::from);
@@ -2473,7 +2524,9 @@ impl Stage {
             (l.center, l.size) = ([w / 2.0, h / 2.0], [w, h]);
         }
         l.angle = world.angle;
-        let [r, g, b] = l.rgb.map(|c| c * l.brightness);
+        // The picture of a text with an outline or the like has its colours in it.
+        let rgb = if l.text.as_ref().is_some_and(|t| !t.looks.is_plain()) { [1.0; 3] } else { l.rgb };
+        let [r, g, b] = rgb.map(|c| c * l.brightness);
         l.tint = [r, g, b, l.at.opacity];
     }
 
@@ -2530,23 +2583,23 @@ impl Stage {
             _ => {}
         }
         let Some(mut text) = l.text.take() else { return };
-        let word = || value.as_str().unwrap_or("").to_owned();
-        let again = match name {
-            "text" => Some(std::mem::replace(&mut text.style.text, word()) != text.style.text),
-            "font" => Some(std::mem::replace(&mut text.style.font, word()) != text.style.font),
-            "pointsize" => number.map(|n| std::mem::replace(&mut text.style.points, n) != n),
-            "horizontalalign" => {
-                text.style.align = word();
-                text.halign = word();
-                Some(true)
-            }
-            "verticalalign" => {
-                text.valign = word();
-                Some(true)
-            }
-            _ => None,
+        if ["origin", "scale", "angles", "visible", "parent", "alpha"].contains(&name) {
+            l.text = Some(text);
+            return;
+        }
+        // Vectors arrive as lists.
+        text.object[name] = match value.as_array() {
+            Some(list) => list.iter().map(Value::to_string).collect::<Vec<_>>().join(" ").into(),
+            None => value.clone(),
         };
-        if again == Some(true) {
+        let new = Writing::of(&text.object);
+        let again = new.style != text.style
+            || new.looks != text.looks
+            || new.padding != text.padding
+            || (&new.halign, &new.valign) != (&text.halign, &text.valign)
+            || new.color != text.color && !new.looks.is_plain();
+        text = new;
+        if again {
             match self.write(&text, &l.at) {
                 Ok(Some((t, own))) => {
                     let old = std::mem::replace(&mut l.source, Source::Picture(t));
@@ -3607,7 +3660,15 @@ fn sounds_dir() -> Result<PathBuf> {
     Ok(dirs::data_dir().context("no data directory")?.join("wallkiln/sounds"))
 }
 
-/// Whether a particle system, or one that belongs to it, takes one of `NEW_STEPS`.
+/// Whether a text has one of `TEXT_LOOKS`, or a script may give it one.
+fn has_looks(object: &Value) -> bool {
+    let mut scripts = Vec::new();
+    crate::support::find_scripts(object, &mut scripts);
+    let on = |k: &&str| !matches!(plain(&object[*k]), Value::Null | Value::Bool(false)) || object[*k].is_object();
+    !object["text"].is_null() && TEXT_LOOKS.iter().any(on)
+        || scripts.iter().any(|s| TEXT_LOOKS.iter().any(|k| s.contains(&format!(".{k}"))))
+}
+
 /// Whether an effect of a layer was left out, or did not move the corners of its picture, before `PUPPETS_VERSION`.
 fn has_mended(effect: &Value) -> bool {
     let is = |names: &[&str]| effect["file"].as_str().is_some_and(|f| names.iter().any(|n| f.contains(n)));
@@ -3627,6 +3688,7 @@ fn has_new_opacity(files: &Files, file: &Value, depth: u32) -> bool {
         || def["children"].as_array().into_iter().flatten().any(|c| has_new_opacity(files, &c["name"], depth + 1))
 }
 
+/// Whether a particle system, or one that belongs to it, takes one of `NEW_STEPS`.
 fn takes_new_steps(files: &Files, file: &Value, depth: u32) -> bool {
     let Some(def) = file.as_str().filter(|_| depth < 4).and_then(|f| files.json(f)) else { return false };
     let steps = ["initializer", "operator"].into_iter().flat_map(|g| def[g].as_array().into_iter().flatten());
@@ -3638,12 +3700,12 @@ fn takes_new_steps(files: &Files, file: &Value, depth: u32) -> bool {
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes,
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
-/// videos in it and whether scripts run GIFs.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 10] {
+/// videos in it, whether scripts run GIFs, puppets and what else changed with them, and whether texts have `TEXT_LOOKS`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 11] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 10] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 11] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 10] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 11] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -3676,6 +3738,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 10] {
         films,
         gifs,
         puppets,
+        root["objects"].as_array().into_iter().flatten().any(has_looks),
     ]
 }
 
@@ -3687,7 +3750,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks] = uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -3715,6 +3778,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if puppets {
         version = version.max(PUPPETS_VERSION);
+    }
+    if looks {
+        version = version.max(TEXTS_VERSION);
     }
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);
@@ -3922,20 +3988,42 @@ mod tests {
     }
 
     #[test]
+    fn texts_are_read_with_their_looks() {
+        let object = |more: serde_json::Value| {
+            let mut o = serde_json::json!({"text": "12", "pointsize": 24, "padding": "5 6", "color": "1 0 0"});
+            o.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            o
+        };
+        let of = |more| super::Writing::of(&object(more));
+        let bare = of(serde_json::json!({"outline": false}));
+        assert!(bare.looks.is_plain() && bare.room() == [5.0, 6.0] && bare.color == [1.0, 0.0, 0.0]);
+        let line = serde_json::json!({"outline": {"value": true}, "outlinethickness": 3, "outlinecolor": "0 0 1"});
+        let text = of(line.clone());
+        assert_eq!(text.looks.outline, Some((3.0, [0.0, 0.0, 1.0])));
+        assert!(text.room()[0] > 5.0 && super::has_looks(&object(line)));
+        // Without distance fields there are no effects.
+        assert!(of(serde_json::json!({"msdf": false, "outline": true, "blur": true, "dropshadow": true})).looks.is_plain());
+        let shadow = of(serde_json::json!({"dropshadow": true, "dropshadowoffset": "3 -4"})).looks.shadow.unwrap();
+        assert_eq!((shadow.offset, shadow.opacity), ([3.0, -4.0], 1.0));
+        assert!(!super::has_looks(&object(serde_json::json!({"outline": false}))));
+        assert!(super::has_looks(&serde_json::json!({"origin": {"value": "0 0 0", "script": "thisLayer.dropshadow = true"}})));
+    }
+
+    #[test]
     fn finds_models_in_an_unpacked_scene() {
         let dir = std::env::temp_dir().join(format!("wallkiln-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false, false, false]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
