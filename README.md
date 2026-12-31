@@ -180,8 +180,8 @@ monitor (the `WorkerW` window Explorer makes for wallpapers) and shows the wallp
 | --- | --- |
 | Video, picture, GIF | mpv, with the video's sound when Sound is on |
 | Scene | rendered to a video loop as on Linux; a clock and the scene's own sounds play over it in a page; drawn live while its settings change |
-| Scene that reacts to sound or the mouse | drawn live with OpenGL by `wallkiln live`, from the sound going to the speakers (WASAPI loopback) and the cursor; its video plays if that cannot start. A scene that also has a clock or sounds of its own plays as its video with them |
-| Web page | the WebView2 runtime, with the wallpaper's settings, the mouse, the sound spectrum and what the media controls show (title, artist, album art, playing or paused, position). No internet unless you allow it for that page |
+| Scene that reacts to sound or the mouse | drawn live with OpenGL by `wallkiln live`, from the sound going to the speakers (WASAPI loopback) and the cursor; its video plays if that cannot start. Sounds that its scripts play are heard. A scene with sounds that no script plays shows its video with them |
+| Web page | the WebView2 runtime, with the wallpaper's settings, the mouse, the sound spectrum and what the media controls show (title, artist, album art, playing or paused, position), files and folders you choose for it, and the lights through OpenRGB. No internet unless you allow it for that page |
 | Preset whose wallpaper is missing | its own video, when it brought one |
 
 - The installer (`WallKiln-Setup-<version>.exe`) brings `mpv.exe`, `ffmpeg.exe` and

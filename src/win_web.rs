@@ -15,6 +15,9 @@ use anyhow::{Context, Result};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
@@ -99,7 +102,6 @@ const SHIM: &str = r#"
         }
     };
     window.wallpaperMediaIntegration = { PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2, PLAYBACK_STOPPED: 0 };
-    window.wallpaperRequestRandomFileForProperty = function () {};
     window.wallpaperGetUtilities = function () {
         return { isScreensaver: function () { return false; }, isWallpaper: function () { return true; } };
     };
@@ -154,6 +156,91 @@ const SHIM: &str = r#"
         }
     };
 })();"#;
+
+/// The files and folders the user chose for a page, and the lights.
+const FILES_SHIM: &str = include_str!("win_files.js");
+
+/// Whether pages may colour the lights (the user's setting), and how often OpenRGB was found.
+static LIGHTS_ON: AtomicBool = AtomicBool::new(false);
+static LIGHTS_FOUND: AtomicUsize = AtomicUsize::new(0);
+/// The pictures of pages go to the thread that talks to OpenRGB. It starts with the first page that asks.
+static LIGHTS: Mutex<Option<Sender<String>>> = Mutex::new(None);
+
+/// The host tells what the settings say.
+pub fn allow_lights(on: bool) {
+    LIGHTS_ON.store(on, Ordering::Relaxed);
+    if !on {
+        // The thread ends when nobody can send any more.
+        *LIGHTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        LIGHTS_FOUND.store(0, Ordering::Relaxed);
+    }
+}
+
+fn find_lights() {
+    let mut lights = LIGHTS.lock().unwrap_or_else(|e| e.into_inner());
+    if lights.is_none() {
+        let (send, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            crate::led::follow(&lines, |devices| {
+                log::info!("web: OpenRGB has {devices} devices with lights");
+                LIGHTS_FOUND.fetch_add((devices > 0) as usize, Ordering::Relaxed);
+                true
+            })
+        });
+        *lights = Some(send);
+    }
+}
+
+/// What the user chose for a page: how its path begins in the page, the folder to serve, and what follows
+/// the address of that folder. A single file is
+/// put into a folder of its own first, so that the page sees nothing that lies beside it.
+fn places(properties: &str) -> Vec<(String, PathBuf, String)> {
+    let all: serde_json::Value = serde_json::from_str(properties).unwrap_or_default();
+    let mut out = Vec::new();
+    for property in all.as_object().into_iter().flat_map(|all| all.values()) {
+        let Some(value) = property["value"].as_str().filter(|v| !v.is_empty()) else { continue };
+        if property["type"] == "directory" {
+            let folder = PathBuf::from(value);
+            if folder.is_absolute() && folder.is_dir() {
+                out.push((format!("{}/", value.replace('\\', "/").trim_end_matches('/')), folder, String::new()));
+            }
+        } else if property["type"] == "file" {
+            let Some(file) = crate::jukebox::file_path(&format!("file:///{value}")).filter(|f| f.is_absolute() && f.is_file()) else {
+                continue;
+            };
+            match alone(&file) {
+                Ok(folder) => {
+                    let name = url_path(&folder, &folder.join(file.file_name().unwrap_or_default())).unwrap_or_default();
+                    out.push((file.display().to_string(), folder, name));
+                }
+                Err(e) => log::warn!("web: the page does not get {}: {e:#}", file.display()),
+            }
+        }
+    }
+    // The longest first: a file may come from a chosen folder's own folder.
+    out.sort_by_key(|(from, ..)| std::cmp::Reverse(from.len()));
+    out
+}
+
+/// A folder with this file only.
+fn alone(file: &Path) -> Result<PathBuf> {
+    let about = std::fs::metadata(file)?;
+    let changed = about.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    let name = host_name(&file.join(format!("{}-{changed}", about.len())));
+    let folder =
+        dirs::data_local_dir().context("no data directory")?.join("wallkiln/chosen").join(name.split('.').next().unwrap_or("file"));
+    let copy = folder.join(file.file_name().context("no name")?);
+    if !copy.is_file() {
+        std::fs::create_dir_all(&folder)?;
+        // A second name for it where the disk allows that, else a copy.
+        if std::fs::hard_link(file, &copy).is_err() {
+            let part = folder.join("copy.part");
+            std::fs::copy(file, &part)?;
+            std::fs::rename(&part, &copy)?;
+        }
+    }
+    Ok(folder)
+}
 
 /// Name resolution is switched off as well: a second lock on the same door.
 /// Chromium's own occlusion tracking would put a page behind the desktop
@@ -265,6 +352,8 @@ struct Events {
     wants_audio: Cell<bool>,
     /// The page has registered a media listener.
     wants_media: Cell<bool>,
+    /// The page colours the lights.
+    wants_lights: Cell<bool>,
 }
 
 /// What a page needs to be shown.
@@ -307,6 +396,8 @@ pub struct Web {
     freeze: Option<Instant>,
     /// When to ask again whether the page listens to the sound or the media.
     ask_audio: Option<Instant>,
+    /// How often OpenRGB had been found when the page was told of the lights.
+    lit: usize,
     /// The `media::Now::version` the page has; `None` for nothing yet.
     pub media_version: Option<u64>,
 }
@@ -364,7 +455,8 @@ impl Web {
             settings.SetAreDevToolsEnabled(false)?;
             settings.SetAreDefaultScriptDialogsEnabled(false)?;
             settings.SetIsStatusBarEnabled(false)?;
-            settings.SetIsWebMessageEnabled(false)?;
+            // Only texts, for the journal and the lights: the page can ask for nothing with them.
+            settings.SetIsWebMessageEnabled(true)?;
             settings.SetAreHostObjectsAllowed(false)?;
             if let Ok(s) = settings.cast::<ICoreWebView2Settings3>() {
                 s.SetAreBrowserAcceleratorKeysEnabled(false)?;
@@ -456,6 +548,12 @@ impl Web {
                         let text = take_pwstr(text);
                         if let Some(error) = text.strip_prefix("wallkiln-error ") {
                             log::warn!("web: the page says: {error}");
+                        } else if let Some(picture) = text.strip_prefix("wallkiln-led ") {
+                            if LIGHTS_ON.load(Ordering::Relaxed) && picture.len() < 128 * 128 * 6 + 16 {
+                                if let Some(lights) = &*LIGHTS.lock().unwrap_or_else(|e| e.into_inner()) {
+                                    let _ = lights.send(picture.to_owned());
+                                }
+                            }
                         }
                     }
                     Ok(())
@@ -463,7 +561,7 @@ impl Web {
                 &mut token,
             )?;
             // The language of WallKiln, a code from its own list.
-            let shim = HSTRING::from(format!("window.wallkilnLanguage = '{}';\n{SHIM}", crate::i18n::current()));
+            let shim = HSTRING::from(format!("window.wallkilnLanguage = '{}';\n{SHIM}\n{FILES_SHIM}", crate::i18n::current()));
             let added = view.clone();
             AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
                 Box::new(move |handler| {
@@ -494,6 +592,7 @@ impl Web {
                 configure_again: None,
                 freeze: None,
                 ask_audio: None,
+                lit: 0,
                 media_version: None,
             })
         }
@@ -509,12 +608,41 @@ impl Web {
     fn configure(&self) {
         // JSON is also a JavaScript value.
         let user = serde_json::from_str::<serde_json::Value>(&self.properties).ok().filter(|v| v.is_object());
-        let user = user.map_or_else(|| "{}".into(), |v| v.to_string());
+        let mut user = user.unwrap_or_else(|| serde_json::json!({}));
+        // The files of chosen folders go to the shim, not to the page.
+        let mut folders = serde_json::Map::new();
+        for (name, property) in user.as_object_mut().into_iter().flatten().filter(|(_, p)| p["type"] == "directory") {
+            let files = property.as_object_mut().and_then(|p| p.remove("wallkilnFiles")).unwrap_or_else(|| serde_json::json!([]));
+            folders.insert(name.clone(), serde_json::json!({"files": files, "all": property["mode"] == "fetchall"}));
+        }
+        let mut hosts = serde_json::Map::new();
+        for (from, folder, rest) in places(&self.properties) {
+            let host = host_name(&folder);
+            // SAFETY: COM calls on a live view.
+            let served = unsafe {
+                self.view.cast::<ICoreWebView2_3>().and_then(|v| {
+                    v.SetVirtualHostNameToFolderMapping(
+                        &HSTRING::from(host.as_str()),
+                        &HSTRING::from(folder.as_path()),
+                        COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+                    )
+                })
+            };
+            match served {
+                Ok(()) => {
+                    hosts.insert(from, format!("https://{host}/{rest}").into());
+                }
+                Err(e) => log::warn!("web: the page does not get {}: {e}", folder.display()),
+            }
+        }
         self.run(&format!(
-            "if (window.wallpaperPropertyListener) {{ const l = window.wallpaperPropertyListener; \
+            "if (window.wallkilnPlaces) window.wallkilnPlaces({}); if (window.wallpaperPropertyListener) {{ const l = window.wallpaperPropertyListener; \
              if (l.applyGeneralProperties) l.applyGeneralProperties({{fps: 30}}); \
-             if (l.applyUserProperties) l.applyUserProperties({user}); if (l.setLeads) l.setLeads({}); }}",
-            self.leads
+             if (l.applyUserProperties) l.applyUserProperties({user}); if (l.setLeads) l.setLeads({}); }} \
+             if (window.wallkilnDirectories) window.wallkilnDirectories({});",
+            serde_json::Value::from(hosts),
+            self.leads,
+            serde_json::Value::from(folders)
         ));
     }
 
@@ -598,6 +726,8 @@ impl Web {
             self.configure_again = Some(now + Duration::from_millis(700));
             self.events.wants_audio.set(false);
             self.events.wants_media.set(false);
+            self.events.wants_lights.set(false);
+            self.lit = 0;
             self.media_version = None;
             self.ask_audio = Some(now + Duration::from_millis(300));
             self.drawn = Some(now + TO_DRAW);
@@ -621,7 +751,7 @@ impl Web {
             }
         }
         // A page may register its listener late, after a click or a timer.
-        let asked_all = self.events.wants_audio.get() && self.events.wants_media.get();
+        let asked_all = self.events.wants_audio.get() && self.events.wants_media.get() && self.events.wants_lights.get();
         if !self.paused && !asked_all && self.ask_audio.is_some_and(|t| now >= t) {
             self.ask_audio = Some(now + Duration::from_secs(2));
             let seen = self.events.clone();
@@ -630,12 +760,22 @@ impl Web {
                     let flags: u8 = result.trim().parse().unwrap_or(0);
                     seen.wants_audio.set(seen.wants_audio.get() || flags & 1 != 0);
                     seen.wants_media.set(seen.wants_media.get() || flags & 2 != 0);
+                    seen.wants_lights.set(seen.wants_lights.get() || flags & 4 != 0);
                 }
                 Ok(())
             }));
-            let script = "(window.wallkilnWantsAudio ? 1 : 0) + (window.wallkilnWantsMedia ? 2 : 0)";
+            let script = "(window.wallkilnWantsAudio ? 1 : 0) + (window.wallkilnWantsMedia ? 2 : 0) \
+                          + (window.wallpaperPluginListener ? 4 : 0)";
             // SAFETY: COM call on a live view.
             let _ = unsafe { self.view.ExecuteScript(&HSTRING::from(script), &handler) };
+        }
+        if self.events.wants_lights.get() && LIGHTS_ON.load(Ordering::Relaxed) {
+            find_lights();
+            let found = LIGHTS_FOUND.load(Ordering::Relaxed);
+            if found != self.lit {
+                self.lit = found;
+                self.run("if (window.wallkilnLed) window.wallkilnLed()");
+            }
         }
         if !self.paused && self.mouse_on {
             self.mouse();
@@ -783,5 +923,75 @@ mod tests {
         assert_eq!(a, host_name(Path::new(r"C:\Users\x\web\One~5")));
         assert_ne!(a, host_name(Path::new(r"C:\Users\x\web\One~x")));
         assert!(a.ends_with(".wallkiln.example") && a.len() == "w".len() + 16 + ".wallkiln.example".len());
+    }
+
+    /// In the real WebView2, which Windows 11 and the machines of GitHub have.
+    #[test]
+    fn a_page_gets_the_files_the_user_chose() {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        if !available() {
+            eprintln!("no WebView2 here");
+            return;
+        }
+        init_thread();
+        let root = std::env::temp_dir().join(format!("wallkiln files {}", std::process::id()));
+        let (page, chosen, single) = (root.join("page"), root.join("my pictures"), root.join("single"));
+        for folder in [&page, &chosen, &single] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let dot = image::RgbaImage::from_pixel(3, 2, image::Rgba([255, 0, 0, 255]));
+        dot.save(chosen.join("a #1.png")).unwrap();
+        dot.save(single.join("own.png")).unwrap();
+        let html = r#"<!doctype html><script>
+            const seen = {};
+            const show = function (name, path) {
+                const i = new Image();
+                i.onload = function () {
+                    const c = document.createElement('canvas'), g = c.getContext('2d');
+                    g.drawImage(i, 0, 0);
+                    seen[name] = i.naturalWidth + 'x' + i.naturalHeight + ' ' + g.getImageData(0, 0, 1, 1).data[0];
+                    document.title = JSON.stringify(seen);
+                };
+                i.onerror = function () { seen[name] = 'error ' + i.src; document.title = JSON.stringify(seen); };
+                i.src = 'file:///' + path;
+            };
+            window.wallpaperPropertyListener = { applyUserProperties: function (p) {
+                show('single', p.one.value);
+                setTimeout(function () { window.wallpaperRequestRandomFileForProperty('many', show); }, 300);
+            } };
+            </script>"#;
+        std::fs::write(page.join("index.html"), html).unwrap();
+        std::fs::write(
+            page.join("project.json"),
+            serde_json::json!({"type": "web", "file": "index.html", "general": {"properties": {
+                "one": {"type": "file", "value": single.join("own.png")}, "many": {"type": "directory", "value": chosen}}}})
+            .to_string(),
+        )
+        .unwrap();
+        let properties = crate::web::properties(&page).unwrap();
+        // SAFETY: a plain window of this thread, never shown.
+        let window =
+            unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 200, 100, None, None, None, None) }.unwrap();
+        let shown = Page { folders: vec![page.clone()], page: page.join("index.html"), properties, mouse: false, internet: false };
+        let mut web = Web::new(window, RECT { left: 0, top: 0, right: 200, bottom: 100 }, &shown, true).unwrap();
+        let begun = Instant::now();
+        let mut title = String::new();
+        while begun.elapsed() < Duration::from_secs(40) && !(title.contains("many") && title.contains("single")) {
+            // SAFETY: the usual message loop of this thread.
+            unsafe {
+                let mut message = MSG::default();
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&message);
+                }
+                title = text(|p| web.view.DocumentTitle(p)).unwrap_or_default();
+            }
+            assert!(web.tick(Instant::now()));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let seen: serde_json::Value = serde_json::from_str(&title).unwrap_or_default();
+        assert_eq!(seen, serde_json::json!({"single": "3x2 255", "many": "3x2 255"}), "{title}");
+        drop(web);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
