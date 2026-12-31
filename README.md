@@ -37,7 +37,8 @@ The [documentation](docs/README.md) has a guide, the editor, code in wallpapers,
   the network (https and wss) only when the `org.wallkiln.web` guard is installed, which lets them read
   nothing on disk but their own copy and the files you chose; without it they stay offline.
 - **Scene scripts and text.** Scripts run in a sandbox with no files and no network. Scenes can show the
-  time and the track that is playing, follow the mouse, take clicks and play their own sounds.
+  time and the track that is playing, follow the mouse, take clicks and play their own sounds. Texts can have an
+  outline, a shadow, a blur and a background.
 - **Wallpaper settings.** The window shows the settings a wallpaper offers (switches, sliders, colours,
   choices, pictures, and what a button of the wallpaper opens) and keeps only what you change.
 - **Different wallpapers per monitor.**

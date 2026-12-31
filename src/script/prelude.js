@@ -425,6 +425,18 @@
     const DEFAULTS = { visible: true, alpha: 1, brightness: 1, pointsize: 32, colorBlendMode: 0, text: "", font: "",
         alignment: "center", horizontalalign: "center", verticalalign: "center", volume: 1, solid: true };
 
+    // What only texts have. The usual values are those of `text::Looks`.
+    const flag = (v) => (typeof v === "boolean" ? v : undefined);
+    const amount = (v) => (Number.isFinite(v) ? +v : undefined);
+    const TEXT_VECTORS = { spacing: "0 0 0", padding: "0 0 0", outlinecolor: "0 0 0", dropshadowcolor: "0 0 0", dropshadowoffset: "2 2 0",
+        backgroundcolor: "0 0 0" };
+    const TEXT_PROPERTIES = { msdf: flag, outline: flag, blur: flag, dropshadow: flag, opaquebackground: flag, blockalign: flag,
+        limitwidth: flag, limitrows: flag, limituseellipsis: flag, outlinethickness: amount, blursize: amount, dropshadowsize: amount,
+        dropshadowopacity: amount, backgroundbrightness: amount, maxwidth: amount, maxrows: amount };
+    const TEXT_DEFAULTS = { msdf: true, outline: false, blur: false, dropshadow: false, opaquebackground: false, blockalign: false,
+        limitwidth: false, limitrows: false, limituseellipsis: false, outlinethickness: 2, blursize: 2, dropshadowsize: 2,
+        dropshadowopacity: 1, backgroundbrightness: 1, maxwidth: 0, maxrows: 1 };
+
     class Layer {
         constructor(object) {
             const p = {};
@@ -502,8 +514,8 @@
             this.angles = (parent ? parent.getTransformMatrix().turn().transpose().multiply(turn) : turn).extractEuler();
         }
     }
-    for (const k in VECTORS) {
-        Object.defineProperty(Layer.prototype, k, {
+    const defineVectors = (type, names) => {
+        for (const k in names) Object.defineProperty(type.prototype, k, {
             get() { return this._p[k].copy(); },
             set(v) {
                 const now = this._p[k];
@@ -513,18 +525,31 @@
                 emit("layer", this.id, k, (k === "angles" ? to.divide(DEG) : to).toArray());
             },
         });
-    }
-    for (const k in PROPERTIES) {
-        Object.defineProperty(Layer.prototype, k, {
+    };
+    const defineProperties = (type, names) => {
+        for (const k in names) Object.defineProperty(type.prototype, k, {
             get() { return this._p[k]; },
             set(v) {
-                const to = PROPERTIES[k](v);
+                const to = names[k](v);
                 if (to === undefined || to === this._p[k]) return;
                 this._p[k] = to;
                 emit("layer", this.id, k, to);
             },
         });
+    };
+    defineVectors(Layer, VECTORS);
+    defineProperties(Layer, PROPERTIES);
+
+    class TextLayer extends Layer {
+        constructor(object) {
+            super(object);
+            for (const k in TEXT_VECTORS) this._p[k] = vec3(object[k], TEXT_VECTORS[k]);
+            for (const k in TEXT_PROPERTIES) this._p[k] = TEXT_PROPERTIES[k](plain(object[k])) ?? TEXT_DEFAULTS[k];
+        }
     }
+    defineVectors(TextLayer, TEXT_VECTORS);
+    defineProperties(TextLayer, TEXT_PROPERTIES);
+    const layerOf = (object) => (object.text === undefined || object.text === null ? new Layer(object) : new TextLayer(object));
 
     class Effect {
         constructor(layer, object, index) {
@@ -591,7 +616,7 @@
             object.id = nextId++;
             const size = host.sizes[object.image];
             if (!object.size && size) object.size = size.join(" ");
-            const layer = new Layer(object);
+            const layer = layerOf(object);
             layers.push(layer);
             byId.set(object.id, layer);
             emit("create", object);
@@ -816,7 +841,7 @@
             const animation = animate(v, write);
             // `thisObject` is the layer here, with the animation of its value.
             const self = animation ? Object.create(layer, { getAnimation: { value: () => animation } }) : layer;
-            attach(layer, v, k, self, () => (k in layer ? layer[k] : shaderValue(v)), k in VECTORS || k in PROPERTIES ? write : () => {});
+            attach(layer, v, k, self, () => (k in layer ? layer[k] : shaderValue(v)), k in layer._p ? write : () => {});
         }
         layer._effects.forEach((effect) => {
             const e = effect._object;
@@ -942,7 +967,7 @@
         nextId = 1 + host.objects.reduce((m, o) => Math.max(m, o.id || 0), 0);
         for (const o of host.objects) {
             if (typeof o.id !== "number") o.id = nextId++;
-            const l = new Layer(o);
+            const l = layerOf(o);
             layers.push(l);
             byId.set(l.id, l);
         }
