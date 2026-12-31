@@ -75,6 +75,23 @@ pub fn wants_point_filter(data: &[u8]) -> bool {
     data.get(22..26).and_then(|b| b.try_into().ok()).is_some_and(|b| u32::from_le_bytes(b) & FLAG_NO_INTERPOLATION != 0)
 }
 
+/// How much of a texture `is_video` needs.
+pub const HEAD: usize = 96;
+
+/// Whether the texture is a video, which is not drawn. Its first bytes are enough.
+pub fn is_video(head: &[u8]) -> bool {
+    let read = || -> Result<bool> {
+        let mut r = Reader { data: head, pos: 0 };
+        r.tag("TEXV")?;
+        r.tag("TEXI")?;
+        r.bytes(7 * 4)?;
+        let version = r.tag("TEXB")?;
+        r.bytes(2 * 4)?;
+        Ok(version >= 4 && r.u32()? != 0)
+    };
+    read().unwrap_or(false)
+}
+
 fn decode(data: &[u8], all_frames: bool) -> Result<Vec<Frame>> {
     let mut r = Reader { data, pos: 0 };
     r.tag("TEXV")?;

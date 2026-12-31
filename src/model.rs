@@ -75,6 +75,12 @@ impl Reader<'_> {
     }
 }
 
+/// Whether the file has animations of a skeleton (`MDLA`: the tag with its
+/// NUL, where the block ends, how many there are). They are not played.
+pub fn has_animations(data: &[u8]) -> bool {
+    data.windows(17).any(|w| w.starts_with(b"MDLA") && w[4..8].iter().all(u8::is_ascii_digit) && w[8] == 0 && w[13..17] != [0; 4])
+}
+
 /// Read the meshes of a `.mdl` file.
 ///
 /// Newer files (`MDLV0026` is one) put a bounding box and a flags word of its

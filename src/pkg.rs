@@ -144,7 +144,7 @@ impl Default for PkgLayer {
 ///
 /// On parse error returns `Err`; the caller should log and fall back gracefully.
 pub fn read_pkg(path: &Path, settings: &crate::we::Settings) -> Result<ScenePkg> {
-    if let Some(files) = unpacked(path, &|_| true)? {
+    if let Some(files) = unpacked(path, &|_| usize::MAX)? {
         let map: HashMap<String, &[u8]> = files.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
         return Ok(scene_from_entries(&map, &main_name(path), settings));
     }
@@ -195,7 +195,13 @@ pub fn read_entries(path: &Path) -> Result<HashMap<String, Vec<u8>>> {
 /// Only the entries whose names `keep` accepts; the rest is not read, so
 /// looking at the JSON of a large package stays quick.
 pub fn read_entries_where(path: &Path, keep: impl Fn(&str) -> bool) -> Result<HashMap<String, Vec<u8>>> {
-    if let Some(mut files) = unpacked(path, &keep)? {
+    read_starts(path, |name| if keep(name) { usize::MAX } else { 0 })
+}
+
+/// The first bytes of every file in a package, as many as `most` says for
+/// its name; a file it gives 0 is left out.
+pub fn read_starts(path: &Path, most: impl Fn(&str) -> usize) -> Result<HashMap<String, Vec<u8>>> {
+    if let Some(mut files) = unpacked(path, &most)? {
         alias_main(&mut files, path);
         return Ok(files);
     }
@@ -227,11 +233,12 @@ pub fn read_entries_where(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Ha
     let total = std::fs::metadata(path)?.len();
     let mut files = HashMap::new();
     for (name, offset, size) in list {
-        if !keep(&name) || start + offset + size as u64 > total {
+        let wanted = most(&name);
+        if wanted == 0 || start + offset + size as u64 > total {
             continue;
         }
         file.seek(SeekFrom::Start(start + offset))?;
-        let mut data = vec![0u8; size];
+        let mut data = vec![0u8; size.min(wanted)];
         file.read_exact(&mut data)?;
         files.insert(name, data);
     }
@@ -242,7 +249,7 @@ pub fn read_entries_where(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Ha
 /// Wallpapers that come with Wallpaper Engine are not packed: next to where
 /// `scene.pkg` would be lie `scene.json`, `materials/` and so on. Their files,
 /// named as inside a package; `None` when the package itself is there.
-fn unpacked(pkg: &Path, keep: &dyn Fn(&str) -> bool) -> Result<Option<HashMap<String, Vec<u8>>>> {
+fn unpacked(pkg: &Path, most: &dyn Fn(&str) -> usize) -> Result<Option<HashMap<String, Vec<u8>>>> {
     let (Some(dir), Some(stem)) = (pkg.parent(), pkg.file_stem()) else { return Ok(None) };
     if pkg.exists() || !dir.join(stem).with_extension("json").is_file() {
         return Ok(None);
@@ -256,8 +263,10 @@ fn unpacked(pkg: &Path, keep: &dyn Fn(&str) -> bool) -> Result<Option<HashMap<St
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_dir() && depth < 8 {
                 pending.push((entry.path(), format!("{name}/"), depth + 1));
-            } else if kind.is_file() && keep(&name) && entry.metadata().is_ok_and(|m| m.len() <= MAX_FILE) {
-                files.insert(name, std::fs::read(entry.path())?);
+            } else if kind.is_file() && most(&name) > 0 && entry.metadata().is_ok_and(|m| m.len() <= MAX_FILE) {
+                let mut data = Vec::new();
+                std::fs::File::open(entry.path())?.take(most(&name) as u64).read_to_end(&mut data)?;
+                files.insert(name, data);
             }
         }
         if files.len() > 4096 {

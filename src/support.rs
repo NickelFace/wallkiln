@@ -214,9 +214,14 @@ pub fn was_incomplete(folder: &Path) -> bool {
 }
 
 fn analyse(folder: &Path) -> (Vec<String>, bool) {
-    // Pictures and sounds are not needed, and they are most of a package. Headers are, for `#include`.
-    let wanted = |name: &str| [".json", ".frag", ".vert", ".h", ".mdl"].iter().any(|e| name.ends_with(e));
-    let Ok(pkg) = crate::pkg::read_entries_where(&package_path(folder), wanted) else {
+    // Pictures and sounds are not needed, and they are most of a package: the start of a picture says
+    // whether it is a video. Headers are needed, for `#include`.
+    let wanted = |name: &str| match name {
+        n if n.ends_with(".tex") => crate::tex::HEAD,
+        n if [".json", ".frag", ".vert", ".h", ".mdl"].iter().any(|e| n.ends_with(e)) => usize::MAX,
+        _ => 0,
+    };
+    let Ok(pkg) = crate::pkg::read_starts(&package_path(folder), wanted) else {
         return (vec!["the scene package cannot be read".into()], false);
     };
     let files = Files { pkg, assets: crate::library::wallpaper_engine_assets(), settings: Default::default() };
@@ -230,6 +235,9 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
     let mut missing = BTreeSet::new();
     let mut motions = BTreeSet::new();
     let mut children = BTreeSet::new();
+    let mut videos = BTreeSet::new();
+    let mut skeletons = BTreeSet::new();
+    let mut effects = BTreeSet::new();
 
     if plain(&root["general"]["cameraparallax"]).as_bool() == Some(true) {
         mouse.insert("camera parallax".to_owned());
@@ -266,9 +274,15 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
 
         // Shaders the object draws with, and the combos chosen for them.
         let mut shaders: Vec<(String, HashMap<String, i64>)> = Vec::new();
+        let mut video = false;
+        let moves = |model: &str| files.get(model).is_some_and(|d| crate::model::has_animations(&d));
         if let Some(model) = object["image"].as_str().and_then(|m| files.json(m)) {
             if let Some(m) = model["material"].as_str() {
                 material_shaders(&files, m, &Value::Null, &mut shaders);
+                video |= material_has_video(&files, m);
+            }
+            if model["puppet"].as_str().is_some_and(moves) {
+                skeletons.insert(name.clone());
             }
         }
         for effect in object["effects"].as_array().into_iter().flatten() {
@@ -279,17 +293,26 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
             for (i, pass) in def["passes"].as_array().into_iter().flatten().enumerate() {
                 if let Some(m) = pass["material"].as_str() {
                     material_shaders(&files, m, &effect["passes"][i]["combos"], &mut shaders);
+                    video |= material_has_video(&files, m) || names_video(&files, &effect["passes"][i]["textures"]);
+                } else {
+                    // A command such as `copy`: `animate.rs` leaves the whole effect out.
+                    effects.insert(name.clone());
                 }
             }
         }
         if let Some(model) = object["model"].as_str().filter(|m| m.ends_with(".mdl")) {
             for m in mdl_materials(&files, model) {
                 material_shaders(&files, &m, &Value::Null, &mut shaders);
+                video |= material_has_video(&files, &m);
+            }
+            if moves(model) {
+                skeletons.insert(name.clone());
             }
         }
         if let Some(def) = object["particle"].as_str().and_then(|p| files.json(p)) {
             if let Some(m) = def["material"].as_str() {
                 material_shaders(&files, m, &Value::Null, &mut shaders);
+                video |= material_has_video(&files, m);
             }
             if def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0 {
                 mouse.insert(name.clone());
@@ -309,6 +332,9 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
                     }
                 }
             }
+        }
+        if video {
+            videos.insert(name.clone());
         }
         for (shader, combos) in &shaders {
             let source =
@@ -335,17 +361,23 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
     line("missing for its scripts", missing);
     line("particle motions left out", motions);
     line("child particle systems left out", children);
+    line("videos inside the scene left out", videos);
+    line("movement of a skeleton left out", skeletons);
+    line("effects left out", effects);
     (gaps, reacts)
 }
 
 /// The kinds of line that `analyse` and `page_gaps` give, in English.
-const LINES: [&str; 6] = [
+const LINES: [&str; 9] = [
     SOUND,
     "follows the mouse",
     "scripts that need the live scene",
     "missing for its scripts",
     "particle motions left out",
     "child particle systems left out",
+    "videos inside the scene left out",
+    "movement of a skeleton left out",
+    "effects left out",
 ];
 const WHOLE: [&str; 6] = [
     PAGE_SOUND,
@@ -432,6 +464,17 @@ fn material_shaders(files: &Files, material: &str, scene_combos: &Value, out: &m
     }
 }
 
+/// Whether a material takes one of its pictures from a video.
+fn material_has_video(files: &Files, material: &str) -> bool {
+    files.json(material).is_some_and(|def| def["passes"].as_array().into_iter().flatten().any(|p| names_video(files, &p["textures"])))
+}
+
+/// Whether one of the textures in a list is a video.
+fn names_video(files: &Files, textures: &Value) -> bool {
+    let names = textures.as_array().into_iter().flatten().filter_map(Value::as_str);
+    names.into_iter().any(|t| files.get(&format!("materials/{t}.tex")).is_some_and(|d| crate::tex::is_video(&d)))
+}
+
 /// Whether a combo is on: as chosen, or else the shader's own default. A
 /// shader that has no such combo always does what it does.
 fn combo_on(source: &str, chosen: &HashMap<String, i64>, combo: &str) -> bool {
@@ -505,6 +548,49 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn videos_skeletons_and_commands_are_found() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-gaps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let put = |name: &str, data: &[u8]| {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, data).unwrap();
+        };
+        let tex = |video: u32| {
+            let mut t = b"TEXV0005\0TEXI0001\0".to_vec();
+            t.extend([0; 28]);
+            t.extend(b"TEXB0004\0");
+            [1, 0, video].iter().for_each(|n: &u32| t.extend(n.to_le_bytes()));
+            t.extend([0; 200]);
+            t
+        };
+        let mdl = |animations: u32| {
+            let mut m = b"MDLV0013\0....MDLS0002\0....MDLA0001\0".to_vec();
+            m.extend(99u32.to_le_bytes());
+            m.extend(animations.to_le_bytes());
+            m
+        };
+        let scene = |film: u32, bones: u32, pass: &str, visible: bool| {
+            put("materials/film.tex", &tex(film));
+            put("models/p.mdl", &mdl(bones));
+            put("materials/film.json", br#"{"passes": [{"textures": [null, "film"]}]}"#);
+            put("models/film.json", br#"{"material": "materials/film.json", "puppet": "models/p.mdl"}"#);
+            put("effects/e.json", format!(r#"{{"passes": [{pass}]}}"#).as_bytes());
+            let object = serde_json::json!({"name": "Hero", "image": "models/film.json", "visible": visible, "effects": [{"file": "effects/e.json"}]});
+            put("scene.json", serde_json::json!({ "objects": [object] }).to_string().as_bytes());
+            analyse(&dir).0
+        };
+        let copy = r#"{"command": "copy", "source": "a", "target": "b"}"#;
+        let plain = r#"{"material": "materials/film.json"}"#;
+        assert_eq!(scene(0, 0, plain, true), Vec::<String>::new());
+        assert_eq!(scene(1, 0, plain, true), ["videos inside the scene left out: Hero"]);
+        assert_eq!(scene(0, 2, plain, true), ["movement of a skeleton left out: Hero"]);
+        assert_eq!(scene(0, 0, copy, true), ["effects left out: Hero"]);
+        assert_eq!(scene(1, 2, copy, false), Vec::<String>::new(), "a hidden layer is not missed");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn combo_follows_choice_then_default() {
