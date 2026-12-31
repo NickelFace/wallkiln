@@ -136,6 +136,19 @@ impl Files {
         self.get(name).map(|d| String::from_utf8_lossy(&d).into_owned())
     }
 
+    /// Whether a texture has one channel (R8), which says how opaque a picture is.
+    pub fn is_only_opacity(&self, texture: &str) -> bool {
+        // The pixel format is the first number after the header tags.
+        self.get(&format!("materials/{texture}.tex")).is_some_and(|d| d.get(18..22) == Some(&9u32.to_le_bytes()))
+    }
+
+    /// What a particle shader of the wallpaper's own multiplies the opacity of particles by (`v_Color.a *= 0.5;`).
+    pub fn opacity_kept(&self, shader: &str) -> f32 {
+        let source = self.pkg.get(&format!("shaders/{shader}.vert")).map(|d| String::from_utf8_lossy(d).into_owned()).unwrap_or_default();
+        let factor = |line: &str| line.trim().strip_prefix("v_Color.a *=")?.split(';').next()?.trim().parse::<f32>().ok();
+        source.lines().filter_map(factor).product()
+    }
+
     /// A JSON file, with its values tied to settings bound.
     pub fn json(&self, name: &str) -> Option<Value> {
         let mut v = json(&self.get(name)?)?;

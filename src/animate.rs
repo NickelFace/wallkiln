@@ -54,7 +54,7 @@ const LAYERS_VERSION: u32 = 19;
 const FILMS_VERSION: u32 = 20;
 /// Scripts did not run the GIFs of layers before this version.
 const GIFS_VERSION: u32 = 21;
-/// Puppets stood still, in the pose they were drawn in, before this version.
+/// Before this version puppets stood still, some particles were too opaque, and effects blurred texts too much.
 const PUPPETS_VERSION: u32 = 22;
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -122,8 +122,8 @@ const PRELUDE: &str = "#version 130
 #define fmod(a, b) mod(a, b)
 ";
 
-/// For shaders that do not compile as they are: Wallpaper Engine lets `max`
-/// and `min` take a number and a vector in either order, and has `inverse`.
+/// For shaders that do not compile as they are: Wallpaper Engine lets `max`,
+/// `min` and `pow` take a number and a vector in either order, and has `inverse`.
 const LENIENT: &str = "
 float we_max(float a, float b) { return max(a, b); }
 vec2 we_max(vec2 a, vec2 b) { return max(a, b); }
@@ -149,10 +149,57 @@ mat3 we_inverse(mat3 m) {
     vec3 a = cross(m[1], m[2]), b = cross(m[2], m[0]), c = cross(m[0], m[1]);
     return transpose(mat3(a, b, c)) / dot(m[0], a);
 }
+float we_pow(float a, float b) { return pow(a, b); }
+vec2 we_pow(vec2 a, vec2 b) { return pow(a, b); }
+vec3 we_pow(vec3 a, vec3 b) { return pow(a, b); }
+vec4 we_pow(vec4 a, vec4 b) { return pow(a, b); }
+vec2 we_pow(vec2 a, float b) { return pow(a, vec2(b)); }
+vec3 we_pow(vec3 a, float b) { return pow(a, vec3(b)); }
+vec4 we_pow(vec4 a, float b) { return pow(a, vec4(b)); }
+vec2 we_pow(float a, vec2 b) { return pow(vec2(a), b); }
+vec3 we_pow(float a, vec3 b) { return pow(vec3(a), b); }
+vec4 we_pow(float a, vec4 b) { return pow(vec4(a), b); }
 #define max we_max
 #define min we_min
+#define pow we_pow
 #define inverse we_inverse
 ";
+
+/// A fragment shader may take fewer numbers of a varying than the vertex shader gives.
+fn narrow_varyings(vert: &str, frag: &str) -> (String, String) {
+    let varying = |line: &str| {
+        let (kind, name) = line.trim_start().strip_prefix("varying ")?.split(';').next()?.trim().split_once(' ')?;
+        let size = ["float", "vec2", "vec3", "vec4"].iter().position(|k| *k == kind)?;
+        Some((name.trim().to_owned(), size))
+    };
+    let given: HashMap<String, usize> = vert.lines().filter_map(varying).collect();
+    let mut out = String::with_capacity(frag.len());
+    let mut renamed = String::new();
+    for line in frag.lines() {
+        match varying(line).and_then(|(name, size)| Some((given.get(&name).copied().filter(|g| *g > size)?, name, size))) {
+            Some((given, name, size)) => {
+                let part = &"xyzw"[..size + 1];
+                out.push_str(&format!("varying vec{} we_{name};\n#define {name} (we_{name}.{part})", given + 1));
+                renamed.push_str(&format!("#define {name} we_{name}\n"));
+            }
+            None => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    (format!("{renamed}{vert}"), out)
+}
+
+/// Shared headers may read a texture that the shader names only after them: name all of them first.
+fn samplers_first(src: &str) -> String {
+    let name = |line: &str| line.trim_start().strip_prefix("uniform sampler2D ")?.split(';').next().map(|n| n.trim().to_owned());
+    let names: std::collections::BTreeSet<String> = src.lines().filter_map(name).collect();
+    let mut out: String = names.iter().map(|n| format!("uniform sampler2D {n};\n")).collect();
+    for line in src.lines().filter(|l| name(l).is_none()) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
 
 /// Wallpaper Engine's shaders may put a fraction into an `int`, GLSL may not.
 fn whole_numbers(src: &str) -> String {
@@ -308,6 +355,8 @@ struct Writing {
     padding: [f32; 2],
     halign: String,
     valign: String,
+    /// Effects work on it: drawn as large as the scene says, on black that is see-through.
+    worked: bool,
 }
 
 struct Layer {
@@ -346,6 +395,10 @@ struct Moving {
     mesh: MeshBuf,
 }
 
+fn to_opacity(img: &mut image::RgbaImage) {
+    img.pixels_mut().for_each(|p| p.0 = [255, 255, 255, p[0]]);
+}
+
 /// How the particles of one system are drawn: their material.
 struct Style {
     texture: Tex,
@@ -353,6 +406,8 @@ struct Style {
     sheet: Vec<Tex>,
     additive: bool,
     overbright: f32,
+    /// How much of a particle's own opacity a shader of the wallpaper keeps.
+    keeps: f32,
     refract: Option<Refract>,
 }
 
@@ -553,6 +608,25 @@ impl Loader {
     }
 
     /// Every frame of a sprite sheet texture; empty when it has only one.
+    /// The picture of a particle: one with a single channel says how opaque it is.
+    fn dust_texture(&mut self, name: &str) -> Tex {
+        if !self.files.is_only_opacity(name) {
+            return self.texture(name);
+        }
+        let key = format!("{name}#opacity");
+        if let Some(t) = self.textures.get(&key) {
+            return *t;
+        }
+        let made = self.files.get(&format!("materials/{name}.tex")).and_then(|d| tex::decode_tex_bytes(&d).ok()).and_then(|img| {
+            let mut img = img.to_rgba8();
+            to_opacity(&mut img);
+            self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), true).ok()
+        });
+        let t = made.unwrap_or(self.white);
+        self.textures.insert(key, t);
+        t
+    }
+
     fn sheet(&mut self, name: &str) -> Vec<Tex> {
         if let Some(s) = self.sheets.get(name) {
             return s.clone();
@@ -568,6 +642,10 @@ impl Loader {
         };
         if frames.len() < 2 {
             return Vec::new();
+        }
+        let mut frames = frames;
+        if self.files.is_only_opacity(name) {
+            frames.iter_mut().for_each(|f| to_opacity(&mut f.image));
         }
         frames.iter().filter_map(|f| self.gpu.texture(f.image.width(), f.image.height(), Some(f.image.as_raw()), true).ok()).collect()
     }
@@ -585,12 +663,15 @@ impl Loader {
             })
         });
         let picture = pass["textures"][0].as_str();
-        let texture =
-            picture.map(|t| if bokeh { self.bokeh_texture(t) } else { self.texture(t) }).filter(|t| t.id != self.white.id).unwrap_or(dot);
+        let texture = picture
+            .map(|t| if bokeh { self.bokeh_texture(t) } else { self.dust_texture(t) })
+            .filter(|t| t.id != self.white.id)
+            .unwrap_or(dot);
         let sheet = match picture {
             Some(t) if !bokeh && texture.id != dot.id => self.sheet(t),
             _ => Vec::new(),
         };
+        let keeps = pass["shader"].as_str().map_or(1.0, |s| self.files.opacity_kept(s));
         let overbright = numbers(&pass["constantshadervalues"]["ui_editor_properties_overbright"]).first().copied().unwrap_or(1.0);
         let refract = if pass["combos"]["REFRACT"].as_i64() == Some(1) {
             let normal = pass["textures"][1].as_str().unwrap_or("util/flatnormal");
@@ -604,7 +685,7 @@ impl Loader {
         } else {
             None
         };
-        Ok(Style { texture, sheet, additive: pass["blending"] == "additive", overbright, refract })
+        Ok(Style { texture, sheet, additive: pass["blending"] == "additive", overbright, keeps, refract })
     }
 
     fn texture(&mut self, name: &str) -> Tex {
@@ -781,8 +862,12 @@ impl Loader {
             }
         }
         let program = self.gpu.program(&format!("{head}{vert}"), &format!("{head}{frag}")).or_else(|strict| {
-            let lenient = |src: &str| format!("{head}{LENIENT}{}", whole_numbers(src));
-            self.gpu.program(&lenient(&vert), &lenient(&frag)).map_err(|_| strict)
+            let lenient = |src: &str| format!("{head}{LENIENT}{}", samplers_first(&whole_numbers(src)));
+            let (vert, frag) = narrow_varyings(&vert, &frag);
+            self.gpu.program(&lenient(&vert), &lenient(&frag)).map_err(|e| {
+                log::debug!("in the lenient form: {e:#}");
+                strict
+            })
         })?;
         Ok(Pass { program, inputs, target: None, uniforms, names, combos })
     }
@@ -1405,7 +1490,7 @@ impl Renderer {
                 gpu.set(program, "u_uv", &p.v);
                 let [r, g, b, a] = p.color;
                 let o = style.overbright;
-                gpu.set(program, "u_tint", &[r * o, g * o, b * o, a]);
+                gpu.set(program, "u_tint", &[r * o, g * o, b * o, a * style.keeps]);
                 gpu.draw(program, self.canvas, &textures, if style.additive { Blend::Additive } else { Blend::Alpha });
             }
         }
@@ -2243,6 +2328,7 @@ impl Stage {
             padding: pair("padding"),
             halign: word("horizontalalign"),
             valign: word("verticalalign"),
+            worked: object["effects"].as_array().is_some_and(|e| e.iter().any(|e| plain(&e["visible"]).as_bool().unwrap_or(true))),
         };
         let Some((picture, own)) = self.write(&text, &at)? else { return Ok(None) };
         let buffer = (picture.w, picture.h);
@@ -2271,8 +2357,14 @@ impl Stage {
         let spare = if lacks { self.spare_font.get_or_init(text::system_font).as_ref() } else { None };
         let fonts = text::Fonts(own.into_iter().chain(spare).collect());
         let scale = transform(&self.scene, at);
-        let zoom = (self.k * scale.scale_x.abs().max(scale.scale_y.abs())).clamp(0.01, 4.0);
-        let Some((picture, size)) = text::draw(&w.style, &fonts, zoom, w.padding) else { return Ok(None) };
+        let zoom = (self.k * scale.scale_x.abs().max(scale.scale_y.abs())).clamp(if w.worked { 1.0 } else { 0.01 }, 4.0);
+        let Some((mut picture, size)) = text::draw(&w.style, &fonts, zoom, w.padding) else { return Ok(None) };
+        if w.worked {
+            for p in picture.pixels_mut() {
+                let [r, g, b, a] = p.0.map(u32::from);
+                p.0 = [r * a / 255, g * a / 255, b * a / 255, a].map(|v| v as u8);
+            }
+        }
         let t = self.gpu.texture(picture.width(), picture.height(), Some(picture.as_raw()), false)?;
         Ok(Some((t, (size[0], size[1]))))
     }
@@ -3418,6 +3510,16 @@ fn sounds_dir() -> Result<PathBuf> {
 }
 
 /// Whether a particle system, or one that belongs to it, takes one of `NEW_STEPS`.
+/// Whether particles were drawn with another opacity before `PUPPETS_VERSION`.
+fn has_new_opacity(files: &Files, file: &Value, depth: u32) -> bool {
+    let Some(def) = file.as_str().filter(|_| depth < 4).and_then(|f| files.json(f)) else { return false };
+    let material = def["material"].as_str().and_then(|m| files.json(m)).unwrap_or_default();
+    let pass = &material["passes"][0];
+    pass["textures"][0].as_str().is_some_and(|t| files.is_only_opacity(t))
+        || pass["shader"].as_str().is_some_and(|s| files.opacity_kept(s) != 1.0)
+        || def["children"].as_array().into_iter().flatten().any(|c| has_new_opacity(files, &c["name"], depth + 1))
+}
+
 fn takes_new_steps(files: &Files, file: &Value, depth: u32) -> bool {
     let Some(def) = file.as_str().filter(|_| depth < 4).and_then(|f| files.json(f)) else { return false };
     let steps = ["initializer", "operator"].into_iter().flat_map(|g| def[g].as_array().into_iter().flatten());
@@ -3443,7 +3545,13 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 10] {
     let layers = crate::script::turns_layers(&root["objects"]);
     let gifs = crate::script::runs_gifs(&root["objects"]);
     let pictures = root["objects"].as_array().into_iter().flatten().filter_map(|o| files.json(o["image"].as_str()?));
-    let puppets = pictures.into_iter().any(|m| m["puppet"].is_string());
+    let texts = root["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|o| !o["text"].is_null() && o["effects"].as_array().is_some_and(|e| !e.is_empty()));
+    let mut clouds = root["objects"].as_array().into_iter().flatten().map(|o| &o["particle"]);
+    let puppets = pictures.into_iter().any(|m| m["puppet"].is_string()) || clouds.any(|p| has_new_opacity(&files, p, 0)) || texts;
     let particles = root["objects"].as_array().into_iter().flatten().any(|o| takes_new_steps(&files, &o["particle"], 0));
     let commands = files_of
         .into_iter()
@@ -3579,7 +3687,7 @@ pub fn apply_to_plasma(folder: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{scene_id, sounds_dir, steps, uses, Shake, Step};
+    use super::{narrow_varyings, samplers_first, scene_id, sounds_dir, steps, uses, Shake, Step};
     use crate::we::relaxed;
     use std::collections::HashMap;
 
@@ -3667,6 +3775,20 @@ mod tests {
         assert!((glow(1.1, edge) - 0.1).abs() < 1e-3);
         let hard = super::soft_edge(0.7, 0.0);
         assert!(glow(0.7, hard).abs() < 1e-6 && (glow(1.7, hard) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_fragment_shader_may_take_part_of_a_varying() {
+        let (vert, frag) = narrow_varyings("varying vec4 v_A;\nvarying vec2 v_B;\n", "varying vec2 v_A; // two\nvarying vec2 v_B;\n");
+        assert_eq!(vert, "#define v_A we_v_A\nvarying vec4 v_A;\nvarying vec2 v_B;\n");
+        assert_eq!(frag, "varying vec4 we_v_A;\n#define v_A (we_v_A.xy)\nvarying vec2 v_B;\n");
+    }
+
+    #[test]
+    fn textures_are_named_before_shared_headers() {
+        let src = "vec4 a() { return texture2D(g_Texture0, v); }\nuniform sampler2D g_Texture0; // {}\n  uniform sampler2D g_Texture0;\nvoid main() {}\n";
+        let out = samplers_first(src);
+        assert_eq!(out, "uniform sampler2D g_Texture0;\nvec4 a() { return texture2D(g_Texture0, v); }\nvoid main() {}\n");
     }
 
     #[test]
