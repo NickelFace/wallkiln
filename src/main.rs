@@ -39,6 +39,7 @@ mod pkg;
 mod plasma;
 mod playlist;
 mod programs;
+mod remap;
 #[cfg(target_os = "linux")]
 mod rules;
 mod setup;

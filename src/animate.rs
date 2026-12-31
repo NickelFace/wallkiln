@@ -289,13 +289,11 @@ fn arguments_converted(src: &str) -> String {
 fn moving_corners(vert: &str) -> Option<String> {
     let declared = "attribute vec3 a_Position;";
     let moves = vert.contains("vec3 position = a_Position;") && vert.contains("g_ModelViewProjectionMatrix") && vert.contains(declared);
-    moves.then(|| {
-        vert.replacen(
-            declared,
-            "attribute vec3 a_Position;\nuniform vec2 we_Half;\n#define a_Position (a_Position * vec3(we_Half.x, -we_Half.y, 1.0))",
-            1,
-        )
-    })
+    // Not a macro of the same name: inside another macro some drivers would put it in twice.
+    let (before, after) = vert.split_once(declared).filter(|_| moves)?;
+    let after = after.replace("a_Position", "we_Corner");
+    let corner = "uniform vec2 we_Half;\n#define we_Corner (a_Position * vec3(we_Half.x, -we_Half.y, 1.0))";
+    Some(format!("{before}{declared}\n{corner}{after}"))
 }
 
 /// `// {...}` annotation of a shader line, if it is valid JSON.
@@ -1534,6 +1532,14 @@ impl Renderer {
             [x / c.scale[0].abs().max(1e-6) * c.scale[0].signum(), y / c.scale[1].abs().max(1e-6) * c.scale[1].signum()]
         });
         c.system.set_mouse(mouse);
+        // The edges of the scene in those units; around them when the system is turned.
+        let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(|[u, v]| {
+            let (dx, dy) = (u * self.canvas.tex.w as f32 - c.origin[0], c.origin[1] - v * self.canvas.tex.h as f32);
+            let unit = |x: f32, scale: f32| x / if scale.abs() < 1e-6 { 1e-6 } else { scale };
+            [unit(dx * cos + dy * sin, c.scale[0]), unit(-dx * sin + dy * cos, c.scale[1])]
+        });
+        let edge = |i: usize, pick: fn(f32, f32) -> f32| corners.iter().map(|c| c[i]).reduce(pick).unwrap_or(0.0);
+        c.system.set_bounds([edge(0, f32::min), edge(1, f32::min), edge(0, f32::max), edge(1, f32::max)]);
         c.system.sprites(c.age(time), sprites);
         let canvas = [self.canvas.tex.w as f32, self.canvas.tex.h as f32];
         // Plain particles first; those that bend the picture see them.
@@ -2660,6 +2666,10 @@ impl Stage {
         }
         let mut styles = vec![style];
         for (i, (child, spawn, link)) in children.into_iter().enumerate() {
+            // One without a renderer only starts others, and shows nothing itself.
+            if child["renderer"].as_array().is_some_and(|r| r.is_empty()) {
+                continue;
+            }
             let child_material = child["material"].as_str().and_then(|m| self.loader.files.json(m)).unwrap_or(Value::Null);
             let style = match self.loader.style(&child_material, self.dot) {
                 Ok(style) => style,
@@ -3605,12 +3615,14 @@ fn has_mended(effect: &Value) -> bool {
     is(&["shimmer", "glitter", "caustics", "cloudmotion"]) || is(&["skew", "perspective", "transform", "foliagesway"]) && by_corners()
 }
 
-/// Whether particles were drawn with another opacity before `PUPPETS_VERSION`.
+/// Whether particles were drawn with another opacity, or without some of their steps, before `PUPPETS_VERSION`.
 fn has_new_opacity(files: &Files, file: &Value, depth: u32) -> bool {
     let Some(def) = file.as_str().filter(|_| depth < 4).and_then(|f| files.json(f)) else { return false };
     let material = def["material"].as_str().and_then(|m| files.json(m)).unwrap_or_default();
     let pass = &material["passes"][0];
+    let steps = ["initializer", "operator"].into_iter().flat_map(|g| def[g].as_array().into_iter().flatten());
     pass["textures"][0].as_str().is_some_and(|t| files.is_only_opacity(t))
+        || steps.filter_map(|s| s["name"].as_str()).any(crate::remap::is_new)
         || pass["shader"].as_str().is_some_and(|s| files.opacity_kept(s) != 1.0)
         || def["children"].as_array().into_iter().flatten().any(|c| has_new_opacity(files, &c["name"], depth + 1))
 }
@@ -3802,6 +3814,15 @@ mod tests {
         let src = "  int a = step(b.x, 0.1) * c;\nfor (int i = 0; i < 3; i++) {}\nint n;\nfloat f = 1.0;";
         let out = "int a = int(step(b.x, 0.1) * c);\nfor (int i = 0; i < 3; i++) {}\nint n;\nfloat f = float(1.0);\n";
         assert_eq!(super::converted(src), out);
+    }
+
+    #[test]
+    fn corners_are_not_named_after_themselves() {
+        let vert = "uniform mat4 g_ModelViewProjectionMatrix;\nattribute vec3 a_Position;\nvoid main() {\nvec3 position = a_Position;\n}\n";
+        let out = super::moving_corners(vert).unwrap();
+        assert!(out.contains("vec3 position = we_Corner;"));
+        assert_eq!(out.matches("a_Position").count(), 2, "{out}");
+        assert!(super::moving_corners("attribute vec3 a_Position;\n").is_none());
     }
 
     #[test]
