@@ -401,6 +401,43 @@ pub fn shown_on(screen: u32) -> Option<String> {
     Some(show.scene().unwrap_or(show.needed()).to_string_lossy().into_owned())
 }
 
+/// What every monitor is set to show.
+pub fn snapshot() -> Result<serde_json::Value> {
+    Ok(serde_json::to_value(Shown::load())?)
+}
+
+/// Show `before` again, unless the user chose something since `after`. Without
+/// `after` the change was cut short.
+pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Result<()> {
+    if !after.is_null() && snapshot()? != *after {
+        return Ok(());
+    }
+    serde_json::from_value::<Shown>(before.clone())?.save()
+}
+
+/// The file names of all running programs.
+pub fn process_names() -> Vec<String> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    let mut names = Vec::new();
+    // SAFETY: the size is set as asked, the names end with a zero, and the handle is closed again.
+    unsafe {
+        let list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if list == INVALID_HANDLE_VALUE {
+            return names;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(list, &mut entry) != 0;
+        while more {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            names.push(String::from_utf16_lossy(&entry.szExeFile[..len]));
+            more = Process32NextW(list, &mut entry) != 0;
+        }
+        CloseHandle(list);
+    }
+    names
+}
+
 /// The list as text, for telling which cached videos are in use.
 pub fn shown_text() -> Option<String> {
     std::fs::read_to_string(Shown::path()).ok()
@@ -1137,6 +1174,7 @@ impl Drop for Family {
 #[derive(Clone, Copy, PartialEq)]
 enum Why {
     User,
+    Program,
     Battery,
     Locked,
 }
@@ -1145,6 +1183,7 @@ impl Why {
     fn text(self) -> &'static str {
         match self {
             Why::User => "the user paused them",
+            Why::Program => "a program with a rule in the settings runs",
             Why::Battery => "the computer runs on battery",
             Why::Locked => "the screen is locked",
         }
@@ -1267,6 +1306,8 @@ impl Host {
             Some(Why::Locked)
         } else if paused_by_user {
             Some(Why::User)
+        } else if crate::programs::pausing().is_some() {
+            Some(Why::Program)
         } else if config.pause_on_battery && on_battery() {
             Some(Why::Battery)
         } else {

@@ -25,8 +25,12 @@ pub fn in_use(folders: &[PathBuf]) -> (Vec<PathBuf>, bool) {
     let screens = crate::plasma::shown_anywhere();
     let config = crate::config::Config::load(&crate::config::Config::system_path());
     let known = screens.is_some() && config.is_ok();
-    let screens = screens.unwrap_or_default();
-    let mut named = config.unwrap_or_default().playlist.wallpapers;
+    let mut screens = screens.unwrap_or_default();
+    // What comes back when a program of the rules ends.
+    screens.extend(crate::programs::held_text().map(|t| crate::editor::decode(&t)));
+    let config = config.unwrap_or_default();
+    let mut named = config.playlist.wallpapers;
+    named.extend(config.programs.into_iter().filter_map(|r| r.wallpaper));
     named.extend(crate::gui::last_applied());
     let used = folders.iter().filter(|f| {
         let id = f.file_name().unwrap_or_default().to_string_lossy().into_owned();

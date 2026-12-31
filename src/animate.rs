@@ -3217,7 +3217,8 @@ fn shown_now() -> Option<String> {
     let used = dirs::config_dir().and_then(|d| std::fs::read_to_string(d.join("plasma-org.kde.plasma.desktop-appletsrc")).ok());
     #[cfg(windows)]
     let used = crate::win::shown_text();
-    used
+    // And what comes back when a program of the rules ends.
+    used.map(|u| u + &crate::programs::held_text().unwrap_or_default())
 }
 
 /// Size of the rendered videos, and with `clean` delete those no screen is

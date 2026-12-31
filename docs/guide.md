@@ -60,6 +60,15 @@ is set to **Never**.
 The tray's menu also has **Pause wallpapers**. The same from a terminal or a keyboard shortcut of your desktop:
 `wallkiln pause --toggle`, `wallkiln mute --toggle` and `wallkiln next` ([all commands](command-line.md)).
 
+## While a program runs
+
+**Settings → While a program runs** has a list of programs. Choose one that runs now or type the name of its file, then say what
+happens: the wallpapers pause, or another wallpaper of your library is shown on every screen. When the program ends, the
+wallpapers go on, or those from before come back. A wallpaper you chose in the meantime stays.
+
+The first program of the list that runs counts. The tray icon looks every three seconds, so the rules work while it runs. The
+playlist waits as long as a rule holds. Windows games in Wine or Proton go by the name of their `.exe`.
+
 ## Exporting
 
 **Export** packs a wallpaper into a ZIP that WallKiln imports again. Ctrl+click or Ctrl+A picks several. Your own paths are left
