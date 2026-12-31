@@ -2,9 +2,19 @@
 
 # WallKiln
 
-Live wallpapers for KDE Plasma 6 on Wayland and for Windows, written in Rust. It runs without Steam and can show
-wallpapers you already have on disk, including ones made for Wallpaper Engine. On Linux it needs KDE Plasma 6:
-other desktops are not supported.
+Live wallpapers for KDE Plasma 6 and Windows, without Steam. WallKiln plays videos, animated scenes and web pages
+behind your desktop icons, and has an editor for making your own. It is free, open source and written in Rust.
+
+<p align="center"><img src="docs/images/wallpapers.webp" width="800" alt="Eight of the wallpapers in Discover, running on a Plasma desktop"></p>
+
+**[Download](https://github.com/NickelFace/wallkiln/releases)** for Kubuntu or Windows 10 and 11, or
+**[try the wallpapers in your browser](https://wallkiln.maks.top)** first. Discover, inside the app, has 17 of them. They
+were made for WallKiln and are free for any use (CC0). WallKiln can also show wallpapers you already have on disk,
+including many made for Wallpaper Engine.
+
+On Linux it needs KDE Plasma 6 on Wayland. Other desktops are not supported yet.
+
+![The WallKiln library with the settings of the wallpaper Vesper](docs/images/library.jpg)
 
 This is a learning project and still early. It is used on two machines: KDE Plasma 6 on Wayland with two monitors, and
 Windows 10. Not every new part has been tried on both.
@@ -61,8 +71,19 @@ as Wine for wallpapers that are Windows programs; `--dry-run` only shows the lis
 
 ### Package
 
-On Kubuntu and other Debian-based systems with Plasma 6, build a `.deb` that holds the program, the
-live module, a menu entry and the icon, then install it:
+For Kubuntu with Plasma 6, download the `.deb` from [Releases](https://github.com/NickelFace/wallkiln/releases). It holds
+the program, the live module, a menu entry and the icon. Install it from the folder you saved it in:
+
+```bash
+sudo apt install ./wallkiln_*_amd64.deb
+wallkiln setup
+wallkiln gui
+```
+
+For Windows 10 and 11, run `WallKiln-Setup-<version>.exe` from the same page. The file is not signed for Windows, so
+SmartScreen may show a warning. `SHA256SUMS` next to it has the checksums.
+
+To build the `.deb` yourself:
 
 ```bash
 packaging/deb/build.sh
