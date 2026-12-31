@@ -178,7 +178,7 @@ impl ksni::Tray for Tray {
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::{MenuItem, StandardItem};
-        vec![
+        let mut items = vec![
             StandardItem { label: t!("Open WallKiln").into(), activate: Box::new(|_| open_window()), ..Default::default() }.into(),
             StandardItem {
                 label: if crate::playlist::paused() { t!("Resume wallpapers") } else { t!("Pause wallpapers") }.into(),
@@ -207,11 +207,20 @@ impl ksni::Tray for Tray {
             StandardItem {
                 label: t!("Quit tray icon").into(),
                 // The wallpaper belongs to Plasma and stays.
-                activate: Box::new(|_| std::process::exit(0)),
+                activate: Box::new(|_| {
+                    crate::programs::stop();
+                    std::process::exit(0)
+                }),
                 ..Default::default()
             }
             .into(),
-        ]
+        ];
+        if let Some(program) = crate::programs::pausing() {
+            // Why they stand still, although nobody paused them here.
+            let label = tf!("Paused while {program} runs", program = program);
+            items.insert(1, StandardItem { label, enabled: false, ..Default::default() }.into());
+        }
+        items
     }
 }
 
@@ -227,6 +236,7 @@ pub fn run_tray() -> Result<()> {
         log::warn!("no Start menu shortcut: {e:#}");
     }
     std::thread::spawn(crate::playlist::watch);
+    std::thread::spawn(|| crate::programs::watch(|| {}));
     crate::win::run_host()
 }
 
@@ -236,12 +246,14 @@ pub fn run_tray() -> Result<()> {
     crate::gui::take_over("wallkiln-tray.sock");
     install_launcher()?;
     // At login the panel may not be ready yet; wait for it.
-    let _handle = Tray.assume_sni_available(true).spawn().context("creating the tray icon")?;
+    let tray = Tray.assume_sni_available(true).spawn().context("creating the tray icon")?;
     std::thread::spawn(watch_for_updates);
     std::thread::spawn(crate::playlist::watch);
-    loop {
-        std::thread::park();
-    }
+    // The menu says which program the wallpapers are paused for.
+    crate::programs::watch(move || {
+        tray.update(|_| {});
+    });
+    Ok(())
 }
 
 /// While the tray runs: look for a newer WallKiln a minute after it starts and

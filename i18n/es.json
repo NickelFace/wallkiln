@@ -889,5 +889,13 @@
  "Starts at": "Empieza en",
  "Drag the joint and the tip on the picture. What lies along the bone, from the joint to the tip, turns about the joint, so a bone reaches to the end of its limb. A bone whose joint lies on a bone above it in the list goes along with that one: for an arm, add the bone of the upper arm first and the bone of the forearm after it. Place bones while Turn is 0. Paint with the brush what belongs to the bone when it takes too much.": "Arrastre la articulación y la punta sobre la imagen. Lo que está a lo largo del hueso, de la articulación a la punta, gira alrededor de la articulación, así que un hueso llega hasta el final de su extremidad. Un hueso cuya articulación está sobre un hueso anterior de la lista se mueve con él: para un brazo, añada primero el hueso del brazo y después el del antebrazo. Coloque los huesos con el giro en 0. Si el hueso toma demasiado, pinte con el pincel lo que le pertenece.",
  "Wallpapers are paused on battery": "Fondos en pausa: uso con batería",
- "They go on when the charger is plugged in. To keep them playing, turn off Pause on battery in Settings.": "Seguirán cuando conectes el cargador. Para que no se detengan, desactiva «Pausar con batería» en los ajustes."
+ "They go on when the charger is plugged in. To keep them playing, turn off Pause on battery in Settings.": "Seguirán cuando conectes el cargador. Para que no se detengan, desactiva «Pausar con batería» en los ajustes.",
+ "While a program runs:": "Mientras se ejecuta un programa:",
+ "The wallpapers pause, or another one is shown until the program ends. The first program of the list that runs counts. Works while the tray icon runs": "Los fondos se pausan, o se muestra otro hasta que el programa termina. Cuenta el primer programa de la lista que esté en ejecución. Funciona mientras está el icono de la bandeja",
+ "Add a program": "Añadir un programa",
+ "Type its name": "Escribir su nombre",
+ "Program": "Programa",
+ "Runs now": "En ejecución ahora",
+ "Pause": "Pausa",
+ "Paused while {program} runs": "En pausa mientras se ejecuta {program}"
 }

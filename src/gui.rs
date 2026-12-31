@@ -21,6 +21,7 @@
 
 mod assistants;
 mod discover;
+mod programs;
 mod progress;
 pub mod properties;
 mod storage;
@@ -77,6 +78,9 @@ struct GuiSettings {
     playlist_shuffle: bool,
     /// Web wallpapers may colour the lights of the keyboard and the case, through OpenRGB.
     lights: bool,
+    /// What happens while a program runs; kept in the settings file alone.
+    #[serde(skip)]
+    programs: Vec<crate::config::ProgramRule>,
 }
 
 impl Default for GuiSettings {
@@ -95,6 +99,7 @@ impl Default for GuiSettings {
             playlist_minutes: 0,
             playlist_shuffle: false,
             lights: false,
+            programs: Vec::new(),
         }
     }
 }
@@ -191,6 +196,7 @@ pub struct WallkilnApp {
     selected: Option<usize>,
     settings_open: bool,
     sound_outputs: Vec<(String, String)>, // read when Settings opens
+    running: Vec<String>,                 // so are the programs that run
     /// The wallpapers of the playlist, as the settings file has them.
     playlist: Vec<PathBuf>,
     add_folder_buf: String,        // text field for Add Folder
@@ -283,6 +289,7 @@ impl WallkilnApp {
             selected: None,
             settings_open: false,
             sound_outputs: Vec::new(),
+            running: Vec::new(),
             playlist: crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().playlist.wallpapers,
             add_folder_buf: String::new(),
             daemon_process: None,
@@ -1209,6 +1216,7 @@ impl WallkilnApp {
                 self.settings_open = !self.settings_open;
                 if self.settings_open {
                     self.sound_outputs = crate::plasma::sound_outputs();
+                    self.running = crate::programs::running();
                 }
             }
 
@@ -1586,6 +1594,9 @@ impl WallkilnApp {
             .min_width(320.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
+                // Apply stays in sight in a small window, too.
+                let most = (ctx.screen_rect().height() - 120.0).max(120.0);
+                egui::ScrollArea::vertical().id_salt("settings_scroll").max_height(most).show(ui, |ui| {
                 egui::Grid::new("settings_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     ui.label(t!("Language:"));
                     let code = crate::i18n::known(&self.state.settings.language);
@@ -1652,6 +1663,8 @@ impl WallkilnApp {
                     });
                     ui.end_row();
 
+                    self.draw_programs_row(ui);
+
                     ui.label(t!("Lights follow the wallpaper:")).on_hover_text(t!(
                         "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again"
                     ));
@@ -1707,6 +1720,7 @@ impl WallkilnApp {
                     ui.label(egui::RichText::new(concat!("WallKiln ", env!("WALLKILN_VERSION"))).weak())
                         .on_hover_text(t!("The same as `wallkiln --version`"));
                     ui.end_row();
+                });
                 });
 
                 ui.separator();
@@ -2398,6 +2412,7 @@ fn load_gui_state() -> GuiState {
         state.settings.playlist_minutes = cfg.playlist.minutes;
         state.settings.playlist_shuffle = cfg.playlist.shuffle;
         state.settings.lights = cfg.lights;
+        state.settings.programs = cfg.programs;
     }
     state
 }
@@ -2448,6 +2463,7 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.playlist.minutes = settings.playlist_minutes;
         cfg.playlist.shuffle = settings.playlist_shuffle;
         cfg.lights = settings.lights;
+        cfg.programs = settings.programs.iter().filter(|r| !r.program.trim().is_empty()).cloned().collect();
         let language = crate::i18n::known(&settings.language);
         if cfg.language != language {
             cfg.language = language.to_owned();

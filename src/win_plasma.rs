@@ -90,6 +90,16 @@ pub fn set_paused(_paused: bool) -> Result<()> {
     Ok(())
 }
 
+/// Everything the monitors are set to show, to bring it back later.
+pub fn snapshot() -> Result<serde_json::Value> {
+    crate::win::snapshot()
+}
+
+/// Put back what [`snapshot`] wrote down in `before`, unless the user chose something since `after`.
+pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Result<()> {
+    crate::win::bring_back(before, after)
+}
+
 /// Give the web wallpaper shown now new settings.
 pub fn set_web_properties(folder: &Path, properties: &str) -> Result<()> {
     crate::win::set_page_properties(folder, properties)

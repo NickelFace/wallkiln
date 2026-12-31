@@ -132,7 +132,8 @@ pub fn set_paused(paused: Option<bool>) -> Result<bool> {
     let mut config = Config::load(&path)?;
     config.paused = paused.unwrap_or(!config.paused);
     config.save(&path)?;
-    crate::plasma::set_paused(config.paused)?;
+    // A program of the rules may still ask for the pause.
+    crate::plasma::set_paused(config.paused || crate::programs::pausing().is_some())?;
     Ok(config.paused)
 }
 
@@ -159,7 +160,7 @@ pub fn watch() {
         std::thread::sleep(Duration::from_secs(15));
         let Ok(config) = Config::load(&Config::system_path()) else { continue };
         let playlist = &config.playlist;
-        if playlist.minutes == 0 || config.paused || playlist.wallpapers.is_empty() {
+        if playlist.minutes == 0 || config.paused || playlist.wallpapers.is_empty() || crate::programs::holding().is_some() {
             continue;
         }
         let mut turn = read_turn();

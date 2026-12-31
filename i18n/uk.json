@@ -889,5 +889,13 @@
  "Starts at": "Початок з",
  "Drag the joint and the tip on the picture. What lies along the bone, from the joint to the tip, turns about the joint, so a bone reaches to the end of its limb. A bone whose joint lies on a bone above it in the list goes along with that one: for an arm, add the bone of the upper arm first and the bone of the forearm after it. Place bones while Turn is 0. Paint with the brush what belongs to the bone when it takes too much.": "Перетягніть суглоб і кінець кістки на картинці. Усе, що лежить уздовж кістки від суглоба до кінця, обертається навколо суглоба, тому кістка тягнеться до кінця кінцівки. Кістка, суглоб якої лежить на кістці вище у списку, рухається разом із нею: для руки спершу додайте кістку плеча, а після неї кістку передпліччя. Розставляйте кістки при повороті 0. Якщо кістка захоплює зайве, зафарбуйте пензлем те, що до неї належить.",
  "Wallpapers are paused on battery": "Шпалери на паузі: робота від батареї",
- "They go on when the charger is plugged in. To keep them playing, turn off Pause on battery in Settings.": "Вони продовжаться, коли ви підключите зарядку. Щоб шпалери не зупинялися, вимкніть у налаштуваннях «Пауза від батареї»."
+ "They go on when the charger is plugged in. To keep them playing, turn off Pause on battery in Settings.": "Вони продовжаться, коли ви підключите зарядку. Щоб шпалери не зупинялися, вимкніть у налаштуваннях «Пауза від батареї».",
+ "While a program runs:": "Поки працює програма:",
+ "The wallpapers pause, or another one is shown until the program ends. The first program of the list that runs counts. Works while the tray icon runs": "Шпалери стають на паузу, або показуються інші, доки програма не закриється. Діє перша у списку програма, яка працює. Працює, поки є значок у треї",
+ "Add a program": "Додати програму",
+ "Type its name": "Ввести назву",
+ "Program": "Програма",
+ "Runs now": "Зараз працює",
+ "Pause": "Пауза",
+ "Paused while {program} runs": "Пауза, поки працює {program}"
 }

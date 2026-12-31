@@ -25,7 +25,7 @@ The [documentation](docs/README.md) has a guide, the editor, code in wallpapers,
 
 - **Video wallpapers** through its own Plasma wallpaper plugin, so desktop icons stay visible. Playback
   pauses while a maximized or fullscreen window covers that monitor, on battery and on the lock screen
-  (both can be switched off in Settings).
+  (both can be switched off in Settings). It can also pause, or show another wallpaper, while a program you chose runs.
 - **Animated scenes.** Image layers, effect shaders and particle systems from a `scene.pkg` are rendered
   headless with OpenGL and baked into a short looping video (30 or 60 fps, up to 3840 px), which then
   plays like any other video.

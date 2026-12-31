@@ -40,6 +40,7 @@ mod plasma;
 mod playlist;
 #[cfg(target_os = "linux")]
 mod program;
+mod programs;
 #[cfg(target_os = "linux")]
 mod rules;
 mod setup;
@@ -600,7 +601,10 @@ fn main() -> Result<()> {
         }
         Command::Resume => {
             playlist::set_paused(Some(false))?;
-            println!("playing");
+            match programs::pausing() {
+                Some(program) => println!("paused while {program} runs"),
+                None => println!("playing"),
+            }
         }
         Command::Mute { toggle } => {
             let muted = playlist::set_muted((!toggle).then_some(true))?;

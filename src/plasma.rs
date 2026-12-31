@@ -242,6 +242,67 @@ pub fn restore_previous(screen: Option<u32>) -> Result<bool> {
     Ok(true)
 }
 
+/// Everything the desktops are set to show, to bring it back later.
+pub fn snapshot() -> Result<serde_json::Value> {
+    anyhow::ensure!(is_plasma(), "only Plasma can say what it shows");
+    let out = evaluate(
+        "print(JSON.stringify(desktops().map(d => { \
+           d.currentConfigGroup = ['Wallpaper', d.wallpaperPlugin, 'General']; const values = {}; \
+           for (const k of d.configKeys) values[k] = d.readConfig(k); \
+           return {id: d.id, plugin: d.wallpaperPlugin, values}; })))",
+    )?;
+    Ok(serde_json::from_str(out.trim())?)
+}
+
+/// What the user can change while another wallpaper is shown: not brought back.
+const SETTINGS: [&str; 6] = ["Volume", "SoundOutput", "PauseOnBattery", "PauseOnLock", "Paused", "Words"];
+
+/// The desktops of `before` to bring back: those that `now` still show what
+/// they did `after` the change, and not what the user chose since.
+fn to_bring_back<'a>(before: &'a serde_json::Value, after: &serde_json::Value, now: &serde_json::Value) -> Vec<&'a serde_json::Value> {
+    let of = |all: &serde_json::Value, id: &serde_json::Value| -> Option<Vec<serde_json::Value>> {
+        let d = all.as_array()?.iter().find(|d| d["id"] == *id)?;
+        let shows = ["WebUrl", "LiveScene", "VideoUrl", "Image"].map(|k| d["values"][k].clone());
+        Some(std::iter::once(d["plugin"].clone()).chain(shows).collect())
+    };
+    let changed = |id| {
+        let was = of(before, id);
+        let is = of(now, id);
+        // Without `after` the change was cut short, and nobody chose since.
+        is.is_some() && is != was && (after.is_null() || is == of(after, id))
+    };
+    before.as_array().into_iter().flatten().filter(|d| changed(&d["id"])).collect()
+}
+
+/// Put back what [`snapshot`] wrote down in `before`, where the desktops still show `after`.
+pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Result<()> {
+    let back = to_bring_back(before, after, &snapshot()?);
+    if back.is_empty() {
+        return Ok(());
+    }
+    let (volume, output) = sound_settings();
+    let (battery, lock, paused) = pause_settings();
+    let mut script = String::new();
+    for d in back {
+        let mut values = d["values"].as_object().cloned().unwrap_or_default();
+        values.retain(|k, _| !SETTINGS.contains(&k.as_str()));
+        if d["plugin"] == PLUGIN {
+            let settings = [volume, &output, battery, lock, paused, &words()].map(serde_json::Value::from);
+            values.extend(SETTINGS.map(str::to_owned).into_iter().zip(settings));
+        }
+        // JSON is safe JavaScript.
+        script.push_str(&format!(
+            "for (const d of desktops()) {{ if (d.id != {id}) continue; const values = {values}; d.wallpaperPlugin = {plugin}; \
+               d.currentConfigGroup = ['Wallpaper', {plugin}, 'General']; for (const k in values) d.writeConfig(k, values[k]); }}",
+            id = d["id"],
+            plugin = d["plugin"],
+            values = serde_json::Value::Object(values),
+        ));
+    }
+    evaluate(&script)?;
+    Ok(())
+}
+
 /// Show a still picture.
 pub fn apply_image(image: &Path) -> Result<()> {
     set_wallpaper("org.kde.image", "Image", image)
@@ -254,11 +315,11 @@ fn sound_settings() -> (&'static str, String) {
 }
 
 /// Whether to pause on battery and while the screen is locked, as the plugin reads them.
-/// The third says whether the user paused the wallpapers.
+/// The third says whether the user, or a rule for a program, paused the wallpapers.
 fn pause_settings() -> (&'static str, &'static str, &'static str) {
     let cfg = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
     let flag = |on: bool| if on { "1" } else { "0" };
-    (flag(cfg.pause_on_battery), flag(cfg.pause_on_lock), flag(cfg.paused))
+    (flag(cfg.pause_on_battery), flag(cfg.pause_on_lock), flag(cfg.paused || crate::programs::pausing().is_some()))
 }
 
 /// Pause or play every desktop that shows our plugin, at once.
@@ -786,6 +847,19 @@ mod tests {
         assert_eq!(russian["language"], "ru");
         let widget: serde_json::Value = serde_json::from_str(&widget_words_in("uk")).unwrap();
         assert_eq!(widget.as_object().map(|o| o.len()), Some(13));
+    }
+
+    #[test]
+    fn only_what_the_rule_changed_comes_back() {
+        let desktop = |id: u32, url: &str| serde_json::json!({"id": id, "plugin": PLUGIN, "values": {"WebUrl": url, "Paused": "0"}});
+        let before = serde_json::json!([desktop(1, "a"), desktop(2, "b"), desktop(3, "rule")]);
+        let after = serde_json::json!([desktop(1, "rule"), desktop(2, "rule"), desktop(3, "rule")]);
+        // The user chose another wallpaper on the second screen meanwhile.
+        let now = serde_json::json!([desktop(1, "rule"), desktop(2, "mine"), desktop(3, "rule")]);
+        let ids = |v: Vec<&serde_json::Value>| v.iter().map(|d| d["id"].as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids(to_bring_back(&before, &after, &now)), [1]);
+        assert_eq!(ids(to_bring_back(&before, &serde_json::Value::Null, &after)), [1, 2]);
+        assert!(to_bring_back(&before, &after, &before).is_empty());
     }
 
     #[test]

@@ -54,6 +54,13 @@ paused = false                      # what `wallkiln pause` and the tray set
 minutes = 30                        # a wallpaper stays this long; 0: until `wallkiln next`
 shuffle = false                     # in any order
 wallpapers = ["/home/me/.local/share/wallkiln/library/Lagoon"]
+
+[[programs]]                        # while it runs the wallpapers pause
+program = "blender"
+
+[[programs]]                        # or another one is shown
+program = "witcher3.exe"
+wallpaper = "/home/me/.local/share/wallkiln/library/Lagoon"
 ```
 
 ## Folders

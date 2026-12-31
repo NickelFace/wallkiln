@@ -78,9 +78,23 @@ pub struct Config {
     #[serde(default)]
     pub paused: bool,
 
-    /// Wallpapers that follow each other by the clock. Last: it is a table.
+    /// Wallpapers that follow each other by the clock. After the values: it is a table.
     #[serde(default)]
     pub playlist: Playlist,
+
+    /// What happens while a program runs; the first whose program runs counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<ProgramRule>,
+}
+
+/// While `program` runs the wallpapers pause, or `wallpaper` is shown instead.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProgramRule {
+    /// The name of its file, with or without `.exe`.
+    pub program: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper: Option<PathBuf>,
 }
 
 /// The wallpapers that take turns, and how often.
@@ -134,6 +148,7 @@ impl Default for Config {
             lights: false,
             paused: false,
             playlist: Playlist::default(),
+            programs: Vec::new(),
         }
     }
 }
