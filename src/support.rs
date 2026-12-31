@@ -481,15 +481,17 @@ fn material_shaders(files: &Files, material: &str, scene_combos: &Value, out: &m
     }
 }
 
-/// Whether a material takes one of its pictures from a video.
+/// Whether a material takes one of its pictures from a video that cannot be played.
 fn material_has_video(files: &Files, material: &str) -> bool {
     files.json(material).is_some_and(|def| def["passes"].as_array().into_iter().flatten().any(|p| names_video(files, &p["textures"])))
 }
 
-/// Whether one of the textures in a list is a video.
+/// Whether one of the textures in a list is a video that cannot be played.
 fn names_video(files: &Files, textures: &Value) -> bool {
     let names = textures.as_array().into_iter().flatten().filter_map(Value::as_str);
-    names.into_iter().any(|t| files.get(&format!("materials/{t}.tex")).is_some_and(|d| crate::tex::is_video(&d)))
+    names
+        .into_iter()
+        .any(|t| files.get(&format!("materials/{t}.tex")).is_some_and(|d| crate::tex::is_video(&d) && crate::tex::video_part(&d).is_none()))
 }
 
 /// Whether a combo is on: as chosen, or else the shader's own default. A
@@ -603,7 +605,10 @@ mod tests {
         let unknown = r#"{"command": "dance"}"#;
         let plain = r#"{"material": "materials/film.json"}"#;
         assert_eq!(scene(0, 0, plain, true), Vec::<String>::new());
+        // One that is not understood; another is played.
         assert_eq!(scene(1, 0, plain, true), ["videos inside the scene left out: Hero"]);
+        put("materials/film.tex", &crate::tex::tests::film(b"\0\0\0\x18ftypisom", "", 0));
+        assert_eq!(analyse(&dir).0, Vec::<String>::new());
         assert_eq!(scene(0, 2, plain, true), ["movement of a skeleton left out: Hero"]);
         assert_eq!(scene(0, 0, copy, true), Vec::<String>::new());
         assert_eq!(scene(0, 0, unknown, true), ["effects left out: Hero"]);

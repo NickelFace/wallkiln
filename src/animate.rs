@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::Rc;
 
+use crate::film::Films;
 use crate::video_cache;
 
 /// Bump when the picture of a scene changes, so that cached videos are made
@@ -48,6 +49,8 @@ const GENERAL_VERSION: u32 = 17;
 const PARTICLES_VERSION: u32 = 18;
 /// Scripts could not turn layers or run particle systems before this version.
 const LAYERS_VERSION: u32 = 19;
+/// Videos inside a scene were left out before this version.
+const FILMS_VERSION: u32 = 20;
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
 const WARM_SECONDS: u32 = 5;
@@ -504,6 +507,7 @@ struct Loader {
     original: PathBuf,
     textures: HashMap<String, Tex>,
     sheets: HashMap<String, Vec<Tex>>,
+    films: Films,
     white: Tex,
     black: Tex,
     /// See-through.
@@ -592,7 +596,13 @@ impl Loader {
         if let Some(t) = self.textures.get(name) {
             return *t;
         }
-        let loaded = self.files.get(&format!("materials/{name}.tex")).and_then(|d| tex::decode_tex_bytes(&d).ok()).and_then(|img| {
+        let entry = format!("materials/{name}.tex");
+        let data = self.files.get(&entry);
+        if let Some(film) = data.as_ref().and_then(|d| self.films.texture(&entry, d)) {
+            self.textures.insert(name.to_owned(), film);
+            return film;
+        }
+        let loaded = data.and_then(|d| tex::decode_tex_bytes(&d).ok()).and_then(|img| {
             let img = img.to_rgba8();
             self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), true).ok()
         });
@@ -1330,6 +1340,7 @@ impl Renderer {
 
     fn frame(&self, time: f32) {
         let gpu = &self.gpu;
+        self.stage.loader.films.show(time, !self.stage.live);
         self.swing.set(self.shake.map_or([0.0; 2], |s| s.at(time, self.shake_period)));
         gpu.clear(self.canvas, self.background);
         if self.camera.is_some() {
@@ -1609,6 +1620,11 @@ impl Renderer {
                     }
                 }
                 Change::Scene(name, value) => self.set_general(&name, value),
+                Change::Film(id, order) => {
+                    if let Some(name) = self.stage.film_of.get(&id) {
+                        self.stage.loader.films.order(name, &order, time);
+                    }
+                }
                 Change::Particles(id, order) => {
                     for item in &self.items {
                         if let Item::Cloud(c) = item {
@@ -1692,6 +1708,8 @@ impl Renderer {
                 o["size"] = format!("{w} {h}").into();
             }
         }
+        let films: HashMap<String, f64> =
+            self.stage.film_of.iter().filter_map(|(id, name)| Some((id.to_string(), self.stage.loader.films.facts(name)?.1))).collect();
         // How large layers made later are, as far as their models say.
         let files = &self.stage.loader.files;
         let made: HashMap<&String, [f64; 2]> = files
@@ -1703,6 +1721,7 @@ impl Renderer {
         let host = serde_json::json!({
             "objects": objects,
             "general": root["general"],
+            "films": films,
             "camera": root["camera"],
             "settings": files.settings.values(),
             "canvas": [self.stage.cw, self.stage.ch],
@@ -1740,6 +1759,8 @@ struct Stage {
     scripted: bool,
     /// Frames of pictures already read, with the moment each one ends.
     pictures: HashMap<String, Vec<(Tex, f32)>>,
+    /// Layers whose picture is a video, and its name.
+    film_of: HashMap<i64, String>,
     fonts: HashMap<String, Option<FontVec>>,
     spare_font: OnceCell<Option<FontVec>>,
     skipped: Vec<String>,
@@ -1771,6 +1792,11 @@ impl Stage {
         }
         let outside = if self.scene.texture_data.contains_key(name) { None } else { self.loader.files.get(name) };
         let data = self.scene.texture_data.get(name).or(outside.as_ref());
+        if let Some(film) = data.and_then(|d| self.loader.films.texture(name, d)) {
+            let shown = vec![(film, 0.0)];
+            self.pictures.insert(name.to_owned(), shown.clone());
+            return Ok(shown);
+        }
         let frames = data.and_then(|d| tex::decode_tex_frames(d).ok()).unwrap_or_default();
         let sharp = data.is_some_and(|d| tex::wants_point_filter(d));
         let mut uploaded = Vec::new();
@@ -1824,7 +1850,8 @@ impl Stage {
             let k = k * world.scale_x.abs().max(world.scale_y.abs()).clamp(1.0, most);
             (Source::Picture(white), size, (even(size.0 * k), even(size.1 * k)))
         } else {
-            let frames = match own_picture.as_ref().or(layer.texture.as_ref()) {
+            let picture = own_picture.as_ref().or(layer.texture.as_ref());
+            let frames = match picture {
                 Some(name) => self.frames(name)?,
                 None => Vec::new(),
             };
@@ -1833,7 +1860,13 @@ impl Stage {
                 return Ok(None);
             }
             let t = frames[0].0;
-            let size = layer.size.unwrap_or((t.w as f32, t.h as f32));
+            // A film may be drawn smaller than it is.
+            let film = picture.and_then(|name| Some((name, self.loader.films.facts(name)?.0)));
+            if let Some((name, _)) = film {
+                self.film_of.insert(layer.id, name.clone());
+            }
+            let (w, h) = film.map_or((t.w, t.h), |f| f.1);
+            let size = layer.size.unwrap_or((w as f32, h as f32));
             // A layer with its own shader is drawn at its size, not its first texture's.
             let custom = layer.shader.as_deref().is_some_and(|s| !s.starts_with("genericimage"));
             let buffer = if custom { (even(size.0 * k), even(size.1 * k)) } else { (t.w, t.h) };
@@ -2377,6 +2410,7 @@ void main() {
         original: original.to_path_buf(),
         textures: HashMap::new(),
         sheets: HashMap::new(),
+        films: Films::new(gpu.clone(), &path, assets_dir(), quality.fps, (canvas.tex.w, canvas.tex.h)),
         white,
         black,
         empty: gpu.texture(1, 1, Some(&[0; 4]), false)?,
@@ -2398,6 +2432,7 @@ void main() {
         live,
         scripted,
         pictures: HashMap::new(),
+        film_of: HashMap::new(),
         fonts: HashMap::new(),
         spare_font: OnceCell::new(),
         skipped: Vec::new(),
@@ -2482,8 +2517,8 @@ void main() {
     let background = [bg[0], bg[1], bg[2], 1.0];
     let shake = Shake::of(&root["general"]);
     let (animated, loop_period, skipped) = (
-        stage.animated + shake.is_some() as usize + moves(&root["general"]) as usize,
-        stage.loop_period,
+        stage.animated + stage.loader.films.count() + shake.is_some() as usize + moves(&root["general"]) as usize,
+        stage.loop_period.max(stage.loader.films.period()),
         std::mem::take(&mut stage.skipped),
     );
     if !scripted {
@@ -3188,17 +3223,19 @@ fn takes_new_steps(files: &Files, file: &Value, depth: u32) -> bool {
         || def["children"].as_array().into_iter().flatten().any(|c| takes_new_steps(files, &c["name"], depth + 1))
 }
 
-/// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes
-/// whether an effect has commands, whether scripts change the scene's own settings whether
-/// particles take `NEW_STEPS` and whether scripts turn layers or run particle systems.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 7] {
+/// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes,
+/// whether an effect has commands, whether scripts change the scene's own settings, whether
+/// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems and whether there are
+/// videos in it.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 8] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 7] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 8] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 7] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 8] };
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
     let files_of: HashSet<&str> = effects.filter_map(|e| e["file"].as_str()).collect();
+    let films = files.pkg.iter().any(|(n, d)| n.ends_with(".tex") && tex::is_video(d));
     let general = crate::script::changes_scene(&root);
     let layers = crate::script::turns_layers(&root["objects"]);
     let particles = root["objects"].as_array().into_iter().flatten().any(|o| takes_new_steps(&files, &o["particle"], 0));
@@ -3206,7 +3243,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 7] {
         .into_iter()
         .filter_map(|f| files.json(f))
         .any(|d| d["passes"].as_array().into_iter().flatten().any(|p| p["command"].is_string()));
-    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some(), commands, general, particles, layers]
+    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some(), commands, general, particles, layers, films]
 }
 
 /// Where the video of a scene with its present settings belongs, and where
@@ -3217,7 +3254,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles, layers, films] = uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -3236,6 +3273,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if layers {
         version = version.max(LAYERS_VERSION);
+    }
+    if films {
+        version = version.max(FILMS_VERSION);
     }
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);
@@ -3398,15 +3438,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

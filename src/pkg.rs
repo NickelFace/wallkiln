@@ -206,30 +206,7 @@ pub fn read_starts(path: &Path, most: impl Fn(&str) -> usize) -> Result<HashMap<
         return Ok(files);
     }
     let mut file = std::io::BufReader::new(std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?);
-    let mut head = [0u8; 8];
-    file.read_exact(&mut head)?;
-    let magic = if &head[..4] == b"PKGV" { 0 } else { 4 };
-    if head.get(magic..magic + 4) != Some(b"PKGV") {
-        bail!("{} is not a package", path.display());
-    }
-    file.seek(SeekFrom::Start((magic + 8) as u64))?;
-    let count = read_u32le(&mut file)?;
-    if count > 4096 {
-        bail!("implausible entry count {count}");
-    }
-    let mut list = Vec::new();
-    for _ in 0..count {
-        let len = read_u32le(&mut file)? as usize;
-        if len > 512 {
-            bail!("implausible entry name length {len}");
-        }
-        let mut name = vec![0u8; len];
-        file.read_exact(&mut name)?;
-        let offset = read_u32le(&mut file)? as u64;
-        let size = read_u32le(&mut file)? as usize;
-        list.push((String::from_utf8_lossy(&name).into_owned(), offset, size));
-    }
-    let start = file.stream_position()?;
+    let (list, start) = entry_list(&mut file, path)?;
     let total = std::fs::metadata(path)?.len();
     let mut files = HashMap::new();
     for (name, offset, size) in list {
@@ -244,6 +221,53 @@ pub fn read_starts(path: &Path, most: impl Fn(&str) -> usize) -> Result<HashMap<
     }
     alias_main(&mut files, path);
     Ok(files)
+}
+
+/// Name, place after the list, and size of every file in a package, and where the list ends.
+type Entries = (Vec<(String, u64, usize)>, u64);
+
+fn entry_list(file: &mut std::io::BufReader<std::fs::File>, path: &Path) -> Result<Entries> {
+    let mut head = [0u8; 8];
+    file.read_exact(&mut head)?;
+    let magic = if &head[..4] == b"PKGV" { 0 } else { 4 };
+    if head.get(magic..magic + 4) != Some(b"PKGV") {
+        bail!("{} is not a package", path.display());
+    }
+    file.seek(SeekFrom::Start((magic + 8) as u64))?;
+    let count = read_u32le(file)?;
+    if count > 4096 {
+        bail!("implausible entry count {count}");
+    }
+    let mut list = Vec::new();
+    for _ in 0..count {
+        let len = read_u32le(file)? as usize;
+        if len > 512 {
+            bail!("implausible entry name length {len}");
+        }
+        let mut name = vec![0u8; len];
+        file.read_exact(&mut name)?;
+        let offset = read_u32le(file)? as u64;
+        let size = read_u32le(file)? as usize;
+        list.push((String::from_utf8_lossy(&name).into_owned(), offset, size));
+    }
+    let start = file.stream_position()?;
+    Ok((list, start))
+}
+
+/// Where the bytes of the file `name` of a scene lie on the disk.
+pub fn place(path: &Path, name: &str) -> Option<crate::film::Place> {
+    if name.contains("..") {
+        return None;
+    }
+    if !path.exists() {
+        let file = path.parent()?.join(name);
+        let len = std::fs::metadata(&file).ok()?.len();
+        return Some(crate::film::Place { file, start: 0, len });
+    }
+    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let (list, start) = entry_list(&mut file, path).ok()?;
+    let (_, offset, size) = list.into_iter().find(|e| e.0 == name)?;
+    Some(crate::film::Place { file: path.to_owned(), start: start + offset, len: size as u64 })
 }
 
 /// Wallpapers that come with Wallpaper Engine are not packed: next to where

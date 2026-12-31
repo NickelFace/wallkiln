@@ -75,10 +75,10 @@ pub fn wants_point_filter(data: &[u8]) -> bool {
     data.get(22..26).and_then(|b| b.try_into().ok()).is_some_and(|b| u32::from_le_bytes(b) & FLAG_NO_INTERPOLATION != 0)
 }
 
-/// How much of a texture `is_video` needs.
-pub const HEAD: usize = 96;
+/// How much of a texture `is_video` and `video_part` need.
+pub const HEAD: usize = 4096;
 
-/// Whether the texture is a video, which is not drawn. Its first bytes are enough.
+/// Whether the texture is a video. Its first bytes are enough.
 pub fn is_video(head: &[u8]) -> bool {
     let read = || -> Result<bool> {
         let mut r = Reader { data: head, pos: 0 };
@@ -90,6 +90,31 @@ pub fn is_video(head: &[u8]) -> bool {
         Ok(version >= 4 && r.u32()? != 0)
     };
     read().unwrap_or(false)
+}
+
+/// Where the MP4 file is in a video texture: its first byte and its length. `None` when it is
+/// packed or laid out in a way not known. The first bytes of the texture are enough.
+pub fn video_part(head: &[u8]) -> Option<(usize, usize)> {
+    let read = || -> Result<(usize, usize)> {
+        let mut r = Reader { data: head, pos: 0 };
+        r.tag("TEXV")?;
+        r.tag("TEXI")?;
+        r.bytes(7 * 4)?;
+        r.tag("TEXB")?;
+        // Pictures, format, video, smaller copies.
+        r.bytes(4 * 4)?;
+        // Notes of the editor: two numbers, a text that ends with 0, a number.
+        r.bytes(2 * 4)?;
+        let text = head[r.pos..].iter().position(|b| *b == 0).context("no end of the text")?;
+        r.bytes(text + 1 + 4)?;
+        r.bytes(2 * 4)?;
+        ensure!(r.u32()? == 0, "packed");
+        r.u32()?;
+        let len = r.u32()? as usize;
+        ensure!(head.get(r.pos + 4..r.pos + 8) == Some(b"ftyp"), "no MP4 file");
+        Ok((r.pos, len))
+    };
+    read().ok()
 }
 
 fn decode(data: &[u8], all_frames: bool) -> Result<Vec<Frame>> {
@@ -108,7 +133,7 @@ fn decode(data: &[u8], all_frames: bool) -> Result<Vec<Frame>> {
     ensure!((1..=256).contains(&image_count), "implausible image count");
     let container = if version >= 3 { r.u32()? as i32 } else { -1 };
     let is_mp4 = version >= 4 && r.u32()? != 0;
-    ensure!(!is_mp4, "video texture (mp4) is not supported yet");
+    ensure!(!is_mp4, "a video (mp4)");
 
     // Animated textures are sprite sheets that may span several images.
     let wanted = if animated && all_frames { image_count as usize } else { 1 };
@@ -282,7 +307,38 @@ fn wrap_png(png: &[u8], w: u32, h: u32) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
+    use super::{is_video, video_part};
+
+    /// A video texture around the bytes of an MP4 file.
+    pub fn film(mp4: &[u8], note: &str, packed: u32) -> Vec<u8> {
+        let put = |numbers: &[u32], t: &mut Vec<u8>| numbers.iter().for_each(|n| t.extend(n.to_le_bytes()));
+        let mut t = b"TEXV0005\0TEXI0001\0".to_vec();
+        put(&[0, 32, 64, 64, 64, 36, 0], &mut t);
+        t.extend(b"TEXB0004\0");
+        put(&[1, 35, 1, 1, 1, 2], &mut t);
+        t.extend(note.as_bytes());
+        t.push(0);
+        put(&[1, 64, 36, packed, mp4.len() as u32, mp4.len() as u32], &mut t);
+        t.extend(mp4);
+        t
+    }
+
+    #[test]
+    fn a_video_is_found_in_its_texture() {
+        let mp4 = b"\0\0\0\x18ftypisom and so on";
+        for note in ["", "{\"a\": 1}"] {
+            let t = film(mp4, note, 0);
+            let (start, len) = video_part(&t).unwrap();
+            assert!(is_video(&t) && t[start..start + len] == *mp4);
+            // Its beginning is enough.
+            assert_eq!(video_part(&t[..start + 8]), Some((start, len)));
+        }
+        assert_eq!(video_part(&film(mp4, "", 1)), None);
+        assert_eq!(video_part(&film(b"something else", "", 0)), None);
+        assert_eq!(video_part(b"TEXV0005\0"), None);
+    }
+
     #[test]
     fn a_picture_stored_as_png_is_decoded() {
         let img = image::RgbaImage::from_fn(4, 4, |_, _| image::Rgba([255, 0, 0, 255]));
