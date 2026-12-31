@@ -56,7 +56,7 @@ pub struct Puppet {
     bones: Vec<Bone>,
     animations: Vec<Animation>,
     points: Vec<Point>,
-    pub indices: Vec<u16>,
+    pub indices: Vec<u32>,
     /// How bones swing by themselves.
     swings: Vec<Option<Swing>>,
     /// Some are chains that reach for a point or hang as a rope; they only follow the others here.

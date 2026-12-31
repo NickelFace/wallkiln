@@ -54,6 +54,7 @@ impl Depth {
 pub const NORMAL: u32 = 2;
 pub const TANGENT: u32 = 3;
 pub const UV2: u32 = 4;
+pub const COLOR: u32 = 5;
 
 #[derive(Clone, Copy)]
 pub struct Tex {
@@ -340,6 +341,9 @@ impl Gpu {
             gl.bind_attrib_location(program, NORMAL, "a_Normal");
             gl.bind_attrib_location(program, TANGENT, "a_Tangent4");
             gl.bind_attrib_location(program, UV2, "a_TexCoordC2");
+            for name in ["a_Color", "a_Color4", "a_Color4u"] {
+                gl.bind_attrib_location(program, COLOR, name);
+            }
             gl.link_program(program);
             if !gl.get_program_link_status(program) {
                 return Err(anyhow!("shader does not link: {}", gl.get_program_info_log(program).trim()));
@@ -404,7 +408,7 @@ impl Gpu {
     }
 
     /// Upload a model's triangles. `parts` lists attribute, size and offset in floats.
-    pub fn mesh(&self, vertices: &[f32], stride: usize, parts: &[(u32, i32, usize)], indices: &[u16]) -> Result<MeshBuf> {
+    pub fn mesh(&self, vertices: &[f32], stride: usize, parts: &[(u32, i32, usize)], indices: &[u32]) -> Result<MeshBuf> {
         let gl = &self.gl;
         // SAFETY: the buffers are filled from slices of the given sizes.
         unsafe {
@@ -434,6 +438,18 @@ impl Gpu {
         }
     }
 
+    /// Give it other triangles.
+    pub fn reindex(&self, mesh: &mut MeshBuf, indices: &[u32]) {
+        // SAFETY: the buffer belongs to this context and is filled from a slice of the given size.
+        unsafe {
+            self.gl.bind_vertex_array(Some(mesh.vao));
+            self.gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(mesh.indices));
+            self.gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(indices), glow::STREAM_DRAW);
+            self.gl.bind_vertex_array(Some(self.quad));
+        }
+        mesh.count = indices.len() as i32;
+    }
+
     pub fn forget_mesh(&self, mesh: MeshBuf) {
         // SAFETY: they belong to this context.
         unsafe {
@@ -461,7 +477,7 @@ impl Gpu {
                 gl.cull_face(glow::BACK);
             }
             gl.bind_vertex_array(Some(mesh.vao));
-            gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_SHORT, 0);
+            gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_INT, 0);
             gl.bind_vertex_array(Some(self.quad));
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);

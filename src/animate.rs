@@ -64,6 +64,8 @@ const TEXTS_VERSION: u32 = 23;
 const SWINGS_VERSION: u32 = 24;
 /// Presets could not change the colours of a scene before this version.
 const GRADE_VERSION: u32 = 25;
+/// Scripts change values over time, copy layers and make shapes of their own.
+const CALLS_VERSION: u32 = 26;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -129,6 +131,25 @@ const PRELUDE: &str = "#version 130
 #define ddx dFdx
 #define ddy(x) dFdy(x)
 #define fmod(a, b) mod(a, b)
+";
+
+/// The combo that brings `LIGHTS` into a shader.
+const LIT: &str = "WALLKILN_LIGHTS";
+/// Newer shaders of models leave the lights to Wallpaper Engine (`#require LightingV1`). Here they are
+/// round lights and matt surfaces, without shadows.
+const LIGHTS: &str = "
+uniform vec3 u_lightAt[4];
+uniform vec4 u_lightColor[4];
+vec3 PerformLighting_V1(vec3 at, vec3 albedo, vec3 normal, vec3 view, vec3 tint, vec3 f0, float roughness, float metallic) {
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 4; i++) {
+        vec3 to = u_lightAt[i] - at;
+        float far = max(length(to), 1e-4);
+        float near = clamp(1.0 - far / max(u_lightColor[i].w, 1e-4), 0.0, 1.0);
+        sum += u_lightColor[i].rgb * max(dot(to / far, normal), 0.0) * near * near;
+    }
+    return sum * albedo * (1.0 - metallic);
+}
 ";
 
 /// For shaders that do not compile as they are: Wallpaper Engine lets `max`,
@@ -693,6 +714,8 @@ struct Refract {
 /// One mesh of a 3D model with its material.
 struct Piece {
     buf: MeshBuf,
+    /// Which shape of its model it is.
+    shape: usize,
     pass: Pass,
     textures: Vec<Tex>,
     /// Which texture shows the mirror image of the scene (`_rt_Reflection`).
@@ -709,6 +732,10 @@ struct Model {
     world: Mat,
     /// Also seen in the floor's mirror (`reflected`).
     reflected: bool,
+    /// The number of the shapes a script made for it.
+    made: Option<i64>,
+    /// In a flat scene: drawn with depth (`perspective`), the scene itself being at 0.
+    deep: bool,
 }
 
 /// Where the camera is at a moment: eye, the point it looks at, and up.
@@ -1045,6 +1072,9 @@ impl Loader {
                 head.push_str(&format!("#define {k} {v}\n"));
             }
         }
+        if combos.contains_key(LIT) {
+            head.push_str(LIGHTS);
+        }
         let program = self.gpu.program(&format!("{head}{vert}"), &format!("{head}{frag}")).or_else(|strict| {
             let lenient = |src: &str| format!("{head}{LENIENT}{}", arguments_converted(&samplers_first(&converted(src))));
             let (vert, frag) = narrow_varyings(&vert, &frag);
@@ -1057,11 +1087,19 @@ impl Loader {
     }
 
     /// A mesh of a model, ready to draw with its material.
-    fn piece(&mut self, mesh: &model::Mesh, skin: usize) -> Result<Piece> {
+    fn piece(&mut self, mesh: &model::Mesh, skin: usize, shape: usize) -> Result<Piece> {
         let name = mesh.skins.get(skin).unwrap_or(&mesh.material);
-        let material = self.files.json(name).with_context(|| format!("missing {name}"))?;
+        let material = if name.is_empty() {
+            serde_json::json!({"passes": [{"shader": "generic4", "combos": {"LIGHTING": 1, "FOG": 0}, "textures": ["util/white"]}]})
+        } else {
+            self.files.json(name).with_context(|| format!("missing {name}"))?
+        };
         let def = &material["passes"][0];
-        let pass = self.pass(def, &Value::Null, &[], -1)?;
+        let mut combos = serde_json::json!({LIT: 1});
+        if mesh.layout.color.is_some() {
+            combos["VERTEXCOLOR"] = 1.into();
+        }
+        let pass = self.pass(def, &serde_json::json!({"combos": combos}), &[], -1)?;
         // Models draw straight onto the canvas: there is no picture before them,
         // and buffers such as reflections are not made.
         let reflection = pass.inputs.iter().position(|i| matches!(i, Input::Buffer(n) if n == "_rt_Reflection"));
@@ -1091,11 +1129,16 @@ impl Loader {
         let mut parts = vec![(0, 3, 0)];
         // The second pair follows the first, so shaders can read both as one vec4.
         let uv_size = if l.uv2 == l.uv.map(|u| u + 2) { 4 } else { 2 };
-        let optional =
-            [(1, uv_size, l.uv), (crate::fx::NORMAL, 3, l.normal), (crate::fx::TANGENT, 4, l.tangent), (crate::fx::UV2, 2, l.uv2)];
+        let optional = [
+            (1, uv_size, l.uv),
+            (crate::fx::NORMAL, 3, l.normal),
+            (crate::fx::TANGENT, 4, l.tangent),
+            (crate::fx::UV2, 2, l.uv2),
+            (crate::fx::COLOR, 4, l.color),
+        ];
         parts.extend(optional.into_iter().filter_map(|(at, n, o)| Some((at, n, o?))));
         let buf = self.gpu.mesh(&mesh.vertices, l.stride, &parts, &mesh.indices)?;
-        Ok(Piece { buf, pass, textures, reflection, blend, depth })
+        Ok(Piece { buf, shape, pass, textures, reflection, blend, depth })
     }
 
     fn effect(&mut self, object: &Value, index: usize, own: i64, w: u32, h: u32) -> Result<Effect> {
@@ -1721,6 +1764,17 @@ impl Renderer {
         let Some(cam) = &self.camera else { return };
         let gpu = &self.gpu;
         let (mut view, mut eye, right, up) = cam.view(time);
+        let mut proj = cam.proj;
+        // How far from the scene the camera stands.
+        let mut away = 1.0;
+        if m.deep {
+            let (w, h) = (self.stage.cw, self.stage.ch);
+            let fov = numbers(&self.general["fov"]).first().copied().unwrap_or(50.0).clamp(1.0, 170.0);
+            away = h / 2.0 / (fov.to_radians() / 2.0).tan();
+            proj = upside_down(&model::perspective(fov, w / h, away / 100.0, away + 10000.0));
+            eye = [w / 2.0, h / 2.0, away];
+            view = model::translate(-eye[0], -eye[1], -eye[2]);
+        }
         if self.shake.is_some() {
             let [x, y] = if cam.path.is_some() {
                 let [x, y] = self.swing.get();
@@ -1728,15 +1782,17 @@ impl Renderer {
                 [-x, -y]
             } else {
                 // From canvas pixels to units of the scene.
-                let unit = 2.0 / (cam.proj[5].abs() * self.canvas.tex.h as f32);
+                let unit = 2.0 * away / (proj[5].abs() * self.canvas.tex.h as f32);
                 let [x, y] = self.sway();
                 [x * unit, -y * unit]
             };
             view = model::mul(&model::translate(x, y, 0.0), &view);
         }
-        let view_proj = model::mul(&cam.proj, &view);
+        let view_proj = model::mul(&proj, &view);
         let world = if mirror { model::mul(&model::scale(1.0, -1.0, 1.0), &m.world) } else { m.world };
         let mvp = model::mul(&view_proj, &world);
+        let back = model::inverse(&world);
+        let normals: Mat = std::array::from_fn(|i| back[i % 4 * 4 + i / 4]);
         let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
         // Solid parts first, so see-through ones (glass) lie over them.
         let solid = |p: &&Piece| matches!(p.blend, Blend::Replace);
@@ -1761,6 +1817,7 @@ impl Renderer {
             gpu.set(program, "g_TexelSize", &[1.0 / w, 1.0 / h]);
             gpu.set(program, "g_TexelSizeHalf", &[0.5 / w, 0.5 / h]);
             gpu.set(program, "g_ModelMatrix", &world);
+            gpu.set(program, "g_NormalModelMatrix", &normals);
             gpu.set(program, "g_ModelMatrixInverse", &model::inverse(&world));
             gpu.set(program, "g_ViewProjectionMatrix", &view_proj);
             gpu.set(program, "g_ModelViewProjectionMatrix", &mvp);
@@ -1773,6 +1830,8 @@ impl Renderer {
             for (i, (pos, color)) in cam.lights.iter().enumerate() {
                 gpu.set(program, &format!("g_LightsPosition[{i}]"), pos);
                 gpu.set(program, &format!("g_LightsColorRadius[{i}]"), color);
+                gpu.set(program, &format!("u_lightAt[{i}]"), pos);
+                gpu.set(program, &format!("u_lightColor[{i}]"), color);
             }
             gpu.draw_mesh(program, target, &textures, p.blend, p.buf, Depth { mirror, ..p.depth });
         }
@@ -2130,15 +2189,60 @@ impl Renderer {
                 Change::Create(object) => {
                     moved = true;
                     match self.stage.create(object, time) {
-                        Ok(Some(item)) => self.items.push(item),
+                        Ok(Some(item)) => {
+                            if matches!(item, Item::Model(_)) {
+                                self.look_at_models();
+                            }
+                            self.items.push(item);
+                        }
                         Ok(None) => {}
                         Err(e) => log::warn!("a layer made by a script cannot be drawn: {e:#}"),
                     }
                 }
+                Change::Model(id, None) => {
+                    self.stage.made.remove(&id);
+                }
+                Change::Model(id, Some(shapes)) => {
+                    for item in &mut self.items {
+                        if let Item::Model(m) = item {
+                            if m.made == Some(id) {
+                                let old = std::mem::replace(&mut m.pieces, self.stage.pieces(&shapes, 0, "a script"));
+                                self.stage.release_pieces(old);
+                            }
+                        }
+                    }
+                    self.stage.made.insert(id, shapes);
+                }
+                Change::Mesh(id, shape, vertices, indices) => {
+                    let Some(mesh) = self.stage.made.get_mut(&id).and_then(|m| m.get_mut(shape)) else { continue };
+                    let before = mesh.clone();
+                    if let Some(v) = &vertices {
+                        mesh.vertices.clone_from(v);
+                    }
+                    if let Some(i) = &indices {
+                        mesh.indices.clone_from(i);
+                    }
+                    if let Err(e) = mesh.check() {
+                        log::warn!("a script's change of a model is left out: {e:#}");
+                        *mesh = before;
+                        continue;
+                    }
+                    let models = self.items.iter_mut().filter_map(|i| if let Item::Model(m) = i { Some(m) } else { None });
+                    for p in models.filter(|m| m.made == Some(id)).flat_map(|m| &mut m.pieces).filter(|p| p.shape == shape) {
+                        if vertices.is_some() {
+                            self.gpu.refill(p.buf, &mesh.vertices);
+                        }
+                        if indices.is_some() {
+                            self.gpu.reindex(&mut p.buf, &mesh.indices);
+                        }
+                    }
+                }
                 Change::Destroy(id) => {
                     if let Some(at) = self.items.iter().position(|i| i.id() == id) {
-                        if let Item::Layer(l) = self.items.remove(at) {
-                            self.stage.release(l);
+                        match self.items.remove(at) {
+                            Item::Layer(l) => self.stage.release(l),
+                            Item::Model(m) => self.stage.release_pieces(m.pieces),
+                            Item::Cloud(_) => {}
                         }
                     }
                     self.stage.scene.nodes.remove(&id);
@@ -2157,6 +2261,24 @@ impl Renderer {
             }
         }
         rest
+    }
+
+    /// The first model of a scene needs its camera, and depth.
+    fn look_at_models(&mut self) {
+        if self.camera.is_some() {
+            return;
+        }
+        if let Err(e) = self.gpu.add_depth(self.canvas) {
+            log::warn!("models cannot be drawn: {e:#}");
+            return;
+        }
+        let stage = &self.stage;
+        let root = serde_json::json!({
+            "general": self.general,
+            "camera": stage.look,
+            "objects": stage.objects.values().filter(|o| o["light"].is_string()).collect::<Vec<_>>(),
+        });
+        self.camera = Some(scene_camera(&root, &stage.loader.files, &stage.objects, &stage.scene, stage.cw, stage.ch));
     }
 
     fn effect_mut(&mut self, id: i64, index: usize) -> Option<&mut Effect> {
@@ -2244,6 +2366,10 @@ struct Stage {
     pictures: HashMap<String, Vec<(Tex, f32)>>,
     /// Layers whose picture is a video, and its name.
     film_of: HashMap<i64, String>,
+    /// Shapes that scripts made, by their numbers.
+    made: HashMap<i64, Vec<model::Mesh>>,
+    /// The scene's `camera`.
+    look: Value,
     fonts: HashMap<String, Option<FontVec>>,
     spare_font: OnceCell<Option<FontVec>>,
     skipped: Vec<String>,
@@ -2708,6 +2834,12 @@ impl Stage {
             self.cloud(id, &object, time).map(Item::Cloud)
         } else if !object["text"].is_null() {
             self.writing(&object)?.map(Item::Layer)
+        } else if let Some(made) = object["model"]["made"].as_i64() {
+            let shapes = self.made.get(&made).cloned().context("its shapes are gone")?;
+            self.solid(&object, &shapes, Some(made)).map(Item::Model)
+        } else if let Some(file) = object["model"].as_str().filter(|f| f.ends_with(".mdl")) {
+            let shapes = model::parse(&self.loader.files.get(file).with_context(|| format!("missing {file}"))?)?;
+            self.solid(&object, &shapes, None).map(Item::Model)
         } else {
             None
         };
@@ -2715,6 +2847,48 @@ impl Stage {
             log::info!("skipped {s}");
         }
         Ok(item)
+    }
+
+    /// The shapes of a model, ready to be drawn; those that cannot be are noted.
+    fn pieces(&mut self, meshes: &[model::Mesh], skin: usize, name: &str) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        for (i, mesh) in meshes.iter().enumerate() {
+            match self.loader.piece(mesh, skin, i) {
+                Ok(p) => pieces.push(p),
+                Err(err) => {
+                    log::debug!("{name}: {err:#}");
+                    self.skipped.push(format!("{name}: {}: {}", mesh.material, format!("{err:#}").lines().next().unwrap_or("")));
+                }
+            }
+        }
+        pieces
+    }
+
+    /// A model of the scene; `None` when nothing of it can be drawn.
+    fn solid(&mut self, object: &Value, meshes: &[model::Mesh], made: Option<i64>) -> Option<Model> {
+        let name = object["name"].as_str().filter(|n| !n.is_empty()).or(object["model"].as_str()).unwrap_or("a model");
+        let world = object_matrix(&self.objects, object);
+        let pieces = self.pieces(meshes, object["skin"].as_u64().unwrap_or(0) as usize, name);
+        if pieces.is_empty() {
+            return None;
+        }
+        let flat = self.scene.canvas_width > 0 && self.scene.canvas_height > 0;
+        Some(Model {
+            id: object["id"].as_i64().unwrap_or(-1),
+            hidden: world.is_none(),
+            pieces,
+            world: world.unwrap_or(model::IDENTITY),
+            reflected: object["reflected"].as_bool().unwrap_or(false),
+            made,
+            deep: made.is_some() && flat && object["perspective"] == true,
+        })
+    }
+
+    fn release_pieces(&self, pieces: Vec<Piece>) {
+        for p in pieces {
+            self.gpu.forget_mesh(p.buf);
+            self.gpu.forget_program(p.pass.program);
+        }
     }
 
     /// Give back what only this layer used.
@@ -2936,6 +3110,8 @@ void main() {
         loader,
         scene,
         objects,
+        made: HashMap::new(),
+        look: root["camera"].clone(),
         k,
         cw,
         ch,
@@ -2983,7 +3159,9 @@ void main() {
     for (index, object) in root["objects"].as_array().into_iter().flatten().enumerate() {
         let Some(file) = object["model"].as_str().filter(|f| f.ends_with(".mdl")) else { continue };
         let name = object["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(file);
-        let Some(world) = object_matrix(&stage.objects, object) else { continue };
+        if object_matrix(&stage.objects, object).is_none() {
+            continue;
+        }
         let meshes = match stage.loader.files.get(file).with_context(|| format!("missing {file}")).and_then(|d| model::parse(&d)) {
             Ok(m) => m,
             Err(err) => {
@@ -2991,25 +3169,14 @@ void main() {
                 continue;
             }
         };
-        let mut pieces = Vec::new();
-        let skin = object["skin"].as_u64().unwrap_or(0) as usize;
-        for mesh in &meshes {
-            match stage.loader.piece(mesh, skin) {
-                Ok(p) => pieces.push(p),
-                Err(err) => stage.skipped.push(format!("{name}: {}: {}", mesh.material, format!("{err:#}").lines().next().unwrap_or(""))),
-            }
-        }
-        if pieces.is_empty() {
-            continue;
-        }
+        let Some(model) = stage.solid(object, &meshes, None) else { continue };
         if camera.is_none() {
             gpu.add_depth(canvas)?;
             camera = Some(scene_camera(&root, &stage.loader.files, &stage.objects, &stage.scene, cw, ch));
         }
         // Even a still model needs the video: the still picture cannot draw it.
         stage.animated += 1;
-        let reflected = object["reflected"].as_bool().unwrap_or(false);
-        items.push((index, Item::Model(Model { id: object["id"].as_i64().unwrap_or(-1), hidden: false, pieces, world, reflected })));
+        items.push((index, Item::Model(model)));
     }
     // A floor that shows the mirror image of the reflected models.
     let models = || items.iter().filter_map(|i| if let Item::Model(m) = &i.1 { Some(m) } else { None });
@@ -3775,12 +3942,12 @@ fn takes_new_steps(files: &Files, file: &Value, depth: u32) -> bool {
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
-/// and whether bones swing.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 12] {
+/// whether bones swing, and whether scripts have calls of `CALLS_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 12] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 13] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 12] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 13] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -3816,6 +3983,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 12] {
         puppets,
         root["objects"].as_array().into_iter().flatten().any(has_looks),
         swings,
+        crate::script::has_new_calls(&root),
     ]
 }
 
@@ -3827,7 +3995,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls] = uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -3861,6 +4029,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if swings {
         version = version.max(SWINGS_VERSION);
+    }
+    if calls {
+        version = version.max(CALLS_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);
@@ -4098,15 +4269,30 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(
+            uses(&dir, &Default::default()),
+            [false, false, false, false, false, false, false, false, false, false, false, false, false]
+        );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(
+            uses(&dir, &Default::default()),
+            [true, false, false, false, false, false, false, false, false, false, false, false, false]
+        );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(
+            uses(&dir, &Default::default()),
+            [false, true, false, false, false, false, false, false, false, false, false, false, false]
+        );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(
+            uses(&dir, &Default::default()),
+            [false, true, false, false, false, false, false, false, false, false, false, false, false]
+        );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(
+            uses(&dir, &Default::default()),
+            [false, false, false, false, false, false, false, false, false, false, false, false, false]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
