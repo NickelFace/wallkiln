@@ -17,9 +17,7 @@ optdepends=('qt6-webengine: web wallpapers'
             'zip: export'
             'unzip: import of ZIP archives'
             'kdialog: file dialogs'
-            'glib2: Remove sends library copies to the trash'
-            'wine: wallpapers that are Windows programs'
-            'xorg-server-xvfb: wallpapers that are Windows programs')
+            'glib2: Remove sends library copies to the trash')
 makedepends=('git' 'cargo' 'cmake' 'qt6-webengine')
 provides=('wallkiln')
 conflicts=('wallkiln')

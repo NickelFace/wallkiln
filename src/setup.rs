@@ -92,7 +92,7 @@ fn plan(checks: &[Check], manager: Manager, only_required: bool) -> Plan {
 fn print_plan(plan: &Plan, manager: Manager) {
     if !plan.install.is_empty() {
         println!("Will be installed with {}:", manager.name());
-        for group in [Group::Required, Group::Recommended, Group::Programs] {
+        for group in [Group::Required, Group::Recommended] {
             let these: Vec<_> = plan.install.iter().filter(|p| p.group == group).collect();
             if these.is_empty() {
                 continue;
@@ -278,14 +278,14 @@ mod tests {
             check(false, "pactl", Group::Recommended, &["pulseaudio-utils"]),
             check(false, "parec", Group::Recommended, &["pulseaudio-utils"]),
             check(false, "plasma", Group::Required, &[]),
-            check(false, "wine", Group::Programs, &["wine"]),
+            check(false, "zip", Group::Recommended, &["zip"]),
         ];
         let p = plan(&checks, Manager::Apt, false);
         assert_eq!(p.here, ["ffmpeg"]);
         assert_eq!(p.by_hand, [("plasma", "hint")]);
         assert_eq!(p.install.len(), 2);
         assert_eq!(p.install[0], Package { name: "pulseaudio-utils", group: Group::Recommended, for_: vec!["pactl", "parec"] });
-        assert_eq!(p.install[1].name, "wine");
+        assert_eq!(p.install[1].name, "zip");
 
         let only = plan(&checks, Manager::Apt, true);
         assert!(only.install.is_empty());
@@ -294,13 +294,13 @@ mod tests {
 
     #[test]
     fn it_installs_with_one_command_and_sudo_only_when_needed() {
-        let apt = commands(Manager::Apt, &["wine", "xvfb"], false);
+        let apt = commands(Manager::Apt, &["zip", "unzip"], false);
         assert_eq!(apt.len(), 2);
         assert!(apt.iter().all(|l| l[0] == "sudo"));
-        assert_eq!(apt[1][apt[1].len() - 2..], ["wine", "xvfb"]);
+        assert_eq!(apt[1][apt[1].len() - 2..], ["zip", "unzip"]);
         assert!(apt[1].contains(&"-y".to_string()));
-        let pacman = commands(Manager::Pacman, &["wine"], true);
-        assert_eq!(pacman, [vec!["pacman", "-S", "--needed", "--noconfirm", "wine"]]);
+        let pacman = commands(Manager::Pacman, &["zip"], true);
+        assert_eq!(pacman, [vec!["pacman", "-S", "--needed", "--noconfirm", "zip"]]);
     }
 
     #[test]
@@ -311,6 +311,6 @@ mod tests {
         }
         let by_hand: Vec<_> = checks.iter().filter(|c| c.apt.is_empty()).map(|c| c.what).collect();
         assert_eq!(by_hand.len(), 2, "{by_hand:?}");
-        assert!(checks.iter().any(|c| c.apt == ["wine"]) && checks.iter().any(|c| c.apt == ["xvfb"]));
+        assert!(checks.iter().any(|c| c.apt == ["zip"]));
     }
 }

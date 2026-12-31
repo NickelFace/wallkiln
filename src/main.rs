@@ -38,8 +38,6 @@ mod pkg;
 #[cfg(target_os = "linux")]
 mod plasma;
 mod playlist;
-#[cfg(target_os = "linux")]
-mod program;
 mod programs;
 #[cfg(target_os = "linux")]
 mod rules;
@@ -105,9 +103,6 @@ enum Command {
         /// One wallpaper over all screens together instead of a copy on each.
         #[arg(long, conflicts_with = "screen")]
         span: bool,
-        /// Allow a wallpaper that is a program (Windows) to run from now on
-        #[arg(long)]
-        allow_program: bool,
         /// Let a web wallpaper (Windows) use the internet from now on
         #[arg(long)]
         allow_internet: bool,
@@ -383,7 +378,7 @@ fn main() -> Result<()> {
     let cli = if double_clicked { Cli::parse_from(["wallkiln", "gui"]) } else { Cli::parse() };
 
     match cli.command {
-        Command::Run { path, screen, span, allow_program, allow_internet } => {
+        Command::Run { path, screen, span, allow_internet } => {
             if span {
                 plasma::span_screens();
             }
@@ -397,7 +392,7 @@ fn main() -> Result<()> {
             if is_video {
                 run_video(&path, None)?;
             } else if path.join("project.json").is_file() {
-                run_we_wallpaper(&path, allow_program, allow_internet)?;
+                run_we_wallpaper(&path, allow_internet)?;
             } else {
                 anyhow::bail!("{} is neither a wallpaper folder with project.json nor a video", path.display());
             }
@@ -406,7 +401,7 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::Refresh { path } => {
             plasma::only_refresh();
-            run_we_wallpaper(&path, false, false)?
+            run_we_wallpaper(&path, false)?
         }
 
         Command::Convert { src, out } => {
@@ -437,11 +432,7 @@ fn main() -> Result<()> {
         #[cfg(unix)]
         Command::Live { path, shm, .. } => {
             let shm = shm.context("--shm is needed")?;
-            if program::program(&library::resolve_preset(&path).0).is_some() {
-                program::live(&path, &shm)?
-            } else {
-                animate::live(&path, &shm)?
-            }
+            animate::live(&path, &shm)?
         }
         #[cfg(windows)]
         Command::Live { path, window, .. } => animate::live_window(&path, window.context("--window is needed")?)?,
@@ -639,13 +630,11 @@ fn main() -> Result<()> {
 
 // ── Wallpaper runners ─────────────────────────────────────────────────────────
 
-fn run_we_wallpaper(original: &std::path::Path, allow_program: bool, allow_internet: bool) -> Result<()> {
+fn run_we_wallpaper(original: &std::path::Path, allow_internet: bool) -> Result<()> {
     let (path, _) = library::resolve_preset(original);
     let path = path.as_path();
     let project = library::read_project(path)?;
     let file = project["file"].as_str().map(str::to_owned);
-    #[cfg(not(windows))]
-    let _ = allow_program;
 
     let we_type = library::project_kind(&project);
     match we_type.as_str() {
@@ -662,21 +651,8 @@ fn run_we_wallpaper(original: &std::path::Path, allow_program: bool, allow_inter
                 ),
             }
         }
-        #[cfg(windows)]
         "application" => {
-            let file = file.context("project.json names no program")?;
-            let program = library::inside(path, &file).context("the program is missing or lies outside the wallpaper folder")?;
-            anyhow::ensure!(
-                program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")),
-                "{} is not a Windows program",
-                program.display()
-            );
-            if allow_program {
-                win::allow_program(&program)?;
-            }
-            plasma::apply_program(&program)?;
-            log::info!("Program set as the wallpaper");
-            Ok(())
+            anyhow::bail!("this wallpaper is a program (.exe): WallKiln does not run those, as they can do anything on this computer")
         }
         "video" => {
             if let Some(vp) = file.as_deref().and_then(|f| library::inside(path, f)) {
@@ -751,12 +727,6 @@ fn run_we_wallpaper(original: &std::path::Path, allow_program: bool, allow_inter
             }
             plasma::apply_image(&picture.canonicalize()?)?;
             log::info!("Picture set as the wallpaper");
-            Ok(())
-        }
-        #[cfg(target_os = "linux")]
-        "application" => {
-            program::apply_to_plasma(original)?;
-            log::info!("Program set as the wallpaper");
             Ok(())
         }
         // Refuse instead of covering the desktop with a placeholder.

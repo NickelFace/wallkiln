@@ -9,7 +9,6 @@
 | `wallkiln gui` | Opens the window. `--minimized` starts it small, `--restore` applies the last wallpaper again |
 | `wallkiln tray` | Only the tray icon |
 | `wallkiln run <folder or video>` | Applies a wallpaper. `--screen <n>` for one screen, counted from 0, `--span` for one wallpaper over all screens together |
-| `wallkiln run <folder> --allow-program` | Windows: lets this program run from now on |
 | `wallkiln run <folder> --allow-internet` | Windows: lets this page use the internet from now on |
 | `wallkiln pause`, `wallkiln resume` | Pauses every wallpaper, and lets them play again. `pause --toggle` does the one or the other, for a keyboard shortcut |
 | `wallkiln mute`, `wallkiln unmute` | Turns the sound of wallpapers off and on. `mute --toggle` for a keyboard shortcut |

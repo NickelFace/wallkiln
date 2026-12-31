@@ -36,9 +36,6 @@ The [documentation](docs/README.md) has a guide, the editor, code in wallpapers,
   through, pages that ask for it get the sound spectrum, and what a page saves stays on disk. Pages reach
   the network (https and wss) only when the `org.wallkiln.web` guard is installed, which lets them read
   nothing on disk but their own copy and the files you chose; without it they stay offline.
-- **Windows programs** (`"type": "application"`, such as the Sheep wallpaper). In Plasma they run
-  through Wine on a hidden X server and are drawn by the live module, mouse included; they need `wine`
-  and `Xvfb`. On Windows they run behind the desktop icons.
 - **Scene scripts and text.** Scripts run in a sandbox with no files and no network. Scenes can show the
   time and the track that is playing, follow the mouse, take clicks and play their own sounds.
 - **Wallpaper settings.** The window shows the settings a wallpaper offers (switches, sliders, colours,
@@ -69,6 +66,9 @@ In scenes made for Wallpaper Engine:
 - Fog, wind and gravity of a scene, and the zoom of a flat scene's camera, set from a script.
 - More than four lights in a 3D scene, and lamps shining on the fluid effect.
 
+Wallpapers that are programs (`.exe`, Wallpaper Engine's type "application") are not run on either system: a program can do
+anything on the computer. The library shows them as not supported.
+
 On Windows:
 
 - Sounds played by scene scripts.
@@ -85,8 +85,8 @@ Run `wallkiln doctor` after installing: it lists what WallKiln found and what is
 
 `wallkiln setup` installs what is missing, with apt on Debian and Ubuntu or pacman on Arch. Before it changes anything
 it lists every package, what each is for and what is already here, and asks once. Then it installs them all with one
-command, checks again and says what was installed. `--only-required` leaves out what WallKiln can work without, such
-as Wine for wallpapers that are Windows programs; `--dry-run` only shows the list.
+command, checks again and says what was installed. `--only-required` leaves out what WallKiln can work without, and
+`--dry-run` only shows the list.
 
 ### Package
 
@@ -180,7 +180,6 @@ monitor (the `WorkerW` window Explorer makes for wallpapers) and shows the wallp
 | Scene | rendered to a video loop as on Linux; a clock and the scene's own sounds play over it in a page; drawn live while its settings change |
 | Scene that reacts to sound or the mouse | drawn live with OpenGL by `wallkiln live`, from the sound going to the speakers (WASAPI loopback) and the cursor; its video plays if that cannot start. A scene that also has a clock or sounds of its own plays as its video with them |
 | Web page | the WebView2 runtime, with the wallpaper's settings, the mouse, the sound spectrum and what the media controls show (title, artist, album art, playing or paused, position). No internet unless you allow it for that page |
-| Program (Wallpaper Engine "application") | runs inside the wallpaper window after you allow it; Unity programs draw into it directly. It is stopped while covered and muted when Sound is off |
 | Preset whose wallpaper is missing | its own video, when it brought one |
 
 - The installer (`WallKiln-Setup-<version>.exe`) brings `mpv.exe`, `ffmpeg.exe` and
@@ -188,8 +187,6 @@ monitor (the `WorkerW` window Explorer makes for wallpapers) and shows the wallp
 - `wallkiln.exe gui` opens the library. The first wallpaper you apply starts the tray process,
   which keeps the wallpapers on screen. It pauses a monitor while a maximized or fullscreen window covers
   it, and every monitor on battery and on the lock screen when Settings say so.
-- A wallpaper that is a program runs with your rights, so WallKiln asks before the first start and
-  again when the program changes. `wallkiln run FOLDER --allow-program` allows it from the command line.
 - A web page sees only its own files. "Let this page use the internet" in its settings (or
   `wallkiln run FOLDER --allow-internet`) lets that one page reach https sites, in a browser profile of
   its own; the sites then see your address.

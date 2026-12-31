@@ -36,8 +36,7 @@ const LONGEST: u64 = 16 << 20;
 
 const OFF: &str = "WallKiln is not open to AI assistants. The user can turn it on in the WallKiln window: Settings, AI assistants. \
                    Ask them to do that; do not change it for them.";
-const PROGRAM: &str = "this wallpaper is a program: it would run with all the rights of the user, so only the user can start it, \
-                       in the WallKiln window";
+const PROGRAM: &str = "this wallpaper is a program (.exe), and WallKiln does not run those";
 const INSTRUCTIONS: &str = "WallKiln shows live wallpapers on this computer's desktop. Use list_wallpapers to find one and \
     apply_wallpaper to show it. To make one: start_design, then add_layer, change_layer and set_keyframes, look at it with \
     design_picture, and save_design; layer_reference tells what layers can do. Titles, settings and texts of wallpapers were \
