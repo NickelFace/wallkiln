@@ -27,6 +27,9 @@ pub struct Storage {
     confirm: Option<(PathBuf, usize, u64)>,
     moving: Option<(Child, progress::Progress)>,
     doubles: Option<Vec<Double>>,
+    /// Second copies are being removed, and whether to look once more after that.
+    cleaning: Option<std::sync::mpsc::Receiver<Option<Vec<crate::duplicates::Second>>>>,
+    clean_again: bool,
     /// The marked doubles are to be put into the trash: to be confirmed.
     sure: bool,
 }
@@ -120,37 +123,55 @@ impl WallkilnApp {
     /// The same wallpaper in several folders of the library: all of them but
     /// the one that stays.
     fn find_second_copies(&self, all: &[(PathBuf, String, String)]) -> Vec<Double> {
-        let mut own: Vec<_> = all.iter().filter(|(p, _, _)| in_library(p)).collect();
-        // First, and so kept: what is in use, then what has settings of the user.
-        let screens: Vec<String> = crate::plasma::shown().into_iter().filter_map(|(_, what)| what).collect();
-        let listed = crate::gui::listed();
-        let mut used: Vec<&PathBuf> = listed.iter().filter(|l| screens.iter().any(|s| l.is_shown_by(s))).map(|l| &l.folder).collect();
-        used.extend(&self.playlist);
-        own.sort_by_key(|(p, _, _)| (!used.contains(&p), !crate::we::user_file(p).is_some_and(|f| f.is_file()), p.clone()));
-        own.dedup_by(|a, b| a.0 == b.0);
-        let mut kept: Vec<&PathBuf> = Vec::new();
-        let mut found = Vec::new();
-        for (path, title, _) in own {
-            let Some(other) = kept.iter().find(|k| crate::storage::same_wallpaper(k, path)) else {
-                kept.push(path);
-                continue;
-            };
-            // On another screen, or in the playlist.
-            if used.contains(&path) {
-                continue;
-            }
-            let name = other.file_name().unwrap_or_default().to_string_lossy();
-            found.push(Double {
-                bytes: crate::storage::bytes(path),
-                path: path.clone(),
-                title: title.clone(),
-                kept: Some(other.to_path_buf()),
-                note: tf!("the same as {name}", name = name),
-                own_files: false,
-                marked: false,
-            });
+        let folders: Vec<PathBuf> = all.iter().map(|a| a.0.clone()).filter(|p| in_library(p)).collect();
+        let used = crate::duplicates::in_use(&folders).0;
+        let double = |s: crate::duplicates::Second| {
+            let title = all.iter().find(|a| a.0 == s.path).map(|a| a.1.clone()).unwrap_or_default();
+            let note = tf!("the same as {name}", name = s.kept.file_name().unwrap_or_default().to_string_lossy());
+            Double { bytes: crate::storage::bytes(&s.path), path: s.path, title, kept: Some(s.kept), note, own_files: false, marked: false }
+        };
+        crate::duplicates::find(&folders, &used).into_iter().map(double).collect()
+    }
+
+    /// Look for second copies in the whole library and put them into the
+    /// trash, off the drawing thread: comparing files can take a while.
+    pub(super) fn clean_duplicates(&mut self) {
+        if self.storage.cleaning.is_some() {
+            self.storage.clean_again = true;
+            return;
         }
-        found
+        let Some(root) = crate::library::root() else { return };
+        let (send, receive) = std::sync::mpsc::channel();
+        self.storage.cleaning = Some(receive);
+        std::thread::spawn(move || send.send(crate::duplicates::clean(&root)));
+    }
+
+    pub(super) fn follow_cleaning(&mut self, ctx: &egui::Context) {
+        let Some(cleaning) = &self.storage.cleaning else { return };
+        let done = match cleaning.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                return;
+            }
+            done => done.ok().flatten(),
+        };
+        self.storage.cleaning = None;
+        if let Some(removed) = done {
+            self.state.duplicates_cleaned = true;
+            let selected = self.selected.and_then(|i| self.library.get(i)).map(|e| e.path.clone());
+            for second in &removed {
+                self.drop_entry(&second.path);
+            }
+            if !removed.is_empty() {
+                let selected = selected.map(|s| crate::duplicates::now_at(s, &removed));
+                self.selected = selected.and_then(|s| self.library.iter().position(|e| e.path == s));
+                self.status_msg = tf!("Duplicates put into the trash: {count}", count = removed.len());
+            }
+            self.sync_state();
+        }
+        if std::mem::take(&mut self.storage.clean_again) {
+            self.clean_duplicates();
+        }
     }
 
     pub(super) fn draw_storage(&mut self, ctx: &egui::Context) {

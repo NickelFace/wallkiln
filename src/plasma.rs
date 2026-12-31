@@ -743,6 +743,19 @@ pub fn screens() -> Vec<Screen> {
     evaluate(script).map(|o| parse_screens(&o)).unwrap_or_default()
 }
 
+/// What all desktops show, also those of other activities; `None` when Plasma does not say.
+pub fn shown_anywhere() -> Option<Vec<String>> {
+    if !is_plasma() {
+        return None;
+    }
+    let script = "print(JSON.stringify(desktops().map(d => { \
+        d.currentConfigGroup = ['Wallpaper', d.wallpaperPlugin, 'General']; \
+        return ['WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k))); })))";
+    let all: Vec<Vec<String>> = serde_json::from_str(evaluate(script).ok()?.trim()).ok()?;
+    let all: Vec<String> = all.iter().map(|d| d.iter().map(|w| crate::editor::decode(w)).collect::<Vec<_>>().join("\n")).collect();
+    (!all.is_empty()).then_some(all)
+}
+
 /// The screens, and for each the paths of what WallKiln shows there.
 pub fn shown() -> Vec<(Screen, Option<String>)> {
     let script = "print(JSON.stringify(desktops().filter(d => d.screen >= 0).map(d => { \

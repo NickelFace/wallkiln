@@ -291,8 +291,10 @@ impl Server {
                     new.retain(|f| f.starts_with(&self.root));
                     new.extend(crate::library::keep(&outside, &self.root)?);
                 }
+                let removed = crate::duplicates::clean(&self.root).unwrap_or_default();
+                let new: Vec<PathBuf> = new.into_iter().map(|f| crate::duplicates::now_at(f, &removed)).collect();
                 let imported: Vec<Value> = crate::gui::listed().iter().filter(|l| new.contains(&l.folder)).map(Listed::brief).collect();
-                Ok(Said::Data(json!({ "imported": imported })))
+                Ok(Said::Data(json!({ "imported": imported, "duplicates_put_into_the_trash": removed.len() })))
             }
             "export_wallpaper" => export(need("wallpaper")?, need("path")?, allowed),
             _ => design::call(self, name, args, allowed),

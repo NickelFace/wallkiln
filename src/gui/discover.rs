@@ -129,6 +129,7 @@ impl WallkilnApp {
                 self.filter = filter;
                 self.status_msg = tf!("{title} is in the library.", title = title);
                 self.find_downloaded();
+                self.clean_duplicates();
             }
             Err(e) => self.status_msg = format!("{title}: {e}"),
         }

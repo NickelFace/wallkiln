@@ -90,7 +90,7 @@ signature fits the key built into WallKiln.
 | Lights follow the wallpaper | Linux: web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs [OpenRGB](https://openrgb.org) running with its SDK server on (in OpenRGB: **SDK Server → Start Server**). Off unless you turn it on |
 | Look for updates | Looks at WallKiln's releases on GitHub once an hour, from the tray and from the window. A newer one that is signed brings the **Update** button and, once for each version, a notification. See [Updates](#updates) |
 | Library folder | Move the library to another disk. Copies are checked before the old ones go to the trash |
-| Duplicates | Find wallpapers that are in the library twice, or in Steam too. What you download or add is not put there a second time |
+| Duplicates | Find wallpapers that are in the library twice, or in Steam too. After each download and import WallKiln itself puts second copies inside the library into the trash; copies of what Steam has are only listed here |
 | AI assistants | See [AI assistants](ai-assistants.md) |
 
 A wallpaper also pauses while a maximized or full-screen window covers its monitor.

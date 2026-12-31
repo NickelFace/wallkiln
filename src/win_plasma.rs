@@ -457,6 +457,25 @@ pub fn shown() -> Vec<(Screen, Option<String>)> {
     screens().into_iter().map(|s| (s.clone(), crate::win::shown_on(s.index))).collect()
 }
 
+/// What all screens show, also those that are not connected now; `None` when the list cannot be read.
+pub fn shown_anywhere() -> Option<Vec<String>> {
+    fn texts(value: &serde_json::Value, found: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(s) => found.push(s.clone()),
+            serde_json::Value::Array(a) => a.iter().for_each(|v| texts(v, found)),
+            serde_json::Value::Object(o) => o.values().for_each(|v| texts(v, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    match crate::win::shown_text() {
+        Some(text) => texts(&serde_json::from_str(&text).ok()?, &mut found),
+        None if crate::win::nothing_shown_yet() => {}
+        None => return None,
+    }
+    Some(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

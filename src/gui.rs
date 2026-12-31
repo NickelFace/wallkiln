@@ -49,6 +49,9 @@ struct GuiState {
     /// Names the user gave to wallpapers.
     #[serde(default)]
     names: std::collections::BTreeMap<PathBuf, String>,
+    /// The duplicates from before WallKiln removed them by itself are gone.
+    #[serde(default)]
+    duplicates_cleaned: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -340,6 +343,9 @@ impl WallkilnApp {
         }
 
         app.load_library();
+        if !state.duplicates_cleaned {
+            app.clean_duplicates();
+        }
         if state.settings.look_for_updates {
             app.update.ask(&cc.egui_ctx);
         }
@@ -1775,8 +1781,13 @@ impl eframe::App for WallkilnApp {
         }
         if let Some(added) = self.importing.as_ref().and_then(|r| r.try_recv().ok()) {
             self.importing = None;
+            let fine = added.is_ok();
             self.show_imported(added);
+            if fine {
+                self.clean_duplicates();
+            }
         }
+        self.follow_cleaning(ctx);
         self.read_edited();
         if self.importing.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -2367,6 +2378,11 @@ pub fn listed() -> Vec<crate::mcp::Listed> {
 
 fn gui_state_path() -> PathBuf {
     dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("wallkiln").join("gui.json")
+}
+
+/// What was applied last: it comes back at the next login.
+pub fn last_applied() -> Option<PathBuf> {
+    load_gui_state().last_applied
 }
 
 fn load_gui_state() -> GuiState {

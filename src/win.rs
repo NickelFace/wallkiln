@@ -406,6 +406,11 @@ pub fn shown_text() -> Option<String> {
     std::fs::read_to_string(Shown::path()).ok()
 }
 
+/// No wallpaper was ever applied.
+pub fn nothing_shown_yet() -> bool {
+    matches!(Shown::path().try_exists(), Ok(false))
+}
+
 // ── Wallpaper programs need the user's yes ────────────────────────────────────
 
 /// A program the user allowed to run as a wallpaper, as it was then.

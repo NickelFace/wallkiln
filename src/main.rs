@@ -26,6 +26,7 @@ mod compose;
 mod config;
 mod desktop;
 mod doctor;
+mod duplicates;
 mod editor;
 mod fx;
 mod gui;
@@ -499,8 +500,17 @@ fn main() -> Result<()> {
 
         Command::Add { path } => {
             let root = library::root().context("no data directory")?;
-            for folder in library::import(&path, &root)? {
-                println!("{}", folder.display());
+            let added = library::import(&path, &root)?;
+            let removed = duplicates::clean(&root).unwrap_or_default();
+            let mut shown: Vec<PathBuf> = Vec::new();
+            for folder in added.into_iter().map(|f| duplicates::now_at(f, &removed)) {
+                if !shown.contains(&folder) {
+                    println!("{}", folder.display());
+                    shown.push(folder);
+                }
+            }
+            if !removed.is_empty() {
+                eprintln!("duplicates put into the trash: {}", removed.len());
             }
         }
 
