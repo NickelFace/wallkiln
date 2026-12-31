@@ -4004,6 +4004,8 @@ dependencies = [
  "sha2",
  "toml 1.2.3+spec-1.1.0",
  "tray-icon",
+ "wayland-client",
+ "wayland-protocols",
  "webview2-com",
  "windows 0.61.3",
  "windows-core 0.61.2",

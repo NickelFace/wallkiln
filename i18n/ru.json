@@ -997,5 +997,10 @@
  "Boiling over": "Кипение",
  "Show it as it is": "Показать как есть",
  "Show it as in a mirror": "Отразить зеркально",
- "The display cannot be turned around: {e}": "Не удалось отразить экран: {e}"
+ "The display cannot be turned around: {e}": "Не удалось отразить экран: {e}",
+ "Screensaver:": "Заставка:",
+ "The wallpapers come before all windows while nobody uses the computer. The tray icon has to run": "Обои выходят поверх всех окон, пока компьютером никто не пользуется. Нужен значок в трее",
+ "After {n} min": "Через {n} мин",
+ "Show now": "Показать сейчас",
+ "No screen shows a wallpaper of WallKiln.": "Ни на одном экране нет обоев WallKiln."
 }

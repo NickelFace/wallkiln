@@ -997,5 +997,10 @@
  "Boiling over": "沸腾",
  "Show it as it is": "恢复原样",
  "Show it as in a mirror": "镜像显示",
- "The display cannot be turned around: {e}": "无法镜像显示器：{e}"
+ "The display cannot be turned around: {e}": "无法镜像显示器：{e}",
+ "Screensaver:": "屏幕保护：",
+ "The wallpapers come before all windows while nobody uses the computer. The tray icon has to run": "无人使用电脑时，壁纸显示在所有窗口之上。需要运行托盘图标",
+ "After {n} min": "{n} 分钟后",
+ "Show now": "立即显示",
+ "No screen shows a wallpaper of WallKiln.": "没有屏幕显示 WallKiln 壁纸。"
 }

@@ -80,6 +80,10 @@ pub struct Config {
     #[serde(default = "default_transition_ms")]
     pub transition_ms: u32,
 
+    /// Minutes without the mouse and the keyboard after which the wallpapers come before all windows; 0: never.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub screensaver_minutes: u32,
+
     /// Screens that show their wallpaper as in a mirror, by number.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flipped_screens: Vec<u32>,
@@ -172,6 +176,9 @@ fn default_size() -> u32 {
 fn default_cache() -> u32 {
     2
 }
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
 fn default_transition_ms() -> u32 {
     1500
 }
@@ -197,6 +204,7 @@ impl Default for Config {
             pause_on_lock: true,
             transition: String::new(),
             transition_ms: default_transition_ms(),
+            screensaver_minutes: 0,
             flipped_screens: Vec::new(),
             language: default_language(),
             lights: false,

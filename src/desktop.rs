@@ -248,6 +248,7 @@ pub fn run_tray() -> Result<()> {
     // At login the panel may not be ready yet; wait for it.
     let tray = Tray.assume_sni_available(true).spawn().context("creating the tray icon")?;
     std::thread::spawn(watch_for_updates);
+    std::thread::spawn(crate::saver::watch);
     std::thread::spawn(crate::playlist::watch);
     // The menu says which program the wallpapers are paused for.
     crate::programs::watch(move || {

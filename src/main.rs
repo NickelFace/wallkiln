@@ -56,6 +56,8 @@ mod model;
 #[path = "win_plasma.rs"]
 mod plasma;
 mod puppet;
+#[cfg(target_os = "linux")]
+mod saver;
 mod script;
 #[cfg_attr(windows, path = "win_shortcut.rs")]
 mod shortcut;
@@ -185,6 +187,10 @@ enum Command {
         #[arg(long, hide = true)]
         data: Option<String>,
     },
+
+    /// Show the wallpapers over all windows until a key is pressed or the mouse moves.
+    #[cfg(target_os = "linux")]
+    Saver,
 
     /// Write the spectrum of the sound that is playing for a web wallpaper
     /// (the Plasma plugin starts this itself, when the page asks for it).
@@ -469,6 +475,12 @@ fn main() -> Result<()> {
                 None => None,
             };
             plasma::play(at, open.as_deref(), data.as_deref())?
+        }
+        #[cfg(target_os = "linux")]
+        Command::Saver => {
+            if let Some(mut child) = plasma::saver()? {
+                child.wait()?;
+            }
         }
         #[cfg(not(target_os = "linux"))]
         Command::Play { .. } => anyhow::bail!("games open in a window of their own only in KDE Plasma"),
