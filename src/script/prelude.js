@@ -384,7 +384,60 @@
             if (layers.indexOf(layer) !== from) order();
             return true;
         },
+        // The animation of one of the scene's own settings, by its name or the setting's.
+        getAnimation(name) {
+            if (name === undefined) return sceneAnimations[0] && sceneAnimations[0].animation;
+            const found = sceneAnimations.find((a) => a.animation.name === name || a.setting === name);
+            return found && found.animation;
+        },
+        getCameraTransforms() {
+            const c = camera;
+            return { eye: c.eye.copy(), center: c.center.copy(), up: c.up.copy(), zoom: c.zoom };
+        },
+        setCameraTransforms(to) {
+            if (!to || typeof to !== "object") return false;
+            for (const k of ["eye", "center", "up"]) {
+                const v = to[k] === undefined || to[k] === null ? camera[k] : new Vec3(to[k]);
+                if (v.isFinite()) camera[k] = v;
+            }
+            if (Number.isFinite(to.zoom) && to.zoom > 0) camera.zoom = +to.zoom;
+            emit("camera", camera.eye.toArray(), camera.center.toArray(), camera.up.toArray(), camera.zoom);
+            return true;
+        },
     };
+    const camera = { eye: new Vec3(0, 0, 1), center: new Vec3(0, 0, 0), up: new Vec3(0, 1, 0), zoom: 1 };
+    const sceneAnimations = [];
+
+    // The scene's own settings (`general` in scene.json), with their defaults.
+    const SETTINGS = {
+        bloom: false, bloomstrength: 2, bloomthreshold: 0.65, bloomtint: "1 1 1",
+        clearcolor: "0 0 0", ambientcolor: "0.3 0.3 0.3", skylightcolor: "0.3 0.3 0.3",
+        fov: 50, nearz: 0.01, farz: 10000, camerafade: false,
+        camerashake: false, camerashakespeed: 3, camerashakeamplitude: 0.5, camerashakeroughness: 1,
+        cameraparallax: false, cameraparallaxamount: 0.5, cameraparallaxdelay: 0.1, cameraparallaxmouseinfluence: 0.5,
+    };
+    const settings = {};
+    // The value of a setting as its kind; `undefined` for what does not fit.
+    function setting(k, v) {
+        const like = SETTINGS[k];
+        if (v === undefined || v === null) return undefined;
+        if (typeof like === "boolean") return typeof v === "boolean" ? v : typeof v === "number" ? v !== 0 : undefined;
+        if (typeof like === "number") return typeof v !== "object" && Number.isFinite(+v) ? +v : undefined;
+        const to = new Vec3(v);
+        return to.isFinite() ? to : undefined;
+    }
+    for (const k in SETTINGS) {
+        Object.defineProperty(scene, k, {
+            enumerable: true,
+            get: () => copyOf(settings[k]),
+            set(v) {
+                const to = setting(k, v), now = settings[k];
+                if (to === undefined || to === now || (to.equals && to.equals(now))) return;
+                settings[k] = to;
+                emit("scene", k, to.toArray ? to.toArray() : to);
+            },
+        });
+    }
 
     // ── The engine ─────────────────────────────────────────────────────────
     let host = { sizes: {}, settings: {} };
@@ -506,7 +559,7 @@
     // Every script sits on one value: it gets the value and may return a new one.
     function attach(layer, value, where, object, read, write) {
         if (!value || typeof value !== "object" || typeof value.script !== "string") return;
-        const script = { layer, where: `${layer.name || layer.id}: ${where}`, read, write };
+        const script = { layer, where: `${layer ? layer.name || layer.id : "the scene"}: ${where}`, read, write };
         try {
             script.exports = compile(value.script)(MODULES, layer, object, propertiesBuilder(value.scriptproperties || {}));
         } catch (e) {
@@ -514,7 +567,7 @@
             return;
         }
         scripts.push(script);
-        if (["cursorEnter", "cursorLeave", "cursorMove", "cursorDown", "cursorUp", "cursorClick"].some((e) => script.exports[e])) layer._handlers.push(script);
+        if (layer && ["cursorEnter", "cursorLeave", "cursorMove", "cursorDown", "cursorUp", "cursorClick"].some((e) => script.exports[e])) layer._handlers.push(script);
     }
     function animate(value, write) {
         if (!value || typeof value !== "object" || !value.animation) return undefined;
@@ -550,6 +603,18 @@
                 }
             });
         });
+    }
+
+    // Scripts and animations of the scene's own settings: they have no layer, `thisObject` is the scene.
+    function wireScene(general) {
+        for (const k of Object.keys(general)) {
+            if (!(k in SETTINGS)) continue;
+            const write = (x) => { scene[k] = x; };
+            const animation = animate(general[k], write);
+            if (animation) sceneAnimations.push({ setting: k, animation });
+            const self = animation ? Object.create(scene, { getAnimation: { value: () => animation } }) : scene;
+            attach(undefined, general[k], k, self, () => scene[k], write);
+        }
     }
 
     function give(script, event) {
@@ -639,6 +704,10 @@
         if (typeof host.clock === "number") fakeClock(host.clock);
         Object.assign(global, { Vec2, Vec3, Vec4, MediaPlaybackEvent, engine, input, shared, localStorage, console, thisScene: scene });
         input.cursorWorldPosition = new Vec3(host.canvas[0] / 2, host.canvas[1] / 2, 0);
+        const general = host.general || {};
+        for (const k in SETTINGS) settings[k] = setting(k, plain(general[k])) ?? setting(k, SETTINGS[k]);
+        for (const k of ["eye", "center", "up"]) camera[k] = vec3((host.camera || {})[k], camera[k]);
+        camera.zoom = numbers(plain(general.zoom))[0] || 1;
         nextId = 1 + host.objects.reduce((m, o) => Math.max(m, o.id || 0), 0);
         for (const o of host.objects) {
             if (typeof o.id !== "number") o.id = nextId++;
@@ -648,6 +717,7 @@
         }
         // Scripts find each other's layers, so all layers exist first.
         layers.slice().forEach(wire);
+        wireScene(general);
         // `shared` functions come from other scripts' first lines, so every
         // script has been loaded before the first `init`.
         for (const s of scripts.slice()) give(s, "init");
