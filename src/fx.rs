@@ -28,6 +28,8 @@ pub struct Gpu {
 #[derive(Clone, Copy)]
 pub struct MeshBuf {
     vao: glow::VertexArray,
+    vertices: glow::Buffer,
+    indices: glow::Buffer,
     count: i32,
 }
 
@@ -39,6 +41,11 @@ pub struct Depth {
     pub cull: bool,
     /// Drawn in a mirror, which turns the winding around once more.
     pub mirror: bool,
+}
+
+impl Depth {
+    /// For flat pictures: no depth buffer, both sides seen.
+    pub const NONE: Depth = Depth { test: false, write: false, cull: false, mirror: false };
 }
 
 /// Vertex attributes after position (0) and texture coordinates (1).
@@ -412,7 +419,25 @@ impl Gpu {
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(indices), glow::STATIC_DRAW);
             gl.bind_vertex_array(Some(self.quad));
-            Ok(MeshBuf { vao, count: indices.len() as i32 })
+            Ok(MeshBuf { vao, vertices: vbo, indices: ibo, count: indices.len() as i32 })
+        }
+    }
+
+    /// Give triangles new vertices, as many as they had.
+    pub fn refill(&self, mesh: MeshBuf, vertices: &[f32]) {
+        // SAFETY: the buffer belongs to this context and is filled from a slice of the given size.
+        unsafe {
+            self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(mesh.vertices));
+            self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(vertices), glow::STREAM_DRAW);
+        }
+    }
+
+    pub fn forget_mesh(&self, mesh: MeshBuf) {
+        // SAFETY: they belong to this context.
+        unsafe {
+            self.gl.delete_vertex_array(mesh.vao);
+            self.gl.delete_buffer(mesh.vertices);
+            self.gl.delete_buffer(mesh.indices);
         }
     }
 

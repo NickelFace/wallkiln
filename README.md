@@ -62,7 +62,8 @@ Videos, pictures, GIFs and web pages play on both systems. These parts are missi
 
 In scenes made for Wallpaper Engine:
 
-- Skeletons: bones and animations of 3D models, and puppet warp. The picture or model is shown without that movement.
+- Bones and animations of 3D models: the model is shown without that movement. Pictures with bones (puppet warp) do move,
+  but bones that should swing by themselves only follow the others, and other layers cannot be fixed to a bone.
 - Some particle steps. 28 kinds work, and the others are left out.
 - Scripts that move bones.
 - Fog, wind and gravity of a scene, and the zoom of a flat scene's camera, set from a script.

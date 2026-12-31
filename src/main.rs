@@ -54,6 +54,7 @@ mod model;
 #[cfg(windows)]
 #[path = "win_plasma.rs"]
 mod plasma;
+mod puppet;
 mod script;
 #[cfg_attr(windows, path = "win_shortcut.rs")]
 mod shortcut;

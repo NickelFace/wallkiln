@@ -11,6 +11,7 @@
 //! drawing anything, so it is cheap enough for every card of the library.
 
 use crate::compose::package_path;
+use crate::puppet::Puppet;
 use crate::we::{plain, Files};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -241,6 +242,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
     let mut children = BTreeSet::new();
     let mut videos = BTreeSet::new();
     let mut skeletons = BTreeSet::new();
+    let mut swinging = BTreeSet::new();
     let mut effects = BTreeSet::new();
 
     if plain(&root["general"]["cameraparallax"]).as_bool() == Some(true) {
@@ -295,8 +297,12 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
                 material_shaders(&files, m, &Value::Null, &mut shaders);
                 video |= material_has_video(&files, m);
             }
-            if model["puppet"].as_str().is_some_and(moves) {
-                skeletons.insert(name.clone());
+            if let Some(data) = model["puppet"].as_str().and_then(|p| files.get(p)) {
+                match Puppet::read(&data) {
+                    Ok(p) if p.swings => drop(swinging.insert(name.clone())),
+                    Err(_) if crate::model::has_animations(&data) => drop(skeletons.insert(name.clone())),
+                    _ => {}
+                }
             }
         }
         for effect in object["effects"].as_array().into_iter().flatten() {
@@ -380,6 +386,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
     line("child particle systems left out", children);
     line("videos inside the scene left out", videos);
     line("movement of a skeleton left out", skeletons);
+    line("bones that swing by themselves only follow the others", swinging);
     line("effects left out", effects);
     (gaps, reacts)
 }
@@ -609,7 +616,7 @@ mod tests {
         assert_eq!(scene(1, 0, plain, true), ["videos inside the scene left out: Hero"]);
         put("materials/film.tex", &crate::tex::tests::film(b"\0\0\0\x18ftypisom", "", 0));
         assert_eq!(analyse(&dir).0, Vec::<String>::new());
-        assert_eq!(scene(0, 2, plain, true), ["movement of a skeleton left out: Hero"]);
+        assert_eq!(scene(0, 2, plain, true), ["movement of a skeleton left out: Hero"], "one that cannot be read");
         assert_eq!(scene(0, 0, copy, true), Vec::<String>::new());
         assert_eq!(scene(0, 0, unknown, true), ["effects left out: Hero"]);
         assert_eq!(scene(1, 2, unknown, false), Vec::<String>::new(), "a hidden layer is not missed");
