@@ -69,6 +69,8 @@ struct GuiSettings {
     /// Rendered scenes: frames per second (30 or 60) and the longer side.
     render_fps: u32,
     render_size: u32,
+    /// HDR scenes glow as with post-processing on Ultra.
+    hdr_glow: bool,
     /// How many gigabytes rendered scenes may take.
     video_cache_gb: u32,
     /// Code of the language (`i18n::LANGUAGES`); empty takes the settings file's.
@@ -94,6 +96,7 @@ impl Default for GuiSettings {
             pause_on_lock: true,
             render_fps: 30,
             render_size: 1920,
+            hdr_glow: false,
             video_cache_gb: 2,
             language: String::new(),
             playlist_minutes: 0,
@@ -1697,6 +1700,12 @@ impl WallkilnApp {
                         });
                     ui.end_row();
 
+                    ui.label(t!("Wide glow in HDR scenes:")).on_hover_text(t!(
+                        "HDR scenes get the wide, soft glow they have in Wallpaper Engine with post-processing on Ultra"
+                    ));
+                    ui.checkbox(&mut self.state.settings.hdr_glow, "");
+                    ui.end_row();
+
                     self.draw_storage_rows(ui);
 
                     ui.label(t!("Keep rendered scenes:"))
@@ -2421,6 +2430,7 @@ fn load_gui_state() -> GuiState {
         state.settings.playlist_minutes = cfg.playlist.minutes;
         state.settings.playlist_shuffle = cfg.playlist.shuffle;
         state.settings.lights = cfg.lights;
+        state.settings.hdr_glow = cfg.hdr_glow;
         state.settings.programs = cfg.programs;
     }
     state
@@ -2463,11 +2473,12 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
     if let Ok(mut cfg) = crate::config::Config::load(&cfg_path) {
         let changed = cfg.sound != settings.sound || cfg.sound_output != settings.sound_output;
         let pauses = cfg.pause_on_battery != settings.pause_on_battery || cfg.pause_on_lock != settings.pause_on_lock;
-        let quality = cfg.render_fps != settings.render_fps || cfg.render_size != settings.render_size;
+        let quality = cfg.render_fps != settings.render_fps || cfg.render_size != settings.render_size || cfg.hdr_glow != settings.hdr_glow;
         cfg.pause_on_battery = settings.pause_on_battery;
         cfg.pause_on_lock = settings.pause_on_lock;
         cfg.render_fps = settings.render_fps;
         cfg.render_size = settings.render_size;
+        cfg.hdr_glow = settings.hdr_glow;
         cfg.video_cache_gb = settings.video_cache_gb;
         cfg.playlist.minutes = settings.playlist_minutes;
         cfg.playlist.shuffle = settings.playlist_shuffle;

@@ -370,6 +370,8 @@
  "Saved {file}.{note}": "Збережено {file}.{note}",
  "Saved {saved} of {total} to {dir}{failed}.{note}": "Збережено {saved} із {total} до {dir}{failed}.{note}",
  "Saving…": "Збереження…",
+ "Wide glow in HDR scenes:": "Широке сяйво в HDR-сценах:",
+ "HDR scenes get the wide, soft glow they have in Wallpaper Engine with post-processing on Ultra": "HDR-сцени отримують широке м'яке сяйво, як у Wallpaper Engine з постобробкою Ultra",
  "Scene size:": "Розмір сцени:",
  "Scene smoothness:": "Плавність сцени:",
  "Scenes": "Сцени",

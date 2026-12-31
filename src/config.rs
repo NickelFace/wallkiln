@@ -40,6 +40,9 @@ pub struct Config {
     /// Frames per second of rendered scenes: 30 or 60.
     #[serde(default = "default_fps")]
     pub render_fps: u32,
+    /// Give HDR scenes the wide glow Wallpaper Engine gives them with post-processing on Ultra.
+    #[serde(default)]
+    pub hdr_glow: bool,
 
     /// The longer side of rendered scenes, in pixels.
     #[serde(default = "default_size")]
@@ -138,6 +141,7 @@ impl Default for Config {
             sound: false,
             sound_output: String::new(),
             render_fps: default_fps(),
+            hdr_glow: false,
             render_size: default_size(),
             video_cache_gb: default_cache(),
             ai: false,

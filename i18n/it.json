@@ -370,6 +370,8 @@
  "Saved {file}.{note}": "Salvato {file}.{note}",
  "Saved {saved} of {total} to {dir}{failed}.{note}": "Salvati {saved} di {total} in {dir}{failed}.{note}",
  "Saving…": "Salvataggio…",
+ "Wide glow in HDR scenes:": "Bagliore ampio nelle scene HDR:",
+ "HDR scenes get the wide, soft glow they have in Wallpaper Engine with post-processing on Ultra": "Le scene HDR ricevono il bagliore ampio e morbido che hanno in Wallpaper Engine con la post-elaborazione su Ultra",
  "Scene size:": "Dimensione della scena:",
  "Scene smoothness:": "Fluidità della scena:",
  "Scenes": "Scene",

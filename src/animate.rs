@@ -71,12 +71,14 @@ pub struct Quality {
     pub fps: u32,
     /// The longer side of the picture, at most.
     pub max_side: f32,
+    /// HDR scenes get the wide glow Wallpaper Engine gives them with post-processing on Ultra.
+    pub ultra: bool,
 }
 
 impl Quality {
     pub fn from_config() -> Quality {
         let cfg = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
-        Quality { fps: if cfg.render_fps >= 60 { 60 } else { 30 }, max_side: cfg.render_size.clamp(640, 3840) as f32 }
+        Quality { fps: if cfg.render_fps >= 60 { 60 } else { 30 }, max_side: cfg.render_size.clamp(640, 3840) as f32, ultra: cfg.hdr_glow }
     }
 }
 
@@ -956,6 +958,8 @@ void main() { v_uv = a_Position.xy * 0.5 + 0.5; gl_Position = vec4(a_Position.xy
 struct Bloom {
     /// A script may turn it off and on.
     on: bool,
+    /// Used in place of the rest in HDR scenes, if the user wants it.
+    hdr: Option<HdrBloom>,
     bright: glow::Program,
     blur: glow::Program,
     add: glow::Program,
@@ -975,6 +979,7 @@ impl Bloom {
         let (w, h) = (canvas.tex.w, canvas.tex.h);
         let mut bloom = Self {
             on: true,
+            hdr: if gpu.hdr.get() { Some(HdrBloom::of(gpu, canvas)?) } else { None },
             bright: gpu.program(
                 WHOLE,
                 "#version 130
@@ -1021,10 +1026,16 @@ void main() {
         self.strength = number("bloomstrength", 2.0);
         self.threshold = number("bloomthreshold", 0.65);
         self.tint = vec3(&general["bloomtint"], [1.0; 3]);
+        if let Some(hdr) = &mut self.hdr {
+            hdr.tune(general);
+        }
     }
 
     /// Add the glow of what is on `canvas` to it.
     fn draw(&self, gpu: &Gpu, canvas: Target) {
+        if let Some(hdr) = &self.hdr {
+            return hdr.draw(gpu, canvas, self.tint);
+        }
         let [a, b] = self.eighth;
         gpu.set(self.bright, "u_texel", &[1.0 / canvas.tex.w as f32, 1.0 / canvas.tex.h as f32]);
         gpu.set(self.bright, "u_glow", &[self.strength, self.threshold]);
@@ -1038,6 +1049,111 @@ void main() {
     }
 }
 
+/// Bloom of an HDR scene: what is brighter than the threshold, which may be brighter than white, is
+/// halved in size again and again, and every size is added to the one above it on the way back.
+struct HdrBloom {
+    bright: glow::Program,
+    scale: glow::Program,
+    /// From half the size of the canvas down.
+    sizes: Vec<Target>,
+    /// How many of them are used.
+    count: usize,
+    strength: f32,
+    /// Threshold, where its soft edge starts, how wide the edge is and what its square is multiplied by.
+    edge: [f32; 4],
+    scatter: f32,
+}
+
+impl HdrBloom {
+    /// How many sizes there are when the scene does not say.
+    const SIZES: f32 = 8.0;
+    const MOST: usize = 12;
+    /// Of a scene's strength. Measured on frames of Wallpaper Engine (Razer Bedroom), not documented: with it the glow is
+    /// within a few of 255 levels nearly everywhere.
+    const PART: f32 = 0.05;
+
+    fn of(gpu: &Gpu, canvas: Target) -> Result<Self> {
+        let mut sizes = Vec::new();
+        let (mut w, mut h) = (canvas.tex.w / 2, canvas.tex.h / 2);
+        while sizes.len() < Self::MOST && w.min(h) >= 2 {
+            sizes.push(gpu.target(w, h)?);
+            (w, h) = (w / 2, h / 2);
+        }
+        // Four points around the middle, `u_off` away from it.
+        const FOUR: &str = "#version 130
+uniform sampler2D g_Texture0; uniform vec2 u_off; in vec2 v_uv;
+vec3 four() {
+    return (texture2D(g_Texture0, v_uv - u_off).rgb + texture2D(g_Texture0, v_uv + u_off).rgb
+        + texture2D(g_Texture0, v_uv + vec2(-u_off.x, u_off.y)).rgb + texture2D(g_Texture0, v_uv + vec2(u_off.x, -u_off.y)).rgb) * 0.25;
+}";
+        Ok(Self {
+            // A pixel that is not a number would spread over the whole picture.
+            bright: gpu.program(
+                WHOLE,
+                &format!(
+                    "{FOUR}
+uniform vec4 u_edge; uniform vec3 u_tint;
+void main() {{
+    vec3 c = max(four(), vec3(0.0));
+    if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0);
+    float b = max(c.r, max(c.g, c.b));
+    float soft = clamp(b - u_edge.y, 0.0, u_edge.z);
+    float part = max(soft * soft * u_edge.w, b - u_edge.x) / max(b, 0.00001);
+    gl_FragColor = vec4(c * part * u_tint, 1.0);
+}}"
+                ),
+            )?,
+            scale: gpu
+                .program(WHOLE, &format!("{FOUR}\nuniform float u_part;\nvoid main() {{ gl_FragColor = vec4(four() * u_part, 1.0); }}"))?,
+            sizes,
+            count: 0,
+            strength: 0.0,
+            edge: [0.0; 4],
+            scatter: 0.0,
+        })
+    }
+
+    fn tune(&mut self, general: &Value) {
+        let number = |name: &str, default: f32| numbers(&general[name]).first().copied().unwrap_or(default);
+        self.count = (number("bloomhdriterations", Self::SIZES).clamp(1.0, Self::MOST as f32) as usize).min(self.sizes.len());
+        self.strength = number("bloomhdrstrength", 2.0) * Self::PART;
+        self.edge = soft_edge(number("bloomhdrthreshold", 1.0), number("bloomhdrfeather", 0.1));
+        self.scatter = number("bloomhdrscatter", 1.62);
+    }
+
+    fn draw(&self, gpu: &Gpu, canvas: Target, tint: [f32; 3]) {
+        let sizes = &self.sizes[..self.count];
+        let off = |t: Tex, points: f32| [points / t.w as f32, points / t.h as f32];
+        gpu.set(self.bright, "u_off", &off(canvas.tex, 1.0));
+        gpu.set(self.bright, "u_edge", &self.edge);
+        gpu.set(self.bright, "u_tint", &tint.map(|c| c * self.strength));
+        gpu.draw(self.bright, sizes[0], &[canvas.tex], Blend::Replace);
+        gpu.set(self.scale, "u_part", &[1.0]);
+        for pair in sizes.windows(2) {
+            gpu.set(self.scale, "u_off", &off(pair[0].tex, 1.0));
+            gpu.draw(self.scale, pair[1], &[pair[0].tex], Blend::Replace);
+        }
+        gpu.set(self.scale, "u_part", &[self.scatter]);
+        for pair in sizes.windows(2).rev() {
+            gpu.set(self.scale, "u_off", &off(pair[1].tex, 0.5));
+            gpu.draw(self.scale, pair[0], &[pair[1].tex], Blend::Additive);
+        }
+        gpu.set(self.scale, "u_part", &[1.0]);
+        gpu.set(self.scale, "u_off", &off(canvas.tex, 1.0));
+        gpu.draw(self.scale, canvas, &[sizes[0].tex], Blend::Additive);
+    }
+}
+
+/// The curve by which light starts to glow around `threshold`; `feather` is the part of it that is soft.
+fn soft_edge(threshold: f32, feather: f32) -> [f32; 4] {
+    let knee = threshold * feather;
+    [threshold, threshold - knee, 2.0 * knee, 0.25 / (knee + 0.00001)]
+}
+
+fn is_hdr(general: &Value) -> bool {
+    plain(&general["hdr"]).as_bool() == Some(true)
+}
+
 /// Whether scripts or animations sit anywhere in `v`.
 fn moves(v: &Value) -> bool {
     crate::script::has_scripts(v) || crate::script::has_animations(v)
@@ -1049,7 +1165,7 @@ fn asks_for_bloom(general: &Value) -> bool {
     plain(&general["bloom"]).as_bool() == Some(true)
 }
 
-const PUT: &str = "#version 130\nuniform sampler2D g_Texture0; uniform vec4 u_tint; in vec2 v_uv;\nvoid main() { gl_FragColor = texture2D(g_Texture0, v_uv) * u_tint; }";
+const PUT: &str = "#version 130\nuniform sampler2D g_Texture0; uniform vec4 u_tint; in vec2 v_uv;\nvoid main() { vec4 c = texture2D(g_Texture0, v_uv) * u_tint; gl_FragColor = vec4(c.rgb, clamp(c.a, 0.0, 1.0)); }";
 
 /// Mixes a layer with what is behind it, by Wallpaper Engine's numbers for
 /// the usual blend modes.
@@ -1108,7 +1224,7 @@ void main() {
     vec4 under = texture2D(g_Texture1, gl_FragCoord.xy / u_canvas);
     float a = clamp(c.a, 0.0, 1.0);
     vec3 top = clamp(c.rgb, 0.0, 1.0);
-    gl_FragColor = vec4(u_mode == 31 ? under.rgb + top * a : mix(under.rgb, mixed(under.rgb, top), a), under.a);
+    gl_FragColor = vec4(u_mode == 31 ? under.rgb + top * a : mix(under.rgb, mixed(clamp(under.rgb, 0.0, 1.0), top), a), under.a);
 }";
 
 struct Renderer {
@@ -2446,6 +2562,8 @@ fn build(original: &Path, quality: Quality, live: bool) -> Result<Built> {
     let k = if shown_w.max(ch) < max_side { (max_side / shown_w.max(ch)).floor().max(1.0) } else { fit.min(1.0) };
 
     let gpu = Rc::new(Gpu::new()?);
+    // Without bloom, light brighter than white would only be cut off at the end.
+    gpu.hdr.set(quality.ultra && is_hdr(&root["general"]) && asks_for_bloom(&root["general"]));
     let canvas = gpu.target(even(cw * k), even(ch * k))?;
     let white = gpu.texture(1, 1, Some(&[255; 4]), true)?;
     let put = gpu.program(
@@ -3265,7 +3383,8 @@ pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
 /// and whether Wallpaper Engine's own assets were found.
 fn settings_key(settings: &crate::we::Settings, quality: Quality) -> String {
     let text =
-        format!("{}{}{}x{}", serde_json::Value::Object(settings.values().clone()), assets_dir().is_some(), quality.fps, quality.max_side);
+        format!("{}{}{}x{}", serde_json::Value::Object(settings.values().clone()), assets_dir().is_some(), quality.fps, quality.max_side)
+            + if quality.ultra { "ultra" } else { "" };
     // FNV-1a: the same on every build, unlike the standard library's hasher.
     let hash = text.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
     format!("{hash:08x}")
@@ -3537,6 +3656,20 @@ mod tests {
     }
 
     #[test]
+    fn light_starts_to_glow_smoothly_around_the_threshold() {
+        let glow = |b: f32, [threshold, start, wide, by]: [f32; 4]| {
+            let soft = (b - start).clamp(0.0, wide);
+            (soft * soft * by).max(b - threshold)
+        };
+        let edge = super::soft_edge(1.0, 0.1);
+        assert!(glow(0.89, edge).abs() < 1e-6);
+        assert!(glow(1.0, edge) > 0.02);
+        assert!((glow(1.1, edge) - 0.1).abs() < 1e-3);
+        let hard = super::soft_edge(0.7, 0.0);
+        assert!(glow(0.7, hard).abs() < 1e-6 && (glow(1.7, hard) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
     fn finds_models_in_an_unpacked_scene() {
         let dir = std::env::temp_dir().join(format!("wallkiln-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3556,13 +3689,15 @@ mod tests {
 
     #[test]
     fn other_settings_give_another_video() {
-        let q = super::Quality { fps: 30, max_side: 1920.0 };
+        let q = super::Quality { fps: 30, max_side: 1920.0, ultra: false };
         let of = |v: serde_json::Value| super::settings_key(&crate::we::Settings::from_project(&v), q);
         let zoom = |z: f64| serde_json::json!({"general": {"properties": {"zoom": {"value": z}}}});
         assert_eq!(of(zoom(1.0)), of(zoom(1.0)));
         assert_ne!(of(zoom(1.0)), of(zoom(2.0)));
         assert_eq!(of(zoom(1.0)).len(), 8);
         let smooth = super::Quality { fps: 60, ..q };
+        let key = |q| super::settings_key(&crate::we::Settings::from_project(&serde_json::json!({})), q);
+        assert_ne!(key(q), key(super::Quality { ultra: true, ..q }));
         assert_ne!(of(zoom(1.0)), super::settings_key(&crate::we::Settings::from_project(&zoom(1.0)), smooth));
     }
 }
