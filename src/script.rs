@@ -40,6 +40,8 @@ pub enum Change {
     Order(Vec<i64>),
     /// Play, stop or pause a sound layer.
     Sound(i64, String),
+    /// A particle system is told to play, pause, stop, or emit that many at once.
+    Particles(i64, crate::particles::Order),
     /// Open what the user chose for a setting of kind `usershortcut`.
     Open(String),
     /// `localStorage`, to be kept.
@@ -176,6 +178,19 @@ fn change(c: &Value) -> Option<Change> {
         "destroy" => Change::Destroy(id()?),
         "order" => Change::Order(c[1].as_array()?.iter().filter_map(Value::as_i64).collect()),
         "sound" => Change::Sound(id()?, text(2)?),
+        "particles" => {
+            use crate::particles::Order;
+            Change::Particles(
+                id()?,
+                match c[2].as_str()? {
+                    "play" => Order::Play,
+                    "pause" => Order::Pause,
+                    "stop" => Order::Stop,
+                    "emit" => Order::Emit(c[3].as_f64()? as u32),
+                    _ => return None,
+                },
+            )
+        }
         "open" => Change::Open(text(1)?),
         "store" => Change::Store(c[1].clone()),
         "log" => {
@@ -287,12 +302,20 @@ const METHODS: &[&str] = &[
     "getBlendShapeIndex",
     "getBlendShapeWeight",
     "setBlendShapeWeight",
-    "emitParticles",
-    "lookAt",
-    "getTransformMatrix",
     "applyBonePhysicsImpulse",
-    "rotateObjectSpace",
+    "transformAttachmentToTexture",
 ];
+/// What scripts could not do with layers and particles before `LAYERS_VERSION` of the videos.
+const LAYER_CALLS: &[&str] = &["emitParticles", "lookAt", "lookAtYaw", "getTransformMatrix", "rotateObjectSpace", "play", "pause", "stop"];
+/// Whether scripts of layers call one of `LAYER_CALLS` or use matrices.
+pub fn turns_layers(objects: &Value) -> bool {
+    let mut scripts = Vec::new();
+    crate::support::find_scripts(objects, &mut scripts);
+    scripts.iter().any(|s| {
+        let code = without_comments(s);
+        code.contains("Mat3") || code.contains("Mat4") || LAYER_CALLS.iter().any(|n| code.contains(&format!(".{n}(")))
+    })
+}
 
 /// What a script calls that WallKiln does not have.
 pub fn missing(script: &str) -> Vec<String> {
@@ -424,6 +447,65 @@ mod tests {
         // Nothing is told twice, and a plain scene is left alone.
         assert!(!s.frame(&at(0.5)).iter().any(|c| matches!(c, Change::Scene(n, _) if n == "clearcolor")));
         assert!(!changes_scene(&host(json!([{"id": 1, "origin": "1 2 3"}]))));
+    }
+
+    #[test]
+    fn matrices_turn_and_place_layers() {
+        // Every line that is not true is told.
+        let checks = r#"
+            const near = (a, b) => a.toArray().every((x, i) => Math.abs(x - b.toArray()[i]) < 1e-4);
+            const say = (name, ok) => { if (!ok) thisLayer.text = thisLayer.text + name + ";"; };
+            export function init() {
+                const m = Mat4.compose(new Vec3(1, 2, 3), new Vec3(10, 20, 30), new Vec3(2, 3, 4)), d = m.decompose();
+                say("place", near(d.translation, new Vec3(1, 2, 3)));
+                say("turn", near(d.rotation, new Vec3(10, 20, 30)));
+                say("scale", near(d.scale, new Vec3(2, 3, 4)));
+                say("inverse", m.multiply(m.inverse()).equals(Mat4.identity()));
+                say("determinant", Math.abs(m.determinant() - 24) < 1e-6);
+                say("text", new Mat4(m.toString()).equals(m));
+                say("axis", near(Mat4.fromRotation(90, new Vec3(0, 0, 2)).transformPoint(new Vec3(1, 0, 0)), new Vec3(0, 1, 0)));
+                say("view", near(Mat4.lookAt(new Vec3(0, 0, 5), new Vec3(0, 0, 0), new Vec3(0, 1, 0)).transformPoint(new Vec3(1, 0, 0)), new Vec3(1, 0, -5)));
+                say("flat", near(Mat3.compose(new Vec2(5, 6), 90, 2).transformPoint(new Vec2(1, 0)), new Vec2(5, 8)));
+                say("angle", Math.abs(Mat3.fromRotation(100).angle() + 170) < 1e-6);
+                const child = thisScene.getLayer("child"), target = new Vec3(10, 20, 30);
+                say("world", near(child.getTransformMatrix().translation(), new Vec3(0, 7, 0)));
+                child.lookAt(target);
+                const w = child.getTransformMatrix();
+                say("look", near(w.forward().normalize(), target.subtract(w.translation()).normalize()));
+                child.lookAtYaw(target);
+                say("yaw", Math.abs(child.getTransformMatrix().forward().y) < 1e-6);
+                const before = child.angles;
+                child.lookAt(w.translation());
+                say("itself", near(before, child.angles));
+                child.angles = new Vec3(0, 0, 90);
+                child.rotateObjectSpace(new Vec3(0, 0, Math.PI / 2));
+                say("own axes", Math.abs(Math.abs(child.angles.z) - 180) < 1e-4);
+            }"#;
+        let h = host(json!([
+            {"id": 1, "text": {"script": checks, "value": ""}},
+            {"id": 2, "origin": "0 5 0", "angles": "0 0 1.5707963", "scale": "2 2 2"},
+            {"id": 3, "name": "child", "parent": 2, "origin": "1 0 0"}
+        ]));
+        let (_, out) = Scripts::start(&h).unwrap();
+        assert!(!out.iter().any(|c| matches!(c, Change::Layer(1, ..))), "{out:?}");
+        assert!(out.iter().any(|c| matches!(c, Change::Layer(3, n, _) if n == "angles")), "{out:?}");
+        assert!(turns_layers(&h["objects"]));
+    }
+
+    #[test]
+    fn scripts_run_particle_systems() {
+        use crate::particles::Order;
+        let script = "export function init() { const p = thisScene.getLayer('p'); p.emitParticles(); p.emitParticles(20.7); p.pause();
+            thisLayer.text = String(p.isPlaying()); p.stop(); p.play(); thisLayer.emitParticles(5); thisScene.getLayer('s').stop(); }";
+        let (_, out) = Scripts::start(&host(json!([{"id": 1, "text": {"script": script, "value": ""}},
+            {"id": 2, "name": "p", "particle": "particles/a.json"}, {"id": 3, "name": "s", "sound": ["a.mp3"]}])))
+        .unwrap();
+        let p = |o| Change::Particles(2, o);
+        let told = Change::Layer(1, "text".into(), json!("false"));
+        assert_eq!(
+            out,
+            [p(Order::Emit(1)), p(Order::Emit(20)), p(Order::Pause), told, p(Order::Stop), p(Order::Play), Change::Sound(3, "stop".into())]
+        );
     }
 
     #[test]

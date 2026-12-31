@@ -61,6 +61,58 @@ const SEGMENTS: u32 = 16;
 /// all born at time 0; far above those born one by one.
 const BURST: i64 = 1 << 40;
 
+/// Numbers of the particles a script puts out, above those of a burst.
+const EMITTED: i64 = 1 << 41;
+
+/// What a script tells a system to do.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Order {
+    /// Go on after a pause; after a stop, start over.
+    Play,
+    /// Put out nothing new.
+    Pause,
+    /// The same, and drop what is there.
+    Stop,
+    /// Put out this many at once, whether it runs or not.
+    Emit(u32),
+}
+
+/// What scripts did to a system so far, in the system's time.
+struct Orders {
+    /// From when to when nothing new came out; the last may still go on.
+    quiet: Vec<(f32, f32)>,
+    /// Particles born before are gone.
+    cleared: f32,
+    /// First number, how many, and when.
+    emitted: Vec<(i64, u32, f32)>,
+    next: i64,
+    last: f32,
+}
+
+impl Default for Orders {
+    fn default() -> Self {
+        Self { quiet: Vec::new(), cleared: f32::NEG_INFINITY, emitted: Vec::new(), next: EMITTED, last: 0.0 }
+    }
+}
+
+impl Orders {
+    fn paused(&self) -> bool {
+        self.quiet.last().is_some_and(|q| q.1 == f32::INFINITY)
+    }
+
+    /// The time of a live scene starts over now and then: what is on goes on, the rest is over.
+    fn at(&mut self, time: f32) {
+        if time < self.last - 1.0 {
+            let paused = self.paused();
+            *self = Self { next: self.next, ..Self::default() };
+            if paused {
+                self.quiet.push((f32::NEG_INFINITY, f32::INFINITY));
+            }
+        }
+        self.last = time;
+    }
+}
+
 /// When a child system runs (the `type` of a child in Wallpaper Engine).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Spawn {
@@ -234,7 +286,13 @@ impl Sequence {
 
     /// Where in the bounds particle `n` is. A count such as 3.02 makes a circle turn slowly.
     fn part(&self, n: i64) -> f32 {
-        let n = if n >= BURST { n - BURST } else { n } as f64;
+        let n = if n >= EMITTED {
+            n - EMITTED
+        } else if n >= BURST {
+            n - BURST
+        } else {
+            n
+        } as f64;
         // The two ends of a circle are one place; on a line both get a particle.
         let steps = match self.kind {
             Turn::Around { .. } => self.count as f64,
@@ -293,6 +351,9 @@ pub struct System {
     rate: f32,
     /// Particles put out at once when the system starts.
     burst: u32,
+    /// The most that may be alive at once.
+    most: usize,
+    orders: Box<RefCell<Orders>>,
     life: (f32, f32),
     size_scale: f32,
     speed_scale: f32,
@@ -550,6 +611,8 @@ impl System {
             seed,
             rate,
             burst,
+            most: most as usize,
+            orders: Box::default(),
             life,
             size_scale: num(&o["size"], 1.0),
             speed_scale: num(&o["speed"], 1.0),
@@ -579,6 +642,59 @@ impl System {
         }
     }
 
+    /// Do what a script says at `time`.
+    pub fn order(&self, order: Order, time: f32) {
+        self.obey(order, time * self.time_scale);
+    }
+
+    fn obey(&self, order: Order, time: f32) {
+        self.orders.borrow_mut().at(time);
+        if let Order::Emit(count) = order {
+            self.emit(count, time);
+            return;
+        }
+        // Those that stand beside this system stop and go with it.
+        for c in self.children.iter().filter(|c| c.spawn == Spawn::Static) {
+            c.system.obey(order, time);
+        }
+        let mut orders = self.orders.borrow_mut();
+        let paused = orders.paused();
+        match order {
+            Order::Play if paused => {
+                orders.quiet.last_mut().unwrap().1 = time;
+                // After a stop it begins again, with what it puts out at the start.
+                if orders.cleared == orders.quiet.last().unwrap().0 && self.burst > 0 {
+                    drop(orders);
+                    self.emit(self.burst, time);
+                }
+            }
+            Order::Pause | Order::Stop => {
+                if order == Order::Stop {
+                    orders.cleared = time;
+                    orders.emitted.clear();
+                    if paused {
+                        orders.quiet.last_mut().unwrap().0 = time;
+                    }
+                }
+                if !paused {
+                    orders.quiet.push((time, f32::INFINITY));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn emit(&self, count: u32, time: f32) {
+        let room = self.most.saturating_sub(self.alive(time).len());
+        let count = count.min(room as u32);
+        let mut orders = self.orders.borrow_mut();
+        if count > 0 {
+            let first = orders.next;
+            orders.emitted.push((first, count, time));
+            orders.next += count as i64;
+        }
+    }
+
     /// A repeatable random number in 0..1 for property `k` of particle `n`.
     fn random(&self, n: i64, k: u64) -> f32 {
         random(self.seed, n, k)
@@ -586,7 +702,10 @@ impl System {
 
     /// When particle `n` is born.
     fn birth(&self, n: i64) -> f32 {
-        if n >= BURST {
+        if n >= EMITTED {
+            let orders = self.orders.borrow();
+            orders.emitted.iter().find(|e| (e.0..e.0 + e.1 as i64).contains(&n)).map_or(0.0, |e| e.2)
+        } else if n >= BURST {
             0.0
         } else {
             n as f32 / self.rate
@@ -613,6 +732,11 @@ impl System {
             let last = (to * self.rate).floor() as i64;
             list.extend((first..=last).map(|n| (n, self.birth(n), self.lifetime(n))).filter(|&(_, b, _)| b >= from && b <= to));
         }
+        let orders = self.orders.borrow();
+        list.retain(|p| p.1 >= orders.cleared && !orders.quiet.iter().any(|q| p.1 >= q.0 && p.1 < q.1));
+        for &(first, count, at) in orders.emitted.iter().filter(|e| e.2 >= from && e.2 <= to) {
+            list.extend((first..first + count as i64).map(|n| (n, at, self.lifetime(n))));
+        }
         list.sort_by(|a, b| a.1.total_cmp(&b.1));
         list
     }
@@ -621,8 +745,20 @@ impl System {
     /// (the numbers `born` would look at).
     fn forget(&self, from: f32, to: f32) {
         let burst = self.burst > 0 && from <= 0.0 && to >= 0.0;
+        let mut orders = self.orders.borrow_mut();
+        orders.emitted.retain(|e| e.2 >= from);
+        orders.quiet.retain(|q| q.1 >= from);
+        let emitted = |n: i64| orders.emitted.iter().any(|e| (e.0..e.0 + e.1 as i64).contains(&n));
         let range = (from * self.rate).floor() as i64..=(to * self.rate).floor() as i64;
-        let keep = |n: &i64| if *n >= BURST { burst } else { self.rate > 0.0 && range.contains(n) };
+        let keep = |n: &i64| {
+            if *n >= EMITTED {
+                emitted(*n)
+            } else if *n >= BURST {
+                burst
+            } else {
+                self.rate > 0.0 && range.contains(n)
+            }
+        };
         self.paths.borrow_mut().retain(|n, _| keep(n));
         self.starts.borrow_mut().retain(|n, _| keep(n));
     }
@@ -639,6 +775,7 @@ impl System {
     pub fn sprites(&self, time: f32, out: &mut Vec<Sprite>) {
         out.clear();
         let time = time * self.time_scale;
+        self.orders.borrow_mut().at(time);
         let alive = self.alive(time);
         // Paths of particles that died are not needed again, unless a child
         // still starts where such a particle was (eventspawn, eventdeath).
@@ -1072,6 +1209,49 @@ mod tests {
         let mut def = s.def.clone();
         def["controlpoint"] = json!([{"id": 0, "flags": 1}]);
         assert!(System::new(def, &json!({}), 3, false).unwrap().field.is_none());
+    }
+
+    #[test]
+    fn a_script_runs_a_system() {
+        let system = |rate: f32, burst: u32| {
+            let def = json!({"maxcount": 50, "emitter": [{"rate": rate, "instantaneous": burst}], "renderer": [{"name": "sprite"}],
+                "initializer": [{"name": "lifetimerandom", "min": 1, "max": 1}], "operator": []});
+            System::new(def, &json!({}), 3, false).unwrap()
+        };
+        let count = |s: &System, time: f32| {
+            let mut out = Vec::new();
+            s.sprites(time, &mut out);
+            out.len()
+        };
+        // Nothing comes by itself; what is told comes at once, no more than fit, and is gone after its life.
+        let s = system(0.0, 0);
+        assert_eq!(count(&s, 2.0), 0);
+        s.order(Order::Emit(20), 2.0);
+        assert_eq!((count(&s, 2.0), count(&s, 2.9)), (20, 20));
+        s.order(Order::Emit(100), 2.9);
+        assert_eq!((count(&s, 2.95), count(&s, 3.1), count(&s, 4.0)), (50, 30, 0));
+        assert!(s.orders.borrow().emitted.is_empty());
+        // A pause lets those that are there live on; a stop does not.
+        let s = system(10.0, 0);
+        let all = count(&s, 5.05);
+        s.order(Order::Pause, 5.05);
+        assert!((9..=11).contains(&all) && (4..=6).contains(&count(&s, 5.55)) && count(&s, 6.2) == 0, "{all}");
+        s.order(Order::Play, 7.0);
+        assert!((4..=6).contains(&count(&s, 7.55)));
+        s.order(Order::Stop, 7.6);
+        assert_eq!(count(&s, 7.6), 0);
+        s.order(Order::Emit(3), 7.7);
+        assert_eq!(count(&s, 7.8), 3);
+        // The scene's time starts over: it stays stopped.
+        assert_eq!(count(&s, 0.5), 0);
+        s.order(Order::Play, 0.6);
+        assert!((3..=6).contains(&count(&s, 1.1)));
+        // Started again after a stop, it puts out its burst again.
+        let s = system(0.0, 8);
+        assert_eq!((count(&s, 0.5), count(&s, 1.5)), (8, 0));
+        s.order(Order::Stop, 2.0);
+        s.order(Order::Play, 3.0);
+        assert_eq!(count(&s, 3.5), 8);
     }
 
     #[test]
