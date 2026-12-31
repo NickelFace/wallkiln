@@ -68,6 +68,7 @@ mod swing;
 mod system;
 mod tex;
 mod text;
+mod transition;
 mod update;
 mod video_cache;
 mod we;

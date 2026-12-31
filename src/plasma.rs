@@ -13,7 +13,9 @@ use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 20] = [
+const FILES: [(&str, &str); 22] = [
+    ("contents/ui/Transitions.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Transitions.js")),
+    ("contents/ui/Curtain.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Curtain.qml")),
     ("contents/ui/Span.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Span.js")),
     ("contents/ui/Heard.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Heard.js")),
     ("contents/ui/Play.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Play.qml")),
@@ -50,6 +52,15 @@ fn install() -> Result<()> {
         changed |= path.exists();
         std::fs::create_dir_all(path.parent().context("bad path")?)?;
         std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
+    }
+    let maps = root.join("contents/ui/maps");
+    for kind in crate::transition::mapped() {
+        let path = maps.join(format!("{kind}.png"));
+        if !path.is_file() {
+            std::fs::create_dir_all(&maps)?;
+            let map = crate::transition::picture(kind).context("a transition without a picture")?;
+            std::fs::write(&path, map).with_context(|| format!("writing {}", path.display()))?;
+        }
     }
     if changed {
         if let Some(mark) = updated_mark() {
@@ -132,6 +143,31 @@ pub fn set_chosen(wallpaper: &Path) {
 fn volume_of(volume: &str) -> String {
     let muted = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().muted_screens;
     format!("(d.readConfig('Span') != '1' && {muted:?}.includes(d.screen) ? '0' : '{volume}')")
+}
+
+/// Whether a screen shows its wallpaper as in a mirror, in a script. One over all of them is never turned.
+fn flip_of(flipped: &[u32]) -> String {
+    format!("(d.readConfig('Span') != '1' && {flipped:?}.includes(d.screen) ? '1' : '0')")
+}
+
+/// Give the desktops that show our plugin the transition and the mirrors of the settings file, at once.
+pub fn set_looks() -> Result<()> {
+    if !is_plasma() {
+        return Ok(());
+    }
+    let config = crate::config::Config::load(&crate::config::Config::system_path())?;
+    if !config.transition.is_empty() && dirs::data_dir().is_some_and(|d| d.join("plasma/wallpapers").join(PLUGIN).is_dir()) {
+        install()?;
+    }
+    evaluate(&format!(
+        "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           d.writeConfig('TransitionTime', '{ms}'); d.writeConfig('Transition', {kind}); d.writeConfig('Flip', {flip}); }}",
+        ms = config.transition_ms,
+        kind = serde_json::to_string(&config.transition)?,
+        flip = flip_of(&config.flipped_screens),
+    ))?;
+    Ok(())
 }
 
 /// One wallpaper over all monitors instead of a copy on each.
@@ -319,7 +355,7 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
     let mut script = String::new();
     for d in back {
         let mut values = d["values"].as_object().cloned().unwrap_or_default();
-        values.retain(|k, _| !SETTINGS.contains(&k.as_str()));
+        values.retain(|k, _| !SETTINGS.contains(&k.as_str()) && !["Transition", "TransitionTime", "Flip"].contains(&k.as_str()));
         if d["plugin"] == PLUGIN {
             let settings = [volume, &output, battery, lock, paused, &words()].map(serde_json::Value::from);
             values.extend(SETTINGS.map(str::to_owned).into_iter().zip(settings));
@@ -340,8 +376,9 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
 
 /// Show a still picture.
 pub fn apply_image(image: &Path) -> Result<()> {
-    if spans() {
-        // Plasma's own plugin knows only its monitor.
+    let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+    if spans() || !config.transition.is_empty() || !config.flipped_screens.is_empty() {
+        // Plasma's own plugin knows only its monitor, and neither transitions nor mirrors.
         install()?;
         let (battery, lock, paused) = pause_settings();
         return show(&[
@@ -821,13 +858,27 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
     // What the last wallpaper left there.
     let picture = values.iter().any(|(k, _)| *k == "Image");
     let chosen = CHOSEN.get().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let shared = [("Span", if spans() { "1" } else { "0" }), ("Chosen", &chosen), ("Image", "")];
-    let shared = &shared[..if picture { 2 } else { 3 }];
+    let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+    let time = config.transition_ms.to_string();
+    // The transition is told first: it holds back what follows.
+    let shared = [
+        ("TransitionTime", &time[..]),
+        ("Transition", &config.transition),
+        ("Span", if spans() { "1" } else { "0" }),
+        ("Flip", ""),
+        ("Chosen", &chosen),
+        ("Image", ""),
+    ];
+    let shared = &shared[..shared.len() - picture as usize];
     let mut script = wallpaper_script(PLUGIN, first.0, "", screen);
     script.truncate(script.len() - " }".len());
     for (key, value) in shared.iter().chain(std::iter::once(first)).chain(rest) {
         // A JSON string is also a safe JavaScript string literal.
-        let value = if *key == "Volume" { volume_of(value) } else { serde_json::to_string(value)? };
+        let value = match *key {
+            "Volume" => volume_of(value),
+            "Flip" => flip_of(&config.flipped_screens),
+            _ => serde_json::to_string(value)?,
+        };
         script.push_str(&format!(" d.writeConfig('{key}', {value});"));
     }
     script.push_str(" }");

@@ -51,6 +51,20 @@ Choose the screen before you apply a wallpaper, or leave it at every screen. Eac
 shape of all screens, so with two monitors side by side the top and the bottom of a usual one are missing. For a sharp scene
 choose a larger **Settings → Scene size**.
 
+## Transitions
+
+**Settings → Transition** says how a new wallpaper takes the place of the old one, and for how many seconds. There are 27, from
+a plain fade to burning paper, and **Random** takes another one each time. It works for every change: your own, the playlist and
+the rules for programs. While wallpapers are paused or covered by a window they change at once.
+
+On Windows the old wallpaper is cut away in pieces. Transitions that move or fade the whole picture look like a circle, a
+mosaic or a wipe there.
+
+## A display as in a mirror
+
+In **Displays** the button with the two arrows turns the wallpaper of a display around, so that two displays side by side can
+mirror each other. It is on Linux only, and not for one wallpaper across all displays.
+
 ## Colours of a scene
 
 Click a scene in the library. Below its own settings are **Colour filter** with 25 filters and their strength, and **Change the
