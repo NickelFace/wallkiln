@@ -33,6 +33,11 @@ const PARTICLE_STEPS: &[&str] = &[
     "turbulentvelocityrandom",
     "mapsequencearoundcontrolpoint",
     "mapsequencebetweencontrolpoints",
+    "hsvcolorrandom",
+    "colorlist",
+    "positionoffsetrandom",
+    "remapinitialvalue",
+    "inheritinitialvaluefromevent",
     // operators
     "movement",
     "alphafade",
@@ -46,6 +51,17 @@ const PARTICLE_STEPS: &[&str] = &[
     "controlpointattract",
     "vortex",
     "oscillatesize",
+    "vortex_v2",
+    "remapvalue",
+    "reducemovementnearcontrolpoint",
+    "capvelocity",
+    "maintaindistancetocontrolpoint",
+    "maintaindistancebetweencontrolpoints",
+    "inheritvaluefromevent",
+    "collisionplane",
+    "collisionsphere",
+    "collisionquad",
+    "collisionbounds",
     // renderers
     "sprite",
     "spritetrail",
@@ -350,7 +366,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
             }
             for group in ["emitter", "initializer", "operator", "renderer"] {
                 for step in def[group].as_array().into_iter().flatten() {
-                    if let Some(s) = step["name"].as_str().filter(|s| !PARTICLE_STEPS.contains(s)) {
+                    if let Some(s) = step["name"].as_str().filter(|s| !PARTICLE_STEPS.contains(s) || !crate::remap::carried_out(step)) {
                         motions.insert(s.to_owned());
                     }
                 }

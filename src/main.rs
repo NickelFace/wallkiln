@@ -40,6 +40,7 @@ mod plasma;
 mod playlist;
 mod programs;
 #[cfg(target_os = "linux")]
+mod remap;
 mod rules;
 mod setup;
 // On Windows the same calls show wallpapers through windows behind the desktop
