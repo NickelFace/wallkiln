@@ -24,7 +24,10 @@ use webview2_com::*;
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, HWND, POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GetCursorPos, WindowFromPoint, GA_ROOT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, WindowFromPoint, GA_ROOT,
+    GUITHREADINFO,
+};
 
 /// What Wallpaper Engine offers to a page, the same as on Plasma (WebView.qml).
 const SHIM: &str = r#"
@@ -109,6 +112,11 @@ const SHIM: &str = r#"
     // Desktop icons take the real mouse, so WallKiln replays it here.
     let over = null, pressed = null;
     function chain(e) { const all = []; for (; e; e = e.parentElement) all.push(e); return all; }
+    // The keys, while the desktop has the keyboard and the page wants them.
+    window.wallkilnKey = function (down, code, key) {
+        const to = document.activeElement || document.body || document;
+        to.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code: code, key: key, bubbles: true, cancelable: true, composed: true, view: window }));
+    };
     window.wallkilnMouse = function (kind, x, y, down) {
         let t = document.elementFromPoint(x, y);
         // Into the page's own frames; one from elsewhere stays shut.
@@ -374,6 +382,8 @@ struct Events {
     wants_media: Cell<bool>,
     /// The page colours the lights.
     wants_lights: Cell<bool>,
+    /// The page wants the keyboard.
+    wants_keys: Cell<bool>,
 }
 
 /// What a page needs to be shown.
@@ -418,6 +428,9 @@ pub struct Web {
     freeze: Option<Instant>,
     /// When to ask again whether the page listens to the sound or the media.
     ask_audio: Option<Instant>,
+    /// Keys the page believes to be down, and whether the desktop had the keyboard last time.
+    held: Vec<u8>,
+    typing: bool,
     /// How often OpenRGB had been found when the page was told of the lights.
     lit: usize,
     /// The `media::Now::version` the page has; `None` for nothing yet.
@@ -617,6 +630,8 @@ impl Web {
                 configure_again: None,
                 freeze: None,
                 ask_audio: None,
+                held: Vec::new(),
+                typing: false,
                 lit: 0,
                 media_version: None,
             })
@@ -744,6 +759,7 @@ impl Web {
             self.events.wants_audio.set(false);
             self.events.wants_media.set(false);
             self.events.wants_lights.set(false);
+            self.events.wants_keys.set(false);
             self.lit = 0;
             self.media_version = None;
             self.ask_audio = Some(now + Duration::from_millis(300));
@@ -768,7 +784,10 @@ impl Web {
             }
         }
         // A page may register its listener late, after a click or a timer.
-        let asked_all = self.events.wants_audio.get() && self.events.wants_media.get() && self.events.wants_lights.get();
+        let asked_all = self.events.wants_audio.get()
+            && self.events.wants_media.get()
+            && self.events.wants_lights.get()
+            && self.events.wants_keys.get();
         if !self.paused && !asked_all && self.ask_audio.is_some_and(|t| now >= t) {
             self.ask_audio = Some(now + Duration::from_secs(2));
             let seen = self.events.clone();
@@ -778,11 +797,13 @@ impl Web {
                     seen.wants_audio.set(seen.wants_audio.get() || flags & 1 != 0);
                     seen.wants_media.set(seen.wants_media.get() || flags & 2 != 0);
                     seen.wants_lights.set(seen.wants_lights.get() || flags & 4 != 0);
+                    seen.wants_keys.set(seen.wants_keys.get() || flags & 8 != 0);
                 }
                 Ok(())
             }));
             let script = "(window.wallkilnWantsAudio ? 1 : 0) + (window.wallkilnWantsMedia ? 2 : 0) \
-                          + (window.wallpaperPluginListener ? 4 : 0)";
+                          + (window.wallpaperPluginListener ? 4 : 0) \
+                          + (window.wallkilnWantsKeys === true ? 8 : 0)";
             // SAFETY: COM call on a live view.
             let _ = unsafe { self.view.ExecuteScript(&HSTRING::from(script), &handler) };
         }
@@ -793,6 +814,9 @@ impl Web {
                 self.lit = found;
                 self.run("if (window.wallkilnLed) window.wallkilnLed()");
             }
+        }
+        if self.events.wants_keys.get() {
+            self.keys();
         }
         if !self.paused && self.mouse_on {
             self.mouse();
@@ -823,6 +847,37 @@ impl Web {
 
     /// The desktop icons lie above the page and take the mouse, so the page is
     /// told where the cursor is and what the left button does instead.
+    /// Hand the keys to the page while the desktop itself has the keyboard. The desktop gets them as well.
+    fn keys(&mut self) {
+        let on = !self.paused && self.mouse_on && desktop_has_keys();
+        let fresh = on && !self.typing;
+        self.typing = on;
+        for (vk, code) in KEYS.iter().flat_map(|(from, names)| (*from..).zip(names.split(' '))).filter(|(_, code)| *code != "-") {
+            // What was tapped since the last look counts, but not what was typed elsewhere before.
+            // SAFETY: a plain query.
+            let state = if on { unsafe { GetAsyncKeyState(vk as i32) } } else { 0 };
+            let (down, tapped) = (state < 0, state & 1 != 0 && !fresh);
+            let was = self.held.contains(&vk);
+            let letter = match code.strip_prefix("Key").or_else(|| code.strip_prefix("Digit")) {
+                Some(letter) => letter.to_lowercase(),
+                None if code == "Space" => " ".into(),
+                None => code.trim_end_matches("Left").into(),
+            };
+            let letter = if code == "ArrowLeft" { code } else { &letter };
+            let tell = |down: bool| self.run(&format!("if (window.wallkilnKey) window.wallkilnKey({down}, '{code}', '{letter}')"));
+            if !was && (down || tapped) {
+                tell(true);
+            }
+            if !down && (was || tapped) {
+                tell(false);
+            }
+            self.held.retain(|k| *k != vk);
+            if down {
+                self.held.push(vk);
+            }
+        }
+    }
+
     fn mouse(&mut self) {
         let mut at = POINT::default();
         // SAFETY: plain queries.
@@ -857,6 +912,38 @@ impl Drop for Web {
     fn drop(&mut self) {
         // SAFETY: the view is not used after this.
         let _ = unsafe { self.controller.Close() };
+    }
+}
+
+/// The first virtual key of a row, and what `KeyboardEvent.code` calls them.
+const KEYS: [(u8, &str); 6] = [
+    (0x08, "Backspace"),
+    (0x0D, "Enter"),
+    (0x10, "ShiftLeft"),
+    (0x20, "Space"),
+    (0x25, "ArrowLeft ArrowUp ArrowRight ArrowDown"),
+    (0x30, "Digit0 Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8 Digit9 - - - - - - - KeyA KeyB KeyC KeyD KeyE KeyF KeyG KeyH KeyI KeyJ KeyK KeyL KeyM KeyN KeyO KeyP KeyQ KeyR KeyS KeyT KeyU KeyV KeyW KeyX KeyY KeyZ"),
+];
+
+/// Whether what is typed goes to the desktop itself: not to a window, not to the new name of an icon, and
+/// not together with Ctrl, Alt or the Windows key.
+fn desktop_has_keys() -> bool {
+    // SAFETY: plain window queries.
+    unsafe {
+        let class = |window| {
+            let mut class = [0u16; 64];
+            let n = GetClassNameW(window, &mut class);
+            String::from_utf16_lossy(&class[..n.max(0) as usize])
+        };
+        let front = GetForegroundWindow();
+        if !matches!(class(front).as_str(), "Progman" | "WorkerW") {
+            return false;
+        }
+        let mut about = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if GetGUIThreadInfo(GetWindowThreadProcessId(front, None), &mut about).is_err() || class(about.hwndFocus) == "Edit" {
+            return false;
+        }
+        [0x11, 0x12, 0x5B, 0x5C].iter().all(|vk| GetAsyncKeyState(*vk) >= 0)
     }
 }
 

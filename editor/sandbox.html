@@ -12,7 +12,7 @@ addEventListener('message', e => {
         if (worker) worker.terminate();
         try {
             worker = new Worker(URL.createObjectURL(new Blob([e.data.source], { type: 'text/javascript' })));
-            worker.onmessage = m => tell(m.data);
+            worker.onmessage = m => parent.postMessage(m.data, '*', (m.data.pictures || []).map(p => p.bitmap));
             worker.onerror = m => tell({ broke: m.message || 'the code could not be started' });
         } catch (err) { tell({ broke: String(err) }); }
     } else if (worker) worker.postMessage(e.data.say);

@@ -45,6 +45,8 @@ Write a function with one of these names and WallKiln calls it. All of them are 
 | `cursorMove(p)` | The mouse moved, anywhere on the screen |
 | `settingsChanged()` | Somebody changed a setting of the wallpaper |
 | `mediaChanged()` | Another track, or the music began or stopped |
+| `keyDown(k)`, `keyUp(k)` | A key went down or up, see [The keyboard](#the-keyboard) |
+| `draw(g, width, height)` | Makes the picture of a layer **Drawn by code**, see [Drawing](#drawing) |
 
 `p.x` and `p.y` are the place of the mouse in pixels of the design.
 
@@ -158,6 +160,89 @@ function cursorClick() { shared.clicks = (shared.clicks || 0) + 1; }
 // on another
 function update() { thisLayer.text = 'Clicks: ' + (shared.clicks || 0); }
 ```
+
+## Drawing
+
+Since 0.22.0 a layer can be drawn by its code. **Add layer** → **Drawn by code** gives a layer with a small example. Its code has
+a function `draw`, which WallKiln calls before every picture:
+
+```js
+function draw(g, width, height) {
+    g.fillStyle = '#ffc24b';
+    g.beginPath();
+    g.arc(width / 2, height / 2, 100 + 80 * engine.bass, 0, 7);
+    g.fill();
+}
+```
+
+- `g` is the 2D canvas that web pages have, with all of its functions. `0, 0` is the top left corner of the layer, and `width` and
+  `height` are its size in pixels of the design. It is as sharp as the screen.
+- The canvas is empty before each call. To build a picture up over time, draw on an `OffscreenCanvas` of your own and copy it
+  with `g.drawImage`.
+- `return false` keeps the last picture. Use it when nothing changed: it saves work.
+- Effects, colours, masks, opacity and movement of the layer act on the drawing like on any other layer.
+- Letters can use the fonts of the computer. Files of the wallpaper cannot be drawn here.
+
+In the editor the drawing is made while you try the wallpaper. Before that a dashed frame shows where it is.
+
+## The keyboard
+
+Since 0.22.0:
+
+```js
+function keyDown(k) { console.log(k.code, k.key); }   // 'KeyA' 'a'
+function update() {
+    if (input.isDown('ArrowRight')) thisLayer.x += 300 * engine.frametime;
+}
+```
+
+`k.code` is the place of the key on the keyboard, the same in every layout: `KeyA`, `Digit1`, `Space`, `Enter`, `ArrowLeft`,
+`ShiftLeft`. `k.key` is the letter it types. A key that is held down comes once.
+
+The wallpaper gets keys only while the desktop itself has the keyboard, so click an empty place of the desktop first. What you type
+in a window, in a text field on the desktop or together with Ctrl, Alt or the Windows key never reaches it. Esc, Tab, Delete and
+F1 to F12 stay with the desktop.
+
+- In Plasma the keys a wallpaper gets do nothing else on the desktop, so letters do not open the search there. Only wallpapers whose
+  code names `keyDown`, `keyUp` or `input.isDown` get them.
+- On Windows the desktop gets the keys as well: a letter also picks an icon that begins with it. `k.key` is the Latin letter there.
+
+## Shaders of your own
+
+Since 0.22.0 the effect **Shader of my own** changes the picture of a layer with GLSL that you write. Pick it under **Effects**, and
+write one of two functions:
+
+```glsl
+// The new colour of a point. Colours are multiplied by their alpha.
+vec4 paint(vec2 uv) {
+    vec4 c = at(uv);
+    return vec4(mix(c.rgb, c.rgb * color * 2.0, value1 / 100.0), c.a);
+}
+```
+
+```glsl
+// How many pixels to look away from the point.
+vec2 bend(vec2 uv) {
+    return vec2(sin(uv.y * 30.0 + time) * value1 / 5.0, 0.0);
+}
+```
+
+| Name | What it is |
+| --- | --- |
+| `uv` | The point, 0 to 1, from the top left corner |
+| `at(p)` | The picture at a point |
+| `time` | Seconds since the wallpaper started |
+| `size` | Width and height in pixels of the design |
+| `mouse` | Where the mouse is, like `uv` |
+| `bass` | The low tones that are playing, 0 to 1 |
+| `value1` to `value4` | The sliders of the effect, 0 to 100 |
+| `color`, `color2` | Its colours |
+| `noise(p)`, `hash(p)` | Smooth and rough chance, 0 to 1 |
+| `texture2D(other, uv)` | The second picture, when `has > 0.5` |
+
+This is GLSL of WebGL 1. The sliders and colours can have keyframes, and code can set them:
+`thisLayer.effect('shader').value1 = 80`. A shader that cannot be read leaves the layer as it is, and the field under it says why. One
+that stops the graphics driver twice is switched off.
 
 ## Time, mouse and sound
 
@@ -308,11 +393,6 @@ code of the wallpaper. The layers stay where they were.
 
 The code runs in a worker with no page around it. It cannot read files, open sites, see what is on your screen or start
 programs. `fetch`, `WebSocket`, `import` and the like do not work. This also holds for wallpapers you got from other people.
-
-Some things are not possible yet:
-
-- drawing freely or using shaders,
-- keyboard input.
 
 One script has at most 20,000 letters.
 

@@ -287,3 +287,13 @@ fn music_gives_way_and_is_silent_in_the_editor() {
     assert_eq!((&of[10], &of[11]), (&json!([]), &json!(0)));
     assert_eq!((&of[12], &of[13]), (&json!([["b.ogg", 50]]), &json!([])));
 }
+
+#[test]
+fn drawings_shaders_and_keys_need_the_newest_format() {
+    let of = said(
+        "const f = l => formatOf({ layers: [{ id: 'l1', type: 'shape', ...l }] });
+         return [f({ type: 'canvas' }), f({ effects: [{ id: 'e1', kind: 'shader' }] }), f({ code: 'function keyDown(k) {}' }), f({ code: 'if (input.isDown(\"KeyA\")) {}' }), f({ effects: [{ id: 'e1', kind: 'tint' }] }),
+             /vec4 paint/.test(WallKilnEffects.source('shader')), WallKilnEffects.source('shader', 'vec2  bend (vec2 uv) { return uv; }').includes('at(uv + bend(uv)')];",
+    );
+    assert_eq!(of, json!([13, 13, 13, 13, 9, true, true]));
+}

@@ -64,7 +64,7 @@ dialog h1 { font-size: 19px; margin: 0 0 4px; } dialog p { color: var(--muted); 
 #start { max-height: 92vh; }
  (max-width: 1000px) { aside { width: 190px; } #right { width: 244px; } .field { grid-template-columns: 84px 1fr; } #demo-label span { display: none; } }
 .said { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.4em; } .said.bad { color: #ff9184; }
-#code { width: min(900px, 94vw); max-height: 94vh; } #code-text { font: 13px/1.45 Consolas, "Cascadia Mono", "Noto Sans Mono", monospace; tab-size: 4; resize: vertical; }
+#code { width: min(900px, 94vw); max-height: 94vh; } #code-text, .glsl { font: 13px/1.45 Consolas, "Cascadia Mono", "Noto Sans Mono", monospace; tab-size: 4; resize: vertical; }
 #code-help { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin: 12px 0 0; font-size: 12px; } #code-help dt, #code-help dd { margin: 0; } #code-help dt { max-width: 440px; overflow-wrap: anywhere; } #code-help dd { color: var(--muted); } #code-help code { font-family: Consolas, monospace; }
 #tabs { display: flex; gap: 4px; margin-bottom: 10px; } #tabs button { flex: 1; overflow: hidden; text-overflow: ellipsis; background: none; color: var(--muted); } #tabs button.on { background: var(--navy); color: var(--text); border-color: var(--ember); }
 #add-open { width: 100%; } #add { margin-top: 6px; } [hidden] { display: none !important; }
@@ -78,3 +78,4 @@ dialog h1 { font-size: 19px; margin: 0 0 4px; } dialog p { color: var(--muted); 
 #tabs button { padding: 4px 5px; }
 #objects-open, #quick-open { width: 100%; margin-top: 6px; } #quick { width: min(980px, 94vw); max-height: 94vh; } #quick .cards { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); max-height: 62vh; overflow-y: auto; padding: 2px; margin-bottom: 12px; } .cards button[aria-pressed=true] { outline: 2px solid var(--ember); } #objects { width: min(980px, 94vw); } #objects .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); max-height: 60vh; overflow-y: auto; padding: 2px; } #objects .cards h2, #objects .cards .note { grid-column: 1 / -1; margin: 6px 0 0; }
 #objects .cards img, #objects .cards video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #56608a; } #objects .cards span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.glsl { display: block; width: 100%; font-size: 12px; }
