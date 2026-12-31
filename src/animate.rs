@@ -8,6 +8,7 @@
 
 use crate::compose::{package_path, transform, world_transform};
 use crate::fx::{Blend, Depth, Gpu, MeshBuf, Target, Tex};
+use crate::grade::Grade;
 use crate::model::{self, Mat};
 use crate::particles::{Spawn, Sprite, System};
 use crate::pkg::{Node, PkgLayer, ScenePkg};
@@ -61,6 +62,8 @@ const PUPPETS_VERSION: u32 = 22;
 const TEXTS_VERSION: u32 = 23;
 /// Bones did not swing by themselves before this version.
 const SWINGS_VERSION: u32 = 24;
+/// Presets could not change the colours of a scene before this version.
+const GRADE_VERSION: u32 = 25;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -1236,6 +1239,33 @@ struct Bloom {
     tint: [f32; 3],
 }
 
+/// The last step of a picture: the colours the user wants.
+struct Colours {
+    program: glow::Program,
+    grade: Grade,
+    table: Tex,
+    before: Target,
+}
+
+impl Colours {
+    fn of(gpu: &Gpu, grade: Grade, canvas: Target) -> Result<Self> {
+        let side = crate::grade::SIDE;
+        let table = match grade.filter {
+            Some(f) => gpu.texture(side, side * side, Some(&f.table()), false)?,
+            None => gpu.texture(1, 1, Some(&[255; 4]), false)?,
+        };
+        let program = gpu.program(WHOLE, crate::grade::SHADER)?;
+        Ok(Self { program, grade, table, before: gpu.target(canvas.tex.w, canvas.tex.h)? })
+    }
+
+    fn draw(&self, gpu: &Gpu, same: glow::Program, canvas: Target) {
+        gpu.draw(same, self.before, &[canvas.tex], Blend::Replace);
+        gpu.set(self.program, "u_params", &self.grade.params);
+        gpu.set(self.program, "u_strength", &[if self.grade.filter.is_some() { self.grade.strength } else { 0.0 }]);
+        gpu.draw(self.program, canvas, &[self.before.tex, self.table], Blend::Replace);
+    }
+}
+
 impl Bloom {
     /// `None` when the scene does not ask for bloom.
     fn of(gpu: &Gpu, general: &Value, canvas: Target) -> Result<Option<Self>> {
@@ -1536,6 +1566,7 @@ struct Renderer {
     /// The reflected models seen in a mirror at the floor (height 0).
     reflection: Option<Target>,
     bloom: Option<Bloom>,
+    colours: Option<Colours>,
     /// What is playing, as `audio::Spectrum` gives it; silence in a video.
     audio: RefCell<Vec<f32>>,
 }
@@ -1808,6 +1839,9 @@ impl Renderer {
         }
         if let Some(bloom) = self.bloom.as_ref().filter(|b| b.on) {
             bloom.draw(gpu, self.canvas);
+        }
+        if let Some(c) = &self.colours {
+            c.draw(gpu, self.same, self.canvas);
         }
     }
 
@@ -2820,6 +2854,7 @@ fn build(original: &Path, quality: Quality, live: bool) -> Result<Built> {
     let (folder, settings) = crate::we::Settings::of(original);
     let path = package_path(&folder);
     let scene: ScenePkg = crate::pkg::read_pkg(&path, &settings)?;
+    let grade = Grade::of(&settings);
     let files = Files { pkg: crate::pkg::read_entries(&path)?, assets: assets_dir(), settings };
     let root = files.json("scene.json").or_else(|| files.json("gifscene.json")).context("no scene.json")?;
     let objects: HashMap<i64, Value> =
@@ -2994,7 +3029,9 @@ void main() {
     let background = [bg[0], bg[1], bg[2], 1.0];
     let shake = Shake::of(&root["general"]);
     let (animated, loop_period, skipped) = (
-        stage.animated + stage.loader.films.count() + shake.is_some() as usize + moves(&root["general"]) as usize,
+        stage.animated + stage.loader.films.count() + shake.is_some() as usize + moves(&root["general"]) as usize
+            // The still picture of a scene is made elsewhere, without them.
+            + grade.is_some() as usize,
         stage.loop_period.max(stage.loader.films.period()),
         std::mem::take(&mut stage.skipped),
     );
@@ -3005,6 +3042,7 @@ void main() {
         stage.pictures.clear();
     }
     let bloom = Bloom::of(&gpu, &root["general"], canvas)?;
+    let colours = grade.map(|g| Colours::of(&gpu, g, canvas)).transpose()?;
     let mut built = Built {
         renderer: Renderer {
             stage,
@@ -3035,6 +3073,7 @@ void main() {
             camera,
             reflection,
             bloom,
+            colours,
             audio: RefCell::new(vec![0.0; crate::audio::VALUES]),
         },
         animated,
@@ -3822,6 +3861,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if swings {
         version = version.max(SWINGS_VERSION);
+    }
+    if Grade::of(&settings).is_some() {
+        version = version.max(GRADE_VERSION);
     }
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);

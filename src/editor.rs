@@ -52,7 +52,7 @@ const SANDBOX_POLICY: &str =
 /// Letters one script may have (`code.js` says the same).
 const LONGEST_CODE: usize = 20_000;
 /// The scripts of the editor's page, in the order it loads them.
-const SCRIPTS: [(&str, &str); 13] = [
+const SCRIPTS: [(&str, &str); 14] = [
     ("ui.js", include_str!("../editor/ui.js")),
     ("kinds.js", include_str!("../editor/kinds.js")),
     ("state.js", include_str!("../editor/state.js")),
@@ -65,6 +65,7 @@ const SCRIPTS: [(&str, &str); 13] = [
     ("timeline.js", include_str!("../editor/timeline.js")),
     ("files.js", include_str!("../editor/files.js")),
     ("objects.js", include_str!("../editor/objects.js")),
+    ("quick.js", include_str!("../editor/quick.js")),
     ("main.js", include_str!("../editor/main.js")),
 ];
 const DESIGN_START: &str = "const WALLKILN_DESIGN = ";

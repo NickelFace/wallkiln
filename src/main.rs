@@ -31,6 +31,7 @@ mod duplicates;
 mod editor;
 mod film;
 mod fx;
+mod grade;
 mod gui;
 mod journal;
 mod led;

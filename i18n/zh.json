@@ -954,5 +954,17 @@
  "Add to night playlist": "加入夜间播放列表",
  "Remove from night playlist": "从夜间播放列表移除",
  "In the night playlist.": "已加入夜间播放列表。",
- "In the day playlist.": "已加入日间播放列表。"
+ "In the day playlist.": "已加入日间播放列表。",
+ "Dust in the light": "光中微尘",
+ "Sparkles": "闪光",
+ "Under water": "水下",
+ "Fog": "雾",
+ "Follows the mouse": "跟随鼠标",
+ "Soft glow": "柔光",
+ "Old film": "老电影",
+ "Add a picture first.": "请先添加图片。",
+ "Added. Every part can be changed; Ctrl+Z takes it back.": "已添加。每部分都可修改，Ctrl+Z 可撤销。",
+ "Quick effects": "快捷效果",
+ "Quick effects…": "快捷效果…",
+ "Choose one or more for the picture. Nothing else has to be set.": "为图片选择一个或多个效果，无需其他设置。"
 }

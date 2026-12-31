@@ -87,6 +87,13 @@ Beside them are helpers for looking. They are not saved with the wallpaper.
 | Q, W, E, R | Frame, move, turn, stretch |
 | Esc | Let go of what is picked |
 
+## Quick effects
+
+**Quick effects…** on the left shows your picture in twelve looks: rain, snow, dust in the light, sparkles, rays of light, a
+shine, hot air, under water, fog, following the mouse, a soft glow and an old film. Choose one or more and press **Add**. They
+are ordinary layers and effects, so everything in them can be changed. The window opens by itself when you start a new
+wallpaper from one picture.
+
 ## What a layer can do
 
 The panel on the right has these parts:
