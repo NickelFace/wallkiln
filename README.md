@@ -58,7 +58,27 @@ The [documentation](docs/README.md) has a guide, the editor, code in wallpapers,
 
 ## Not done yet
 
-Some scene shaders and particle steps, and sounds played by scene scripts on Windows. Run `wallkiln check <folder>` to see what a given wallpaper needs.
+Videos, pictures, GIFs and web pages play on both systems. These parts are missing:
+
+In scenes made for Wallpaper Engine:
+
+- Videos used as a texture inside a scene. The layer is left out.
+- Skeletons: bones and animations of 3D models, and puppet warp. The picture or model is shown without that movement.
+- Effects that use a copy command. The effect is left out.
+- Some particle steps. 24 kinds work, and the others are left out.
+- Scripts that move bones, or control texture animations and videos inside a scene.
+- More than four lights in a 3D scene.
+
+On Windows:
+
+- Sounds played by scene scripts.
+- Random files from a folder for web wallpapers that ask for them.
+- Lights of the keyboard and mouse through OpenRGB, and the desktop widget.
+
+In the editor, code cannot draw freely, use shaders of its own or read the keyboard.
+
+`wallkiln check <folder>` lists particle steps and script calls that a wallpaper needs and WallKiln does not have. It does not
+notice videos inside a scene, skeletons or copy commands yet.
 
 ## Install
 

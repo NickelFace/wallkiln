@@ -118,8 +118,8 @@ next to `wallkiln.exe`, and the WebView2 runtime must be installed (Windows 11 h
 **Windows warns about the installer.** The files are not signed with a certificate that Windows knows. Compare the file
 with `SHA256SUMS` of the release.
 
-**A scene looks wrong or parts are missing.** `wallkiln check <folder>` lists what is not supported. Some shaders and particle
-steps are not done yet.
+**A scene looks wrong or parts are missing.** `wallkiln check <folder>` lists what is not supported. What is not done
+yet is in the [README](../README.md#not-done-yet).
 
 **The screen stays as it was on Plasma.** After an update Plasma may still use the old plugin. Run
 `systemctl --user restart plasma-plasmashell`.
