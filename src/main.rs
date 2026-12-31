@@ -380,6 +380,8 @@ fn main() -> Result<()> {
 
     match cli.command {
         Command::Run { path, screen, span, allow_internet } => {
+            #[cfg(target_os = "linux")]
+            plasma::set_chosen(&path);
             if span {
                 plasma::span_screens();
             }

@@ -21,6 +21,7 @@
 
 mod assistants;
 mod discover;
+mod displays;
 mod programs;
 mod progress;
 pub mod properties;
@@ -53,6 +54,19 @@ struct GuiState {
     /// The duplicates from before WallKiln removed them by itself are gone.
     #[serde(default)]
     duplicates_cleaned: bool,
+    /// The map of the displays opens with the window, when there are several.
+    #[serde(default = "yes")]
+    displays_on_start: bool,
+    /// Arrangements of the displays, by name.
+    #[serde(default)]
+    profiles: std::collections::BTreeMap<String, displays::Profile>,
+    /// What the displays showed before one wallpaper went over all of them.
+    #[serde(default)]
+    before_group: Option<displays::Profile>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -236,6 +250,7 @@ pub struct WallkilnApp {
     storage: storage::Storage,
     assistants: assistants::Assistants,
     discover: discover::Discover,
+    displays: displays::Displays,
     update: update::Update,
     previews: Previews,               // pictures decoded off the drawing thread
     plugin_updated: bool,             // Plasma still runs an older copy of the plugin
@@ -327,6 +342,7 @@ impl WallkilnApp {
             storage: Default::default(),
             assistants: Default::default(),
             discover: Default::default(),
+            displays: Default::default(),
             update: Default::default(),
             previews: Previews::start(cc.egui_ctx.clone()),
             plugin_updated: crate::plasma::plugin_waits_for_restart(),
@@ -365,6 +381,8 @@ impl WallkilnApp {
             if let Some(path) = state.last_applied.clone() {
                 app.apply_wallpaper(&path);
             }
+        } else if app.screens.len() > 1 && app.state.displays_on_start {
+            app.open_displays();
         }
 
         app
@@ -977,7 +995,12 @@ impl WallkilnApp {
     // ── Wallpaper control ─────────────────────────────────────────────────────
 
     fn apply_wallpaper(&mut self, path: &Path) {
-        log::info!("apply {}{}", path.display(), self.target_screen.map(|n| format!(" on screen {n}")).unwrap_or_default());
+        self.displays.queue.clear();
+        self.start_applying(path, self.target_screen, self.span);
+    }
+
+    fn start_applying(&mut self, path: &Path, screen: Option<u32>, span: bool) {
+        log::info!("apply {}{}", path.display(), screen.map(|n| format!(" on screen {n}")).unwrap_or_default());
         // Replace whatever is running: one wallpaper process at a time.
         if send_socket_cmd("stop") {
             log::info!("asked the running wallpaper process to stop");
@@ -992,8 +1015,8 @@ impl WallkilnApp {
 
         let exe = crate::desktop::executable();
         let mut command = std::process::Command::new(&exe);
-        command.arg("run").arg(path).args(self.target_screen.map(|n| format!("--screen={n}")));
-        command.args(self.span.then_some("--span"));
+        command.arg("run").arg(path).args(screen.map(|n| format!("--screen={n}")));
+        command.args(span.then_some("--span"));
         match progress::Progress::spawn(&mut command) {
             Ok((child, progress)) => {
                 log::info!("started the apply process {}", child.id());
@@ -1123,7 +1146,7 @@ impl WallkilnApp {
                 });
             ui.add_space(4.0);
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add_space(4.0);
             if let Some(logo) = &self.logo {
                 ui.add(egui::Image::new(egui::load::SizedTexture::new(logo.id(), Vec2::splat(24.0))));
@@ -1203,7 +1226,7 @@ impl WallkilnApp {
     }
 
     fn draw_filter_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add_space(4.0);
             for (kind, label) in
                 [("all", t!("All")), ("scene", t!("Scenes")), ("video", t!("Video")), ("image", t!("Images")), ("web", t!("Web"))]
@@ -1235,7 +1258,7 @@ impl WallkilnApp {
             if !self.search.is_empty() && ui.small_button("✕").on_hover_text(t!("Clear the search")).clicked() {
                 self.search.clear();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            at_right(ui, |ui| {
                 if ui.selectable_label(self.list_view, t!("List")).clicked() {
                     self.list_view = true;
                 }
@@ -1306,8 +1329,10 @@ impl WallkilnApp {
                 .screens
                 .iter()
                 .find(|s| Some(s.index) == self.target_screen)
-                .map_or(if self.span { t!("Across all screens") } else { t!("All screens") }, |s| s.label.as_str())
-                .to_owned();
+                .map_or(if self.span { t!("Across all screens").to_owned() } else { t!("All screens").to_owned() }, screen_name);
+            if ui.button(t!("🖥 Displays")).on_hover_text(t!("What each display shows")).clicked() {
+                self.open_displays();
+            }
             let before = (self.target_screen, self.span);
             let mut chosen = before;
             egui::ComboBox::from_id_salt("screen").selected_text(current).show_ui(ui, |ui| {
@@ -1315,14 +1340,11 @@ impl WallkilnApp {
                 ui.selectable_value(&mut chosen, (None, true), t!("Across all screens"))
                     .on_hover_text(t!("One wallpaper over all screens together, each showing its part"));
                 for s in &self.screens {
-                    ui.selectable_value(&mut chosen, (Some(s.index), false), &s.label);
+                    ui.selectable_value(&mut chosen, (Some(s.index), false), screen_name(s));
                 }
             });
             if chosen != before {
-                (self.target_screen, self.span) = chosen;
-                let all = if self.span { "span" } else { "all" };
-                self.state.target_screen = Some(self.target_screen.map_or(all.to_owned(), |n| n.to_string()));
-                save_gui_state(&self.state);
+                self.set_target(chosen.0, chosen.1);
             }
         }
     }
@@ -1366,43 +1388,68 @@ impl WallkilnApp {
     }
 
     fn draw_action_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        // What does not fit beside the buttons goes under them.
+        let beside = ui.horizontal_wrapped(|ui| {
             // These are for what is picked in the library.
             if self.discover.open {
                 self.draw_screen_choice(ui);
             } else {
                 self.draw_library_actions(ui);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some((_, _, _, title)) = &self.exporting {
-                    // Wallpapers done, plus the share of the current one.
-                    let done = self.export_total - self.export_queue.len() - 1;
-                    let part = self.exported.fraction().unwrap_or(0.0);
-                    let fraction = (done as f32 + part) / self.export_total.max(1) as f32;
-                    let text = if self.export_total > 1 {
-                        format!("{} of {} · {:.0}%", done + 1, self.export_total, fraction * 100.0)
-                    } else {
-                        format!("{:.0}%", fraction * 100.0)
-                    };
-                    ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(text).animate(true))
-                        .on_hover_text(tf!("Exporting {title}", title = title));
-                    if ui.small_button(t!("Stop")).on_hover_text(t!("Stop exporting; what is saved stays")).clicked() {
-                        self.stop_export();
-                    }
-                }
-                let applying = self.daemon_process.is_some().then_some(&self.applying);
-                let preparing = self.preparing.is_some().then_some(&self.prepared);
-                for progress in applying.into_iter().chain(preparing) {
-                    if let Some(fraction) = progress.fraction() {
-                        ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(progress.text()).animate(true))
-                            .on_hover_text(t!("The scene is rendered once; after that it is applied at once"));
-                    }
-                }
-                if !self.status_msg.is_empty() {
-                    ui.label(RichText::new(&self.status_msg).size(11.5).color(theme::message_color(&self.status_msg)));
-                }
-            });
+            let fits = self.width_of_progress(ui) <= ui.available_size_before_wrap().x;
+            if fits {
+                at_right(ui, |ui| self.draw_progress(ui));
+            }
+            fits
         });
+        if !beside.inner {
+            ui.horizontal_wrapped(|ui| self.draw_progress(ui));
+        }
+    }
+
+    /// How wide `draw_progress` is on one line.
+    fn width_of_progress(&self, ui: &egui::Ui) -> f32 {
+        const BAR: f32 = 230.0;
+        let bars = [
+            self.daemon_process.is_some() && self.applying.fraction().is_some(),
+            self.preparing.is_some() && self.prepared.fraction().is_some(),
+        ];
+        let stop =
+            |text: &str| ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(14.0), Color32::WHITE).size().x + 40.0;
+        let message = ui.painter().layout_no_wrap(self.status_msg.clone(), egui::FontId::proportional(11.5), Color32::WHITE).size().x;
+        let exporting = if self.exporting.is_some() { BAR + stop(t!("Stop")) } else { 0.0 };
+        exporting + bars.iter().filter(|b| **b).count() as f32 * BAR + message + 12.0
+    }
+
+    /// How far exports and renders are, and the last message.
+    fn draw_progress(&mut self, ui: &mut egui::Ui) {
+        if let Some((_, _, _, title)) = &self.exporting {
+            // Wallpapers done, plus the share of the current one.
+            let done = self.export_total - self.export_queue.len() - 1;
+            let part = self.exported.fraction().unwrap_or(0.0);
+            let fraction = (done as f32 + part) / self.export_total.max(1) as f32;
+            let text = if self.export_total > 1 {
+                format!("{} of {} · {:.0}%", done + 1, self.export_total, fraction * 100.0)
+            } else {
+                format!("{:.0}%", fraction * 100.0)
+            };
+            ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(text).animate(true))
+                .on_hover_text(tf!("Exporting {title}", title = title));
+            if ui.small_button(t!("Stop")).on_hover_text(t!("Stop exporting; what is saved stays")).clicked() {
+                self.stop_export();
+            }
+        }
+        let applying = self.daemon_process.is_some().then_some(&self.applying);
+        let preparing = self.preparing.is_some().then_some(&self.prepared);
+        for progress in applying.into_iter().chain(preparing) {
+            if let Some(fraction) = progress.fraction() {
+                ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(progress.text()).animate(true))
+                    .on_hover_text(t!("The scene is rendered once; after that it is applied at once"));
+            }
+        }
+        if !self.status_msg.is_empty() {
+            ui.label(RichText::new(&self.status_msg).size(11.5).color(theme::message_color(&self.status_msg)));
+        }
     }
 
     fn draw_library_grid(&mut self, ui: &mut egui::Ui) {
@@ -1734,8 +1781,9 @@ impl eframe::App for WallkilnApp {
             self.daemon_process = None;
             log::info!("the apply process ended: {status}");
             self.status_msg =
-                if status.success() { "Wallpaper applied.".into() } else { tf!("Failed to apply ({status}).", status = status) };
+                if status.success() { t!("Wallpaper applied.").into() } else { tf!("Failed to apply ({status}).", status = status) };
             self.plugin_updated = crate::plasma::plugin_waits_for_restart();
+            self.apply_waiting(status.success());
         }
         if let Some(status) = self.exporting.as_mut().and_then(|(c, _, _, _)| c.try_wait().ok().flatten()) {
             if let Some((_, folder, zip, title)) = self.exporting.take() {
@@ -1812,6 +1860,8 @@ impl eframe::App for WallkilnApp {
             ui.add_space(2.0);
         });
 
+        self.draw_choosing(ctx);
+
         // Action bar at the bottom
         egui::TopBottomPanel::bottom("action_bar").min_height(32.0).show(ctx, |ui| {
             ui.add_space(3.0);
@@ -1843,6 +1893,7 @@ impl eframe::App for WallkilnApp {
         self.draw_rename(ctx);
         self.draw_storage(ctx);
         self.draw_confirm_update(ctx);
+        self.draw_displays(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1853,6 +1904,30 @@ impl eframe::App for WallkilnApp {
             self.render_retuned();
         }
         // Don't kill the daemon on GUI exit — it keeps running as background wallpaper
+    }
+}
+
+/// A display in the words of the user's language.
+fn screen_name(screen: &crate::plasma::Screen) -> String {
+    let [_, _, w, h] = screen.rect;
+    format!("{} ({w}x{h})", tf!("Display {n}", n = screen.index + 1))
+}
+
+/// Put something at the right end of a row of a wrapped layout, or of the next row when it is wider than what is left.
+fn at_right(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.next_auto_id().with("at_right");
+    let wide: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    if wide > ui.available_size_before_wrap().x {
+        ui.end_row();
+    }
+    let size = Vec2::new(ui.available_size_before_wrap().x, ui.spacing().interact_size.y);
+    let inner = ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        add(ui);
+        ui.min_rect().width()
+    });
+    if inner.inner != wide {
+        ui.data_mut(|d| d.insert_temp(id, inner.inner));
+        ui.ctx().request_repaint();
     }
 }
 

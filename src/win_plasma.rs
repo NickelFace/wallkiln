@@ -450,6 +450,8 @@ pub(crate) fn file_url(path: &Path) -> String {
 pub struct Screen {
     pub index: u32,
     pub label: String,
+    /// Left, top, width and height.
+    pub rect: [i32; 4],
 }
 
 pub fn screens() -> Vec<Screen> {
@@ -459,6 +461,7 @@ pub fn screens() -> Vec<Screen> {
         .map(|(i, m)| Screen {
             index: i as u32,
             label: format!("Screen {} ({}x{} at {},{})", i + 1, m.right - m.left, m.bottom - m.top, m.left, m.top),
+            rect: [m.left, m.top, m.right - m.left, m.bottom - m.top],
         })
         .collect()
 }
