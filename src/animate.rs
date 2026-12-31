@@ -42,6 +42,11 @@ const BLOOM_VERSION: u32 = 14;
 const SHAKE_VERSION: u32 = 15;
 /// Effects that remember the last frame (`copy` and `swap` commands) were left out before this version.
 const MEMORY_VERSION: u32 = 16;
+/// Scripts and animations did not reach the scene's own settings before this version.
+const GENERAL_VERSION: u32 = 17;
+/// Particles did not take these steps before this version, and ropes had one width and colour.
+const PARTICLES_VERSION: u32 = 18;
+const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
 const WARM_SECONDS: u32 = 5;
 /// A canvas wider than this (made for several monitors) keeps only its middle in the video.
@@ -353,6 +358,20 @@ struct Cloud {
 struct Parallax {
     amount: f32,
     influence: f32,
+}
+
+impl Parallax {
+    /// `None` when the scene does not ask for it.
+    fn of(general: &Value) -> Option<Self> {
+        let number = |name: &str| numbers(&general[name]).first().copied().unwrap_or(0.5);
+        (plain(&general["cameraparallax"]).as_bool() == Some(true))
+            .then(|| Self { amount: number("cameraparallaxamount"), influence: number("cameraparallaxmouseinfluence") })
+    }
+}
+
+/// Seconds the eased mouse takes to catch up with the real one.
+fn parallax_delay(general: &Value) -> f32 {
+    numbers(&general["cameraparallaxdelay"]).first().copied().unwrap_or(0.1)
 }
 
 /// Camera shake: the whole view sways gently.
@@ -898,6 +917,8 @@ void main() { v_uv = a_Position.xy * 0.5 + 0.5; gl_Position = vec4(a_Position.xy
 /// Wallpaper Engine makes it without HDR: what is brighter than the threshold is kept at a
 /// quarter of the size, blurred both ways at an eighth, and added to the picture.
 struct Bloom {
+    /// A script may turn it off and on.
+    on: bool,
     bright: glow::Program,
     blur: glow::Program,
     add: glow::Program,
@@ -914,9 +935,9 @@ impl Bloom {
         if !asks_for_bloom(general) {
             return Ok(None);
         }
-        let number = |name: &str, default: f32| numbers(&general[name]).first().copied().unwrap_or(default);
         let (w, h) = (canvas.tex.w, canvas.tex.h);
-        Ok(Some(Self {
+        let mut bloom = Self {
+            on: true,
             bright: gpu.program(
                 WHOLE,
                 "#version 130
@@ -948,10 +969,21 @@ void main() {
             add: gpu.program(WHOLE, "#version 130\nuniform sampler2D g_Texture0; in vec2 v_uv;\nvoid main() { gl_FragColor = vec4(texture2D(g_Texture0, v_uv).rgb, 1.0); }")?,
             quarter: gpu.target(w / 4, h / 4)?,
             eighth: [gpu.target(w / 8, h / 8)?, gpu.target(w / 8, h / 8)?],
-            strength: number("bloomstrength", 2.0),
-            threshold: number("bloomthreshold", 0.65),
-            tint: vec3(&general["bloomtint"], [1.0; 3]),
-        }))
+            strength: 0.0,
+            threshold: 0.0,
+            tint: [1.0; 3],
+        };
+        bloom.tune(general);
+        Ok(Some(bloom))
+    }
+
+    /// Take the scene's settings as they are now.
+    fn tune(&mut self, general: &Value) {
+        let number = |name: &str, default: f32| numbers(&general[name]).first().copied().unwrap_or(default);
+        self.on = asks_for_bloom(general);
+        self.strength = number("bloomstrength", 2.0);
+        self.threshold = number("bloomthreshold", 0.65);
+        self.tint = vec3(&general["bloomtint"], [1.0; 3]);
     }
 
     /// Add the glow of what is on `canvas` to it.
@@ -967,6 +999,11 @@ void main() {
         gpu.draw(self.blur, b, &[a.tex], Blend::Replace);
         gpu.draw(self.add, canvas, &[b.tex], Blend::Additive);
     }
+}
+
+/// Whether scripts or animations sit anywhere in `v`.
+fn moves(v: &Value) -> bool {
+    crate::script::has_scripts(v) || crate::script::has_animations(v)
 }
 
 /// Whether the general settings of a scene ask for bloom. An HDR scene has settings for both kinds:
@@ -1060,6 +1097,8 @@ struct Renderer {
     items: Vec<Item>,
     canvas: Target,
     background: [f32; 4],
+    /// The scene's own settings as they are now.
+    general: Value,
     put: glow::Program,
     grab: glow::Program,
     /// Copies a whole picture as it is.
@@ -1324,8 +1363,41 @@ impl Renderer {
                 _ => {}
             }
         }
-        if let Some(bloom) = &self.bloom {
+        if let Some(bloom) = self.bloom.as_ref().filter(|b| b.on) {
             bloom.draw(gpu, self.canvas);
+        }
+    }
+
+    /// A script or an animation changed one of the scene's own settings.
+    fn set_general(&mut self, name: &str, value: Value) {
+        // Scenes write vectors as text.
+        let numbers: Option<Vec<String>> = value.as_array().map(|a| a.iter().map(Value::to_string).collect());
+        self.general[name] = numbers.map_or(value, |n| n.join(" ").into());
+        let general = &self.general;
+        match name {
+            _ if name.starts_with("bloom") => match &mut self.bloom {
+                Some(b) => b.tune(general),
+                None => self.bloom = Bloom::of(&self.gpu, general, self.canvas).unwrap_or(None),
+            },
+            _ if name.starts_with("camerashake") => self.shake = Shake::of(general),
+            _ if name.starts_with("cameraparallax") => {
+                self.parallax = Parallax::of(general);
+                self.delay = parallax_delay(general);
+            }
+            "clearcolor" => {
+                let [r, g, b] = vec3(&general[name], [0.0; 3]);
+                self.background = [r, g, b, 1.0];
+            }
+            _ => {
+                let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
+                if let Some(camera) = &mut self.camera {
+                    if camera.path.is_some() {
+                        camera.proj = perspective(general, w, h);
+                    }
+                    camera.ambient = vec3(&general["ambientcolor"], [0.3; 3]);
+                    camera.skylight = vec3(&general["skylightcolor"], [0.3; 3]);
+                }
+            }
         }
     }
 
@@ -1524,6 +1596,13 @@ impl Renderer {
                         self.stage.restyle(l, &name, &value);
                     }
                 }
+                Change::Scene(name, value) => self.set_general(&name, value),
+                Change::Camera(eye, center, up, _) => {
+                    // A flat scene has no such camera.
+                    if let Some(path) = self.camera.as_mut().and_then(|c| c.path.as_mut()) {
+                        *path = vec![Look { time: 0.0, eye, center, up }];
+                    }
+                }
                 Change::Effect(id, index, visible) => {
                     if let Some(e) = self.effect_mut(id, index) {
                         e.visible = visible;
@@ -1582,7 +1661,7 @@ impl Renderer {
     /// is what time a video pretends it is; `stored` what scripts kept.
     fn start_scripts(&mut self, root: &Value, clock: Option<f64>, stored: Value) -> Vec<Change> {
         let objects = &root["objects"];
-        if !crate::script::has_scripts(objects) && !crate::script::has_animations(objects) {
+        if !moves(objects) && !moves(&root["general"]) {
             return Vec::new();
         }
         let sizes: HashMap<i64, (f32, f32)> = self.stage.scene.layers.iter().filter_map(|l| Some((l.id, l.size?))).collect();
@@ -1602,6 +1681,8 @@ impl Renderer {
             .collect();
         let host = serde_json::json!({
             "objects": objects,
+            "general": root["general"],
+            "camera": root["camera"],
             "settings": files.settings.values(),
             "canvas": [self.stage.cw, self.stage.ch],
             "sizes": made,
@@ -2281,7 +2362,8 @@ void main() {
     };
     let dot = soft_dot(&gpu)?;
     let scripted = root["objects"].as_array().into_iter().flatten().any(|o| !crate::clock::is_clock(o) && crate::script::has_scripts(o))
-        || live && crate::script::has_scripts(&root["objects"]);
+        || live && crate::script::has_scripts(&root["objects"])
+        || moves(&root["general"]);
     let mut stage = Stage {
         gpu: gpu.clone(),
         loader,
@@ -2378,8 +2460,11 @@ void main() {
     let bg = stage.scene.background;
     let background = [bg[0], bg[1], bg[2], 1.0];
     let shake = Shake::of(&root["general"]);
-    let (animated, loop_period, skipped) =
-        (stage.animated + shake.is_some() as usize, stage.loop_period, std::mem::take(&mut stage.skipped));
+    let (animated, loop_period, skipped) = (
+        stage.animated + shake.is_some() as usize + moves(&root["general"]) as usize,
+        stage.loop_period,
+        std::mem::take(&mut stage.skipped),
+    );
     if !scripted {
         // Nothing more will be made from the files.
         stage.scene.texture_data.clear();
@@ -2397,18 +2482,16 @@ void main() {
             pointer: std::cell::Cell::new([0.5, 0.5]),
             pointer_last: std::cell::Cell::new([0.5, 0.5]),
             has_pointer: std::cell::Cell::new(false),
-            parallax: (plain(&root["general"]["cameraparallax"]).as_bool() == Some(true)).then(|| Parallax {
-                amount: plain(&root["general"]["cameraparallaxamount"]).as_f64().unwrap_or(0.5) as f32,
-                influence: plain(&root["general"]["cameraparallaxmouseinfluence"]).as_f64().unwrap_or(0.5) as f32,
-            }),
+            parallax: Parallax::of(&root["general"]),
             shake,
             shake_period: WRAP,
             swing: Default::default(),
-            delay: plain(&root["general"]["cameraparallaxdelay"]).as_f64().unwrap_or(0.1) as f32,
+            delay: parallax_delay(&root["general"]),
             gpu,
             items,
             canvas,
             background,
+            general: root["general"].clone(),
             put,
             grab,
             same,
@@ -2513,22 +2596,27 @@ fn camera_path(files: &Files, camera: &Value) -> Vec<Look> {
     }
 }
 
+/// Pictures are stored top row first, so the world is drawn upside down.
+fn upside_down(proj: &Mat) -> Mat {
+    model::mul(&model::scale(1.0, -1.0, 1.0), proj)
+}
+
+/// The view of a 3D scene by its settings.
+fn perspective(general: &Value, w: f32, h: f32) -> Mat {
+    let number = |k: &str, d: f32| numbers(&general[k]).first().copied().unwrap_or(d);
+    upside_down(&model::perspective(number("fov", 50.0), w / h, number("nearz", 0.01), number("farz", 10000.0)))
+}
+
 /// The scene's camera: a flat one over the canvas when the scene is drawn in
 /// pixels, otherwise a perspective one from `camera`.
 fn scene_camera(root: &Value, files: &Files, objects: &HashMap<i64, Value>, scene: &ScenePkg, w: f32, h: f32) -> Camera {
     let general = &root["general"];
-    let number = |k: &str, d: f32| numbers(&general[k]).first().copied().unwrap_or(d);
     let flat = scene.canvas_width > 0 && scene.canvas_height > 0;
     let (proj, path) = if flat {
-        (model::ortho(0.0, w, 0.0, h, -10000.0, 10000.0), None)
+        (upside_down(&model::ortho(0.0, w, 0.0, h, -10000.0, 10000.0)), None)
     } else {
-        (
-            model::perspective(number("fov", 50.0), w / h, number("nearz", 0.01), number("farz", 10000.0)),
-            Some(camera_path(files, &root["camera"])),
-        )
+        (perspective(general, w, h), Some(camera_path(files, &root["camera"])))
     };
-    // Pictures are stored top row first, so the world is drawn upside down.
-    let proj = model::mul(&model::scale(1.0, -1.0, 1.0), &proj);
     let lights = root["objects"]
         .as_array()
         .into_iter()
@@ -3070,21 +3158,33 @@ fn sounds_dir() -> Result<PathBuf> {
     Ok(dirs::data_dir().context("no data directory")?.join("wallkiln/sounds"))
 }
 
+/// Whether a particle system, or one that belongs to it, takes one of `NEW_STEPS`.
+fn takes_new_steps(files: &Files, file: &Value, depth: u32) -> bool {
+    let Some(def) = file.as_str().filter(|_| depth < 4).and_then(|f| files.json(f)) else { return false };
+    let steps = ["initializer", "operator"].into_iter().flat_map(|g| def[g].as_array().into_iter().flatten());
+    steps.filter_map(|s| s["name"].as_str()).any(|n| NEW_STEPS.contains(&n))
+        || def["renderer"][0]["name"] == "rope"
+        || def["children"].as_array().into_iter().flatten().any(|c| takes_new_steps(files, &c["name"], depth + 1))
+}
+
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes
-/// and whether an effect has commands.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 4] {
+/// whether an effect has commands, whether scripts change the scene's own settings and whether
+/// particles take `NEW_STEPS`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 6] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 4] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 6] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 4] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 6] };
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
     let files_of: HashSet<&str> = effects.filter_map(|e| e["file"].as_str()).collect();
+    let general = crate::script::changes_scene(&root);
+    let particles = root["objects"].as_array().into_iter().flatten().any(|o| takes_new_steps(&files, &o["particle"], 0));
     let commands = files_of
         .into_iter()
         .filter_map(|f| files.json(f))
         .any(|d| d["passes"].as_array().into_iter().flatten().any(|p| p["command"].is_string()));
-    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some(), commands]
+    [models, asks_for_bloom(&root["general"]), Shake::of(&root["general"]).is_some(), commands, general, particles]
 }
 
 /// Where the video of a scene with its present settings belongs, and where
@@ -3095,7 +3195,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles] = uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -3105,6 +3205,12 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if commands {
         version = version.max(MEMORY_VERSION);
+    }
+    if general {
+        version = version.max(GENERAL_VERSION);
+    }
+    if particles {
+        version = version.max(PARTICLES_VERSION);
     }
     if crate::support::was_incomplete(&base) {
         version = version.max(SCRIPTS_VERSION);
@@ -3267,15 +3373,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [true, false, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, true, false, false, false, false]);
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false]);
+        assert_eq!(uses(&dir, &Default::default()), [false, false, false, false, false, false]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

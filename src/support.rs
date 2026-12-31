@@ -30,6 +30,8 @@ const PARTICLE_STEPS: &[&str] = &[
     "rotationrandom",
     "angularvelocityrandom",
     "turbulentvelocityrandom",
+    "mapsequencearoundcontrolpoint",
+    "mapsequencebetweencontrolpoints",
     // operators
     "movement",
     "alphafade",
@@ -41,6 +43,8 @@ const PARTICLE_STEPS: &[&str] = &[
     "colorchange",
     "turbulence",
     "controlpointattract",
+    "vortex",
+    "oscillatesize",
     // renderers
     "sprite",
     "spritetrail",
@@ -241,6 +245,16 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
 
     if plain(&root["general"]["cameraparallax"]).as_bool() == Some(true) {
         mouse.insert("camera parallax".to_owned());
+    }
+
+    // Scripts may sit on the scene's own settings, such as the strength of its bloom.
+    let mut found = Vec::new();
+    find_scripts(&root["general"], &mut found);
+    for script in found {
+        missing.extend(crate::script::missing(script));
+        if LIVE_ONLY.iter().any(|w| script.contains(w)) {
+            scripts.insert("the scene".to_owned());
+        }
     }
 
     for (index, object) in root["objects"].as_array().into_iter().flatten().enumerate() {

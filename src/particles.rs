@@ -118,12 +118,168 @@ struct Attract {
     threshold: f32,
 }
 
+/// A push around an axis through a control point (`vortex`), clockwise for one who looks against
+/// the axis. It blends from the inner speed to the outer one between the two distances.
+struct Vortex {
+    centre: Point,
+    axis: [f32; 3],
+    /// The distance is from the axis, not from the point.
+    endless: bool,
+    distance: (f32, f32),
+    speed: (f32, f32),
+}
+
+impl Vortex {
+    fn push(&self, pos: [f32; 3], mouse: Option<[f32; 2]>) -> [f32; 3] {
+        let Some(centre) = self.centre.now(mouse) else { return [0.0; 3] };
+        let mut r: [f32; 3] = std::array::from_fn(|i| pos[i] - centre[i]);
+        if self.endless {
+            let along = dot(r, self.axis);
+            r = std::array::from_fn(|i| r[i] - self.axis[i] * along);
+        }
+        let way = cross(r, self.axis);
+        let length = dot(way, way).sqrt();
+        if length < 1e-3 {
+            return [0.0; 3];
+        }
+        let far = dot(r, r).sqrt();
+        let (inner, outer) = self.distance;
+        let speed = if far <= inner {
+            self.speed.0
+        } else if far >= outer {
+            self.speed.1
+        } else {
+            mix(self.speed.0, self.speed.1, (far - inner) / (outer - inner))
+        };
+        way.map(|w| w / length * speed)
+    }
+}
+
+/// A control point as the steps of a system see it.
+#[derive(Clone, Copy, Default)]
+struct Point {
+    at: [f32; 3],
+    /// It is the mouse: `at` is then only an offset from it.
+    mouse: bool,
+}
+
+impl Point {
+    /// Number `id` of `def`. The scene's `object` may put it elsewhere (`controlpoint1` and so on
+    /// of its override), and says where the system stands, for points placed in the scene.
+    fn of(def: &Value, id: i64, object: &Value) -> Self {
+        let point = def["controlpoint"].as_array().into_iter().flatten().find(|c| c["id"].as_i64().unwrap_or(0) == id);
+        let Some(c) = point else { return Self::default() };
+        let flags = c["flags"].as_i64().unwrap_or(0);
+        let own = &object["instanceoverride"][format!("controlpoint{id}")];
+        let offset = vec3(if own.is_null() { &c["offset"] } else { own }, 0.0);
+        if flags & 1 != 0 {
+            Self { at: [0.0; 3], mouse: true }
+        } else if flags & 2 != 0 {
+            let (origin, scale) = (vec3(&object["origin"], 0.0), vec3(&object["scale"], 1.0));
+            let [x, y, z]: [f32; 3] = std::array::from_fn(|i| offset[i] - origin[i]);
+            let (sin, cos) = (-vec3(&object["angles"], 0.0)[2]).sin_cos();
+            let turned = [x * cos - y * sin, x * sin + y * cos, z];
+            Self { at: std::array::from_fn(|i| if scale[i] == 0.0 { 0.0 } else { turned[i] / scale[i] }), mouse: false }
+        } else {
+            Self { at: offset, mouse: false }
+        }
+    }
+
+    /// `None` for the mouse while it is not known.
+    fn now(&self, mouse: Option<[f32; 2]>) -> Option<[f32; 3]> {
+        if !self.mouse {
+            return Some(self.at);
+        }
+        mouse.map(|m| [m[0] + self.at[0], m[1] + self.at[1], self.at[2]])
+    }
+}
+
+/// Places given to particles in turn (`mapsequence…`).
+struct Sequence {
+    kind: Turn,
+    count: f32,
+    bounds: [f32; 2],
+    /// There and back again, instead of starting over.
+    mirror: bool,
+}
+
+enum Turn {
+    /// On a circle around a point, as far from it as the emitter puts them.
+    Around { centre: Point, axis: [f32; 3], speed: [[f32; 3]; 2] },
+    /// On the line between two points.
+    Between(Point, Point),
+}
+
+impl Sequence {
+    fn all(def: &Value, object: &Value) -> Vec<Self> {
+        let of = |i: &Value| {
+            let point = |k: &str, or: f32| Point::of(def, num(&i[k], or) as i64, object);
+            let kind = match i["name"].as_str()? {
+                "mapsequencearoundcontrolpoint" => Turn::Around {
+                    centre: point("controlpoint", 0.0),
+                    axis: axis(&i["axis"]),
+                    speed: [vec3(&i["speedmin"], 0.0), vec3(&i["speedmax"], 0.0)],
+                },
+                "mapsequencebetweencontrolpoints" => Turn::Between(point("controlpointstart", 0.0), point("controlpointend", 1.0)),
+                _ => return None,
+            };
+            let bounds = match numbers(&i["bounds"])[..] {
+                [a, b, ..] => [a, b],
+                _ => [0.0, 1.0],
+            };
+            Some(Self { kind, count: num(&i["count"], 10.0).max(1.0), bounds, mirror: i["limitbehavior"] == "mirror" })
+        };
+        def["initializer"].as_array().into_iter().flatten().filter_map(of).collect()
+    }
+
+    /// Where in the bounds particle `n` is. A count such as 3.02 makes a circle turn slowly.
+    fn part(&self, n: i64) -> f32 {
+        let n = if n >= BURST { n - BURST } else { n } as f64;
+        // The two ends of a circle are one place; on a line both get a particle.
+        let steps = match self.kind {
+            Turn::Around { .. } => self.count as f64,
+            Turn::Between(..) => (self.count as f64 - 1.0).max(1.0),
+        };
+        let t = if self.mirror {
+            let t = (n / steps).rem_euclid(2.0);
+            if t > 1.0 {
+                2.0 - t
+            } else {
+                t
+            }
+        } else {
+            n.rem_euclid(self.count as f64) / steps
+        };
+        mix(self.bounds[0], self.bounds[1], (t as f32).min(1.0))
+    }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// An axis of length 1; towards the viewer when none is given.
+fn axis(v: &Value) -> [f32; 3] {
+    let a = vec3(v, 0.0);
+    let length = dot(a, a).sqrt();
+    if length < 1e-6 {
+        [0.0, 0.0, 1.0]
+    } else {
+        a.map(|x| x / length)
+    }
+}
+
 /// Forces that need a stepped path.
 struct Field {
     gravity: [f32; 2],
     drag: f32,
     turbulence: Option<Turbulence>,
     attract: Vec<Attract>,
+    vortices: Vec<Vortex>,
 }
 
 pub struct System {
@@ -154,8 +310,9 @@ pub struct System {
     /// (`USERCOLORBLEND`), instead of using the particle's own colour.
     pub blend: Option<([f32; 3], [f32; 3])>,
     field: Option<Field>,
+    sequences: Vec<Sequence>,
     /// Stepped paths by particle number: position and velocity every `STEP`.
-    paths: RefCell<HashMap<i64, Vec<[f32; 4]>>>,
+    paths: RefCell<HashMap<i64, Vec<[f32; 6]>>>,
     /// The mouse in the system's own units, while a live scene knows it.
     mouse: Cell<Option<[f32; 2]>>,
     /// The emitter sits under the mouse (live scenes only).
@@ -244,7 +401,7 @@ fn curl(p: [f64; 3]) -> [f64; 3] {
 impl Field {
     /// The forces of `def` that need stepping; `None` when there are none.
     /// Control points held by the mouse pull only in a live scene (`live`).
-    fn new(def: &Value, seed: u64, live: bool) -> Option<Self> {
+    fn new(def: &Value, seed: u64, live: bool, object: &Value) -> Option<Self> {
         let op = |name: &str| named(def, "operator", name);
         let turbulence = op("turbulence").map(|t| {
             let mask = vec3(&t["mask"], 1.0);
@@ -281,7 +438,26 @@ impl Field {
                 })
             })
             .collect();
-        if turbulence.is_none() && attract.is_empty() {
+        let vortices: Vec<Vortex> = def["operator"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["name"] == "vortex")
+            .map(|o| {
+                let mut centre = Point::of(def, num(&o["controlpoint"], 0.0) as i64, object);
+                let offset = vec3(&o["offset"], 0.0);
+                centre.at = std::array::from_fn(|i| centre.at[i] + offset[i]);
+                Vortex {
+                    centre,
+                    axis: axis(&o["axis"]),
+                    endless: o["flags"].as_i64().unwrap_or(0) & 1 != 0,
+                    distance: (num(&o["distanceinner"], 500.0), num(&o["distanceouter"], 650.0)),
+                    speed: (num(&o["speedinner"], 2500.0), num(&o["speedouter"], 0.0)),
+                }
+            })
+            .filter(|v| live || !v.centre.mouse)
+            .collect();
+        if turbulence.is_none() && attract.is_empty() && vortices.is_empty() {
             return None;
         }
         let movement = op("movement");
@@ -293,12 +469,13 @@ impl Field {
             drag: movement.map_or(0.0, |m| num(&m["drag"], 0.0)),
             turbulence,
             attract,
+            vortices,
         })
     }
 
     /// Acceleration at `pos` and system time `time`, besides gravity and drag.
-    fn push(&self, pos: [f32; 2], time: f32, mouse: Option<[f32; 2]>) -> [f32; 2] {
-        let mut a = [0.0f32; 2];
+    fn push(&self, pos: [f32; 3], time: f32, mouse: Option<[f32; 2]>) -> [f32; 3] {
+        let mut a = [0.0f32; 3];
         if let Some(t) = &self.turbulence {
             let k = (t.scale * 2.0) as f64;
             let p = [(pos[0] + t.phase + t.timescale * time) as f64 * k, pos[1] as f64 * k, 0.0];
@@ -324,6 +501,10 @@ impl Field {
                 a[0] += d[0] / distance * c.scale;
                 a[1] += d[1] / distance * c.scale;
             }
+        }
+        for v in &self.vortices {
+            let push = v.push(pos, mouse);
+            a = std::array::from_fn(|i| a[i] + push[i]);
         }
         a
     }
@@ -380,7 +561,8 @@ impl System {
             random_frame: def["animationmode"] == "randomframe",
             sequence: num(&def["sequencemultiplier"], 1.0),
             blend: None,
-            field: Field::new(&def, seed, live),
+            field: Field::new(&def, seed, live, object),
+            sequences: Sequence::all(&def, object),
             paths: RefCell::new(HashMap::new()),
             mouse: Cell::new(None),
             follows_mouse: live && def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0,
@@ -483,10 +665,13 @@ impl System {
             }
         }
         if matches!(self.shape, Shape::Rope) {
-            let points: Vec<[f32; 2]> = alive.iter().rev().map(|&(n, age, _)| self.position(n, age)).collect();
-            if let Some(&(n, age, life)) = alive.last() {
-                let p = self.sprite(n, age, age / life);
-                ribbon(&points, p.size[0], p.color, out);
+            // Every particle gives the rope its own width and colour where it is.
+            let knots: Vec<Sprite> = alive.iter().rev().map(|&(n, age, life)| self.sprite(n, age, age / life)).collect();
+            let count = knots.len().saturating_sub(1) as f32;
+            for (i, pair) in knots.windows(2).enumerate() {
+                let (a, b) = (&pair[0], &pair[1]);
+                let color = std::array::from_fn(|c| (a.color[c] + b.color[c]) / 2.0);
+                out.extend(segment(a.pos, b.pos, (a.size[0] + b.size[0]) / 2.0, color, [i as f32 / count, 1.0 / count]));
             }
         }
         let mut near = Vec::new();
@@ -561,6 +746,7 @@ impl System {
         }
         // Direction of the push away from the emitter.
         let mut away = [(r(10) * TAU).cos(), (r(10) * TAU).sin()];
+        let mut far = 0.0;
         if emitter["name"] == "boxrandom" {
             // Without a distance the emitter spreads 256 units each way.
             let (lo, hi) = (vec3(&emitter["distancemin"], 0.0), vec3(&emitter["distancemax"], 256.0));
@@ -572,7 +758,7 @@ impl System {
             let mask = vec3(&emitter["directions"], 1.0);
             // `sign` keeps a particle on one side of an axis (1 or -1; 0 both).
             let sign = vec3(&emitter["sign"], 0.0);
-            let far = mix(num(&emitter["distancemin"], 0.0), num(&emitter["distancemax"], 256.0), r(11).sqrt());
+            far = mix(num(&emitter["distancemin"], 0.0), num(&emitter["distancemax"], 256.0), r(11).sqrt());
             let mut dir = [away[0] * mask[0], away[1] * mask[1]];
             for i in 0..2 {
                 if sign[i] != 0.0 {
@@ -610,11 +796,38 @@ impl System {
             velocity[0] += a.cos() * speed;
             velocity[1] += a.sin() * speed;
         }
+        for s in &self.sequences {
+            let part = s.part(n);
+            match &s.kind {
+                Turn::Around { centre, axis, speed } => {
+                    let Some(c) = centre.now(self.mouse.get()) else { continue };
+                    // To the right where the circle allows it, then against the clock.
+                    let side = if axis[0].abs() > 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+                    let up = cross(*axis, side);
+                    let length = dot(up, up).sqrt();
+                    let up = up.map(|x| x / length);
+                    let right = cross(up, *axis);
+                    let (sin, cos) = (part * TAU).sin_cos();
+                    let out: [f32; 3] = std::array::from_fn(|i| right[i] * cos + up[i] * sin);
+                    let along: [f32; 3] = std::array::from_fn(|i| up[i] * cos - right[i] * sin);
+                    let from: [f32; 3] = std::array::from_fn(|i| pos[i] - c[i]);
+                    let radius = if emitter["name"] == "boxrandom" { dot(from, from).sqrt() } else { far };
+                    pos = std::array::from_fn(|i| c[i] + out[i] * radius);
+                    away = [out[0], out[1]];
+                    let push: [f32; 3] = std::array::from_fn(|i| mix(speed[0][i], speed[1][i], r(50 + i as u64)));
+                    velocity = std::array::from_fn(|i| velocity[i] + along[i] * push[0] + out[i] * push[1] + axis[i] * push[2]);
+                }
+                Turn::Between(a, b) => {
+                    let (Some(a), Some(b)) = (a.now(self.mouse.get()), b.now(self.mouse.get())) else { continue };
+                    // Around the line they lie as the emitter puts them.
+                    pos = std::array::from_fn(|i| pos[i] + a[i] + (b[i] - a[i]) * part);
+                }
+            }
+        }
         velocity[0] += away[0] * outward;
         velocity[1] += away[1] * outward;
         if let Some(field) = &self.field {
-            let at =
-                self.stepped(n, age.max(0.0), field, [pos[0], pos[1]], [velocity[0] * self.speed_scale, velocity[1] * self.speed_scale]);
+            let at = self.stepped(n, age.max(0.0), field, pos, velocity.map(|v| v * self.speed_scale));
             pos[0] = at[0];
             pos[1] = at[1];
         } else {
@@ -640,21 +853,21 @@ impl System {
 
     /// Where particle `n` is at `age` on a path stepped through `field` from
     /// `start` with `velocity`. Drag acts as in the closed form of `movement`.
-    fn stepped(&self, n: i64, age: f32, field: &Field, start: [f32; 2], velocity: [f32; 2]) -> [f32; 2] {
+    fn stepped(&self, n: i64, age: f32, field: &Field, start: [f32; 3], velocity: [f32; 3]) -> [f32; 2] {
         let born = self.birth(n);
         let mut paths = self.paths.borrow_mut();
-        let path = paths.entry(n).or_insert_with(|| vec![[start[0], start[1], velocity[0], velocity[1]]]);
+        let path = paths.entry(n).or_insert_with(|| vec![[start[0], start[1], start[2], velocity[0], velocity[1], velocity[2]]]);
         let want = (age / STEP).floor() as usize + 1;
         let gravity = field.gravity.map(|g| g * self.speed_scale);
         let fade = (-field.drag * STEP).exp();
         while path.len() <= want {
-            let [x, y, vx, vy] = *path.last().unwrap();
-            let push = field.push([x, y], born + (path.len() - 1) as f32 * STEP, self.mouse.get());
+            let [x, y, z, vx, vy, vz] = *path.last().unwrap();
+            let push = field.push([x, y, z], born + (path.len() - 1) as f32 * STEP, self.mouse.get());
             let a = [gravity[0] + push[0], gravity[1] + push[1]];
             // Exact for a constant push over the step, so strong drag stays stable.
             let next = |v: f32, a: f32| if field.drag > 0.001 { v * fade + a * (1.0 - fade) / field.drag } else { v + a * STEP };
-            let (nx, ny) = (next(vx, a[0]), next(vy, a[1]));
-            path.push([x + (vx + nx) * 0.5 * STEP, y + (vy + ny) * 0.5 * STEP, nx, ny]);
+            let (nx, ny, nz) = (next(vx, a[0]), next(vy, a[1]), next(vz, push[2]));
+            path.push([x + (vx + nx) * 0.5 * STEP, y + (vy + ny) * 0.5 * STEP, z + (vz + nz) * 0.5 * STEP, nx, ny, nz]);
         }
         let i = ((age / STEP).floor() as usize).min(path.len() - 2);
         let t = (age / STEP - i as f32).clamp(0.0, 1.0);
@@ -674,6 +887,11 @@ impl System {
             let (from, to) = (num(&s["starttime"], 0.0), num(&s["endtime"], 1.0));
             let t = ((done - from) / (to - from).max(0.001)).clamp(0.0, 1.0);
             size *= mix(num(&s["startvalue"], 1.0), num(&s["endvalue"], 0.0), t);
+        }
+        if let Some(o) = op("oscillatesize") {
+            let speed = mix(num(&o["frequencymin"], 0.0), num(&o["frequencymax"], 10.0), r(60));
+            let phase = mix(num(&o["phasemin"], 0.0), num(&o["phasemax"], TAU), r(61));
+            size *= mix(num(&o["scalemin"], 0.8), num(&o["scalemax"], 1.2), 0.5 + 0.5 * (age * speed + phase).cos());
         }
         let mut alpha = init("alpharandom").map_or(1.0, |a| mix(num(&a["min"], 0.0), num(&a["max"], 1.0), r(2)));
         if let Some(f) = op("alphafade") {
@@ -757,22 +975,25 @@ impl System {
 fn ribbon(points: &[[f32; 2]], width: f32, color: [f32; 4], out: &mut Vec<Sprite>) {
     let count = points.len().saturating_sub(1);
     for (i, pair) in points.windows(2).enumerate() {
-        let (dx, dy) = (pair[0][0] - pair[1][0], pair[0][1] - pair[1][1]);
-        let length = dx.hypot(dy);
-        if length < 0.01 {
-            continue;
-        }
         let fade = 1.0 - i as f32 / count as f32;
-        out.push(Sprite {
-            pos: [(pair[0][0] + pair[1][0]) / 2.0, (pair[0][1] + pair[1][1]) / 2.0],
-            size: [width, length],
-            angle: dy.atan2(dx) - TAU / 4.0,
-            color: [color[0], color[1], color[2], color[3] * fade],
-            v: [i as f32 / count as f32, 1.0 / count as f32],
-            picture: 0,
-            frame: 0,
-        });
+        let color = [color[0], color[1], color[2], color[3] * fade];
+        out.extend(segment(pair[0], pair[1], width, color, [i as f32 / count as f32, 1.0 / count as f32]));
     }
+}
+
+/// The quad from `a` to `b`; `v` is the part of the picture's height it shows.
+fn segment(a: [f32; 2], b: [f32; 2], width: f32, color: [f32; 4], v: [f32; 2]) -> Option<Sprite> {
+    let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
+    let length = dx.hypot(dy);
+    (length >= 0.01).then(|| Sprite {
+        pos: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
+        size: [width, length],
+        angle: dy.atan2(dx) - TAU / 4.0,
+        color,
+        v,
+        picture: 0,
+        frame: 0,
+    })
 }
 
 #[cfg(test)]
@@ -851,6 +1072,70 @@ mod tests {
         let mut def = s.def.clone();
         def["controlpoint"] = json!([{"id": 0, "flags": 1}]);
         assert!(System::new(def, &json!({}), 3, false).unwrap().field.is_none());
+    }
+
+    #[test]
+    fn a_vortex_turns_particles_around_its_axis() {
+        let place = |v: Value| {
+            let init = json!([{"name": "mapsequencearoundcontrolpoint", "axis": v["axis"], "count": 1}]);
+            let mut s = one(json!([v]), init);
+            s.def["emitter"][0] = json!({"name": "sphererandom", "distancemin": 32, "distancemax": 32});
+            s.position(0, 0.1)
+        };
+        // From the right of the centre and with the clock, so down: half of 200 units/s² for 0.1 s.
+        let flat = place(json!({"name": "vortex", "distanceinner": 0, "distanceouter": 32, "speedinner": 0, "speedouter": 200}));
+        assert!((flat[0] - 32.0).abs() < 0.1 && (flat[1] + 1.0).abs() < 0.1, "{flat:?}");
+        // Around an upright axis it goes into the picture: neither up nor down.
+        let upright =
+            place(json!({"name": "vortex", "axis": "0 1 0", "flags": 1, "distanceinner": 0, "distanceouter": 0, "speedouter": 200}));
+        assert!((upright[0] - 32.0).abs() < 0.1 && upright[1].abs() < 1e-4, "{upright:?}");
+    }
+
+    #[test]
+    fn particles_take_places_in_turn() {
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+        let place = |init: Value, n: i64| {
+            let mut s = one(json!([]), json!([init]));
+            s.def["emitter"][0] = json!({"name": "sphererandom", "distancemin": 10, "distancemax": 10});
+            s.position(n, 0.0)
+        };
+        let circle = |n| place(json!({"name": "mapsequencearoundcontrolpoint", "count": 4}), n);
+        assert!(
+            near(circle(0), [10.0, 0.0]) && near(circle(1), [0.0, 10.0]) && near(circle(6), [-10.0, 0.0]) && near(circle(-1), circle(3))
+        );
+        let line = |more: Value, n: i64| {
+            let mut i = json!({"name": "mapsequencebetweencontrolpoints", "count": 5});
+            i.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let def = json!({"maxcount": 1, "emitter": [{"rate": 1, "distancemax": 0}], "renderer": [{"name": "sprite"}], "operator": [],
+                "initializer": [i], "controlpoint": [{"id": 1, "flags": 2, "offset": "140 0 0"}]});
+            // The second point stands in the scene, 40 units right of where the system does.
+            System::new(def, &json!({"origin": "100 0 0"}), 3, false).unwrap().position(n, 0.0)[0]
+        };
+        let row: Vec<f32> = (0..7).map(|n| line(json!({}), n)).collect();
+        assert_eq!(row, [0.0, 10.0, 20.0, 30.0, 40.0, 0.0, 10.0]);
+        let back: Vec<f32> = (0..7).map(|n| line(json!({"limitbehavior": "mirror"}), n)).collect();
+        assert_eq!(back, [0.0, 10.0, 20.0, 30.0, 40.0, 30.0, 20.0]);
+    }
+
+    #[test]
+    fn a_rope_reaches_the_point_its_scene_sets_and_shows_while_particles_fade_in() {
+        let def = json!({"maxcount": 64, "emitter": [{"rate": 100, "distancemax": 0}], "renderer": [{"name": "rope"}],
+            "initializer": [{"name": "lifetimerandom", "min": 0.2, "max": 0.2}, {"name": "mapsequencebetweencontrolpoints", "count": 10}],
+            "operator": [{"name": "alphafade"}], "controlpoint": [{"id": 1, "flags": 2, "offset": "512 512 0"}]});
+        let object = json!({"origin": "20 20 0", "scale": "0.5 0.5 1", "instanceoverride": {"controlpoint1": "120 20 0"}});
+        let mut out = Vec::new();
+        System::new(def, &object, 3, false).unwrap().sprites(1.0, &mut out);
+        let right = out.iter().map(|s| s.pos[0] + s.size[1] / 2.0).fold(0.0, f32::max);
+        // 100 units of the scene are 200 of a system drawn at half its size.
+        assert!((right - 200.0).abs() < 0.1, "{right}");
+        assert!(out.iter().any(|s| s.color[3] > 0.8));
+    }
+
+    #[test]
+    fn size_swings_between_its_scales() {
+        let s = one(json!([{"name": "oscillatesize", "frequencymin": 6.2831855, "frequencymax": 6.2831855, "phasemax": 0}]), json!([]));
+        assert!((s.sprite(0, 1.0, 0.1).size[0] - 24.0).abs() < 1e-3);
+        assert!((s.sprite(0, 1.5, 0.15).size[0] - 16.0).abs() < 1e-3);
     }
 
     #[test]

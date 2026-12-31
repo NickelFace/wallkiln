@@ -30,6 +30,10 @@ pub enum Change {
     Effect(i64, usize, bool),
     /// A shader value: layer, effect, pass, its name in the scene, numbers.
     Value(i64, usize, usize, String, Vec<f32>),
+    /// One of the scene's own settings (`general`): name, value.
+    Scene(String, Value),
+    /// The camera: where it is, what it looks at, which way is up, and its zoom.
+    Camera([f32; 3], [f32; 3], [f32; 3], f32),
     Create(Value),
     Destroy(i64),
     /// All layers, from back to front.
@@ -105,7 +109,7 @@ impl Scripts {
             }
             Ok((Persistent::save(&ctx, frame), text))
         })?;
-        let listens = host["objects"].to_string().contains("registerAudioBuffers");
+        let listens = ["objects", "general"].iter().any(|k| host[*k].to_string().contains("registerAudioBuffers"));
         Ok((Scripts { frame: Some(frame), context, _runtime: runtime, deadline, listens }, changes(&text)))
     }
 
@@ -160,6 +164,14 @@ fn change(c: &Value) -> Option<Change> {
             let numbers = c[5].as_array()?.iter().filter_map(Value::as_f64).map(|n| n as f32).collect();
             Change::Value(id()?, index(2)?, index(3)?, text(4)?, numbers)
         }
+        "scene" => Change::Scene(text(1)?, c[2].clone()),
+        "camera" => {
+            let three = |i: usize| {
+                let v: Vec<f32> = c[i].as_array()?.iter().filter_map(Value::as_f64).map(|n| n as f32).collect();
+                <[f32; 3]>::try_from(v).ok()
+            };
+            Change::Camera(three(1)?, three(2)?, three(3)?, c[4].as_f64()? as f32)
+        }
         "create" => Change::Create(c[1].clone()),
         "destroy" => Change::Destroy(id()?),
         "order" => Change::Order(c[1].as_array()?.iter().filter_map(Value::as_i64).collect()),
@@ -210,7 +222,44 @@ const SCENE: &[&str] = &[
     "createLayer",
     "destroyLayer",
     "sortLayer",
+    "getAnimation",
+    "getCameraTransforms",
+    "setCameraTransforms",
+    "bloom",
+    "bloomstrength",
+    "bloomthreshold",
+    "bloomtint",
+    "clearcolor",
+    "ambientcolor",
+    "skylightcolor",
+    "fov",
+    "nearz",
+    "farz",
+    "camerafade",
+    "camerashake",
+    "camerashakespeed",
+    "camerashakeamplitude",
+    "camerashakeroughness",
+    "cameraparallax",
+    "cameraparallaxamount",
+    "cameraparallaxdelay",
+    "cameraparallaxmouseinfluence",
 ];
+/// Whether scripts or animations change the scene's own settings: they sit on a setting of
+/// `general`, or a script of a layer names one.
+pub fn changes_scene(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    crate::support::find_scripts(&root["objects"], &mut scripts);
+    // The first names are of layers; the settings follow.
+    let settings = &SCENE[SCENE.iter().position(|n| *n == "getAnimation").unwrap_or(0)..];
+    has_scripts(&root["general"])
+        || has_animations(&root["general"])
+        || scripts.iter().any(|s| {
+            let code = without_comments(s);
+            settings.iter().any(|n| code.contains(&format!("thisScene.{n}")))
+        })
+}
+
 const INPUT: &[&str] = &["cursorWorldPosition", "cursorScreenPosition", "cursorLeftDown"];
 /// Methods Wallpaper Engine has and the prelude does not.
 const METHODS: &[&str] = &[
@@ -354,6 +403,30 @@ mod tests {
     }
 
     #[test]
+    fn scripts_and_animations_change_the_settings_of_the_scene() {
+        let follow = "export function applyUserProperties(p) { if (p.hasOwnProperty('glow')) thisObject.bloomstrength = p.glow * 0.5; }";
+        let keys = json!([{"frame": 0, "value": 0.0}, {"frame": 10, "value": 1.0}]);
+        let layer = "export function update() { thisScene.clearcolor = new Vec3(1, 0, 0); const c = thisScene.getCameraTransforms();
+            c.eye.x += 1; thisScene.setCameraTransforms({eye: c.eye}); thisScene.fov = 'wide'; }";
+        let mut h = host(json!([{"id": 1, "visible": {"script": layer, "value": true}}]));
+        h["settings"] = json!({"glow": 3.0});
+        h["camera"] = json!({"eye": "1 2 3", "center": "0 0 0", "up": "0 1 0"});
+        h["general"] = json!({"bloom": true, "bloomstrength": {"script": follow, "value": 1.12}, "clearcolor": "0 0 0",
+            "bloomthreshold": {"animation": {"c0": keys, "options": {"fps": 10, "length": 10}}, "value": 0.65}});
+        assert!(changes_scene(&h));
+        let (s, first) = Scripts::start(&h).unwrap();
+        assert_eq!(first, vec![Change::Scene("bloomstrength".into(), json!(1.5))]);
+        let out = s.frame(&at(0.0));
+        assert!(matches!(&out[0], Change::Scene(n, v) if n == "bloomthreshold" && (v.as_f64().unwrap() - 0.5).abs() < 1e-3), "{out:?}");
+        assert_eq!(out[1], Change::Scene("clearcolor".into(), json!([1, 0, 0])));
+        assert_eq!(out[2], Change::Camera([2.0, 2.0, 3.0], [0.0; 3], [0.0, 1.0, 0.0], 1.0));
+        assert_eq!(out.len(), 3);
+        // Nothing is told twice, and a plain scene is left alone.
+        assert!(!s.frame(&at(0.5)).iter().any(|c| matches!(c, Change::Scene(n, _) if n == "clearcolor")));
+        assert!(!changes_scene(&host(json!([{"id": 1, "origin": "1 2 3"}]))));
+    }
+
+    #[test]
     fn one_broken_script_does_not_stop_the_others() {
         let objects = json!([
             {"id": 1, "alpha": {"script": "this is not code", "value": 1}},
@@ -438,7 +511,7 @@ mod tests {
 
     #[test]
     fn names_wallkiln_does_not_have_are_found() {
-        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getTextureAnimation().stop(); thisScene.bloom = 1;";
-        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.bloom", "getTextureAnimation"]);
+        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getTextureAnimation().stop(); thisScene.bloom = 1; thisScene.fogdistance = 1;";
+        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.fogdistance", "getTextureAnimation"]);
     }
 }
