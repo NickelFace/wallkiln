@@ -242,6 +242,18 @@ impl Gpu {
         }
     }
 
+    /// Put other pixels into a texture, as many as it has.
+    pub fn fill(&self, t: Tex, rgba: &[u8]) {
+        assert_eq!(rgba.len(), (t.w * t.h * 4) as usize);
+        let gl = &self.gl;
+        // SAFETY: t is a valid texture of this context, and the buffer holds all its pixels.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(t.id));
+            let pixels = glow::PixelUnpackData::Slice(rgba);
+            gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, t.w as i32, t.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, pixels);
+        }
+    }
+
     /// Show the texture's pixels as sharp squares when it is enlarged.
     pub fn sharpen(&self, t: Tex) {
         let gl = &self.gl;

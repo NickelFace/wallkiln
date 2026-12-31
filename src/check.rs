@@ -160,6 +160,11 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
         let mut failed = 0usize;
         for entry in &tex_files {
             let p = entry.path();
+            if std::fs::read(&p).is_ok_and(|d| crate::tex::video_part(&d).is_some()) {
+                convertible += 1;
+                println!("  ✓  {}: a video", p.file_name().unwrap_or_default().to_string_lossy());
+                continue;
+            }
             match crate::tex::decode_tex(&p) {
                 Ok(_) => {
                     convertible += 1;

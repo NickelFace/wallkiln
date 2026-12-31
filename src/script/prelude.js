@@ -316,6 +316,49 @@
         return curve(y0, y1, y2, y3, (lo + hi) / 2);
     }
 
+    // ── Videos that layers show ────────────────────────────────────────────
+    // The renderer plays them by the same clock, and is told only of changes.
+    const films = new Map();
+    class Film {
+        constructor(id, duration) {
+            const now = { at: 0, rate: 1, loop: true, playing: true, ended: [] };
+            Object.defineProperties(this, { _id: { value: id }, _now: { value: now }, duration: { value: duration, enumerable: true } });
+        }
+        _tell(to) { emit("film", this._id, to ?? null, this._now.rate, this._now.playing, this._now.loop); }
+        get rate() { return this._now.rate; }
+        set rate(v) { if (Number.isFinite(+v) && +v !== this._now.rate) { this._now.rate = Math.max(0, +v); this._tell(); } }
+        get loop() { return this._now.loop; }
+        set loop(v) { if (!!v !== this._now.loop) { this._now.loop = !!v; this._tell(); } }
+        play() {
+            const now = this._now, over = now.at >= this.duration;
+            if (now.playing) return;
+            if (over) now.at = 0;
+            now.playing = true;
+            this._tell(over ? 0 : undefined);
+        }
+        pause() { if (this._now.playing) { this._now.playing = false; this._tell(); } }
+        stop() { this._now.playing = false; this._now.at = 0; this._tell(0); }
+        isPlaying() { return this._now.playing; }
+        getCurrentTime() { return this._now.at; }
+        setCurrentTime(t) {
+            if (!Number.isFinite(+t)) return;
+            this._now.at = Math.max(0, Math.min(this.duration, +t));
+            this._tell(this._now.at);
+        }
+        addEndedCallback(f) { if (typeof f === "function") this._now.ended.push(f); }
+        _step(dt) {
+            const now = this._now;
+            if (!now.playing) return;
+            now.at += dt * now.rate;
+            if (now.at < this.duration) return;
+            if (now.loop) now.at %= this.duration;
+            else [now.at, now.playing] = [this.duration, false];
+            for (const f of now.ended.slice()) {
+                try { f(); } catch (e) { emit("log", `end of a video: ${e}`); }
+            }
+        }
+    }
+
     // ── Layers ─────────────────────────────────────────────────────────────
     let layers = [];
     const byId = new Map();
@@ -386,6 +429,8 @@
             emit(this._object.particle ? "particles" : "sound", this.id, what);
         }
         isPlaying() { return this._playing; }
+        // The video this layer shows, if its picture is one.
+        getVideoTexture() { return films.get(this.id); }
         // Whether the system runs or not, this many particles come out at once.
         emitParticles(count) {
             if (this._object.particle) emit("particles", this.id, "emit", Math.max(1, Math.floor(+count) || 1));
@@ -859,6 +904,7 @@
             layers.push(l);
             byId.set(l.id, l);
         }
+        for (const id in host.films || {}) films.set(+id, new Film(+id, host.films[id]));
         // Scripts find each other's layers, so all layers exist first.
         layers.slice().forEach(wire);
         wireScene(general);
@@ -896,6 +942,7 @@
             else timers = timers.filter((x) => x !== t);
             try { t.f(); } catch (e) { emit("log", `timer: ${e}`); }
         }
+        films.forEach((f) => f._step(engine.frametime));
         animations.forEach((a) => a.step(engine.frametime));
         for (const s of scripts.slice()) if (s.exports.update) give(s, "update");
         return take();

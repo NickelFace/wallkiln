@@ -28,6 +28,7 @@ mod desktop;
 mod doctor;
 mod duplicates;
 mod editor;
+mod film;
 mod fx;
 mod gui;
 mod journal;

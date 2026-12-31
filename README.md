@@ -62,10 +62,9 @@ Videos, pictures, GIFs and web pages play on both systems. These parts are missi
 
 In scenes made for Wallpaper Engine:
 
-- Videos used as a texture inside a scene. The layer is left out.
 - Skeletons: bones and animations of 3D models, and puppet warp. The picture or model is shown without that movement.
 - Some particle steps. 28 kinds work, and the others are left out.
-- Scripts that move bones, or control texture animations and videos inside a scene.
+- Scripts that move bones, or control texture animations.
 - Fog, wind and gravity of a scene, and the zoom of a flat scene's camera, set from a script.
 - More than four lights in a 3D scene, and lamps shining on the fluid effect.
 

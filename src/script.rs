@@ -40,6 +40,8 @@ pub enum Change {
     Order(Vec<i64>),
     /// Play, stop or pause a sound layer.
     Sound(i64, String),
+    /// The video a layer shows is told where to be and how to play.
+    Film(i64, crate::film::Order),
     /// A particle system is told to play, pause, stop, or emit that many at once.
     Particles(i64, crate::particles::Order),
     /// Open what the user chose for a setting of kind `usershortcut`.
@@ -178,6 +180,10 @@ fn change(c: &Value) -> Option<Change> {
         "destroy" => Change::Destroy(id()?),
         "order" => Change::Order(c[1].as_array()?.iter().filter_map(Value::as_i64).collect()),
         "sound" => Change::Sound(id()?, text(2)?),
+        "film" => Change::Film(
+            id()?,
+            crate::film::Order { to: c[2].as_f64(), rate: c[3].as_f64()?, playing: c[4].as_bool()?, looped: c[5].as_bool()? },
+        ),
         "particles" => {
             use crate::particles::Order;
             Change::Particles(
@@ -279,7 +285,6 @@ const INPUT: &[&str] = &["cursorWorldPosition", "cursorScreenPosition", "cursorL
 /// Methods Wallpaper Engine has and the prelude does not.
 const METHODS: &[&str] = &[
     "getTextureAnimation",
-    "getVideoTexture",
     "getAttachmentMatrix",
     "getAttachmentOrigin",
     "getAttachmentAngles",
@@ -506,6 +511,30 @@ mod tests {
             out,
             [p(Order::Emit(1)), p(Order::Emit(20)), p(Order::Pause), told, p(Order::Stop), p(Order::Play), Change::Sound(3, "stop".into())]
         );
+    }
+
+    #[test]
+    fn scripts_play_the_video_of_a_layer() {
+        let script = "const f = thisScene.getLayer('film').getVideoTexture(); let ends = 0;
+            export function init() { f.addEndedCallback(() => { ends++; }); f.loop = false; f.rate = 2;
+                if (thisLayer.getVideoTexture()) thisLayer.text = 'no'; }
+            export function update() { thisLayer.text = [f.getCurrentTime(), f.duration, f.isPlaying(), ends].join(' ');
+                if (engine.runtime === 3) f.setCurrentTime(1); if (engine.runtime === 4) f.play(); if (engine.runtime === 5) f.stop(); }";
+        let mut h = host(json!([{"id": 1, "text": {"script": script, "value": ""}}, {"id": 2, "name": "film"}]));
+        h["films"] = json!({"2": 4.0});
+        let film =
+            |to: Option<f64>, rate: f64, playing: bool, looped: bool| Change::Film(2, crate::film::Order { to, rate, playing, looped });
+        let says = |t: &str| Change::Layer(1, "text".into(), json!(t));
+        let (s, first) = Scripts::start(&h).unwrap();
+        assert_eq!(first, [film(None, 1.0, true, false), film(None, 2.0, true, false)]);
+        let at = |time: f32| Input { dt: 1.0, time, ..Default::default() };
+        assert_eq!(s.frame(&at(1.0)), [says("2 4 true 0")]);
+        // At its end it stops, and says so once.
+        assert_eq!(s.frame(&at(2.0)), [says("4 4 false 1")]);
+        assert_eq!(s.frame(&at(3.0)), [film(Some(1.0), 2.0, false, false)]);
+        assert_eq!(s.frame(&at(4.0)), [says("1 4 false 1"), film(None, 2.0, true, false)]);
+        assert_eq!(s.frame(&at(5.0)), [says("3 4 true 1"), film(Some(0.0), 2.0, false, false)]);
+        assert!(missing(script).is_empty());
     }
 
     #[test]
