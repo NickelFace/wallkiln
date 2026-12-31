@@ -8,6 +8,7 @@
 //! marked "a guess" below come from the examples in its assets.
 
 use crate::particles::{axis, dot, mix, noise, num, random, vec3, Point};
+use crate::swarm::Shell;
 use serde_json::Value;
 
 type Vec3 = [f32; 3];
@@ -311,6 +312,8 @@ pub enum Solid {
     },
     /// The edges of the scene.
     Bounds,
+    /// The triangles of 3D models.
+    Shell,
 }
 
 /// A step that has a say in the way of a particle.
@@ -338,7 +341,7 @@ pub enum Rule {
     Solid(Solid, Hit),
 }
 
-const RULES: [&str; 10] = [
+const RULES: [&str; 12] = [
     "vortex_v2",
     "reducemovementnearcontrolpoint",
     "capvelocity",
@@ -348,6 +351,8 @@ const RULES: [&str; 10] = [
     "collisionquad",
     "collisionsphere",
     "collisionbounds",
+    "collisionmodel",
+    "collisionmodelstatic",
     "remapvalue",
 ];
 
@@ -401,6 +406,7 @@ impl Rule {
             }
             // The radius is a guess.
             "collisionsphere" => Solid::Sphere { point: point("controlpoint", 0.0), offset: offset(), radius: at("radius", 50.0) },
+            "collisionmodel" | "collisionmodelstatic" => Solid::Shell,
             _ => Solid::Bounds,
         };
         let hit = match step["collisionbehavior"].as_str().unwrap_or("bounce") {
@@ -445,8 +451,8 @@ impl Rule {
         }
     }
 
-    /// After the move from `before`. `bounds`: left, bottom, right and top of the scene.
-    pub fn hold(&self, s: &mut State, before: Vec3, step: f32, bounds: Option<[f32; 4]>) {
+    /// After the move from `before`. `bounds`: left, bottom, right and top of the scene; `shell`: models in the way.
+    pub fn hold(&self, s: &mut State, before: Vec3, step: f32, bounds: Option<[f32; 4]>, shell: &Shell) {
         match self {
             Rule::Keep { point, distance, strength } => {
                 let Some(p) = point.now(s.mouse) else { return };
@@ -520,6 +526,13 @@ impl Rule {
                 let far = dot(out, out).sqrt();
                 if far < *radius && far > 1e-3 {
                     hit.on(s, out.map(|x| x / far), radius - far);
+                }
+            }
+            Rule::Solid(Solid::Shell, hit) => {
+                if let Some((at, normal)) = shell.met(before, s.pos) {
+                    // A little in front, so that the next move meets it again.
+                    let deep = dot(std::array::from_fn(|i| at[i] - s.pos[i]), normal) + 1e-2;
+                    hit.on(s, normal, deep);
                 }
             }
             Rule::Solid(Solid::Bounds, hit) => {

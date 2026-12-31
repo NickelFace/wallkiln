@@ -63,7 +63,8 @@ In scenes made for Wallpaper Engine:
 - Bones and animations of 3D models: the model is shown without that movement. Pictures with bones (puppet warp) do move,
   and bones that swing by themselves do so, but ropes and limbs that reach for a point only follow the others, and other
   layers cannot be fixed to a bone.
-- Some particle steps. 44 kinds work. Flocks (`boids`), collisions with models and particles from a picture are among those left out.
+- Some particle steps. 48 kinds work. Particles do not hit pictures with bones, take no colours from the picture they come out
+  of, and meet models and lamps only in flat scenes.
 - Fog, wind and gravity of a scene, and the zoom of a flat scene's camera, set from a script.
 - In 3D scenes shadows, and spotlights, tubes and suns: every light shines as a bulb. Lamps do not shine on the fluid effect.
 

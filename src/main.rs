@@ -48,6 +48,7 @@ mod remap;
 #[cfg(target_os = "linux")]
 mod rules;
 mod setup;
+mod swarm;
 // On Windows the same calls show wallpapers through windows behind the desktop
 // icons, so the rest of the program does not need to know which system it runs on.
 mod library;
