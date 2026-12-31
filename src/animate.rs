@@ -173,6 +173,7 @@ fn narrow_varyings(vert: &str, frag: &str) -> (String, String) {
         Some((name.trim().to_owned(), size))
     };
     let given: HashMap<String, usize> = vert.lines().filter_map(varying).collect();
+    let asked: HashMap<String, usize> = frag.lines().filter_map(varying).collect();
     let mut out = String::with_capacity(frag.len());
     let mut renamed = String::new();
     for line in frag.lines() {
@@ -186,6 +187,14 @@ fn narrow_varyings(vert: &str, frag: &str) -> (String, String) {
         }
         out.push('\n');
     }
+    // Or more, and gets nothing in the rest.
+    let vert: String = vert
+        .lines()
+        .map(|line| match varying(line).and_then(|(name, size)| Some((asked.get(&name).copied().filter(|a| *a > size)?, name, size))) {
+            Some((asked, name, size)) => format!("varying vec{} {name};\n#define {name} {name}.{}\n", asked + 1, &"xyzw"[..size + 1]),
+            None => format!("{line}\n"),
+        })
+        .collect();
     (format!("{renamed}{vert}"), out)
 }
 
@@ -201,26 +210,92 @@ fn samplers_first(src: &str) -> String {
     out
 }
 
-/// Wallpaper Engine's shaders may put a fraction into an `int`, GLSL may not.
-fn whole_numbers(src: &str) -> String {
+/// Wallpaper Engine's shaders may put a fraction into an `int`, or a larger vector into a smaller one, which
+/// then takes what fits. GLSL has to be told: `vec2 a = b;` becomes `vec2 a = vec2(b);`.
+fn converted(src: &str) -> String {
+    const KINDS: [&str; 5] = ["int", "float", "vec2", "vec3", "vec4"];
+    let plain = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    // What each name was last declared as; one with two kinds is left alone.
+    let mut kinds: HashMap<&str, Option<&str>> = HashMap::new();
     let mut out = String::with_capacity(src.len());
     for line in src.lines() {
-        let code = line.trim_start();
-        let name_and_value = code.strip_prefix("int ").and_then(|d| d.split_once('=')).filter(|(name, value)| {
-            let name = name.trim();
-            // One plain declaration on one line, nothing that starts a loop or a comparison.
-            name.chars().all(|c| c.is_alphanumeric() || c == '_')
-                && value.trim_end().ends_with(';')
-                && value.matches(';').count() == 1
-                && !value.starts_with('=')
-        });
-        match name_and_value {
-            Some((name, value)) => out.push_str(&format!("int {} = int({});", name.trim(), value.trim().trim_end_matches(';'))),
-            None => out.push_str(line),
+        let code = line.split("//").next().unwrap_or("").trim();
+        let bare = code.trim_start_matches("varying ").trim_start_matches("uniform ").trim_start_matches("attribute ");
+        let declared = bare.split_once(' ').filter(|(kind, _)| KINDS.contains(kind));
+        let name = |s: &str| s.split(['=', ';', ',']).next().unwrap_or("").trim().len();
+        if let Some((kind, rest)) = declared {
+            let name = rest[..name(rest) + (rest.len() - rest.trim_start().len())].trim();
+            if plain(name) {
+                kinds.entry(name).and_modify(|k| *k = k.filter(|k| *k == kind)).or_insert(Some(kind));
+            }
         }
+        // One plain assignment on one line, nothing that starts a loop or a comparison.
+        let whole = code.strip_suffix(';').filter(|c| !c.contains(';')).and_then(|c| c.split_once('='));
+        let changed = whole.filter(|(_, value)| !value.starts_with('=')).and_then(|(to, value)| {
+            let to = to.trim_end();
+            let kind = match declared {
+                Some((kind, name)) if plain(name.split('=').next()?.trim()) => kind,
+                None if plain(to) => kinds.get(to).copied().flatten()?,
+                _ => return None,
+            };
+            Some(format!("{to} = {kind}({});", value.trim()))
+        });
+        out.push_str(changed.as_deref().unwrap_or(line));
         out.push('\n');
     }
     out
+}
+
+/// The same for what is given to the functions of a shader, as seen from `main`.
+fn arguments_converted(src: &str) -> String {
+    let function = |line: &str| {
+        let (kind, rest) = line.split_once(' ')?;
+        let (name, rest) = rest.split_once('(')?;
+        let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !plain(kind) || !plain(name) || name == "main" || LENIENT.contains(&format!("#define {name} ")) {
+            return None;
+        }
+        Some((name.to_owned(), rest.split_once(')')?.0.to_owned()))
+    };
+    let mut found: HashMap<String, Vec<String>> = HashMap::new();
+    for (name, takes) in src.lines().filter_map(function) {
+        found.entry(name).or_default().push(takes);
+    }
+    let mut macros: Vec<String> = Vec::new();
+    for (name, takes) in found.iter().filter(|(_, t)| t.len() == 1) {
+        let words: Vec<Vec<&str>> =
+            takes[0].split(',').map(|p| p.split_whitespace().filter(|w| !matches!(*w, "in" | "const")).collect()).collect();
+        if words.iter().any(|w| w.len() != 2 || matches!(w[0], "out" | "inout")) {
+            continue;
+        }
+        let names: Vec<String> = (0..words.len()).map(|i| format!("a{i}")).collect();
+        let given: Vec<String> = words
+            .iter()
+            .zip(&names)
+            .map(|(w, n)| if ["float", "vec2", "vec3", "vec4"].contains(&w[0]) { format!("{}({n})", w[0]) } else { n.clone() })
+            .collect();
+        macros.push(format!("#define {name}({}) {name}({})\n", names.join(","), given.join(",")));
+    }
+    macros.sort();
+    match src.find("void main(") {
+        Some(at) => format!("{}{}{}", &src[..at], macros.concat(), &src[at..]),
+        None => src.to_owned(),
+    }
+}
+
+/// Some effects move the corners of the picture, counted in its points from the middle. Everything else is drawn
+/// from -1 to 1 with the top at -1, so these get larger corners with the top up (and a matrix that takes them
+/// back). `None` for other shaders.
+fn moving_corners(vert: &str) -> Option<String> {
+    let declared = "attribute vec3 a_Position;";
+    let moves = vert.contains("vec3 position = a_Position;") && vert.contains("g_ModelViewProjectionMatrix") && vert.contains(declared);
+    moves.then(|| {
+        vert.replacen(
+            declared,
+            "attribute vec3 a_Position;\nuniform vec2 we_Half;\n#define a_Position (a_Position * vec3(we_Half.x, -we_Half.y, 1.0))",
+            1,
+        )
+    })
 }
 
 /// `// {...}` annotation of a shader line, if it is valid JSON.
@@ -240,6 +315,8 @@ struct Pass {
     names: Vec<(String, String)>,
     /// What its shaders were made with.
     combos: HashMap<String, i64>,
+    /// Its picture may leave parts of the target empty (`moving_corners`).
+    moves_corners: bool,
 }
 
 #[derive(Clone)]
@@ -758,7 +835,10 @@ impl Loader {
             let d = self.files.get(&format!("shaders/{shader}.{ext}")).with_context(|| format!("no {shader}.{ext}"))?;
             self.files.expand(&String::from_utf8_lossy(&d), &mut HashSet::new(), false)
         };
-        let (vert, frag) = (source("vert")?, source("frag")?);
+        let (mut vert, frag) = (source("vert")?, source("frag")?);
+        let corners = if shader.contains("effects/") { moving_corners(&vert) } else { None };
+        let moves_corners = corners.is_some();
+        vert = corners.unwrap_or(vert);
 
         let mut combos: HashMap<String, i64> = HashMap::new();
         let mut samplers: HashMap<usize, (Option<String>, Option<String>)> = HashMap::new();
@@ -831,12 +911,14 @@ impl Loader {
             }
             let bound = binds.iter().find(|b| b.0 == i).map(|b| b.1.clone());
             let name = bound.or(explicit).or_else(|| samplers.get(&i).and_then(|s| s.0.clone()));
-            let another = name.as_deref().and_then(composite).filter(|id| *id != own);
+            let another = name.as_deref().and_then(composite).filter(|id| *id != own && own >= 0);
             let input = match name {
                 _ if another.is_some() => Input::Layer(another.unwrap_or(own)),
                 None if i == 0 => Input::Previous,
                 None => Input::Fixed(self.white),
-                Some(n) if n == "previous" || n.starts_with("_rt_imageLayerComposite") || n == "_rt_FullFrameBuffer" => Input::Previous,
+                Some(n) if n == "previous" || n == "prev" || n.starts_with("_rt_imageLayerComposite") || n == "_rt_FullFrameBuffer" => {
+                    Input::Previous
+                }
                 Some(n) if n.starts_with("_rt_") => Input::Buffer(n),
                 Some(n) => Input::Fixed(self.texture(&n)),
             };
@@ -862,14 +944,14 @@ impl Loader {
             }
         }
         let program = self.gpu.program(&format!("{head}{vert}"), &format!("{head}{frag}")).or_else(|strict| {
-            let lenient = |src: &str| format!("{head}{LENIENT}{}", samplers_first(&whole_numbers(src)));
+            let lenient = |src: &str| format!("{head}{LENIENT}{}", arguments_converted(&samplers_first(&converted(src))));
             let (vert, frag) = narrow_varyings(&vert, &frag);
             self.gpu.program(&lenient(&vert), &lenient(&frag)).map_err(|e| {
                 log::debug!("in the lenient form: {e:#}");
                 strict
             })
         })?;
-        Ok(Pass { program, inputs, target: None, uniforms, names, combos })
+        Ok(Pass { program, inputs, target: None, uniforms, names, combos, moves_corners })
     }
 
     /// A mesh of a model, ready to draw with its material.
@@ -1792,6 +1874,12 @@ impl Renderer {
                     "g_EffectModelViewProjectionMatrix",
                 ] {
                     gpu.set(pass.program, m, &[1.0]);
+                }
+                if pass.moves_corners {
+                    let (w, h) = (out.tex.w as f32 / 2.0, out.tex.h as f32 / 2.0);
+                    gpu.set(pass.program, "we_Half", &[w, h]);
+                    gpu.set(pass.program, "g_ModelViewProjectionMatrix", &model::scale(1.0 / w, -1.0 / h, 1.0));
+                    gpu.clear(out, [0.0; 4]);
                 }
                 gpu.draw(pass.program, out, &inputs, Blend::Replace);
                 if pass.target.is_none() {
@@ -3510,6 +3598,13 @@ fn sounds_dir() -> Result<PathBuf> {
 }
 
 /// Whether a particle system, or one that belongs to it, takes one of `NEW_STEPS`.
+/// Whether an effect of a layer was left out, or did not move the corners of its picture, before `PUPPETS_VERSION`.
+fn has_mended(effect: &Value) -> bool {
+    let is = |names: &[&str]| effect["file"].as_str().is_some_and(|f| names.iter().any(|n| f.contains(n)));
+    let by_corners = || effect["passes"].as_array().into_iter().flatten().any(|p| p["combos"]["MODE"].as_i64() == Some(1));
+    is(&["shimmer", "glitter", "caustics", "cloudmotion"]) || is(&["skew", "perspective", "transform", "foliagesway"]) && by_corners()
+}
+
 /// Whether particles were drawn with another opacity before `PUPPETS_VERSION`.
 fn has_new_opacity(files: &Files, file: &Value, depth: u32) -> bool {
     let Some(def) = file.as_str().filter(|_| depth < 4).and_then(|f| files.json(f)) else { return false };
@@ -3537,6 +3632,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 10] {
     let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 10] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
     let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 10] };
+    let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
     let files_of: HashSet<&str> = effects.filter_map(|e| e["file"].as_str()).collect();
@@ -3551,7 +3647,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 10] {
         .flatten()
         .any(|o| !o["text"].is_null() && o["effects"].as_array().is_some_and(|e| !e.is_empty()));
     let mut clouds = root["objects"].as_array().into_iter().flatten().map(|o| &o["particle"]);
-    let puppets = pictures.into_iter().any(|m| m["puppet"].is_string()) || clouds.any(|p| has_new_opacity(&files, p, 0)) || texts;
+    let puppets = pictures.into_iter().any(|m| m["puppet"].is_string()) || clouds.any(|p| has_new_opacity(&files, p, 0)) || texts || mended;
     let particles = root["objects"].as_array().into_iter().flatten().any(|o| takes_new_steps(&files, &o["particle"], 0));
     let commands = files_of
         .into_iter()
@@ -3704,7 +3800,18 @@ mod tests {
     #[test]
     fn fractions_may_go_into_whole_numbers() {
         let src = "  int a = step(b.x, 0.1) * c;\nfor (int i = 0; i < 3; i++) {}\nint n;\nfloat f = 1.0;";
-        assert_eq!(super::whole_numbers(src), "int a = int(step(b.x, 0.1) * c);\nfor (int i = 0; i < 3; i++) {}\nint n;\nfloat f = 1.0;\n");
+        let out = "int a = int(step(b.x, 0.1) * c);\nfor (int i = 0; i < 3; i++) {}\nint n;\nfloat f = float(1.0);\n";
+        assert_eq!(super::converted(src), out);
+    }
+
+    #[test]
+    fn a_larger_vector_may_go_into_a_smaller_one() {
+        let src = "varying vec2 v_A;\nvec2 b = v_B; // all of it\nv_A = v_B;\nv_A.x = 1.0;\nv_A *= 2.0;\nif (a == b) {\n";
+        let out = "varying vec2 v_A;\nvec2 b = vec2(v_B);\nv_A = vec2(v_B);\nv_A.x = 1.0;\nv_A *= 2.0;\nif (a == b) {\n";
+        assert_eq!(super::converted(src), out);
+        let src = "vec2 turn(vec2 v, float r) {\nreturn v;\n}\nvoid main() {\n}\n";
+        let out = "vec2 turn(vec2 v, float r) {\nreturn v;\n}\n#define turn(a0,a1) turn(vec2(a0),float(a1))\nvoid main() {\n}\n";
+        assert_eq!(super::arguments_converted(src), out);
     }
 
     #[test]
@@ -3782,6 +3889,8 @@ mod tests {
         let (vert, frag) = narrow_varyings("varying vec4 v_A;\nvarying vec2 v_B;\n", "varying vec2 v_A; // two\nvarying vec2 v_B;\n");
         assert_eq!(vert, "#define v_A we_v_A\nvarying vec4 v_A;\nvarying vec2 v_B;\n");
         assert_eq!(frag, "varying vec4 we_v_A;\n#define v_A (we_v_A.xy)\nvarying vec2 v_B;\n");
+        let (vert, frag) = narrow_varyings("varying vec2 v_A;\n", "varying vec4 v_A;\n");
+        assert_eq!((vert.as_str(), frag.as_str()), ("varying vec4 v_A;\n#define v_A v_A.xy\n", "varying vec4 v_A;\n"));
     }
 
     #[test]
