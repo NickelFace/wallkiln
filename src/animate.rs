@@ -760,7 +760,7 @@ struct Bloom {
 }
 
 impl Bloom {
-    /// `None` when the scene does not ask for bloom, or asks for the HDR kind, which is not made yet.
+    /// `None` when the scene does not ask for bloom.
     fn of(gpu: &Gpu, general: &Value, canvas: Target) -> Result<Option<Self>> {
         if !asks_for_bloom(general) {
             return Ok(None);
@@ -820,10 +820,10 @@ void main() {
     }
 }
 
-/// Whether the general settings of a scene ask for the bloom that `Bloom` makes.
+/// Whether the general settings of a scene ask for bloom. An HDR scene has settings for both kinds:
+/// Wallpaper Engine makes the HDR kind only with post-processing on Ultra, and this one otherwise.
 fn asks_for_bloom(general: &Value) -> bool {
-    let on = |name: &str| plain(&general[name]).as_bool() == Some(true);
-    on("bloom") && !on("hdr")
+    plain(&general["bloom"]).as_bool() == Some(true)
 }
 
 /// Mixes a layer with what is behind it, by Wallpaper Engine's numbers for
@@ -2977,10 +2977,11 @@ mod tests {
         assert_eq!(uses_models_and_bloom(&dir), (false, false));
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
         assert_eq!(uses_models_and_bloom(&dir), (true, false));
-        // The HDR kind of bloom is not made, so the video of such a scene stays as it was.
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
         assert_eq!(uses_models_and_bloom(&dir), (false, true));
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
+        assert_eq!(uses_models_and_bloom(&dir), (false, true));
+        std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(uses_models_and_bloom(&dir), (false, false));
         std::fs::remove_dir_all(&dir).unwrap();
     }
