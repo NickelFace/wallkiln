@@ -22,6 +22,8 @@ pub struct Gpu {
     uniforms: RefCell<Uniforms>,
     /// Vertices of the full quad that most drawing uses.
     quad: glow::VertexArray,
+    /// Targets made from now on keep light brighter than white (HDR scenes).
+    pub hdr: std::cell::Cell<bool>,
 }
 
 /// Triangles of a model on the GPU.
@@ -229,7 +231,7 @@ impl Gpu {
             gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 20, 12);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-            Ok(Self { gl, uniforms: RefCell::default(), quad: vao })
+            Ok(Self { gl, uniforms: RefCell::default(), quad: vao, hdr: Default::default() })
         }
     }
 
@@ -272,7 +274,7 @@ impl Gpu {
     }
 
     pub fn target(&self, w: u32, h: u32) -> Result<Target> {
-        self.target_of(w, h, false)
+        self.target_of(w, h, self.hdr.get())
     }
 
     /// A target for `target`; a `fine` one holds fractions and numbers below 0 and above 1.
