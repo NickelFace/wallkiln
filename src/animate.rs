@@ -289,13 +289,11 @@ fn arguments_converted(src: &str) -> String {
 fn moving_corners(vert: &str) -> Option<String> {
     let declared = "attribute vec3 a_Position;";
     let moves = vert.contains("vec3 position = a_Position;") && vert.contains("g_ModelViewProjectionMatrix") && vert.contains(declared);
-    moves.then(|| {
-        vert.replacen(
-            declared,
-            "attribute vec3 a_Position;\nuniform vec2 we_Half;\n#define a_Position (a_Position * vec3(we_Half.x, -we_Half.y, 1.0))",
-            1,
-        )
-    })
+    // Not a macro of the same name: inside another macro some drivers would put it in twice.
+    let (before, after) = vert.split_once(declared).filter(|_| moves)?;
+    let after = after.replace("a_Position", "we_Corner");
+    let corner = "uniform vec2 we_Half;\n#define we_Corner (a_Position * vec3(we_Half.x, -we_Half.y, 1.0))";
+    Some(format!("{before}{declared}\n{corner}{after}"))
 }
 
 /// `// {...}` annotation of a shader line, if it is valid JSON.
@@ -3816,6 +3814,15 @@ mod tests {
         let src = "  int a = step(b.x, 0.1) * c;\nfor (int i = 0; i < 3; i++) {}\nint n;\nfloat f = 1.0;";
         let out = "int a = int(step(b.x, 0.1) * c);\nfor (int i = 0; i < 3; i++) {}\nint n;\nfloat f = float(1.0);\n";
         assert_eq!(super::converted(src), out);
+    }
+
+    #[test]
+    fn corners_are_not_named_after_themselves() {
+        let vert = "uniform mat4 g_ModelViewProjectionMatrix;\nattribute vec3 a_Position;\nvoid main() {\nvec3 position = a_Position;\n}\n";
+        let out = super::moving_corners(vert).unwrap();
+        assert!(out.contains("vec3 position = we_Corner;"));
+        assert_eq!(out.matches("a_Position").count(), 2, "{out}");
+        assert!(super::moving_corners("attribute vec3 a_Position;\n").is_none());
     }
 
     #[test]
