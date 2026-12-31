@@ -77,8 +77,7 @@ On Windows:
 
 In the editor, code cannot draw freely, use shaders of its own or read the keyboard.
 
-`wallkiln check <folder>` lists particle steps and script calls that a wallpaper needs and WallKiln does not have. It does not
-notice videos inside a scene, skeletons or copy commands yet.
+`wallkiln check <folder>` says which of these a scene needs, apart from the number of lights.
 
 ## Install
 
