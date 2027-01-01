@@ -10,7 +10,7 @@ Engine and without Steam. This page says what a scene can use, and how sure we a
 - [How a scene gets on the screen](#how-a-scene-gets-on-the-screen)
 - [Looking at a scene first](#looking-at-a-scene-first)
 - [What works](#what-works): [pictures and effects](#pictures-and-effects), [glow](#glow-bloom), [camera](#camera),
-  [puppets](#puppets), [particles](#particles), [paths](#paths), [animations](#animations), [texts](#texts), [videos and GIFs](#videos-and-gifs),
+  [variants of a texture](#variants-of-a-texture), [puppets](#puppets), [particles](#particles), [paths](#paths), [animations](#animations), [texts](#texts), [videos and GIFs](#videos-and-gifs),
   [3D models](#3d-models), [light](#light-shadows-and-fog), [scripts](#scripts), [colours](#colours-of-your-own), [sound](#sound)
 - [What was compared and what is a guess](#what-was-compared-and-what-is-a-guess)
 - [What is missing](#what-is-missing)
@@ -74,6 +74,12 @@ costs more.
 - Cameras that are layers, in flat and 3D scenes: their place, turn, zoom, field of view and paths, played in order or at random.
 - The zoom of a flat scene.
 
+### Variants of a texture
+
+A texture can hold several versions of its picture, one for each value of a setting of the wallpaper, such as the colour of a
+character's clothes. WallKiln shows the one your settings ask for, and the usual picture when none does. A video inside a scene
+can have variants too. Change the setting and apply the wallpaper. `wallkiln check` names the settings that pick variants.
+
 ### Puppets
 
 Pictures with bones (puppet warp) move as they were animated, with several animations on top of each other. Bones that swing by
@@ -85,14 +91,19 @@ Limbs that reach for a point bend to the side the file says, and the last bone t
 
 ### Particles
 
-All the usual emitters, and 51 kinds of steps: movement, turning, colours and sizes over the life of a particle, vortices, turbulence,
+All the usual emitters, and 52 kinds of steps: movement, turning, colours and sizes over the life of a particle, vortices, turbulence,
 points that attract, collisions with planes, balls, boxes, the edges of the scene and 3D models, flocks, values that follow other values. Particles
 can come out of a picture or a text, also in its colours, leave trails and ropes, start other particles, and be lit by the lamps of the scene.
 
 In 3D scenes particles stand in the scene among the models: they get smaller with distance, go behind things, collide with models, are lit by lamps
 and lie in their shadows, and fade in the fog. Since 0.24.0 they also come out of pictures, texts and paths there, travel along paths, and flock in
 all directions. They face the viewer, lie in a fixed direction or stand upright around an axis, as the author chose. In flat scenes lamps throw no
-shadows on particles, and there is no fog on them.
+shadows on particles. The fog of such a scene covers them, as it covers pictures.
+
+Particles also follow the sound (an emitter that puts out as much as it hears), go with the time of day and with the distance from the camera,
+take over how their control point moves, take the places of their parent's particles as control points, and in a flat scene may come nearer and
+move away with perspective. Ropes are curves through their particles. Scripts can change `instance` of a particle layer: `lifetime`, `colorn`,
+`controlpoint0` to `controlpoint7` and their angles.
 
 ### Paths
 
@@ -231,6 +242,8 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Parts of pictures that cut each other | The settings of a mask, seen on files of our own. With a mask that is cut by another one and has several parts, Wallpaper Engine shows a little more than we do |
 | Placed sounds | How loud they are at a distance and on each side. Wallpaper Engine does not publish it; we do what the sound library it uses, miniaudio, does by default, and take a missing `attenuation` and `mindistance` as 1. In flat scenes sounds are not placed |
 | Particles | Values that a file leaves out, such as how close a flock keeps. Which setting in the file gives them the colours of a picture, and that these tint the particle's own colour |
+| Particles that follow the sound | The values a file leaves out (where the response begins and ends, which bands), as the test runs of Wallpaper Engine were silent |
+| Particles, some settings | What `lift` and `maxdownwardspeed` of a point that pulls do exactly; that the values a script sets count for particles already there; angles of control points from scripts are taken in radians |
 | Particles and pictures with bones | They pass through them. Wallpaper Engine says that they can hit boxes around the bones, but with the one picture with bones that we tried they passed through there too, in a flat scene. A wallpaper where they do not is needed |
 | Particles in 3D scenes | That those out of a picture or a path fly off to all sides; that an axis is counted in the system's own directions and is its upright one when the file has none; that they turn to where the camera looks, not each to the camera itself |
 | Pictures in 3D scenes | That one point of a picture is one unit of the scene before its scale; that models hide a picture only if its material asks for it, and a text always |
@@ -248,7 +261,8 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
 We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, with pictures
-standing in a 3D scene, with shared or linked animations, events or a day as the length, with camera flights that follow a shared clock, or with scripts that change the wind. These parts were seen only on scenes of our own. If a scene looks wrong, please
+standing in a 3D scene, with shared or linked animations, events or a day as the length, with camera flights that follow a shared clock, or with scripts that change the wind. These parts were seen only on scenes of our own.
+Variants of textures were seen in four wallpapers, but not compared with frames of Wallpaper Engine. If a scene looks wrong, please
 [open an issue](https://github.com/NickelFace/wallkiln/issues) and name it.
 
 On Windows scenes are drawn by the same code. Its build and tests run there for every change, but most of the newer parts have not been looked

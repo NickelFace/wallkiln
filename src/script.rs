@@ -306,6 +306,7 @@ fn change(c: &Value) -> Option<Change> {
                     "pause" => Order::Pause,
                     "stop" => Order::Stop,
                     "emit" => Order::Emit(c[3].as_f64()? as u32),
+                    "set" => Order::Set(setting(c[3].as_str()?)?, <[f32; 3]>::try_from(floats(&c[4])).ok()?),
                     _ => return None,
                 },
             )
@@ -440,6 +441,17 @@ const METHODS: &[&str] = &[
     "resetBlendParameters",
     "requestTarget",
 ];
+/// The name of a value of `instance` of a particle layer.
+fn setting(name: &str) -> Option<crate::particles::Setting> {
+    use crate::particles::Setting;
+    let point = |prefix: &str| name.strip_prefix(prefix)?.parse().ok().filter(|n| *n < 8);
+    match name {
+        "lifetime" => Some(Setting::Lifetime),
+        "colorn" => Some(Setting::Color),
+        _ => point("controlpointangle").map(Setting::Angle).or_else(|| point("controlpoint").map(Setting::Point)),
+    }
+}
+
 /// What scripts could not do with layers and particles before `LAYERS_VERSION` of the videos.
 const LAYER_CALLS: &[&str] = &["emitParticles", "lookAt", "lookAtYaw", "getTransformMatrix", "rotateObjectSpace", "play", "pause", "stop"];
 /// Whether scripts of layers call one of `LAYER_CALLS` or use matrices.
@@ -987,9 +999,10 @@ mod tests {
 
     #[test]
     fn scripts_run_particle_systems() {
-        use crate::particles::Order;
+        use crate::particles::{Order, Setting};
         let script = "export function init() { const p = thisScene.getLayer('p'); p.emitParticles(); p.emitParticles(20.7); p.pause();
-            thisLayer.text = String(p.isPlaying()); p.stop(); p.play(); thisLayer.emitParticles(5); thisScene.getLayer('s').stop(); }";
+            thisLayer.text = String(p.isPlaying()); p.stop(); p.play(); thisLayer.emitParticles(5); thisScene.getLayer('s').stop();
+            p.instance.lifetime = 2; p.instance.controlpoint3 = new Vec3(p.instance.lifetime, 4, 5); }";
         let (_, out) = Scripts::start(&host(json!([{"id": 1, "text": {"script": script, "value": ""}},
             {"id": 2, "name": "p", "particle": "particles/a.json"}, {"id": 3, "name": "s", "sound": ["a.mp3"]}])))
         .unwrap();
@@ -997,7 +1010,17 @@ mod tests {
         let told = Change::Layer(1, "text".into(), json!("false"));
         assert_eq!(
             out,
-            [p(Order::Emit(1)), p(Order::Emit(20)), p(Order::Pause), told, p(Order::Stop), p(Order::Play), Change::Sound(3, "stop".into())]
+            [
+                p(Order::Emit(1)),
+                p(Order::Emit(20)),
+                p(Order::Pause),
+                told,
+                p(Order::Stop),
+                p(Order::Play),
+                Change::Sound(3, "stop".into()),
+                p(Order::Set(Setting::Lifetime, [2.0; 3])),
+                p(Order::Set(Setting::Point(3), [2.0, 4.0, 5.0]))
+            ]
         );
     }
 

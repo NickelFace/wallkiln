@@ -6,15 +6,24 @@
 //! ```text
 //! "TEXV0005\0" "TEXI0001\0"
 //! format, flags, tex_w, tex_h, image_w, image_h, unknown      (7 x u32)
-//! "TEXB000n\0" image_count  [n>=3: free_image_format]  [n=4: is_mp4]
+//! "TEXB000n\0" image_count  [n>=3: free_image_format]  [n=4: record_count, records]
+//! a record:  1, number, kind (0 picture, 2 video), text ending with 0
 //! per image: mip_count, then per mip:
 //!            width, height, [n>=2: lz4, raw_size], size, bytes
+//!            [records with conditions: 1, count, patches]
+//! a patch:   1, record number, x, y, width, height, format, size, bytes
 //! animated textures only: "TEXS000n\0" frame table
 //! ```
 //! Only the first mip of each image is decoded; animated textures give every frame.
+//!
+//! Variants of a picture: the text of a record is `{"condition":{"name":"tuniccolor",
+//! "condition":"2"}}`, and its patch is the rectangle of the picture (for a video, a whole
+//! other file) that differs while that setting has that value. [`choose`] puts the patch in.
 
+use crate::we::Settings;
 use anyhow::{bail, ensure, Context, Result};
 use image::{DynamicImage, RgbaImage};
+use serde_json::Value;
 use std::path::Path;
 
 const FLAG_ANIMATED: u32 = 4;
@@ -50,6 +59,213 @@ impl<'a> Reader<'a> {
         ensure!(t.starts_with(prefix.as_bytes()), "expected {prefix} block");
         Ok(t[7].wrapping_sub(b'0'))
     }
+    /// A text that ends with 0.
+    fn text(&mut self) -> Result<&'a [u8]> {
+        let rest = self.data.get(self.pos..).context("unexpected end of .tex")?;
+        let end = rest.iter().position(|b| *b == 0).context("no end of the text")?;
+        Ok(&self.bytes(end + 1)?[..end])
+    }
+}
+
+/// When a variant of a texture is shown: while the setting `name` is `value`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Condition {
+    pub name: String,
+    pub value: Value,
+    /// The number its patches carry.
+    record: u32,
+}
+
+impl Condition {
+    pub fn holds(&self, settings: &Settings) -> bool {
+        // Without a value it is a switch that is on; not seen in a real file.
+        let value = if self.value.is_null() { &Value::Bool(true) } else { &self.value };
+        settings.is(&self.name, value)
+    }
+}
+
+/// What a `TEXB0004` block says before its pictures.
+struct Records {
+    video: bool,
+    conditions: Vec<Condition>,
+}
+
+fn records(r: &mut Reader, count: u32) -> Result<Records> {
+    ensure!(count <= 256, "implausible record count");
+    let mut out = Records { video: false, conditions: Vec::new() };
+    for i in 0..count {
+        r.u32()?;
+        let record = r.u32()?;
+        let kind = r.u32()?;
+        out.video |= i == 0 && kind != 0;
+        let text: Value = serde_json::from_slice(r.text()?).unwrap_or_default();
+        let c = &text["condition"];
+        if let Some(name) = c["name"].as_str() {
+            out.conditions.push(Condition { name: name.to_owned(), value: c["condition"].clone(), record });
+        }
+    }
+    // Records without any condition say nothing about variants: such a texture is a video.
+    out.video |= count > 0 && out.conditions.is_empty();
+    Ok(out)
+}
+
+/// A rectangle of a variant, and its bytes.
+struct Patch<'a> {
+    record: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    /// Where `data` begins in the texture.
+    at: usize,
+    data: &'a [u8],
+}
+
+/// The patches after a mip of a texture with conditions.
+fn patches<'a>(r: &mut Reader<'a>) -> Result<Vec<Patch<'a>>> {
+    r.u32()?;
+    let count = r.u32()?;
+    ensure!(count <= 256, "implausible variant count");
+    (0..count)
+        .map(|_| {
+            r.u32()?;
+            let (record, x, y, w, h) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?);
+            r.u32()?;
+            let size = r.u32()? as usize;
+            let at = r.pos;
+            Ok(Patch { record, x, y, w, h, at, data: r.bytes(size)? })
+        })
+        .collect()
+}
+
+/// The conditions of a texture's variants; none when it has no variants. Its first bytes are enough.
+pub fn conditions(head: &[u8]) -> Vec<Condition> {
+    let read = || -> Result<Vec<Condition>> {
+        let mut r = Reader { data: head, pos: 0 };
+        r.tag("TEXV")?;
+        r.tag("TEXI")?;
+        r.bytes(7 * 4)?;
+        ensure!(r.tag("TEXB")? >= 4, "no records");
+        r.bytes(2 * 4)?;
+        let count = r.u32()?;
+        Ok(records(&mut r, count)?.conditions)
+    };
+    read().unwrap_or_default()
+}
+
+/// The side of a block of pixels in `format`, and its bytes.
+fn block(format: u32) -> Result<(u32, usize)> {
+    Ok(match format {
+        0 => (1, 4),
+        4 | 6 => (4, 16),
+        7 => (4, 8),
+        8 => (1, 2),
+        9 => (1, 1),
+        other => bail!("unknown texture format {other}"),
+    })
+}
+
+fn unpack(data: &[u8], size: usize) -> Result<Vec<u8>> {
+    ensure!(size <= (MAX_SIDE * MAX_SIDE) as usize, "implausible size");
+    lz4_flex::block::decompress(data, size).context("LZ4 decompression")
+}
+
+/// The texture as `settings` ask for it: when one of its conditions holds, a plain texture with
+/// that variant's picture in it, else one with the usual picture. Only the first mip is kept.
+/// A texture without variants, and a video ([`video_part_for`]), are as they were.
+pub fn choose(data: Vec<u8>, settings: &Settings) -> Vec<u8> {
+    // With no condition holding, the decoder shows the usual picture of the texture as it is.
+    if !conditions(&data).iter().any(|c| c.holds(settings)) {
+        return data;
+    }
+    match plain(&data, settings) {
+        Ok(Some(chosen)) => chosen,
+        Ok(None) => data,
+        Err(e) => {
+            log::warn!("a variant of a texture is not shown: {e:#}");
+            data
+        }
+    }
+}
+
+fn plain(data: &[u8], settings: &Settings) -> Result<Option<Vec<u8>>> {
+    let mut r = Reader { data, pos: 0 };
+    r.tag("TEXV")?;
+    r.tag("TEXI")?;
+    let format = r.u32()?;
+    r.bytes(6 * 4)?;
+    r.tag("TEXB")?;
+    let head = r.pos;
+    let images = r.u32()?;
+    ensure!((1..=256).contains(&images), "implausible image count");
+    let container = r.u32()? as i32;
+    let count = r.u32()?;
+    let records = records(&mut r, count)?;
+    if records.video {
+        return Ok(None);
+    }
+    let Some(wanted) = records.conditions.iter().find(|c| c.holds(settings)).map(|c| c.record) else { return Ok(None) };
+
+    let mut out = data[..head].to_vec();
+    for n in [images, container as u32, 0] {
+        out.extend(n.to_le_bytes());
+    }
+    for _ in 0..images {
+        let mips = r.u32()?;
+        ensure!((1..=32).contains(&mips), "implausible mip count");
+        out.extend(1u32.to_le_bytes());
+        for m in 0..mips {
+            let (w, h, lz4, raw_size, size) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?);
+            let payload = r.bytes(size as usize)?;
+            let patches = patches(&mut r)?;
+            if m > 0 {
+                continue;
+            }
+            let Some(patch) = patches.iter().find(|p| p.record == wanted) else {
+                for n in [w, h, lz4, raw_size, size] {
+                    out.extend(n.to_le_bytes());
+                }
+                out.extend(payload);
+                continue;
+            };
+            ensure!(w >= 1 && h >= 1 && w <= MAX_SIDE && h <= MAX_SIDE, "bad size {w}x{h}");
+            let (pixels, raw) = if container >= 0 {
+                // Whole picture files: only one of the same size can take its place. Not seen in a real file.
+                ensure!((patch.x, patch.y, patch.w, patch.h) == (0, 0, w, h), "a part of a PNG or JPEG");
+                (patch.data.to_vec(), 0)
+            } else {
+                let (side, bytes) = block(format)?;
+                let across = |pixels: u32| pixels.div_ceil(side) as usize;
+                let whole = across(w) * across(h) * bytes;
+                let mut pixels = if lz4 != 0 { unpack(payload, raw_size as usize)? } else { payload.to_vec() };
+                ensure!(pixels.len() >= whole, "picture data too short");
+                ensure!(patch.x % side == 0 && patch.y % side == 0, "a variant between blocks");
+                let (x, y) = (patch.x / side, patch.y / side);
+                ensure!(
+                    x as usize + across(patch.w) <= across(w) && y as usize + across(patch.h) <= across(h),
+                    "a variant outside the picture"
+                );
+                let row = across(patch.w) * bytes;
+                let size = row * across(patch.h);
+                // There is no flag: bytes of the full size are not packed.
+                let new = if patch.data.len() == size { patch.data.to_vec() } else { unpack(patch.data, size)? };
+                ensure!(new.len() == size, "variant data too short");
+                for (i, line) in new.chunks_exact(row.max(1)).enumerate() {
+                    let at = ((y as usize + i) * across(w) + x as usize) * bytes;
+                    pixels[at..at + row].copy_from_slice(line);
+                }
+                let len = pixels.len() as u32;
+                (pixels, len)
+            };
+            for n in [w, h, 0, raw, pixels.len() as u32] {
+                out.extend(n.to_le_bytes());
+            }
+            out.extend(pixels);
+        }
+    }
+    // The frames of an animated texture.
+    out.extend(&data[r.pos..]);
+    Ok(Some(out))
 }
 
 /// One picture of an animated texture: shown for `time` seconds.
@@ -87,7 +303,11 @@ pub fn is_video(head: &[u8]) -> bool {
         r.bytes(7 * 4)?;
         let version = r.tag("TEXB")?;
         r.bytes(2 * 4)?;
-        Ok(version >= 4 && r.u32()? != 0)
+        if version < 4 {
+            return Ok(false);
+        }
+        let count = r.u32()?;
+        Ok(count != 0 && records(&mut r, count)?.video)
     };
     read().unwrap_or(false)
 }
@@ -95,26 +315,49 @@ pub fn is_video(head: &[u8]) -> bool {
 /// Where the MP4 file is in a video texture: its first byte and its length. `None` when it is
 /// packed or laid out in a way not known. The first bytes of the texture are enough.
 pub fn video_part(head: &[u8]) -> Option<(usize, usize)> {
+    video_part_for(head, None)
+}
+
+/// [`video_part`] of the variant `settings` ask for, which needs the whole texture.
+pub fn video_part_for(data: &[u8], settings: Option<&Settings>) -> Option<(usize, usize)> {
     let read = || -> Result<(usize, usize)> {
-        let mut r = Reader { data: head, pos: 0 };
+        let mut r = Reader { data, pos: 0 };
         r.tag("TEXV")?;
         r.tag("TEXI")?;
         r.bytes(7 * 4)?;
         r.tag("TEXB")?;
-        // Pictures, format, video, smaller copies.
-        r.bytes(4 * 4)?;
-        // Notes of the editor: two numbers, a text that ends with 0, a number.
+        // Pictures and their format.
         r.bytes(2 * 4)?;
-        let text = head[r.pos..].iter().position(|b| *b == 0).context("no end of the text")?;
-        r.bytes(text + 1 + 4)?;
-        r.bytes(2 * 4)?;
+        let count = r.u32()?;
+        let records = records(&mut r, count)?;
+        // Smaller copies, width, height.
+        r.bytes(3 * 4)?;
         ensure!(r.u32()? == 0, "packed");
         r.u32()?;
         let len = r.u32()? as usize;
-        ensure!(head.get(r.pos + 4..r.pos + 8) == Some(b"ftyp"), "no MP4 file");
-        Ok((r.pos, len))
+        let mut found = (r.pos, len);
+        if let Some(c) = settings.and_then(|s| records.conditions.iter().find(|c| c.holds(s))) {
+            r.bytes(len)?;
+            if let Some(patch) = patches(&mut r)?.iter().find(|p| p.record == c.record) {
+                found = (patch.at, patch.data.len());
+            }
+        }
+        ensure!(data.get(found.0 + 4..found.0 + 8) == Some(b"ftyp"), "no MP4 file");
+        Ok(found)
     };
     read().ok()
+}
+
+/// Whether a picture is not to be repeated: its edge goes on beyond it (`ClampUVs`).
+pub fn clamps(data: &[u8]) -> bool {
+    let mut r = Reader { data, pos: 0 };
+    let read = (|| -> Result<u32> {
+        r.tag("TEXV")?;
+        r.tag("TEXI")?;
+        r.u32()?;
+        r.u32()
+    })();
+    read.is_ok_and(|flags| flags & 2 != 0)
 }
 
 fn decode(data: &[u8], all_frames: bool) -> Result<Vec<Frame>> {
@@ -132,8 +375,9 @@ fn decode(data: &[u8], all_frames: bool) -> Result<Vec<Frame>> {
     let image_count = r.u32()?;
     ensure!((1..=256).contains(&image_count), "implausible image count");
     let container = if version >= 3 { r.u32()? as i32 } else { -1 };
-    let is_mp4 = version >= 4 && r.u32()? != 0;
-    ensure!(!is_mp4, "a video (mp4)");
+    let count = if version >= 4 { r.u32()? } else { 0 };
+    let records = records(&mut r, count)?;
+    ensure!(!records.video, "a video (mp4)");
 
     // Animated textures are sprite sheets that may span several images.
     let wanted = if animated && all_frames { image_count as usize } else { 1 };
@@ -146,6 +390,9 @@ fn decode(data: &[u8], all_frames: bool) -> Result<Vec<Frame>> {
             let (lz4, raw_size) = if version >= 2 { (r.u32()? != 0, r.u32()?) } else { (false, 0) };
             let size = r.u32()? as usize;
             let payload = r.bytes(size)?;
+            if !records.conditions.is_empty() {
+                patches(&mut r)?;
+            }
             if m > 0 || images.len() >= wanted {
                 continue;
             }
@@ -313,7 +560,8 @@ fn wrap_png(png: &[u8], w: u32, h: u32) -> Vec<u8> {
 
 #[cfg(test)]
 pub mod tests {
-    use super::{channels, is_video, video_part};
+    use super::{channels, choose, conditions, decode_tex_bytes, is_video, video_part, video_part_for};
+    use crate::we::Settings;
 
     /// A video texture around the bytes of an MP4 file.
     pub fn film(mp4: &[u8], note: &str, packed: u32) -> Vec<u8> {
@@ -327,6 +575,80 @@ pub mod tests {
         put(&[1, 64, 36, packed, mp4.len() as u32, mp4.len() as u32], &mut t);
         t.extend(mp4);
         t
+    }
+
+    /// A 8x4 RGBA texture with variants for `color` 1 and 2: the first paints the right half,
+    /// the second all of it.
+    fn varied() -> Vec<u8> {
+        let put = |numbers: &[u32], t: &mut Vec<u8>| numbers.iter().for_each(|n| t.extend(n.to_le_bytes()));
+        let mut t = b"TEXV0005\0TEXI0001\0".to_vec();
+        put(&[0, 0, 8, 4, 8, 4, 0], &mut t);
+        t.extend(b"TEXB0004\0");
+        put(&[1, u32::MAX, 2], &mut t);
+        for (record, value) in [(1, "1"), (2, "2")] {
+            put(&[1, record, 0], &mut t);
+            t.extend(format!(r#"{{"condition":{{"condition":"{value}","name":"color"}}}}"#).as_bytes());
+            t.push(0);
+        }
+        put(&[1, 8, 4, 0, 128, 128], &mut t);
+        t.extend([10u8; 128]);
+        put(&[1, 2], &mut t);
+        put(&[1, 1, 4, 0, 4, 4, 13, 64], &mut t);
+        t.extend([20u8; 64]);
+        let packed = lz4_flex::block::compress(&[30u8; 128]);
+        put(&[1, 2, 0, 0, 8, 4, 13, packed.len() as u32], &mut t);
+        t.extend(packed);
+        t
+    }
+
+    fn color(value: &str) -> Settings {
+        Settings::from_project(&serde_json::json!({"general": {"properties": {"color": {"type": "combo", "value": value}}}}))
+    }
+
+    #[test]
+    fn the_variant_of_a_texture_follows_the_setting() {
+        let t = varied();
+        assert_eq!(conditions(&t).len(), 2);
+        assert!(!is_video(&t));
+        let ends = |data: &[u8]| {
+            let img = decode_tex_bytes(data).unwrap().to_rgba8();
+            (img.get_pixel(0, 0).0[0], img.get_pixel(7, 3).0[0])
+        };
+        // As it is, and with no condition that holds: the usual picture.
+        assert_eq!(ends(&t), (10, 10));
+        assert_eq!(ends(&choose(t.clone(), &color("0"))), (10, 10));
+        assert_eq!(ends(&choose(t.clone(), &Settings::default())), (10, 10));
+        assert_eq!(ends(&choose(t.clone(), &color("1"))), (10, 20));
+        assert_eq!(ends(&choose(t.clone(), &color("2"))), (30, 30));
+        // A damaged one stays as it was.
+        let short = t[..t.len() - 3].to_vec();
+        assert_eq!(choose(short.clone(), &color("2")), short);
+    }
+
+    #[test]
+    fn the_variant_of_a_video_follows_the_setting() {
+        let put = |numbers: &[u32], t: &mut Vec<u8>| numbers.iter().for_each(|n| t.extend(n.to_le_bytes()));
+        let (usual, other): (&[u8], &[u8]) = (b"\0\0\0\x18ftypusual", b"\0\0\0\x18ftypanother one");
+        let mut t = b"TEXV0005\0TEXI0001\0".to_vec();
+        put(&[0, 32, 64, 64, 64, 36, 0], &mut t);
+        t.extend(b"TEXB0004\0");
+        put(&[1, u32::MAX, 1, 1, 1, 2], &mut t);
+        t.extend(br#"{"condition":{"condition":"1","name":"color"}}"#);
+        t.push(0);
+        put(&[1, 64, 36, 0, usual.len() as u32, usual.len() as u32], &mut t);
+        t.extend(usual);
+        put(&[1, 1, 1, 1, 0, 0, 0, 0, u32::MAX, other.len() as u32], &mut t);
+        t.extend(other);
+        assert!(is_video(&t));
+        assert_eq!(choose(t.clone(), &color("1")), t);
+        let film = |s: &Settings| {
+            let (start, len) = video_part_for(&t, Some(s)).unwrap();
+            &t[start..start + len]
+        };
+        assert_eq!(film(&color("0")), usual);
+        assert_eq!(film(&color("1")), other);
+        let (start, len) = video_part(&t).unwrap();
+        assert_eq!(&t[start..start + len], usual);
     }
 
     #[test]
