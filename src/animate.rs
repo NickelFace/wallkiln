@@ -716,6 +716,8 @@ struct Layer {
     deep: bool,
     /// How far the layer moves with the mouse (`parallaxDepth`).
     depth: [f32; 2],
+    /// Where its own place (`origin`) is on the canvas.
+    from: [f32; 2],
     /// It stands in a 3D scene; whether models in front of it hide it.
     stands: Option<bool>,
     /// Where its middle is there, in its own units.
@@ -1073,6 +1075,11 @@ impl Parallax {
         (plain(&general["cameraparallax"]).as_bool() == Some(true))
             .then(|| Self { amount: number("cameraparallaxamount"), influence: number("cameraparallaxmouseinfluence") })
     }
+}
+
+/// How far parallax moves something at `depth` that is `off` the middle.
+fn apart(amount: f32, depth: [f32; 2], off: [f32; 2]) -> [f32; 2] {
+    [0, 1].map(|i| off[i] * depth[i] * amount)
 }
 
 /// Seconds the eased mouse takes to catch up with the real one.
@@ -2509,10 +2516,33 @@ impl Renderer {
         }
     }
 
-    /// How far something at `depth` moves with the mouse and the shake, in canvas pixels.
-    fn shift(&self, depth: [f32; 2]) -> [f32; 2] {
-        let ([x, y], [sx, sy]) = (self.follow(depth), self.sway());
-        [x + sx, y + sy]
+    /// How far something at `depth` whose place is `from` moves by parallax and the shake, in canvas pixels.
+    fn shift(&self, depth: [f32; 2], from: [f32; 2]) -> [f32; 2] {
+        let ([x, y], [ax, ay], [sx, sy]) = (self.follow(depth), self.apart(depth, from), self.sway());
+        [x + ax + sx, y + ay + sy]
+    }
+
+    /// Parallax also moves what is not in the middle of a flat scene away from it, the further the nearer it is, whether or not
+    /// there is a mouse: that is how Wallpaper Engine places it. Seen on its frames of 3167262483, and four layers of 3817652306
+    /// meet edge to edge only so. That a layer with a parent counts from its own place, and not from its parent's, is a guess.
+    fn apart(&self, depth: [f32; 2], from: [f32; 2]) -> [f32; 2] {
+        let Some(p) = self.parallax.filter(|_| self.is_flat()) else { return [0.0; 2] };
+        let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
+        let at = self.shot().map_or([0.0; 2], |s| [s.eye[0] * self.stage.k, -s.eye[1] * self.stage.k]);
+        apart(p.amount, depth, [from[0] - w / 2.0 - at[0], from[1] - h / 2.0 - at[1]])
+    }
+
+    /// What a camera that is a layer sees. Scripts tell it from where things are for them, and do not know how what it hangs on
+    /// goes along a path.
+    fn shot(&self) -> Option<Shot> {
+        let mut s = self.shot.clone()?;
+        let Some((id, was)) = s.hung.take() else { return Some(s) };
+        let Some(o) = self.stage.objects.get(&id) else { return Some(s) };
+        let moved = model::mul(&place_of(&self.stage.objects, o), &model::inverse(&was));
+        s.eye = model::put(&moved, s.eye);
+        s.center = model::put(&moved, s.center);
+        s.up = model::normalize(turned_by(&moved, s.up));
+        Some(s)
     }
 
     /// How far the shake moves everything in a flat scene, in canvas pixels.
@@ -2559,7 +2589,7 @@ impl Renderer {
 
     fn place(&self, program: glow::Program, l: &Layer) {
         // What covers the canvas would show its edges.
-        let s = if l.full { self.follow(l.depth) } else { self.shift(l.depth) };
+        let s = if l.full { self.follow(l.depth) } else { self.shift(l.depth, l.from) };
         let (mut center, mut size, mut angle) = ([l.center[0] + s[0], l.center[1] + s[1]], l.size, l.angle);
         if let Some(w) = self.window().filter(|_| !l.full) {
             (center, size, angle) = (w.put(center), size.map(|n| n * w.zoom), angle + w.turn);
@@ -2623,7 +2653,7 @@ impl Renderer {
         if !self.is_flat() {
             return None;
         }
-        let (at, zoom, turn) = match &self.shot {
+        let (at, zoom, turn) = match &self.shot() {
             Some(s) => ([s.eye[0] * self.stage.k, -s.eye[1] * self.stage.k], s.zoom, s.up[0].atan2(s.up[1])),
             None => ([0.0; 2], self.zoom, 0.0),
         };
@@ -2768,7 +2798,7 @@ impl Renderer {
         }
         let gpu = &self.gpu;
         let (sin, cos) = c.angle.sin_cos();
-        let s = self.shift(c.depth);
+        let s = self.shift(c.depth, c.origin);
         let origin = [c.origin[0] + s[0], c.origin[1] + s[1]];
         let window = self.window();
         // The mouse in the system's own units: the inverse of the placing below.
@@ -2998,7 +3028,7 @@ impl Renderer {
         let (mut view, mut eye, right, up) = cam.view(time);
         let mut proj = cam.proj;
         let (mut right, mut up) = (right, up);
-        if let Some(s) = self.shot.as_ref().filter(|_| cam.path.is_some()) {
+        if let Some(s) = self.shot().filter(|_| cam.path.is_some()) {
             (view, right, up) = model::look_at(s.eye, s.center, s.up);
             eye = s.eye;
             proj = perspective(&self.general, Some(s.fov), self.canvas.tex.w as f32, self.canvas.tex.h as f32);
@@ -3794,7 +3824,12 @@ impl Renderer {
                             let sight = self.sight(cam, l.deep, time);
                             let see = model::mul(&sight.proj, &sight.view);
                             // With the mouse it moves as flat ones do; in a 3D scene nothing does.
-                            let [x, y] = if self.is_flat() { self.follow(l.depth).map(|n| n / self.stage.k) } else { [0.0; 2] };
+                            let [x, y] = if self.is_flat() {
+                                let (a, b) = (self.follow(l.depth), self.apart(l.depth, l.from));
+                                [0, 1].map(|i| (a[i] + b[i]) / self.stage.k)
+                            } else {
+                                [0.0; 2]
+                            };
                             // A path is in the places of the scene already.
                             let world = stands.map_or(model::IDENTITY, |w| model::mul(&model::translate(x, -y, 0.0), &by_parts(&w, l.own)));
                             gpu.set(program, "u_see", &model::mul(&see, &world));
@@ -4462,7 +4497,8 @@ impl Renderer {
             };
             put("origin", vec3(&o["origin"], [0.0; 3]), at);
             if plain(&o["pathalign"]).as_bool() == Some(true) {
-                put("angles", vec3(&o["angles"], [0.0; 3]), [turned[0], turned[1], turned[2] + way[1].atan2(way[0])]);
+                let path = source.and_then(|s| objects.get(&s)).map_or(model::IDENTITY, |p| place_of(objects, p));
+                put("angles", vec3(&o["angles"], [0.0; 3]), aligned(*turned, way, &path, &over));
             }
         }
         out
@@ -5012,6 +5048,7 @@ impl Stage {
             tiles: plain(&object["clampuvs"]).as_bool() == Some(false),
             deep: false,
             depth: at.parallax_depth,
+            from: [0.0; 2],
             stands: None,
             world: None,
             casts: false,
@@ -5141,6 +5178,7 @@ impl Stage {
             let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
             (l.center, l.size) = ([w / 2.0, h / 2.0], [w, h]);
         }
+        l.from = [world.x * self.k, self.canvas.tex.h as f32 - world.y * self.k];
         l.angle = world.angle;
         if l.stands.is_some() {
             let [x, y] = l.anchor;
@@ -6095,6 +6133,30 @@ fn under_mouse(see: &Mat, world: &Mat, pointer: [f32; 2]) -> [f32; 3] {
     let [x, y] = pointer.map(|p| (p * 2.0 - 1.0) * w);
     let [x, y, z, w] = whole(&model::inverse(see), [x, y, z, w]);
     model::put(&model::inverse(world), [x / w, y / w, z / w])
+}
+
+/// The angles of a thing that looks along a path, whose way there is `way`, seen from the parent of the thing. It turns in the
+/// plane of the path, which may itself lie in a 3D scene in any way: one that runs over the ground has its front up. That
+/// the thing does not lean when the path leaves that plane is a guess.
+fn aligned(own: [f32; 3], way: [f32; 3], path: &Mat, parent: &Mat) -> [f32; 3] {
+    let turn = |m: &Mat| -> Mat {
+        let side = |c: usize| model::normalize([m[c * 4], m[c * 4 + 1], m[c * 4 + 2]]);
+        let ([a, b, c], [d, e, f], [g, h, i]) = (side(0), side(1), side(2));
+        [a, b, c, 0.0, d, e, f, 0.0, g, h, i, 0.0, 0.0, 0.0, 0.0, 1.0]
+    };
+    let (path, parent) = (turn(path), turn(parent));
+    let upright = |m: &Mat| (m[10] - 1.0).abs() < 1e-5;
+    if upright(&path) && upright(&parent) {
+        return [own[0], own[1], own[2] + way[1].atan2(way[0])];
+    }
+    let from_path = model::mul(&model::inverse(&parent), &path);
+    let [x, y, _] = model::put(&model::inverse(&from_path), way);
+    let m = model::mul(&model::mul(&from_path, &model::rotate(0.0, 0.0, y.atan2(x))), &model::rotate(own[0], own[1], own[2]));
+    // Back to angles about x, y and z, applied in that order.
+    if m[2].abs() > 0.99999 {
+        return [(-m[9]).atan2(m[5]), (-m[2]).clamp(-1.0, 1.0).asin(), 0.0];
+    }
+    [m[6].atan2(m[10]), (-m[2]).asin(), m[1].atan2(m[0])]
 }
 
 /// A direction, without the place of the matrix.
