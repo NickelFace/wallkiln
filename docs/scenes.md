@@ -77,7 +77,11 @@ themselves do so, with the gravity and wind of the scene, and lag behind when th
 
 All the usual emitters, and 51 kinds of steps: movement, turning, colours and sizes over the life of a particle, vortices, turbulence,
 points that attract, collisions with planes, balls, boxes, the edges of the scene and 3D models, flocks, values that follow other values. Particles
-can come out of a picture or a text, leave trails and ropes, start other particles, and be lit by the lamps of the scene.
+can come out of a picture or a text, also in its colours, leave trails and ropes, start other particles, and be lit by the lamps of the scene.
+
+In 3D scenes particles stand in the scene among the models: they get smaller with distance, go behind things, collide with models, are lit by lamps
+and lie in their shadows, and fade in the fog. They face the viewer there; those that Wallpaper Engine ties to an axis do so too. Particles do not come
+out of pictures or paths in 3D scenes, and flocks keep to one plane. In flat scenes lamps throw no shadows on particles, and there is no fog on them.
 
 ### Paths
 
@@ -149,7 +153,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Camera shake | How far one step of the setting moves the picture |
 | Wide glow on Ultra | Its strength, matched on frames of one scene |
 | Swinging bones | How strong gravity, wind and a push from a script are |
-| Particles | Values that a file leaves out, such as how close a flock keeps |
+| Particles | Values that a file leaves out, such as how close a flock keeps. Which setting in the file gives them the colours of a picture, and that these tint the particle's own colour |
 | Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles |
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
 | Camera fade | One second each way |

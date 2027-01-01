@@ -268,6 +268,7 @@ float wk_cone(int i, vec3 from) {
 
 /// The place Wallpaper Engine leaves to itself in its newer shaders (`#require LightingV1`).
 /// `WALLKILN_OWN`: the shader brings no formula for one lamp, so surfaces are matt.
+/// `WALLKILN_BOTH`: both sides are lit.
 pub const LIGHTING: &str = "
 uniform sampler2D u_corners;
 uniform vec3 u_cornerSize;
@@ -296,7 +297,11 @@ vec3 PerformLighting_V1(vec3 at, vec3 albedo, vec3 normal, vec3 view, vec3 tint,
         float far = length(to);
         if (far >= radius) continue;
         float seen = wk_cone(i, -to / max(far, 1e-4));
+#ifdef WALLKILN_BOTH
+        if (seen > 0.0) seen *= wk_shadow(i, at, normal);
+#else
         if (seen > 0.0 && dot(to, normal) > 0.0) seen *= wk_shadow(i, at, normal);
+#endif
         sum += ComputePBRLightShadow(normal, to, view, albedo, u_lightColor[i].rgb, radius, exponent, tint, f0, roughness, metallic, seen);
     }
     if (u_cornerSize.z > 0.0) {

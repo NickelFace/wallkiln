@@ -69,6 +69,8 @@ const SWINGS_VERSION: u32 = 24;
 const GRADE_VERSION: u32 = 25;
 /// Scripts change values over time, copy layers and make shapes of their own.
 const CALLS_VERSION: u32 = 26;
+/// The same for scenes with what came after 0.22.0: particles in 3D scenes, and those that take the colours of a picture.
+const LATER_VERSION: u32 = 27;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -601,6 +603,8 @@ struct Style {
     refract: Option<Refract>,
     /// Lit by the lamps of the scene; whether also by the light that is everywhere.
     lit: Option<bool>,
+    /// The fog of a 3D scene covers them.
+    fog: bool,
 }
 
 /// A particle system placed on the canvas.
@@ -624,7 +628,67 @@ struct Cloud {
     scale: [f32; 2],
     angle: f32,
     depth: [f32; 2],
+    /// Where it stands in a 3D scene.
+    world: Option<Mat>,
 }
+
+impl Standing {
+    fn new(gpu: &Gpu) -> Result<Self> {
+        let vert = "#version 130
+in vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; out vec3 v_at;
+uniform mat4 u_see; uniform vec3 u_at, u_right, u_up; uniform vec2 u_uv;
+void main() {
+    v_uv = vec2(a_TexCoord.x, u_uv.x + a_TexCoord.y * u_uv.y);
+    v_at = u_at + u_right * (a_TexCoord.x - 0.5) + u_up * (0.5 - a_TexCoord.y);
+    gl_Position = u_see * vec4(v_at, 1.0);
+}";
+        let program = gpu.program(vert, &["#version 130\n#define WALLKILN_BOTH\n", light::SHADOWS, light::LIGHTING, STANDING].concat())?;
+        let corners = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let quad = gpu.mesh(
+            &corners.as_chunks::<2>().0.iter().flat_map(|c| [0.0, 0.0, 0.0, c[0], c[1]]).collect::<Vec<_>>(),
+            5,
+            &[(0, 3, 0), (1, 2, 3)],
+            &[0, 1, 2, 2, 1, 3],
+        )?;
+        Ok(Self { program, quad })
+    }
+}
+
+/// A particle in a 3D scene: its picture, what it bends, the lamps, then the fog.
+const STANDING: &str = "
+uniform sampler2D g_Texture0, g_Texture1, g_Texture2;
+uniform vec4 u_tint, u_turn, g_FogDistanceParams, g_FogHeightParams;
+uniform vec3 u_eye, u_bend, g_FogDistanceColor, g_FogHeightColor;
+uniform vec2 u_canvas; uniform float u_lit;
+in vec2 v_uv; in vec3 v_at;
+// Without a picture of its bumps a particle is lit from both sides.
+vec3 ComputePBRLightShadow(vec3 N, vec3 L, vec3 V, vec3 albedo, vec3 color, float radius, float exponent, vec3 tint, vec3 f0, float roughness, float metallic, float seen) {
+    float far = max(length(L), 1e-4);
+    return albedo / 3.14159 * color * abs(dot(L / far, N)) * pow(clamp(1.0 - far / radius, 1e-5, 1.0), exponent) * seen;
+}
+float thick(vec4 fog, float at) {
+    float part = clamp((at - fog.x) / fog.y, 0.0, 1.0);
+    return fog.z + fog.w * part * part;
+}
+void main() {
+    vec4 c = texture2D(g_Texture0, v_uv) * u_tint;
+    vec3 to = u_eye - v_at;
+    if (u_lit > 0.5) {
+        vec3 light = PerformLighting_V1(v_at, c.rgb, normalize(to), normalize(to), vec3(1.0), vec3(0.04), 0.0, 0.0);
+        c.rgb = light + (u_lit > 1.5 ? g_LightAmbientColor * c.rgb : vec3(0.0));
+    }
+    if (u_bend.x > 0.5) {
+        vec4 t = texture2D(g_Texture1, v_uv);
+        vec2 n = vec2(t.a, mix(t.g, t.r, u_bend.z)) * 2.0 - 1.0;
+        vec2 offset = vec2(dot(u_turn.xy, n), dot(u_turn.zw, n)) * u_bend.y * mix(t.r, 1.0, u_bend.z) * u_tint.a;
+        c.rgb *= texture2D(g_Texture2, gl_FragCoord.xy / u_canvas + offset).rgb;
+    }
+    float high = thick(g_FogHeightParams, v_at.y), far = thick(g_FogDistanceParams, length(to));
+    c.rgb = mix(mix(c.rgb, g_FogHeightColor, high), g_FogDistanceColor, far);
+    float fog = clamp(max(high, far), 0.0, 1.0);
+    gl_FragColor = vec4(c.rgb, clamp(c.a, 0.0, 1.0) * (1.0 - fog * fog));
+}
+";
 
 impl Cloud {
     /// Its own time. The scene's starts over now and then.
@@ -736,6 +800,12 @@ struct Model {
     made: Option<i64>,
     /// In a flat scene: drawn with depth (`perspective`), the scene itself being at 0.
     deep: bool,
+}
+
+/// What draws particles in a 3D scene.
+struct Standing {
+    program: glow::Program,
+    quad: MeshBuf,
 }
 
 /// How a model is seen at a moment.
@@ -932,7 +1002,16 @@ impl Loader {
         };
         let combo = |k: &str| pass["combos"][k].as_i64();
         let lit = (combo("LIGHTING") == Some(1)).then(|| combo("AMBIENTLIGHTING") != Some(0));
-        Ok(Style { texture, sheet, additive: pass["blending"] == "additive", overbright, keeps, refract, lit })
+        Ok(Style {
+            texture,
+            sheet,
+            additive: pass["blending"] == "additive",
+            overbright,
+            keeps,
+            refract,
+            lit,
+            fog: combo("FOG") != Some(0),
+        })
     }
 
     fn texture(&mut self, name: &str) -> Tex {
@@ -1653,9 +1732,10 @@ struct Renderer {
     /// One colour over everything.
     plain: glow::Program,
     bend: glow::Program,
+    standing: Option<Standing>,
     /// A copy of the canvas for particles that read what is behind them.
     behind: Target,
-    /// Only scenes with 3D models need one.
+    /// Only scenes with 3D models, or with particles in 3D, need one.
     camera: Option<Camera>,
     /// The lights of the scene, for particles.
     lamps: Vec<Lamp>,
@@ -1774,6 +1854,11 @@ impl Renderer {
     fn surround(&self, c: &Cloud, time: f32, done: &mut HashMap<i64, Tex>) {
         let (pictured, solid) = c.system.needs();
         let pathed = c.system.needs_path();
+        if let Some(world) = c.world.filter(|_| solid) {
+            let back = model::inverse(&world);
+            self.strike(c, world, |p| model::put(&back, p));
+            return;
+        }
         if !pictured && !solid && !pathed || !self.is_flat() {
             return;
         }
@@ -1801,13 +1886,24 @@ impl Renderer {
                 let (across, down) = ([w * co, -w * s], [h * s, h * co]);
                 let corner = [0, 1].map(|i| l.center[i] - (across[i] + down[i]) / 2.0 - c.origin[i]);
                 let lies = [way(corner[0], corner[1]), way(across[0], across[1]), way(down[0], down[1])];
-                c.system.set_spots(Spots::new(&spots.0, spots.1 as usize, spots.2 as usize, lies));
+                let [r, g, b, _] = l.tint;
+                c.system.set_spots(Spots::new(&spots.0, spots.1 as usize, spots.2 as usize, lies, [r, g, b]));
                 c.looked.set(Some(time));
             }
         }
-        if !solid {
-            return;
+        if solid {
+            let k = self.stage.k;
+            let stand = std::array::from_fn(|i| [c.origin[0], c.origin[1], c.scale[0], c.scale[1], c.angle].get(i).copied().unwrap_or(0.0));
+            self.strike(c, stand, |[x, y, z]| {
+                let [x, y] = way(x * k - c.origin[0], (self.stage.ch - y) * k - c.origin[1]);
+                [x, y, unit(z * k, c.scale[0].abs())]
+            });
         }
+    }
+
+    /// Put the models that particles hit in their way. `stands`: where the system is; `own`: from
+    /// the scene to the system's own units.
+    fn strike(&self, c: &Cloud, stands: Mat, own: impl Fn([f32; 3]) -> [f32; 3]) {
         let models = || {
             self.items
                 .iter()
@@ -1815,22 +1911,22 @@ impl Renderer {
                 .filter(|m| !m.hidden && c.hits.contains(&m.id))
         };
         let mut stand: Vec<Mat> = models().map(|m| m.world).collect();
-        stand.push(std::array::from_fn(|i| [c.origin[0], c.origin[1], c.scale[0], c.scale[1], c.angle].get(i).copied().unwrap_or(0.0)));
+        stand.push(stands);
         if *c.stood.borrow() == stand {
             return;
         }
-        let k = self.stage.k;
-        let place = |m: &Mat, p: [f32; 3]| {
-            let [x, y, z]: [f32; 3] = std::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
-            let [x, y] = way(x * k - c.origin[0], (self.stage.ch - y) * k - c.origin[1]);
-            [x, y, unit(z * k, c.scale[0].abs())]
-        };
+        let place = |m: &Mat, p: [f32; 3]| own(model::put(m, p));
         let all = models().flat_map(|m| m.shell.iter().map(move |t| (m, t))).map(|(m, (corners, front))| {
             let from = place(&m.world, corners[0]);
             let tip = place(&m.world, std::array::from_fn(|i| corners[0][i] + front[i]));
             (corners.map(|p| place(&m.world, p)), std::array::from_fn(|i| tip[i] - from[i]))
         });
-        c.system.set_shell(Rc::new(Shell::new(all)));
+        let mut shell = Shell::new(all);
+        if c.world.is_some() {
+            // A 3D scene may be small.
+            shell.gap = (shell.reach() * 1e-4).min(shell.gap);
+        }
+        c.system.set_shell(Rc::new(shell));
         *c.stood.borrow_mut() = stand;
     }
 
@@ -1848,6 +1944,10 @@ impl Renderer {
     }
 
     fn cloud(&self, c: &Cloud, time: f32, sprites: &mut Vec<Sprite>) {
+        if let Some(world) = &c.world {
+            self.cloud_in_depth(c, world, time, sprites);
+            return;
+        }
         let gpu = &self.gpu;
         let (sin, cos) = c.angle.sin_cos();
         let s = self.shift(c.depth);
@@ -1916,6 +2016,87 @@ impl Renderer {
                 let o = style.overbright;
                 gpu.set(program, "u_tint", &[r * o, g * o, b * o, a * style.keeps]);
                 gpu.draw(program, self.canvas, &textures, if style.additive { Blend::Additive } else { Blend::Alpha });
+            }
+        }
+    }
+
+    /// The same in a 3D scene: particles stand in the world and look at the viewer.
+    fn cloud_in_depth(&self, c: &Cloud, world: &Mat, time: f32, sprites: &mut Vec<Sprite>) {
+        let (Some(Standing { program, quad }), Some(cam)) = (&self.standing, &self.camera) else { return };
+        let (gpu, program) = (&self.gpu, *program);
+        let Sight { view, proj, eye, right: across, up: upward } = self.sight(cam, false, time);
+        let see = model::mul(&proj, &view);
+        // The mouse is as far away as the system stands.
+        let mouse = self.has_pointer.get().then(|| {
+            let whole = |m: &Mat, p: [f32; 4]| -> [f32; 4] { std::array::from_fn(|r| (0..4).map(|i| m[i * 4 + r] * p[i]).sum()) };
+            let [_, _, z, w] = whole(&see, [world[12], world[13], world[14], 1.0]);
+            let [x, y] = self.pointer.get().map(|p| (p * 2.0 - 1.0) * w);
+            let [x, y, z, w] = whole(&model::inverse(&see), [x, y, z, w]);
+            let [x, y, _] = model::put(&model::inverse(world), [x / w, y / w, z / w]);
+            [x, y]
+        });
+        c.system.set_mouse(mouse.filter(|m| m.iter().all(|x| x.is_finite())));
+        c.system.sprites(c.age(time), sprites);
+        gpu.set(program, "u_see", &see);
+        gpu.set(program, "u_eye", &eye);
+        gpu.set(program, "u_canvas", &[self.canvas.tex.w as f32, self.canvas.tex.h as f32]);
+        gpu.set(program, "g_LightAmbientColor", &cam.ambient);
+        if c.styles.iter().any(|s| s.lit.is_some()) {
+            self.tell_lamps(program);
+        }
+        let fogs = FOGS.map(|f| f.numbers(&self.general));
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let wide = [0, 4].map(|i| dot([world[i], world[i + 1], world[i + 2]], [world[i], world[i + 1], world[i + 2]]).sqrt());
+        // Plain particles first; those that bend the picture see them.
+        for bending in [false, true] {
+            if !sprites.iter().any(|p| c.styles.get(p.picture).is_some_and(|l| l.refract.is_some() == bending)) {
+                continue;
+            }
+            if bending {
+                self.copy_behind();
+            }
+            for (i, style) in c.styles.iter().enumerate().filter(|s| s.1.refract.is_some() == bending) {
+                for ((color, numbers), name) in fogs.iter().zip(["Distance", "Height"]) {
+                    gpu.set(program, &format!("g_Fog{name}Color"), color);
+                    gpu.set(program, &format!("g_Fog{name}Params"), if style.fog { numbers } else { &[0.0, 1.0, 0.0, 0.0] });
+                }
+                gpu.set(program, "u_lit", &[style.lit.map_or(0.0, |ambient| 1.0 + ambient as u8 as f32)]);
+                let bends = style.refract.as_ref().map_or([0.0; 3], |r| [1.0, r.amount, r.two_channel as u8 as f32]);
+                gpu.set(program, "u_bend", &bends);
+                for p in sprites.iter().filter(|p| p.picture == i) {
+                    let mut textures = vec![style.sheet.get(p.frame).copied().unwrap_or(style.texture)];
+                    textures.extend(style.refract.iter().flat_map(|r| [r.normal, self.behind.tex]));
+                    let at = model::put(world, p.pos);
+                    let [right, up] = match p.along {
+                        Some(way) => {
+                            // Along its way, and as far as that allows towards the viewer.
+                            let end = model::put(world, std::array::from_fn(|i| p.pos[i] + way[i]));
+                            let way = model::normalize(std::array::from_fn(|i| end[i] - at[i]));
+                            let side = model::normalize(crate::swarm::cross(std::array::from_fn(|i| at[i] - eye[i]), way));
+                            [side.map(|x| x * p.size[0] * wide[0]), way.map(|x| x * p.size[1] * wide[1])]
+                        }
+                        None => {
+                            let (s, co) = p.angle.sin_cos();
+                            let (w, h) = (p.size[0], p.size[1]);
+                            [
+                                std::array::from_fn(|i| (across[i] * co * wide[0] + upward[i] * s * wide[1]) * w),
+                                std::array::from_fn(|i| (upward[i] * co * wide[1] - across[i] * s * wide[0]) * h),
+                            ]
+                        }
+                    };
+                    if bending {
+                        let [r, u] = [model::normalize(right), model::normalize(up)];
+                        gpu.set(program, "u_turn", &[dot(r, across), dot(r, upward), dot(u, across), dot(u, upward)]);
+                    }
+                    gpu.set(program, "u_at", &at);
+                    gpu.set(program, "u_right", &right);
+                    gpu.set(program, "u_up", &up);
+                    gpu.set(program, "u_uv", &p.v);
+                    let ([r, g, b, a], o) = (p.color, style.overbright);
+                    gpu.set(program, "u_tint", &[r * o, g * o, b * o, a * style.keeps]);
+                    let blend = if style.additive { Blend::Additive } else { Blend::Alpha };
+                    gpu.draw_mesh(program, self.canvas, &textures, blend, *quad, Depth { test: true, ..Depth::NONE });
+                }
             }
         }
     }
@@ -2544,7 +2725,7 @@ impl Renderer {
                     moved = true;
                     match self.stage.create(object, time) {
                         Ok(Some(item)) => {
-                            if matches!(item, Item::Model(_)) {
+                            if matches!(&item, Item::Model(_) | Item::Cloud(Cloud { world: Some(_), .. })) {
                                 self.look_at_models();
                             }
                             self.items.push(item);
@@ -2735,7 +2916,7 @@ impl Renderer {
         Bent::Along(mesh)
     }
 
-    /// The first model of a scene needs its camera, and depth.
+    /// The first model of a scene, or its first particles in 3D, need its camera, and depth.
     fn look_at_models(&mut self) {
         if self.camera.is_some() {
             return;
@@ -2845,6 +3026,8 @@ struct Stage {
     dot: Tex,
     live: bool,
     scripted: bool,
+    /// A 3D scene, seen by a camera with perspective.
+    deep: bool,
     /// Frames of pictures already read, with the moment each one ends.
     pictures: HashMap<String, Vec<(Tex, f32)>>,
     /// Layers whose picture is a video, and its name.
@@ -3220,6 +3403,9 @@ impl Stage {
                 c.origin = [world.x * self.k, self.canvas.tex.h as f32 - world.y * self.k];
                 c.scale = [world.scale_x * self.k, world.scale_y * self.k];
                 c.angle = world.angle;
+                if self.deep {
+                    c.world = self.objects.get(&c.id).map(|o| place_of(&self.objects, o)).or(c.world);
+                }
             }
             Item::Model(m) => {
                 let world = self.objects.get(&m.id).and_then(|o| object_matrix(&self.objects, o));
@@ -3436,6 +3622,7 @@ impl Stage {
         };
         system.aspect = style.texture.h as f32 / style.texture.w as f32;
         system.frames = style.sheet.len().max(1);
+        system.deep = self.deep;
         let pass = &material["passes"][0];
         if pass["combos"]["USERCOLORBLEND"].as_i64() == Some(1) {
             // `usershadervalues` names the setting that gives each colour.
@@ -3474,10 +3661,11 @@ impl Stage {
             if let Some(mut c) = System::new(child, &inherited, id as u64 + 1000 + i as u64, self.live) {
                 c.aspect = style.texture.h as f32 / style.texture.w as f32;
                 c.frames = style.sheet.len().max(1);
+                c.deep = self.deep;
                 let origin = vec3(&link["origin"], [0.0; 3]);
                 let probability = link["probability"].as_f64().unwrap_or(1.0) as f32;
                 // Sprites name their style by the child's place among those attached.
-                system.attach(c, spawn, [origin[0], origin[1]], probability);
+                system.attach(c, spawn, [origin[0], origin[1], if self.deep { origin[2] } else { 0.0 }], probability);
                 styles.push(style);
             }
         }
@@ -3496,6 +3684,7 @@ impl Stage {
             scale: [1.0; 2],
             angle: 0.0,
             depth: at.parallax_depth,
+            world: self.deep.then(|| place_of(&self.objects, object)),
             at,
         });
         self.arrange(&mut cloud);
@@ -3624,6 +3813,7 @@ void main() {
         dot,
         live,
         scripted,
+        deep: is_deep(&root["general"]),
         pictures: HashMap::new(),
         film_of: HashMap::new(),
         fonts: HashMap::new(),
@@ -3689,6 +3879,16 @@ void main() {
         stage.animated += 1;
         items.push((index, Item::Model(model)));
     }
+    let standing = if stage.deep {
+        // Without it only the particles are missing.
+        Standing::new(&gpu).inspect_err(|e| log::warn!("no particles in this 3D scene: {e:#}")).ok()
+    } else {
+        None
+    };
+    if camera.is_none() && items.iter().any(|i| matches!(&i.1, Item::Cloud(c) if c.world.is_some())) {
+        gpu.add_depth(canvas)?;
+        camera = Some(scene_camera(&root, &stage.loader.files, &stage.scene, cw, ch));
+    }
     // A floor that shows the mirror image of the reflected models.
     let models = || items.iter().filter_map(|i| if let Item::Model(m) = &i.1 { Some(m) } else { None });
     let reflection = if models().any(|m| m.reflected) && models().flat_map(|m| &m.pieces).any(|p| p.reflection.is_some()) {
@@ -3752,6 +3952,7 @@ void main() {
             same,
             plain: covering,
             bend,
+            standing,
             behind,
             camera,
             lamps,
@@ -3957,6 +4158,11 @@ fn camera_path(files: &Files, camera: &Value) -> Vec<Flight> {
 /// Pictures are stored top row first, so the world is drawn upside down.
 fn upside_down(proj: &Mat) -> Mat {
     model::mul(&model::scale(1.0, -1.0, 1.0), proj)
+}
+
+/// Whether a scene is not drawn in pixels but in 3D, with perspective.
+fn is_deep(general: &Value) -> bool {
+    plain(&general["orthogonalprojection"]).is_null()
 }
 
 /// The view of a 3D scene by its settings.
@@ -4589,16 +4795,23 @@ fn looks_around(files: &Files, file: &Value, depth: u32) -> bool {
         || def["children"].as_array().into_iter().flatten().any(|c| looks_around(files, &c["name"], depth + 1))
 }
 
+/// Whether particles take the colours of the picture they come out of.
+fn takes_colors(files: &Files, file: &Value, depth: u32) -> bool {
+    let Some(def) = file.as_str().filter(|_| depth < 4).and_then(|f| files.json(f)) else { return false };
+    crate::particles::copies_color(&def["emitter"][0])
+        || def["children"].as_array().into_iter().flatten().any(|c| takes_colors(files, &c["name"], depth + 1))
+}
+
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes,
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
-/// whether bones swing, and whether scripts have calls of `CALLS_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
+/// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is something of `LATER_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 14] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 13] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 14] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 13] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 14] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -4645,6 +4858,11 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
                 .any(|o| looks_around(&files, &o["particle"], 0) || !o["pathfollow"].is_null() || !o["pathdeform"].is_null())
             || models && root["objects"].as_array().into_iter().flatten().any(|o| o["light"].is_string())
             || models && FOGS.iter().any(|f| f.is_on(&root["general"])),
+        root["objects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|o| o["particle"].is_string() && is_deep(&root["general"]) || takes_colors(&files, &o["particle"], 0)),
     ]
 }
 
@@ -4656,7 +4874,8 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later] =
+        uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -4693,6 +4912,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if calls {
         version = version.max(CALLS_VERSION);
+    }
+    if later {
+        version = version.max(LATER_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);
@@ -4932,28 +5154,34 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [true, false, false, false, false, false, false, false, false, false, false, false, false]
+            [true, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
+        // Particles are seen differently since `LATER_VERSION` only in 3D.
+        for (general, later) in [("", true), (r#""orthogonalprojection": {"width": 9, "height": 9}"#, false)] {
+            let scene = format!(r#"{{"general": {{{general}}}, "objects": [{{"id": 1, "particle": "particles/a.json"}}]}}"#);
+            std::fs::write(dir.join("car.json"), scene).unwrap();
+            assert_eq!(uses(&dir, &Default::default())[13], later);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -134,6 +134,8 @@ pub struct Shell {
     low: [f32; 2],
     square: [f32; 2],
     squares: Vec<Vec<u32>>,
+    /// How far in front of a triangle those that hit it stay.
+    pub gap: f32,
 }
 
 const SIDE: usize = 32;
@@ -161,7 +163,7 @@ impl Shell {
         let low = [0, 1].map(|i| corners().map(|c| c[i]).fold(f32::INFINITY, f32::min));
         let high = [0, 1].map(|i| corners().map(|c| c[i]).fold(f32::NEG_INFINITY, f32::max));
         let square = [0, 1].map(|i| ((high[i] - low[i]) / SIDE as f32).max(1e-6));
-        let mut shell = Self { triangles, low, square, squares: vec![Vec::new(); SIDE * SIDE] };
+        let mut shell = Self { triangles, low, square, squares: vec![Vec::new(); SIDE * SIDE], gap: 1e-2 };
         for i in 0..shell.triangles.len() {
             let t = shell.triangles[i].0;
             for s in shell.over(&t) {
@@ -169,6 +171,11 @@ impl Shell {
             }
         }
         shell
+    }
+
+    /// How wide or high all of it is.
+    pub fn reach(&self) -> f32 {
+        self.square[0].max(self.square[1]) * SIDE as f32
     }
 
     /// The squares that have some of `points` or what is between them.
@@ -217,35 +224,42 @@ impl Shell {
 
 /// Where in a picture there is something to be seen.
 pub struct Spots {
-    /// Places from its top left corner (0..1), and how much there is up to each.
-    places: Vec<([f32; 2], f32)>,
+    /// Places from its top left corner (0..1), how much there is up to each, and its colour.
+    places: Vec<([f32; 2], f32, [u8; 3])>,
     /// Size of one of its points.
     point: [f32; 2],
     /// The picture in the system's units: its top left corner, its way across and its way down.
     pub lies: [[f32; 2]; 3],
+    tint: Vec3,
 }
 
+/// Where in a picture a particle is born, and the colour there.
+pub type Spot = ([f32; 2], Vec3);
+
 impl Spots {
-    /// `rgba` of `w` by `h` points, the top row first.
-    pub fn new(rgba: &[u8], w: usize, h: usize, lies: [[f32; 2]; 3]) -> Self {
+    /// `rgba` of `w` by `h` points, the top row first. `tint`: the colour the layer itself is drawn with.
+    pub fn new(rgba: &[u8], w: usize, h: usize, lies: [[f32; 2]; 3], tint: Vec3) -> Self {
         let mut sum = 0.0;
         let seen = rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > 8);
         let places = seen
             .map(|(i, p)| {
                 sum += p[3] as f32 / 255.0;
-                ([(i % w) as f32 / w as f32, (i / w) as f32 / h as f32], sum)
+                ([(i % w) as f32 / w as f32, (i / w) as f32 / h as f32], sum, [p[0], p[1], p[2]])
             })
             .collect();
-        Self { places, point: [1.0 / w as f32, 1.0 / h as f32], lies }
+        Self { places, point: [1.0 / w as f32, 1.0 / h as f32], lies, tint }
     }
 
     /// A place by three random numbers; more often where the picture is more solid.
-    pub fn pick(&self, r: [f32; 3]) -> Option<[f32; 2]> {
+    pub fn pick(&self, r: [f32; 3]) -> Option<Spot> {
         let want = r[0] * self.places.last()?.1;
         let i = self.places.partition_point(|p| p.1 < want).min(self.places.len() - 1);
         let [u, v] = [0, 1].map(|k| self.places[i].0[k] + r[k + 1] * self.point[k]);
         let [from, across, down] = self.lies;
-        Some([0, 1].map(|k| from[k] + across[k] * u + down[k] * v))
+        Some((
+            [0, 1].map(|k| from[k] + across[k] * u + down[k] * v),
+            std::array::from_fn(|k| self.places[i].2[k] as f32 / 255.0 * self.tint[k]),
+        ))
     }
 }
 
@@ -287,11 +301,11 @@ mod tests {
 
     #[test]
     fn places_are_where_the_picture_is() {
-        // Only the lower right point of four is there.
+        // Only the lower right point of four is there, and it is blue.
         let mut rgba = [0u8; 16];
-        rgba[15] = 255;
-        let spots = Spots::new(&rgba, 2, 2, [[-10.0, 10.0], [20.0, 0.0], [0.0, -20.0]]);
-        assert_eq!(spots.pick([0.7, 0.5, 0.5]), Some([5.0, -5.0]));
-        assert_eq!(Spots::new(&[0; 16], 2, 2, [[0.0; 2]; 3]).pick([0.5; 3]), None);
+        (rgba[14], rgba[15]) = (255, 255);
+        let spots = Spots::new(&rgba, 2, 2, [[-10.0, 10.0], [20.0, 0.0], [0.0, -20.0]], [1.0, 1.0, 0.5]);
+        assert_eq!(spots.pick([0.7, 0.5, 0.5]), Some(([5.0, -5.0], [0.0, 0.0, 0.5])));
+        assert_eq!(Spots::new(&[0; 16], 2, 2, [[0.0; 2]; 3], [1.0; 3]).pick([0.5; 3]), None);
     }
 }
