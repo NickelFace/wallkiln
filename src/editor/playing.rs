@@ -287,3 +287,20 @@ fn music_gives_way_and_is_silent_in_the_editor() {
     assert_eq!((&of[10], &of[11]), (&json!([]), &json!(0)));
     assert_eq!((&of[12], &of[13]), (&json!([["b.ogg", 50]]), &json!([])));
 }
+
+#[test]
+fn the_export_says_what_a_scene_loses() {
+    let source = include_str!("../../editor/export.js").replace("'use strict';", "");
+    let of = said(&format!(
+        "{source}; const l = (id, type, more) => ({{ id, type, name: id, w: 9, h: 9, size: 9, text: 'x', ...more }});
+         globalThis.design = {{ width: 1920, height: 1080, code: 'x', layers: [l('a', 'shape', {{ anim: 'float' }}), l('b', 'clock'), l('c', 'text', {{ text: '{{title}}' }}),
+             l('d', 'shape', {{ visible: false }}), l('e', 'image', {{ keys: {{ rot: [{{ t: 0, rot: 1 }}] }}, hover: 'grow' }}), l('f', 'particles', {{ kind: 'snow', flow: 100, grain: 50 }}),
+             l('g', 'shape', {{ dayOn: true, dayFrom: 20, dayTo: 6 }}), l('h', 'shape', {{ hover: 'show' }})] }};
+         globalThis.player = play(design, {{ editing: true, hour: 12 }}); const p = scenePlan(), snow = particlesOf(design.layers[5]);
+         return [p.goes.map(l => l.id), p.out.map(o => o[0]), p.still, [snow.flow, snow.dir]];"
+    ));
+    assert_eq!(of[0], json!(["a", "e", "f"]), "what is hidden is not spoken of");
+    assert_eq!(of[1], json!(["b", "c", "g", "h", "Code of the wallpaper"]));
+    assert_eq!(of[2], json!([["e", "keyframes, reaction to the mouse"]]));
+    assert_eq!(of[3], json!([50, 180]), "twice as fast as the ready-made snow");
+}

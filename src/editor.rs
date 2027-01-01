@@ -26,6 +26,7 @@ mod frame;
 mod objects;
 #[cfg(test)]
 mod playing;
+mod scene;
 
 pub use frame::picture;
 
@@ -52,7 +53,7 @@ const SANDBOX_POLICY: &str =
 /// Letters one script may have (`code.js` says the same).
 const LONGEST_CODE: usize = 20_000;
 /// The scripts of the editor's page, in the order it loads them.
-const SCRIPTS: [(&str, &str); 13] = [
+const SCRIPTS: [(&str, &str); 14] = [
     ("ui.js", include_str!("../editor/ui.js")),
     ("kinds.js", include_str!("../editor/kinds.js")),
     ("state.js", include_str!("../editor/state.js")),
@@ -65,6 +66,7 @@ const SCRIPTS: [(&str, &str); 13] = [
     ("timeline.js", include_str!("../editor/timeline.js")),
     ("files.js", include_str!("../editor/files.js")),
     ("objects.js", include_str!("../editor/objects.js")),
+    ("export.js", include_str!("../editor/export.js")),
     ("main.js", include_str!("../editor/main.js")),
 ];
 const DESIGN_START: &str = "const WALLKILN_DESIGN = ";
@@ -524,8 +526,7 @@ pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
     let page_name = format!("wallpaper-{version}.html");
     project["file"] = page_name.as_str().into();
     let page = page.replace(".js\"", &format!(".js?{version}\""));
-    let folder_name: String = title.chars().take(60).map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect();
-    let folder = crate::library::write_wallpaper(root, work.folder.as_deref(), folder_name.trim(), &work.source, |to| {
+    let folder = crate::library::write_wallpaper(root, work.folder.as_deref(), &folder_name(&title), &work.source, |to| {
         std::fs::create_dir_all(to.join("assets"))?;
         for name in &used {
             link(&assets.join(name), &to.join("assets").join(name))?;
@@ -549,6 +550,12 @@ pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
     work.fresh = false;
     work.copy = false;
     Ok(folder)
+}
+
+/// The title as the name of a folder.
+fn folder_name(title: &str) -> String {
+    let name: String = title.chars().take(60).map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect();
+    name.trim().to_owned()
 }
 
 // ── The server ────────────────────────────────────────────────────────────────
@@ -843,6 +850,9 @@ fn body(reader: &mut BufReader<TcpStream>, length: u64, most: u64) -> Result<Vec
 
 fn post(server: &Server, reader: &mut BufReader<TcpStream>, route: &str, request: &Request) -> Result<Value> {
     if let Some(done) = objects::post(server, reader, route, request) {
+        return done;
+    }
+    if let Some(done) = scene::post(server, reader, route, request) {
         return done;
     }
     match route {

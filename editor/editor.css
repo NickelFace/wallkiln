@@ -78,3 +78,4 @@ dialog h1 { font-size: 19px; margin: 0 0 4px; } dialog p { color: var(--muted); 
 #tabs button { padding: 4px 5px; }
 #objects-open { width: 100%; margin-top: 6px; } #objects { width: min(980px, 94vw); } #objects .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); max-height: 60vh; overflow-y: auto; padding: 2px; } #objects .cards h2, #objects .cards .note { grid-column: 1 / -1; margin: 6px 0 0; }
 #objects .cards img, #objects .cards video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #56608a; } #objects .cards span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#as-scene .lost { max-height: 50vh; overflow-y: auto; } #as-scene ul { margin: 4px 0 12px; padding-left: 20px; } #as-scene li { overflow-wrap: anywhere; } #as-scene li span { color: var(--muted); }

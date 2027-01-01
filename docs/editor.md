@@ -335,6 +335,24 @@ pixels, next to the still picture that WallKiln shows.
 A saved wallpaper is a folder with a web page. `design.js` holds the design, `player.js` draws it, and the files you used lie in
 `assets`. To give it to somebody, use **Export** in WallKiln.
 
+### As a scene of Wallpaper Engine
+
+**Export as a scene…** makes a second wallpaper in the library, in the format of Wallpaper Engine (`scene.json`). It appears
+under **Scenes**. WallKiln plays it as a video, as it does other scenes, so it asks less of a weak computer. The wallpaper you
+are editing stays as it is; export it again after a change, and the scene is replaced. The scene itself cannot be opened in
+the editor.
+
+| Goes into the scene | How |
+| --- | --- |
+| Pictures, text, shapes, paths | As a picture of the layer, with its colours, form, blur, glow and effects as they are at that moment |
+| Place, turn, opacity, blending | As they are |
+| Float, sway, swing, pulse, slow zoom, spin, blink | As scripts of the scene |
+| Particles | As a particle system that looks alike, not the same: each one starts elsewhere |
+
+Everything else stays out: clocks, videos, music, 3D models, equalizers, lamps and effects layers. Keyframes, code, moving
+effects and reactions to the mouse and to sound stand still. A layer with hours of the day goes in only if it is seen at the
+moment of the export. Before anything is written, a list says what this wallpaper loses.
+
 ## Versions
 
 A wallpaper can be opened in the editor of the version that knows everything it uses, or a newer one.

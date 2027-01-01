@@ -136,7 +136,7 @@ async function movingPicture() {
 }
 async function save(quiet) {
     if (saving) return false;
-    saving = true; for (const b of ['save', 'apply']) $(b).disabled = true;
+    saving = true; for (const b of ['save', 'apply', 'to-scene']) $(b).disabled = true;
     try {
         await strokes; named(design); useFormat(); if (held) keep();
         status(T('Saving…', 'Сохраняю…'));
@@ -147,5 +147,5 @@ async function save(quiet) {
         if (state() === before) dirty = false;
         if (!quiet) status(T('Saved to the library: ', 'Сохранено в библиотеку: ') + done.folder);
         return true;
-    } catch (e) { status(T('Not saved: ', 'Не сохранено: ') + e.message, true); return false; } finally { saving = false; for (const b of ['save', 'apply']) $(b).disabled = false; }
+    } catch (e) { status(T('Not saved: ', 'Не сохранено: ') + e.message, true); return false; } finally { saving = false; for (const b of ['save', 'apply', 'to-scene']) $(b).disabled = false; }
 }
