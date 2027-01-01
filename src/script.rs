@@ -371,7 +371,24 @@ const SCENE: &[&str] = &[
     "cameraparallaxamount",
     "cameraparallaxdelay",
     "cameraparallaxmouseinfluence",
+    "gravitydirection",
+    "gravitystrength",
+    "windenabled",
+    "winddirection",
+    "windstrength",
 ];
+/// What the swinging bones of puppets feel. Scripts could not change it before `DEPTH_VERSION` of the videos.
+const AIR: &[&str] = &["gravitydirection", "gravitystrength", "windenabled", "winddirection", "windstrength"];
+/// Whether scripts or animations change the wind or the gravity of the scene.
+pub fn changes_air(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    crate::support::find_scripts(root, &mut scripts);
+    AIR.iter().any(|k| has_scripts(&root["general"][*k]) || has_animations(&root["general"][*k]))
+        || scripts.iter().any(|s| {
+            let code = without_comments(s);
+            AIR.iter().any(|n| code.contains(&format!(".{n}")))
+        })
+}
 /// Whether scripts or animations change the scene's own settings: they sit on a setting of
 /// `general`, or a script of a layer names one.
 pub fn changes_scene(root: &Value) -> bool {
@@ -1293,8 +1310,25 @@ mod tests {
     }
 
     #[test]
+    fn scripts_change_the_wind_and_the_gravity() {
+        let layer = "export function update() { const s = thisScene; if (engine.runtime > 0) return;
+            s.windenabled = true; s.windstrength = s.windstrength * 3; s.winddirection = new Vec3(-1, 0, 0); s.gravitydirection = s.gravitydirection.multiply(-1); }";
+        let keys = json!([{"frame": 0, "value": 0.0}, {"frame": 10, "value": 1.0}]);
+        let mut h = host(json!([{"id": 1, "visible": {"script": layer, "value": true}}]));
+        assert!(changes_air(&h) && missing(layer).is_empty());
+        h["general"] = json!({"gravitystrength": {"animation": {"c0": keys, "options": {"fps": 10, "length": 10}}, "value": 1}});
+        let (s, _) = Scripts::start(&h).unwrap();
+        let out = s.frame(&at(0.0));
+        let set = |n: &str| out.iter().find_map(|c| if let Change::Scene(k, v) = c { (k == n).then(|| v.clone()) } else { None }).unwrap();
+        assert!((set("gravitystrength").as_f64().unwrap() - 0.5).abs() < 1e-3);
+        assert_eq!((set("windenabled"), set("windstrength"), set("winddirection")), (json!(true), json!(3), json!([-1, 0, 0])));
+        assert_eq!(set("gravitydirection")[1], 1);
+        assert!(!changes_air(&host(json!([{"id": 1, "origin": "1 2 3"}]))));
+    }
+
+    #[test]
     fn names_wallkiln_does_not_have_are_found() {
-        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBlendShapeWeight(); thisScene.bloom = 1; thisScene.windstrength = 1;";
-        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.windstrength", "getBlendShapeWeight"]);
+        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBlendShapeWeight(); thisScene.bloom = 1; thisScene.windspeed = 1; thisScene.windstrength = 1;";
+        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.windspeed", "getBlendShapeWeight"]);
     }
 }

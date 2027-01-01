@@ -5483,6 +5483,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 15] {
             })
             || crate::script::has_clocks(&root)
             || crate::script::finds_animations(&root)
+            || swings && crate::script::changes_air(&root)
             || is_deep(&root["general"])
                 && root["objects"].as_array().into_iter().flatten().any(|o| {
                     let covers = |m: &str| m.starts_with("models/util/") && !m.contains("solidlayer");

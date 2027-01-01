@@ -1402,6 +1402,7 @@
             [`${k}start`, 0], [`${k}end`, 100], [`${k}startdensity`, 0], [`${k}enddensity`, 1]])),
         camerashake: false, camerashakespeed: 3, camerashakeamplitude: 0.5, camerashakeroughness: 1,
         cameraparallax: false, cameraparallaxamount: 0.5, cameraparallaxdelay: 0.1, cameraparallaxmouseinfluence: 0.5,
+        gravitydirection: "0 -1 0", gravitystrength: 1, windenabled: false, winddirection: "0.707 0.707 0", windstrength: 1,
     };
     const settings = {};
     // The value of a setting as its kind; `undefined` for what does not fit.
