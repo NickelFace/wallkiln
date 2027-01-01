@@ -1050,7 +1050,6 @@
  "One above the other": "上下两部分",
  "Three parts": "三部分",
  "Four parts": "四部分",
- "Split": "分割",
  "Divide this display into parts, each with its own wallpaper": "将此显示器分成几部分，每部分有自己的壁纸",
  "How should display {n} be divided?": "如何分割显示器 {n}？",
  "Click a display or a part of it to choose its wallpaper": "点击显示器或其中一部分来选择壁纸",
@@ -1060,5 +1059,8 @@
  "The display could not be divided: {e}": "无法分割显示器：{e}",
  "Display {n}, part {part}": "显示器 {n}，第 {part} 部分",
  "Nothing here yet": "这里还没有壁纸",
- "Part {part}": "第 {part} 部分"
+ "Part {part}": "第 {part} 部分",
+ "Additional:": "其他：",
+ "Split display {n}": "分割显示器 {n}",
+ "Split the display": "分割显示器"
 }
