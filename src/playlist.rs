@@ -115,9 +115,18 @@ pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
     let span = screen.is_none() && crate::plasma::spanned_now();
     let screens: Vec<Option<u32>> = match screen {
         None if span => vec![None],
-        Some(n) => vec![Some(n)],
+        // Every part of a divided screen has its turn.
+        Some(n) => {
+            let parts: Vec<Option<u32>> =
+                crate::plasma::places().iter().map(|s| s.index).filter(|p| crate::place::screen(*p) == n).map(Some).collect();
+            if parts.is_empty() {
+                vec![Some(n)]
+            } else {
+                parts
+            }
+        }
         None => {
-            let all = crate::plasma::screens();
+            let all = crate::plasma::places();
             if all.len() > 1 {
                 all.iter().map(|s| Some(s.index)).collect()
             } else {
@@ -137,7 +146,7 @@ pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
     crate::gui::send_socket_cmd("stop");
     for (wallpaper, screen) in picked.iter().zip(&screens) {
         let mut command = std::process::Command::new(crate::desktop::executable());
-        command.arg("run").arg(wallpaper).args(screen.map(|n| format!("--screen={n}"))).args(span.then_some("--span"));
+        command.arg("run").arg(wallpaper).args(screen.map(crate::place::arguments).unwrap_or_default()).args(span.then_some("--span"));
         let status = command.status().context("starting wallkiln run")?;
         anyhow::ensure!(status.success(), "{} could not be shown", wallpaper.display());
     }
@@ -191,6 +200,22 @@ pub fn turn_around(screen: u32) -> Result<()> {
         config.flipped_screens.push(screen);
     }
     config.save(&path)?;
+    crate::plasma::set_looks()
+}
+
+/// The parts of divided screens that were silent or mirrored in `before` and are there again (`places`) are so again.
+pub fn keep_looks(before: &Config, places: &[u32]) -> Result<()> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    let add = |now: &mut Vec<u32>, before: &[u32]| {
+        let back = |p: &&u32| crate::place::part(**p).is_some() && places.contains(p) && !now.contains(p);
+        let back: Vec<u32> = before.iter().filter(back).copied().collect();
+        now.extend(back);
+    };
+    add(&mut config.muted_screens, &before.muted_screens);
+    add(&mut config.flipped_screens, &before.flipped_screens);
+    config.save(&path)?;
+    crate::plasma::set_sound(config.sound, &config.sound_output)?;
     crate::plasma::set_looks()
 }
 

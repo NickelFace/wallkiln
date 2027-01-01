@@ -61,6 +61,21 @@ Untick **Show on start** if you do not want the map at every start. **Displays**
 shape of all screens, so with two monitors side by side the top and the bottom of a usual one are missing. For a sharp scene
 choose a larger **Settings → Scene size**.
 
+## A display in parts
+
+One display can show several wallpapers, which suits a wide monitor. It works with a single monitor too; it is on Linux only.
+
+1. Open **Displays** and click **Split** in the corner of the display.
+2. Click the picture of how to divide it: two side by side, one above the other, three parts or four.
+3. The wallpaper from before stays in the first part. Click an empty part to choose one for it.
+
+Each part has the buttons of a display: change the wallpaper, sound, mirror, take the wallpaper off. The mouse plays with the part it is over, and the
+menu of the desktop (right click) is for that part. The playlist gives each part a wallpaper of its own, and a profile remembers the parts.
+
+To undo it click **Split** again and choose **Whole**: the wallpaper of the first part that has one fills the display. Taking the wallpaper off the last
+part brings back what was there before WallKiln. The same wallpaper on all displays, or one across all, ends the parts for that time; they return with a
+wallpaper for each display.
+
 ## Transitions
 
 **Settings → Transition** says how a new wallpaper takes the place of the old one, and for how many seconds. There are 27, from

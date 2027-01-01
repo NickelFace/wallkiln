@@ -17,6 +17,7 @@ Item {
     property string store: ""
     property string program: ""
     property var insets: [0, 0, 0, 0]
+    property bool part: false
     property string language: "en-AU"
     property point corner
     readonly property bool available: scene.available()
@@ -93,6 +94,7 @@ Item {
             program: remote.program,
             language: remote.language,
             insets: remote.insets,
+            part: remote.part,
             muted: remote.muted,
             leads: remote.leads,
             paused: remote.paused

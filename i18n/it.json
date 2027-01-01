@@ -1044,5 +1044,21 @@
  "Not exported: ": "Non esportato: ",
  "A second wallpaper appears under Scenes, in the format of Wallpaper Engine. It cannot be edited here; this one stays as it is, and exporting it again replaces the scene.": "Comparirà un secondo sfondo in Scene, nel formato di Wallpaper Engine. Qui non si può modificare; questo resta com’è, ed esportandolo di nuovo la scena viene sostituita.",
  "Left out": "Escluso",
- "Goes without": "Entra senza"
+ "Goes without": "Entra senza",
+ "Whole": "Intero",
+ "Two side by side": "Due affiancate",
+ "One above the other": "Una sopra l'altra",
+ "Three parts": "Tre parti",
+ "Four parts": "Quattro parti",
+ "Split": "Dividi",
+ "Divide this display into parts, each with its own wallpaper": "Dividi questo schermo in parti, ognuna con il suo sfondo",
+ "How should display {n} be divided?": "Come dividere lo schermo {n}?",
+ "Click a display or a part of it to choose its wallpaper": "Fai clic su uno schermo o su una sua parte per scegliere lo sfondo",
+ "Double-click a wallpaper to put it on part {part} of display {n}": "Fai doppio clic su uno sfondo per metterlo nella parte {part} dello schermo {n}",
+ "Take the wallpaper off this part": "Togli lo sfondo da questa parte",
+ "This part of the display is empty now.": "Questa parte dello schermo ora è vuota.",
+ "The display could not be divided: {e}": "Impossibile dividere lo schermo: {e}",
+ "Display {n}, part {part}": "Schermo {n}, parte {part}",
+ "Nothing here yet": "Ancora niente qui",
+ "Part {part}": "Parte {part}"
 }

@@ -1044,5 +1044,21 @@
  "Not exported: ": "Не експортовано: ",
  "A second wallpaper appears under Scenes, in the format of Wallpaper Engine. It cannot be edited here; this one stays as it is, and exporting it again replaces the scene.": "У вкладці «Сцени» з’являться другі шпалери у форматі Wallpaper Engine. Змінити їх тут не можна; ці залишаться як є, а повторний експорт замінить сцену.",
  "Left out": "Не ввійде",
- "Goes without": "Увійде без цього"
+ "Goes without": "Увійде без цього",
+ "Whole": "Повністю",
+ "Two side by side": "Дві поруч",
+ "One above the other": "Одна над одною",
+ "Three parts": "Три частини",
+ "Four parts": "Чотири частини",
+ "Split": "Розділити",
+ "Divide this display into parts, each with its own wallpaper": "Розділити цей екран на частини, у кожній свої шпалери",
+ "How should display {n} be divided?": "Як розділити екран {n}?",
+ "Click a display or a part of it to choose its wallpaper": "Клацніть екран або його частину, щоб вибрати шпалери",
+ "Double-click a wallpaper to put it on part {part} of display {n}": "Двічі клацніть шпалери, щоб поставити їх у частину {part} екрана {n}",
+ "Take the wallpaper off this part": "Прибрати шпалери з цієї частини",
+ "This part of the display is empty now.": "Ця частина екрана тепер порожня.",
+ "The display could not be divided: {e}": "Не вдалося розділити екран: {e}",
+ "Display {n}, part {part}": "Екран {n}, частина {part}",
+ "Nothing here yet": "Тут поки порожньо",
+ "Part {part}": "Частина {part}"
 }
