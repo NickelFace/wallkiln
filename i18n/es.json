@@ -1126,5 +1126,14 @@
  "This wallpaper colours the lights again.": "Este fondo vuelve a dar color a las luces.",
  "This wallpaper leaves the lights alone.": "Este fondo deja las luces en paz.",
  "Keep from the lights": "Apartar de las luces",
- "Colour the lights": "Dar color a las luces"
+ "Colour the lights": "Dar color a las luces",
+ "Presets": "Ajustes guardados",
+ "Save preset…": "Guardar ajustes…",
+ "Delete preset": "Eliminar ajustes",
+ "Keep these values under a name of your own": "Guarda estos valores con un nombre tuyo",
+ "Name of the preset": "Nombre de los ajustes",
+ "Open": "Abrir",
+ "Open this link?": "¿Abrir este enlace?",
+ "The link comes from the wallpaper's author and opens in your browser:": "El enlace es del autor del fondo y se abre en tu navegador:",
+ "Choose a picture or video": "Elegir una imagen o un vídeo"
 }

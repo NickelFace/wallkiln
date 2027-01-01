@@ -24,6 +24,7 @@ mod check;
 mod clock;
 mod compose;
 mod config;
+mod control;
 mod daynight;
 mod desktop;
 mod doctor;
@@ -390,6 +391,29 @@ enum Command {
         screen: u32,
     },
 
+    /// Read and change the settings of a wallpaper.
+    Property {
+        #[command(subcommand)]
+        action: control::Property,
+    },
+
+    /// Say which wallpaper every screen shows.
+    Current {
+        /// As JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Put back a profile kept in the window (Displays): which wallpaper was on which screen. Without a name: list them.
+    Profile { name: Option<String> },
+
+    /// Take the wallpapers off and put back what the desktop showed before.
+    Stop {
+        /// Only on this screen, counted from 0
+        #[arg(long)]
+        screen: Option<u32>,
+    },
+
     /// Show the tray icon.
     Tray,
 
@@ -697,6 +721,11 @@ fn main() -> Result<()> {
             );
             plasma::split(screen, wanted)?;
         }
+
+        Command::Property { action } => control::property(action)?,
+        Command::Current { json } => control::current(json)?,
+        Command::Profile { name } => gui::profile(name.as_deref())?,
+        Command::Stop { screen } => control::stop(screen)?,
 
         Command::Tray => desktop::run_tray()?,
 

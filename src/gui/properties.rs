@@ -5,17 +5,59 @@
 //! shown beside the library. Only values the user changed are saved, in
 //! `we::user_file`; the rest keep following the wallpaper (and its preset).
 
+use super::rich::{self, Line};
 use crate::i18n::setting;
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, Color32, RichText};
 use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// One setting as project.json describes it.
 struct Def {
     name: String,
     kind: String,
+    /// The words of the label, for where no looks can be shown.
     label: String,
+    /// The label with its lines, links and colours.
+    lines: Vec<Line>,
     def: Value,
+    /// Not the wallpaper's own (the colours of a scene): never inside a group.
+    outside: bool,
+}
+
+/// Whether a property of this type holds a value; the others only arrange the panel.
+fn is_setting(kind: &str) -> bool {
+    !matches!(kind, "text" | "title" | "group" | "groupend" | "divider" | "image")
+}
+
+/// What is drawn in one place: a row, or a group with its rows.
+#[derive(Debug, PartialEq)]
+enum Block {
+    One(usize),
+    Group(usize, Vec<usize>),
+}
+
+/// A group holds what follows it, up to the next group or the end of the group.
+fn blocks(defs: &[Def]) -> Vec<Block> {
+    let mut all = Vec::new();
+    let mut open = false;
+    for (i, d) in defs.iter().enumerate() {
+        match d.kind.as_str() {
+            "group" => {
+                all.push(Block::Group(i, Vec::new()));
+                open = true;
+            }
+            "groupend" => open = false,
+            _ => {
+                open &= !d.outside;
+                match all.last_mut() {
+                    Some(Block::Group(_, items)) if open => items.push(i),
+                    _ => all.push(Block::One(i)),
+                }
+            }
+        }
+    }
+    all
 }
 
 /// What the panel asks the window to do.
@@ -48,6 +90,16 @@ pub struct Panel {
     asking: Option<(String, std::sync::mpsc::Receiver<Result<String, ()>>)>,
     /// What a shortcut can open besides files: (value, name), listed when first needed.
     openable: Vec<(String, String)>,
+    /// The folder of the wallpaper itself: for a preset of the Workshop, that of the one it is made from.
+    base: PathBuf,
+    /// The pictures of the panel, read when first drawn; `None`: it cannot be shown.
+    pictures: HashMap<String, Option<egui::TextureHandle>>,
+    /// The address of a link that was clicked, until the user says whether to open it.
+    link: Option<String>,
+    /// The user's preset that was loaded or saved last.
+    preset: Option<String>,
+    /// The name being typed for a preset to save.
+    naming: Option<String>,
 }
 
 impl Panel {
@@ -73,15 +125,11 @@ impl Panel {
             .map(|(name, p)| {
                 let mut p = p.clone();
                 localize(&mut p, &words);
-                let def = Def {
-                    name: name.clone(),
-                    kind: p["type"].as_str().unwrap_or("").to_lowercase(),
-                    label: named(p["text"].as_str().unwrap_or(name), name, p["type"].as_str()),
-                    def: p.clone(),
-                };
-                (p["order"].as_i64().unwrap_or(i64::MAX), def)
+                let def = def_of(name, p, usual.contains_key(name));
+                (def.def["order"].as_i64().unwrap_or(i64::MAX), def)
             })
-            .filter(|(_, d)| !(d.kind == "text" && d.label.is_empty()))
+            .filter(|(_, d)| !(matches!(d.kind.as_str(), "text" | "title") && d.label.is_empty()))
+            .filter(|(_, d)| !(d.kind == "image" && picture_of(&base, &d.def).is_none()))
             .collect();
         defs.sort_by_key(|(order, d)| (*order, d.name.clone()));
         let defs: Vec<Def> = defs.into_iter().map(|(_, d)| d).collect();
@@ -123,6 +171,11 @@ impl Panel {
             internet,
             asking: None,
             openable: Vec::new(),
+            base,
+            pictures: HashMap::new(),
+            link: None,
+            preset: None,
+            naming: None,
         })
     }
 
@@ -134,8 +187,7 @@ impl Panel {
     /// file (which goes away when nothing differs).
     fn save(&self) -> anyhow::Result<()> {
         let file = crate::we::user_file(&self.folder).ok_or_else(|| anyhow::anyhow!("no config directory"))?;
-        let changed: Map<String, Value> =
-            self.values.iter().filter(|(k, v)| self.defaults.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let changed = self.changed_values();
         if changed.is_empty() {
             let _ = std::fs::remove_file(&file);
             return Ok(());
@@ -168,14 +220,14 @@ impl Panel {
             }
             said
         };
-        self.defs.iter().filter(|d| d.kind != "text").map(one).collect()
+        self.defs.iter().filter(|d| is_setting(&d.kind)).map(one).collect()
     }
 
     /// Change one setting for an assistant, and save it. `file` gives a file
     /// back when it may be used. What a click opens stays the user's choice.
     pub fn set(&mut self, name: &str, value: &Value, file: impl Fn(&str) -> anyhow::Result<String>) -> anyhow::Result<()> {
-        let names = || self.defs.iter().filter(|d| d.kind != "text").map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
-        let d = self.defs.iter().find(|d| d.name == name && d.kind != "text");
+        let names = || self.defs.iter().filter(|d| is_setting(&d.kind)).map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
+        let d = self.defs.iter().find(|d| d.name == name && is_setting(&d.kind));
         let d = d.ok_or_else(|| anyhow::anyhow!("there is no setting \"{name}\"; there are {}", names()))?;
         let value = match d.kind.as_str() {
             "bool" => value.as_bool().map(Value::Bool).ok_or_else(|| anyhow::anyhow!("{name} is true or false"))?,
@@ -211,7 +263,79 @@ impl Panel {
         self.save()
     }
 
+    /// The value of a setting, as `wallkiln property get` prints it.
+    pub fn value(&self, name: &str) -> Option<&Value> {
+        self.defs.iter().find(|d| d.name == name && is_setting(&d.kind)).and_then(|_| self.values.get(name))
+    }
+
+    /// The kind of a setting: "bool", "slider", "color", "combo" and so on.
+    pub fn kind_of(&self, name: &str) -> Option<&str> {
+        self.defs.iter().find(|d| d.name == name && is_setting(&d.kind)).map(|d| d.kind.as_str())
+    }
+
+    /// Where the user's presets of this wallpaper are kept.
+    fn presets_file(&self) -> Option<PathBuf> {
+        let name = self.folder.file_name()?.to_string_lossy().into_owned();
+        Some(dirs::config_dir()?.join("wallkiln/presets").join(format!("{name}.json")))
+    }
+
+    /// The user's presets of this wallpaper: names, and the values that differ from its own.
+    fn presets(&self) -> BTreeMap<String, Map<String, Value>> {
+        let text = self.presets_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    fn write_presets(&self, all: &BTreeMap<String, Map<String, Value>>) -> anyhow::Result<()> {
+        let file = self.presets_file().ok_or_else(|| anyhow::anyhow!("no config directory"))?;
+        if all.is_empty() {
+            let _ = std::fs::remove_file(&file);
+            return Ok(());
+        }
+        std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")))?;
+        std::fs::write(&file, serde_json::to_string_pretty(all)?)?;
+        Ok(())
+    }
+
+    /// Keep the present values under `name`, in place of a preset of that name.
+    fn save_preset(&mut self, name: &str) -> anyhow::Result<()> {
+        let name: String = name.trim().chars().take(100).collect();
+        anyhow::ensure!(!name.is_empty(), "a preset needs a name");
+        let mut all = self.presets();
+        all.insert(name.clone(), self.changed_values());
+        self.write_presets(&all)?;
+        self.preset = Some(name);
+        Ok(())
+    }
+
+    /// Give every setting the value the preset has: the wallpaper's own where it has none.
+    fn load_preset(&mut self, name: &str) -> anyhow::Result<()> {
+        let preset = self.presets().remove(name).ok_or_else(|| anyhow::anyhow!("there is no preset \"{name}\""))?;
+        self.values = self.defaults.clone();
+        self.values.extend(preset);
+        self.preset = Some(name.to_owned());
+        self.save()
+    }
+
+    fn delete_preset(&mut self, name: &str) -> anyhow::Result<()> {
+        let mut all = self.presets();
+        all.remove(name);
+        self.preset = None;
+        self.write_presets(&all)
+    }
+
+    fn changed_values(&self) -> Map<String, Value> {
+        self.values.iter().filter(|(k, v)| self.defaults.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    /// Give a setting of the kind `directory` its folder (`wallkiln property set`).
+    pub fn set_folder(&mut self, name: &str, folder: String) -> anyhow::Result<()> {
+        anyhow::ensure!(self.kind_of(name) == Some("directory"), "{name} is no folder");
+        self.values.insert(name.to_owned(), Value::String(folder));
+        self.save()
+    }
+
     fn reset(&mut self) {
+        self.preset = None;
         self.values = self.defaults.clone();
         if let Some(file) = crate::we::user_file(&self.folder) {
             let _ = std::fs::remove_file(file);
@@ -266,32 +390,34 @@ impl Panel {
                 }
             }
         }
+        changed |= self.preset_row(ui);
         ui.separator();
+        let defs = std::mem::take(&mut self.defs);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for d in &self.defs {
-                if let Some(condition) = d.def["condition"].as_str() {
-                    if !condition_holds(condition, &self.values) {
-                        continue;
+            for block in blocks(&defs) {
+                match block {
+                    Block::One(i) => changed |= self.row(ui, &defs[i]),
+                    Block::Group(head, items) => {
+                        let d = &defs[head];
+                        if !self.shows(d) {
+                            continue;
+                        }
+                        let title = if rich::is_plain(&d.lines) { setting(&d.label).to_owned() } else { d.label.clone() };
+                        egui::CollapsingHeader::new(RichText::new(title).strong())
+                            .id_salt((&self.folder, &d.name))
+                            .default_open(d.def["open"] == true)
+                            .show(ui, |ui| {
+                                for i in items {
+                                    changed |= self.row(ui, &defs[i]);
+                                }
+                            });
+                        ui.add_space(4.0);
                     }
                 }
-                if matches!(d.kind.as_str(), "usershortcut" | "scenetexture" | "file" | "directory") {
-                    if d.kind == "usershortcut" && self.openable.is_empty() {
-                        self.openable = openable();
-                    }
-                    let (new, browse) =
-                        draw_choice(ui, d, &text(&self.values.get(&d.name).cloned().unwrap_or(Value::Null)), &self.openable);
-                    if let Some(v) = new {
-                        self.values.insert(d.name.clone(), Value::String(v));
-                        changed = true;
-                    }
-                    if browse && self.asking.is_none() {
-                        self.asking = Some((d.name.clone(), ask(d)));
-                    }
-                    continue;
-                }
-                changed |= draw_one(ui, d, &mut self.values);
             }
         });
+        self.defs = defs;
+        self.ask_to_open(ui.ctx());
         if changed {
             if let Err(e) = self.save() {
                 log::warn!("the settings cannot be saved: {e:#}");
@@ -302,6 +428,261 @@ impl Panel {
             }
         }
         action
+    }
+
+    /// Whether the condition of a property lets it be seen.
+    fn shows(&self, d: &Def) -> bool {
+        d.def["condition"].as_str().is_none_or(|c| condition_holds(c, &self.values))
+    }
+
+    /// The user's own presets: load one, keep the present values, delete. `true` when the values changed.
+    fn preset_row(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let names: Vec<String> = self.presets().into_keys().collect();
+        ui.horizontal_wrapped(|ui| {
+            if !names.is_empty() {
+                let shown = self.preset.clone().unwrap_or_else(|| t!("Presets").into());
+                let mut chosen = None;
+                egui::ComboBox::from_id_salt("user_presets").selected_text(shown).show_ui(ui, |ui| {
+                    for name in &names {
+                        if ui.selectable_label(self.preset.as_ref() == Some(name), name).clicked() {
+                            chosen = Some(name.clone());
+                        }
+                    }
+                });
+                if let Some(name) = chosen {
+                    match self.load_preset(&name) {
+                        Ok(()) => changed = true,
+                        Err(e) => log::warn!("the preset cannot be loaded: {e:#}"),
+                    }
+                }
+            }
+            if ui.button(t!("Save preset…")).on_hover_text(t!("Keep these values under a name of your own")).clicked() {
+                self.naming = Some(self.preset.clone().unwrap_or_default());
+            }
+            if let Some(name) = self.preset.clone() {
+                if ui.button(t!("Delete preset")).clicked() {
+                    if let Err(e) = self.delete_preset(&name) {
+                        log::warn!("the preset cannot be deleted: {e:#}");
+                    }
+                }
+            }
+        });
+        if let Some(mut name) = self.naming.take() {
+            let mut done = false;
+            let mut left = false;
+            ui.horizontal(|ui| {
+                let edit = ui.add(egui::TextEdit::singleline(&mut name).hint_text(t!("Name of the preset")).desired_width(160.0));
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                done =
+                    (ui.add_enabled(!name.trim().is_empty(), egui::Button::new(t!("Save"))).clicked() || enter) && !name.trim().is_empty();
+                left = ui.button(t!("Cancel")).clicked();
+            });
+            if done {
+                if let Err(e) = self.save_preset(&name) {
+                    log::warn!("the preset cannot be saved: {e:#}");
+                }
+            } else if !left {
+                self.naming = Some(name);
+            }
+        }
+        changed
+    }
+
+    /// One property as the panel shows it; `true` when its value changed.
+    fn row(&mut self, ui: &mut egui::Ui, d: &Def) -> bool {
+        if !self.shows(d) {
+            return false;
+        }
+        match d.kind.as_str() {
+            "divider" => divider(ui, d),
+            "image" => self.picture(ui, d),
+            "usershortcut" | "scenetexture" | "file" | "directory" => {
+                if d.kind == "usershortcut" && self.openable.is_empty() {
+                    self.openable = openable();
+                }
+                let value = text(&self.values.get(&d.name).cloned().unwrap_or(Value::Null));
+                let (new, browse) = draw_choice(ui, d, &value, &self.openable, &mut self.link);
+                let mut changed = false;
+                if let Some(v) = new {
+                    self.values.insert(d.name.clone(), Value::String(v));
+                    changed = true;
+                }
+                if browse && self.asking.is_none() {
+                    self.asking = Some((d.name.clone(), ask(d)));
+                }
+                return changed;
+            }
+            _ => return draw_one(ui, d, &mut self.values, &mut self.link),
+        }
+        ui.add_space(4.0);
+        false
+    }
+
+    /// A picture of the panel; a click opens its address, if it has one.
+    fn picture(&mut self, ui: &mut egui::Ui, d: &Def) {
+        let base = &self.base;
+        let texture = self.pictures.entry(d.name.clone()).or_insert_with(|| {
+            let file = picture_of(base, &d.def)?;
+            let image = read_picture(&file)?;
+            let size = [image.width() as usize, image.height() as usize];
+            Some(ui.ctx().load_texture(
+                format!("property:{}", file.display()),
+                egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+                egui::TextureOptions::LINEAR,
+            ))
+        });
+        let Some(texture) = texture else { return };
+        let size = texture.size_vec2();
+        let wide = ui.available_width();
+        let fit = d.def["alignment"].as_str() == Some("fit");
+        let scale = if fit { wide / size.x.max(1.0) } else { (wide / size.x.max(1.0)).min(1.0) };
+        let address = d.def["url"].as_str().and_then(rich::address);
+        let image = egui::Image::new((texture.id(), size * scale));
+        ui.vertical_centered(|ui| match address {
+            Some(to) => {
+                let answer = ui.add(image.sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if answer.on_hover_text(&to).clicked() {
+                    self.link = Some(to);
+                }
+            }
+            None => {
+                ui.add(image);
+            }
+        });
+    }
+
+    /// The links of a wallpaper are its author's: the address is shown before it is opened.
+    fn ask_to_open(&mut self, ctx: &egui::Context) {
+        let Some(to) = self.link.clone() else { return };
+        egui::Window::new(t!("Open this link?")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(
+            ctx,
+            |ui| {
+                ui.set_max_width(420.0);
+                ui.label(t!("The link comes from the wallpaper's author and opens in your browser:"));
+                ui.add(egui::Label::new(RichText::new(&to).monospace()).wrap());
+                ui.horizontal(|ui| {
+                    if ui.button(t!("Open")).clicked() {
+                        if let Err(e) = open_link(&to) {
+                            log::warn!("the link cannot be opened: {e:#}");
+                        }
+                        self.link = None;
+                    }
+                    if ui.button(t!("Cancel")).clicked() {
+                        self.link = None;
+                    }
+                });
+            },
+        );
+    }
+}
+
+/// Give the browser an address that [`rich::address`] let through. `shortcut::open` is not for this: it would
+/// take an address ending in `.desktop` for a program.
+fn open_link(address: &str) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    let mut command = std::process::Command::new("rundll32");
+    #[cfg(windows)]
+    command.arg("url.dll,FileProtocolHandler");
+    #[cfg(not(windows))]
+    let mut command = std::process::Command::new("xdg-open");
+    let mut child = command.arg(address).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn()?;
+    // Waited for, so that no dead process stays behind.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// A property as it is read: its type and the words of its label.
+fn def_of(name: &str, mut p: Value, outside: bool) -> Def {
+    let mut kind = p["type"].as_str().unwrap_or("").to_lowercase();
+    // Old wallpapers write notes without a type; "alertbox" is a note in a box.
+    if kind == "alertbox" {
+        if p["alerttype"].is_null() {
+            p["alerttype"] = p["style"].clone();
+        }
+        kind = "text".into();
+    } else if kind.is_empty() {
+        kind = "text".into();
+    }
+    let lines = match kind.as_str() {
+        "divider" | "groupend" | "image" => Vec::new(),
+        _ => named(p["text"].as_str().unwrap_or(name), name, &kind),
+    };
+    let label = rich::words(&lines);
+    Def { name: name.to_owned(), kind, label, lines, def: p, outside }
+}
+
+/// The picture of an `image` property: a file in the `assets` folder of the wallpaper, and no other.
+fn picture_of(base: &Path, def: &Value) -> Option<PathBuf> {
+    let file = def["image"].as_str()?.replace('\\', "/");
+    let known = Path::new(&file)
+        .extension()
+        .is_some_and(|e| ["png", "jpg", "jpeg", "gif", "webp", "bmp"].iter().any(|k| e.eq_ignore_ascii_case(k)));
+    (known && file.starts_with("assets/")).then(|| crate::library::inside(base, &file)).flatten()
+}
+
+/// A picture no larger than the panel needs; of an animated GIF the first picture.
+fn read_picture(file: &Path) -> Option<image::RgbaImage> {
+    let mut reader = image::ImageReader::open(file).and_then(|r| r.with_guessed_format()).ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    reader.limits(limits);
+    let picture = reader.decode().ok()?;
+    let picture = if picture.width().max(picture.height()) > 1024 { picture.thumbnail(1024, 1024) } else { picture };
+    Some(picture.to_rgba8())
+}
+
+/// A line between parts of the panel, in the colour its author gave it.
+fn divider(ui: &mut egui::Ui, d: &Def) {
+    let colour = d.def["color"].as_str().and_then(color);
+    match colour {
+        Some([r, g, b]) => {
+            let (place, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+            let colour = Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8);
+            ui.painter().hline(place.x_range(), place.center().y, egui::Stroke::new(1.0_f32, colour));
+        }
+        None => {
+            ui.separator();
+        }
+    }
+}
+
+/// The label of a setting, above or beside what it names.
+fn caption(ui: &mut egui::Ui, d: &Def, link: &mut Option<String>) {
+    if rich::is_plain(&d.lines) {
+        ui.label(setting(&d.label));
+    } else if let Some(to) = rich::show(ui, &d.lines, false) {
+        *link = Some(to);
+    }
+}
+
+/// A note of the author: weak text, or a box in the colour of its kind.
+fn note(ui: &mut egui::Ui, d: &Def, link: &mut Option<String>) {
+    let colour = match d.def["alerttype"].as_str() {
+        Some("success") => Some(Color32::from_rgb(0x5c, 0xb8, 0x5c)),
+        Some("info") => Some(Color32::from_rgb(0x5b, 0xc0, 0xde)),
+        Some("warning") => Some(Color32::from_rgb(0xf0, 0xad, 0x4e)),
+        Some("danger") => Some(Color32::from_rgb(0xd9, 0x53, 0x4f)),
+        _ => None,
+    };
+    let mut words = |ui: &mut egui::Ui, weak: bool| {
+        if rich::is_plain(&d.lines) {
+            let text = RichText::new(setting(&d.label));
+            ui.label(if weak { text.weak() } else { text });
+        } else if let Some(to) = rich::show(ui, &d.lines, weak) {
+            *link = Some(to);
+        }
+    };
+    match colour {
+        Some(colour) => {
+            let frame = egui::Frame::none().fill(colour.gamma_multiply(0.18)).stroke(egui::Stroke::new(1.0_f32, colour));
+            frame.rounding(4.0).inner_margin(6.0).show(ui, |ui| {
+                ui.set_width(ui.available_width() - 6.0);
+                words(ui, false);
+            });
+        }
+        None => words(ui, true),
     }
 }
 
@@ -318,6 +699,8 @@ fn ask(d: &Def) -> std::sync::mpsc::Receiver<Result<String, ()>> {
     let (send, answer) = std::sync::mpsc::channel();
     let (title, pick) = if d.kind == "directory" {
         (t!("Choose a folder"), super::Pick::Folder)
+    } else if d.kind == "scenetexture" {
+        (t!("Choose a picture or video"), super::Pick::OpenTexture)
     } else if d.kind == "usershortcut" || d.def["fileType"].as_str().is_some_and(|t| t != "image") {
         (t!("Choose a file"), super::Pick::OpenFile)
     } else {
@@ -330,10 +713,19 @@ fn ask(d: &Def) -> std::sync::mpsc::Receiver<Result<String, ()>> {
 
 /// A setting whose value is a file or something to open: the new value, and
 /// whether to ask for a file.
-fn draw_choice(ui: &mut egui::Ui, d: &Def, value: &str, openable: &[(String, String)]) -> (Option<String>, bool) {
+fn draw_choice(
+    ui: &mut egui::Ui,
+    d: &Def,
+    value: &str,
+    openable: &[(String, String)],
+    link: &mut Option<String>,
+) -> (Option<String>, bool) {
     let (mut new, mut browse) = (None, false);
-    let label = if d.label.is_empty() { &d.name } else { &d.label };
-    ui.label(setting(label));
+    if d.label.is_empty() {
+        ui.label(setting(&d.name));
+    } else {
+        caption(ui, d, link);
+    }
     let name = openable.iter().find(|(v, _)| v == value).map(|(_, n)| n.clone());
     let name =
         name.or_else(|| Path::new(value).file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| t!("Nothing").into());
@@ -362,21 +754,38 @@ fn draw_choice(ui: &mut egui::Ui, d: &Def, value: &str, openable: &[(String, Str
 }
 
 /// One row; `true` when its value changed.
-fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>) -> bool {
+fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>, link: &mut Option<String>) -> bool {
     let value = values.get(&d.name).cloned().unwrap_or(Value::Null);
     let mut new = None;
     match d.kind.as_str() {
-        "text" => {
-            ui.label(RichText::new(setting(&d.label)).weak());
+        "text" => note(ui, d, link),
+        "title" => {
+            ui.add_space(4.0);
+            if rich::is_plain(&d.lines) {
+                ui.label(RichText::new(setting(&d.label)).strong().size(15.0));
+            } else {
+                caption(ui, d, link);
+            }
         }
         "bool" => {
             let mut on = truthy(&value);
-            if ui.checkbox(&mut on, setting(&d.label)).changed() {
+            let ticked = if rich::is_plain(&d.lines) {
+                ui.checkbox(&mut on, setting(&d.label)).changed()
+            } else {
+                // A link of the label is not a click on the box.
+                ui.horizontal_top(|ui| {
+                    let ticked = ui.checkbox(&mut on, "").changed();
+                    ui.vertical(|ui| caption(ui, d, link));
+                    ticked
+                })
+                .inner
+            };
+            if ticked {
                 new = Some(Value::Bool(on));
             }
         }
         "slider" => {
-            ui.label(setting(&d.label));
+            caption(ui, d, link);
             let (min, max) = (d.def["min"].as_f64().unwrap_or(0.0), d.def["max"].as_f64().unwrap_or(1.0));
             let old = number(&value).unwrap_or(min);
             let mut v = old;
@@ -407,11 +816,11 @@ fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>) -> bool
                 if ui.color_edit_button_rgb(&mut rgb).changed() {
                     new = Some(Value::String(format!("{} {} {}", rgb[0], rgb[1], rgb[2])));
                 }
-                ui.label(setting(&d.label));
+                ui.vertical(|ui| caption(ui, d, link));
             });
         }
         "combo" => {
-            ui.label(setting(&d.label));
+            caption(ui, d, link);
             let options = options(d);
             let shown = options.iter().find(|(_, v)| loose_eq(v, &value)).map_or_else(|| text(&value), |(l, _)| setting(l).to_owned());
             egui::ComboBox::from_id_salt(&d.name).selected_text(shown).show_ui(ui, |ui| {
@@ -423,7 +832,7 @@ fn draw_one(ui: &mut egui::Ui, d: &Def, values: &mut Map<String, Value>) -> bool
             });
         }
         "textinput" => {
-            ui.label(setting(&d.label));
+            caption(ui, d, link);
             let mut t = text(&value);
             if ui.text_edit_singleline(&mut t).lost_focus() && t != text(&value) {
                 new = Some(Value::String(t));
@@ -451,7 +860,7 @@ fn options(d: &Def) -> Vec<(String, Value)> {
         let raw = o["label"].as_str().unwrap_or("");
         // A choice of language is written in that language, Chinese too.
         let of_language = crate::i18n::LANGUAGES.iter().any(|(_, name)| *name == raw);
-        let shown = if of_language { raw.to_owned() } else { named(raw, &text(&o["value"]), None) };
+        let shown = if of_language { raw.to_owned() } else { rich::words(&named(raw, &text(&o["value"]), "combo")) };
         (shown, o["value"].clone())
     })
     .collect()
@@ -503,18 +912,19 @@ fn localize(property: &mut Value, words: &Map<String, Value>) {
     }
 }
 
-/// The label of a setting without Chinese: what else it says, or else the name
-/// of the setting. A heading or note only in Chinese is left out (empty).
-fn named(raw: &str, name: &str, kind: Option<&str>) -> String {
-    if !super::words::has_chinese(raw) {
-        return label(raw);
+/// The label of a property: its lines, without Chinese, else the name of the
+/// setting as words. A heading or note only in Chinese is left out (empty).
+fn named(raw: &str, name: &str, kind: &str) -> Vec<Line> {
+    let plain = |text: String| if text.is_empty() { Vec::new() } else { vec![vec![rich::Span { text, ..Default::default() }]] };
+    let lines = rich::parse(raw);
+    let chinese = super::words::has_chinese(raw);
+    let lines = if chinese { rich::without_chinese(lines) } else { lines };
+    if lines.is_empty() && chinese && !matches!(kind, "text" | "title") {
+        return plain(super::words::readable(name));
     }
-    // Both languages often stand in lines of their own, so tags part them.
-    let parts: Vec<&str> = raw.split(['<', '>']).enumerate().filter(|(i, _)| i % 2 == 0).map(|(_, part)| part).collect();
-    match super::words::without_chinese(parts.iter().copied()) {
-        Some(rest) => label(&rest),
-        None if kind.is_some_and(|k| k.eq_ignore_ascii_case("text")) => String::new(),
-        None => super::words::readable(name),
+    match key_words(&rich::words(&lines)) {
+        Some(words) => plain(words),
+        None => lines,
     }
 }
 
@@ -524,37 +934,20 @@ fn named_by_author(scheme_color: &Value) -> bool {
     scheme_color["text"].as_str().is_some_and(|t| !t.trim().is_empty() && t != "ui_browse_properties_scheme_color")
 }
 
-/// A label without HTML, and Wallpaper Engine's own text keys made readable
+/// Wallpaper Engine's own text keys made readable
 /// (`ui_editor_properties_use_24h_format` → "Use 24h format").
-fn label(raw: &str) -> String {
-    let mut out = String::new();
-    let mut in_tag = false;
-    for c in raw.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(c),
-            _ => {}
-        }
+fn key_words(out: &str) -> Option<String> {
+    if !out.starts_with("ui_") || out.contains(' ') {
+        return None;
     }
-    let out = out.replace("&nbsp;", " ").replace("&amp;", "&");
-    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    if out.starts_with("ui_") && !out.contains(' ') {
-        let words = out
-            .trim_start_matches("ui_")
-            .split('_')
-            .skip_while(|w| ["editor", "browse", "properties", "scene", "options", "user"].contains(w));
-        let words: Vec<&str> = words.collect();
-        let mut s = words.join(" ");
-        if let Some(first) = s.get(0..1) {
-            s = first.to_uppercase() + &s[1..];
-        }
-        return s;
+    let words =
+        out.trim_start_matches("ui_").split('_').skip_while(|w| ["editor", "browse", "properties", "scene", "options", "user"].contains(w));
+    let words: Vec<&str> = words.collect();
+    let mut s = words.join(" ");
+    if let Some(first) = s.get(0..1) {
+        s = first.to_uppercase() + &s[1..];
     }
-    out
+    Some(s)
 }
 
 fn number(v: &Value) -> Option<f64> {
@@ -649,7 +1042,7 @@ mod tests {
     #[test]
     fn a_choice_of_language_keeps_its_chinese() {
         let def = serde_json::json!({"options": [{"label": "中文 (简体)", "value": "zh"}, {"label": "Bar 颜色", "value": "bar"}]});
-        let d = Def { name: "language".into(), kind: "combo".into(), label: "Language".into(), def };
+        let d = Def { name: "language".into(), kind: "combo".into(), label: "Language".into(), lines: Vec::new(), def, outside: false };
         let shown: Vec<String> = options(&d).into_iter().map(|(label, _)| label).collect();
         assert_eq!(shown, ["中文 (简体)", "Bar"]);
     }
@@ -661,7 +1054,14 @@ mod tests {
             {"name": "look", "type": "combo", "options": [{"label": "Day", "value": "1"}, {"label": "Night", "value": "2"}]},
             {"name": "app", "type": "usershortcut"}, {"name": "photo", "type": "file"}, {"name": "note", "type": "text"},
         ]);
-        let one = |d: &Value| Def { name: text(&d["name"]), kind: text(&d["type"]), label: text(&d["name"]), def: d.clone() };
+        let one = |d: &Value| Def {
+            name: text(&d["name"]),
+            kind: text(&d["type"]),
+            label: text(&d["name"]),
+            lines: Vec::new(),
+            def: d.clone(),
+            outside: false,
+        };
         let mut p = Panel {
             folder: PathBuf::from(format!("wallkiln-test-{}", std::process::id())),
             kind: "web".into(),
@@ -673,6 +1073,11 @@ mod tests {
             internet: None,
             asking: None,
             openable: Vec::new(),
+            base: PathBuf::new(),
+            pictures: HashMap::new(),
+            link: None,
+            preset: None,
+            naming: None,
         };
         let mut set = |name: &str, value: Value| {
             let said = p.set(name, &value, |f| if f == "/ok.png" { Ok(f.into()) } else { anyhow::bail!("not there") });
@@ -737,20 +1142,88 @@ mod tests {
         assert_eq!(localization(&Value::Null, "ru").len(), 0);
     }
 
+    fn said(raw: &str, name: &str, kind: &str) -> String {
+        rich::words(&named(raw, name, kind))
+    }
+
     #[test]
     fn labels_are_shown_without_chinese() {
-        assert_eq!(named("<br />旋转角度<br />Rotation angle<br />", "a", Some("slider")), "Rotation angle");
-        assert_eq!(named("<font color=#4183F5> 背景颜色 </font>", "backgroundcolor", Some("color")), "Background color");
-        assert_eq!(named("<h5>说明</h5>", "note", Some("text")), "");
-        assert_eq!(named("Zoom", "zoom", Some("slider")), "Zoom");
+        assert_eq!(said("<br />旋转角度<br />Rotation angle<br />", "a", "slider"), "Rotation angle");
+        assert_eq!(said("<font color=#4183F5> 背景颜色 </font>", "backgroundcolor", "color"), "Background color");
+        assert_eq!(said("<h5>说明</h5>", "note", "text"), "");
+        assert_eq!(said("Zoom", "zoom", "slider"), "Zoom");
     }
 
     #[test]
     fn labels_lose_html_and_keys_become_words() {
-        assert_eq!(label("ui_editor_properties_use_24h_format"), "Use 24h format");
-        assert_eq!(label("<h3>🎵 Player<br/>Media</h3>"), "🎵 Player Media");
-        assert_eq!(label("<img src=\"x.gif\" />"), "");
-        assert_eq!(label("Zoom"), "Zoom");
+        assert_eq!(said("ui_editor_properties_use_24h_format", "a", "bool"), "Use 24h format");
+        assert_eq!(said("<h3>🎵 Player<br/>Media</h3>", "a", "text"), "🎵 Player Media");
+        assert_eq!(said("<img src=\"x.gif\" />", "a", "text"), "");
+        assert_eq!(said("Zoom", "a", "slider"), "Zoom");
+    }
+
+    #[test]
+    fn groups_hold_what_follows_them() {
+        let of = |kind: &str, outside: bool| def_of("n", json!({"type": kind}), outside);
+        let defs = [
+            of("bool", false),
+            of("group", false),
+            of("bool", false),
+            of("divider", false),
+            of("group", false),
+            of("slider", false),
+            of("groupend", false),
+            of("bool", false),
+            // A group's end without a group is nothing.
+            of("groupend", false),
+            of("group", false),
+            of("color", true),
+        ];
+        use Block::{Group, One};
+        assert_eq!(blocks(&defs), [One(0), Group(1, vec![2, 3]), Group(4, vec![5]), One(7), Group(9, vec![]), One(10)]);
+        assert_eq!(of("", false).kind, "text");
+        assert_eq!(of("alertbox", false).kind, "text");
+        assert!(["bool", "usershortcut", "scenetexture"].iter().all(|k| is_setting(k)));
+        assert!(!["text", "title", "group", "groupend", "divider", "image"].iter().any(|k| is_setting(k)));
+    }
+
+    #[test]
+    fn presets_are_kept_loaded_and_deleted() {
+        // A name no wallpaper has: the files are the user's.
+        let name = format!("wallkiln-preset-test-{}", std::process::id());
+        let root = std::env::temp_dir().join(&name);
+        let wall = root.join(&name);
+        std::fs::create_dir_all(&wall).unwrap();
+        std::fs::write(
+            wall.join("project.json"),
+            r#"{"type":"web","general":{"properties":{"zoom":{"type":"slider","value":1,"min":0,"max":9},"on":{"type":"bool","value":true}}}}"#,
+        )
+        .unwrap();
+        let mut p = Panel::load(&wall).unwrap();
+        p.set("zoom", &json!(3), |f| Ok(f.into())).unwrap();
+        p.save_preset(" Big ").unwrap();
+        p.set("zoom", &json!(5), |f| Ok(f.into())).unwrap();
+        p.set("on", &json!(false), |f| Ok(f.into())).unwrap();
+        p.load_preset("Big").unwrap();
+        assert_eq!((p.value("zoom"), p.value("on")), (Some(&json!(3)), Some(&json!(true))));
+        assert_eq!(Panel::load(&wall).unwrap().value("zoom"), Some(&json!(3)));
+        assert!(p.load_preset("Small").is_err() && p.save_preset("  ").is_err());
+        p.delete_preset("Big").unwrap();
+        assert!(p.presets().is_empty() && !p.presets_file().unwrap().exists());
+        p.reset();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_picture_of_the_panel_stays_in_the_assets_of_its_wallpaper() {
+        let root = std::env::temp_dir().join(format!("wallkiln-image-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join("assets/a.PNG"), b"x").unwrap();
+        std::fs::write(root.join("b.png"), b"x").unwrap();
+        let of = |file: &str| picture_of(&root, &json!({"image": file})).is_some();
+        assert!(of("assets/a.PNG") && of("assets\\a.PNG"));
+        assert!(!of("b.png") && !of("assets/../b.png") && !of("/etc/a.png") && !of("assets/none.png"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

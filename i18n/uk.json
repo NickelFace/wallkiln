@@ -1126,5 +1126,14 @@
  "This wallpaper colours the lights again.": "Ці шпалери знову забарвлюють підсвітку.",
  "This wallpaper leaves the lights alone.": "Ці шпалери не чіпають підсвітку.",
  "Keep from the lights": "Відлучити від підсвітки",
- "Colour the lights": "Забарвлювати підсвітку"
+ "Colour the lights": "Забарвлювати підсвітку",
+ "Presets": "Пресети",
+ "Save preset…": "Зберегти пресет…",
+ "Delete preset": "Видалити пресет",
+ "Keep these values under a name of your own": "Зберегти ці значення під власною назвою",
+ "Name of the preset": "Назва пресета",
+ "Open": "Відкрити",
+ "Open this link?": "Відкрити це посилання?",
+ "The link comes from the wallpaper's author and opens in your browser:": "Посилання залишив автор шпалер, воно відкриється у вашому браузері:",
+ "Choose a picture or video": "Виберіть зображення або відео"
 }

@@ -458,7 +458,7 @@ fn find(wanted: &str) -> Result<Listed> {
     pick(crate::gui::listed(), wanted)
 }
 
-fn pick(mut all: Vec<Listed>, wanted: &str) -> Result<Listed> {
+pub(crate) fn pick(mut all: Vec<Listed>, wanted: &str) -> Result<Listed> {
     if let Some(at) = all.iter().position(|l| l.id == wanted) {
         return Ok(all.swap_remove(at));
     }

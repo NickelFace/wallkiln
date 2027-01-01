@@ -1126,5 +1126,14 @@
  "This wallpaper colours the lights again.": "这张壁纸重新为灯光上色。",
  "This wallpaper leaves the lights alone.": "这张壁纸不再影响灯光。",
  "Keep from the lights": "不影响灯光",
- "Colour the lights": "为灯光上色"
+ "Colour the lights": "为灯光上色",
+ "Presets": "预设",
+ "Save preset…": "保存预设…",
+ "Delete preset": "删除预设",
+ "Keep these values under a name of your own": "以自定义名称保存这些数值",
+ "Name of the preset": "预设名称",
+ "Open": "打开",
+ "Open this link?": "打开此链接？",
+ "The link comes from the wallpaper's author and opens in your browser:": "此链接由壁纸作者提供，将在浏览器中打开：",
+ "Choose a picture or video": "选择图片或视频"
 }
