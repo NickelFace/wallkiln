@@ -502,13 +502,17 @@ fn play_seconds(wallpaper: &Path, length: f64) -> u64 {
 fn stays(list: &Playlist, shown: &[PathBuf], mut length: impl FnMut(&Path) -> Option<u64>) -> Option<u64> {
     let own = |p: &PathBuf| list.items.get(p.to_string_lossy().as_ref()).map(|i| i.minutes).filter(|m| *m > 0);
     let usual = Some(u64::from(list.minutes) * 60).filter(|s| *s > 0);
-    // The first screen whose wallpaper is over changes the turn.
     let each = shown.iter().filter_map(|p| match own(p) {
         Some(minutes) => Some(u64::from(minutes) * 60),
         None if list.video_end => length(p).or(usual),
         None => usual,
     });
-    each.min().or(usual)
+    // Screens on one list change together: when the first wallpaper is over, but no video is cut off.
+    if list.video_end {
+        each.max().or(usual)
+    } else {
+        each.min().or(usual)
+    }
 }
 
 /// Show what the screens take now, beginning the lists that `begin` names.
@@ -528,8 +532,8 @@ fn told(shown: Result<Vec<PathBuf>>) {
     }
 }
 
-/// One look at the clock. Returns how long until the next one.
-fn tick(config: &Config, lengths: &mut HashMap<PathBuf, Option<f64>>) -> Duration {
+/// One look at the clock, with the screens as they are. Returns how long until the next one.
+fn tick(config: &Config, places: &[u32], lengths: &mut HashMap<PathBuf, Option<f64>>) -> Duration {
     let mut wait = Duration::from_secs(15);
     let slot = running(config).map(|(_, key)| key);
     let mut state = read_state();
@@ -541,11 +545,14 @@ fn tick(config: &Config, lengths: &mut HashMap<PathBuf, Option<f64>>) -> Duratio
         show_all(config, obeyed(config, &state), |list| Some(list.from_first || list.intro));
         return wait;
     }
-    let places = places();
-    for group in groups(config, &places, obeyed(config, &state)) {
+    for group in groups(config, places, obeyed(config, &state)) {
         let list = &group.list;
         if list.of(list.at_night()).is_empty() {
             continue;
+        }
+        // A list opened meanwhile may have a short video: look again soon.
+        if list.video_end {
+            wait = wait.min(Duration::from_secs(5));
         }
         let part = list.daynight.is_night();
         let mut state = read_state();
@@ -577,10 +584,10 @@ fn tick(config: &Config, lengths: &mut HashMap<PathBuf, Option<f64>>) -> Duratio
 }
 
 /// A video does not go on while paused, so its time stands still too.
-fn hold(config: &Config, passed: u64) {
+fn hold(config: &Config, places: &[u32], passed: u64) {
     let mut state = read_state();
     let keys: Vec<String> =
-        groups(config, &places(), obeyed(config, &state)).into_iter().filter(|g| g.list.video_end).map(|g| g.key).collect();
+        groups(config, places, obeyed(config, &state)).into_iter().filter(|g| g.list.video_end).map(|g| g.key).collect();
     if keys.is_empty() {
         return;
     }
@@ -612,6 +619,8 @@ pub fn watch(login: bool) {
     }
     let mut wait = Duration::from_secs(5);
     let mut last = Instant::now();
+    // The desktop is asked for its screens at most twice a minute.
+    let mut screens: Option<(Instant, Vec<u32>)> = None;
     loop {
         std::thread::sleep(wait);
         let passed = last.elapsed().as_secs_f64().round() as u64;
@@ -624,13 +633,17 @@ pub fn watch(login: bool) {
         if nothing && read_state().slot.is_none() {
             continue;
         }
+        if screens.as_ref().is_none_or(|(asked, _)| asked.elapsed() > Duration::from_secs(30)) {
+            screens = Some((Instant::now(), places()));
+        }
+        let places = screens.as_ref().map(|(_, s)| s.as_slice()).unwrap_or_default();
         if config.paused || crate::programs::holding().is_some() {
             if lists.clone().any(|l| l.video_end) {
-                hold(&config, passed);
+                hold(&config, places, passed);
             }
             continue;
         }
-        wait = tick(&config, &mut lengths);
+        wait = tick(&config, places, &mut lengths);
     }
 }
 
@@ -744,7 +757,9 @@ mod tests {
         assert_eq!(stays(&list, &paths(&["a"]), video), Some(42));
         // Not a video: the minutes of the list.
         assert_eq!(stays(&list, &paths(&["b"]), video), Some(1800));
-        assert_eq!(stays(&list, &paths(&["a", "b"]), video), Some(42));
+        // Two screens: the longest of them is waited for.
+        let videos = |p: &Path| Some(if p == Path::new("a") { 42 } else { 60 });
+        assert_eq!(stays(&list, &paths(&["a", "b"]), videos), Some(60));
         list.items.insert("a".into(), crate::config::Item { minutes: 2, ..Default::default() });
         assert_eq!(stays(&list, &paths(&["a"]), video), Some(120));
         list.minutes = 0;

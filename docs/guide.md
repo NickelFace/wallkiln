@@ -130,7 +130,8 @@ Every playlist has its own time and order, and may:
 - **Always start with the first wallpaper** when it is opened and after logging in;
 - treat the first wallpaper as an **introduction**, shown at the start only;
 - **change at login** (this needs **Start at login**, as do the two above after logging in);
-- **change when a video has played to its end**, instead of after the minutes;
+- **change when a video has played to its end**, instead of after the minutes (screens on one playlist change together,
+  after the longest of their videos);
 - give a wallpaper a time of its own, and with **Keep its settings** the values its settings have now.
 
 The **schedule** shows a wallpaper or a playlist from one time to another on the days you choose. The first line that fits counts.
