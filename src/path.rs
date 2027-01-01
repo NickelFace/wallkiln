@@ -168,14 +168,15 @@ pub type Corner = (Vec3, [f32; 2], f32);
 
 impl Bend {
     /// Its corners and triangles. `pieces`: where letters or words are in the picture (left, top, right, bottom).
-    pub fn mesh(&self, path: &Path, pieces: &[[f32; 4]]) -> (Vec<Corner>, Vec<u32>) {
+    /// `front`: where it looks at a place.
+    pub fn mesh(&self, path: &Path, pieces: &[[f32; 4]], front: impl Fn(Vec3) -> Vec3) -> (Vec<Corner>, Vec<u32>) {
         let (mut corners, mut triangles) = (Vec::new(), Vec::new());
         let whole = path.length();
         let progress = self.progress.clamp(0.0, 1.0);
         // To the left of the way, `across` up.
         let beside = |(p, way): (Vec3, Vec3), across: f32| {
-            let flat = way[0].hypot(way[1]).max(1e-6);
-            [p[0] - way[1] / flat * across, p[1] + way[0] / flat * across, p[2]]
+            let side = crate::swarm::cross(front(p), way);
+            add(p, side, across / length(side).max(1e-6))
         };
         let mut quad = |four: [Corner; 4]| {
             let first = corners.len() as u32;
@@ -363,7 +364,7 @@ mod tests {
     fn a_picture_lies_along_a_path() {
         let bend = |lie, progress| Bend { lie, progress, wide: 20.0, long: 50.0, feather: 10.0 };
         let ends = |b: Bend, pieces: &[[f32; 4]]| {
-            let (c, t) = b.mesh(&line(), pieces);
+            let (c, t) = b.mesh(&line(), pieces, |_| [0.0, 0.0, 1.0]);
             assert!(t.iter().all(|i| (*i as usize) < c.len()));
             (c.first().copied(), c.last().copied())
         };
@@ -377,6 +378,9 @@ mod tests {
         let (a, b) = ends(bend(Lie::Pieces, 0.0), &[[0.0, 0.0, 0.5, 1.0], [0.5, 0.0, 1.0, 1.0]]);
         assert!(near(a.unwrap().0, [0.0, 10.0, 0.0]) && near(b.unwrap().0, [50.0, -10.0, 0.0]));
         assert_eq!(ends(bend(Lie::Reveal, 0.0), &[]), (None, None));
+        // Seen from above it lies flat.
+        let (c, _) = bend(Lie::Fixed, 0.0).mesh(&line(), &[], |_| [0.0, 1.0, 0.0]);
+        assert!(near(c[0].0, [0.0, 0.0, -10.0]) && near(c[1].0, [0.0, 0.0, 10.0]));
     }
 
     #[test]

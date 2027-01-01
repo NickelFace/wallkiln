@@ -65,7 +65,7 @@ In scenes made for Wallpaper Engine:
   layers cannot be fixed to a bone.
 - Some particle steps. 51 kinds work. Particles do not hit pictures with bones, take no colours from the picture they come out
   of, and meet models and lamps only in flat scenes.
-- Paths whose points are animated, and layers bent along a path in 3D scenes.
+- Particles that come out of a path, travel along it or are drawn to it in 3D scenes.
 - Cameras that are layers of the scene, and `cameraEvent` in scripts.
 - Wind and gravity of a scene, and the zoom of a flat scene's camera, set from a script.
 - In 3D scenes shadows of tubes, pictures that a lamp throws, and fog on particles. Models with Wallpaper Engine's older

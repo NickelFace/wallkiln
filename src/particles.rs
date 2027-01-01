@@ -450,6 +450,8 @@ pub struct System {
     follows_mouse: bool,
     /// Where the mouse was when each particle of such an emitter was born, or its place in the picture.
     starts: RefCell<HashMap<i64, [f32; 2]>>,
+    /// Where on a path particles came out, and which way it went there.
+    left: RefCell<HashMap<i64, [[f32; 3]; 2]>>,
 }
 
 pub fn num(v: &Value, or: f32) -> f32 {
@@ -741,6 +743,7 @@ impl System {
             travel: first_movement(&def).filter(|m| m["name"] == "movementpath").map(Travel::of),
             follows_mouse: live && def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0,
             starts: RefCell::new(HashMap::new()),
+            left: RefCell::default(),
             def,
         })
     }
@@ -980,6 +983,7 @@ impl System {
         };
         self.paths.borrow_mut().retain(|n, _| keep(n));
         self.starts.borrow_mut().retain(|n, _| keep(n));
+        self.left.borrow_mut().retain(|n, _| keep(n));
     }
 
     /// Particles alive at `time` as (number, age, lifetime), oldest first.
@@ -1128,6 +1132,9 @@ impl System {
             let path = self.path.borrow();
             let (Some(path), Some(part)) = (path.as_ref(), self.on_path(n)) else { return [f32::NAN; 2] };
             let (at, way) = path.at(part * path.length());
+            // The path may move on without those that came out of it; those that travel along stay on it.
+            let mut left = self.left.borrow_mut();
+            let [at, way] = if self.travel.is_some() { [at, way] } else { *left.entry(n).or_insert([at, way]) };
             let (lo, hi) = (vec3(&emitter["offsetmin"], 0.0), vec3(&emitter["offsetmax"], 0.0));
             // Along the path, beside it, and in depth.
             let off: [f32; 3] = std::array::from_fn(|i| mix(lo[i], hi[i], r(13 + i as u64)));

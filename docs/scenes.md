@@ -83,6 +83,8 @@ can come out of a picture or a text, leave trails and ropes, start other particl
 
 A layer can go along a curve at an even speed and turn with it. A picture or a text can lie along a curve, a text also letter by
 letter or word by word. Particles can come out of a curve, travel along it or be drawn to it.
+The points of a curve and their handles can move by an animation or a script, and everything on the curve follows. In 3D scenes a picture or
+a text bends along the curve among the models, in the plane of the curve or turned to the camera; particles do not use curves there.
 
 ### Texts
 
@@ -150,7 +152,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Wide glow on Ultra | Its strength, matched on frames of one scene |
 | Swinging bones | How strong gravity, wind and a push from a script are |
 | Particles | Values that a file leaves out, such as how close a flock keeps |
-| Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles |
+| Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles; that particles which only came out of a path stay behind when it moves; that models hide what is bent along a path in a 3D scene |
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
 | Camera fade | One second each way |
 | Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach |
