@@ -157,7 +157,7 @@ impl Lamp {
 
 /// The first four lamps as older effects take their colours: three in front, the fourth spread over
 /// the ends. How a radius goes into them is a guess: there the light only fades with distance.
-pub fn for_older(lamps: &[Lamp]) -> [[f32; 4]; 3] {
+pub fn for_older(lamps: &[&Lamp]) -> [[f32; 4]; 3] {
     let color = |i: usize| lamps.get(i).map_or([0.0; 3], |l| l.color.map(|c| c * l.radius * l.radius));
     [0, 1, 2].map(|i| {
         let [r, g, b] = color(i);
@@ -632,9 +632,9 @@ mod tests {
     #[test]
     fn older_effects_know_four_lamps() {
         let bulb = |color: &str| lamp(json!({"light": "lpoint", "radius": 2, "intensity": 3, "color": color}));
-        assert_eq!(for_older(&[bulb("1 0 0")]), [[12.0, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4]]);
+        assert_eq!(for_older(&[&bulb("1 0 0")]), [[12.0, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4]]);
         let five = ["0 0 0", "0 1 0", "0 0 0", "1 0.5 0", "1 1 1"].map(bulb);
-        assert_eq!(for_older(&five), [[0.0, 0.0, 0.0, 12.0], [0.0, 12.0, 0.0, 6.0], [0.0; 4]]);
+        assert_eq!(for_older(&five.each_ref()), [[0.0, 0.0, 0.0, 12.0], [0.0, 12.0, 0.0, 6.0], [0.0; 4]]);
     }
 
     #[test]

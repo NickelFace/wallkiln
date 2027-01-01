@@ -610,8 +610,6 @@ struct Shine {
     out: Target,
     /// It shows what was around it in the last picture.
     reflects: bool,
-    /// How many lamps the older shaders were made for.
-    bulbs: usize,
 }
 
 /// A picture on triangles that bones move.
@@ -1343,7 +1341,7 @@ impl Loader {
 
     /// The pass that lights a picture, and whether it reflects the last picture.
     /// `flat`: it is seen from straight in front, wherever it is.
-    fn shine(&mut self, material: &Value, instance: &Value, bulbs: usize, flat: bool) -> Result<(Pass, bool)> {
+    fn shine(&mut self, material: &Value, instance: &Value, flat: bool) -> Result<(Pass, bool)> {
         let mut instance = instance.clone();
         let named = |i: usize| [&instance, material].into_iter().find_map(|v| v["textures"][i].as_str()).map(str::to_owned);
         let (normal, mask) = (named(1), named(2));
@@ -1356,12 +1354,12 @@ impl Loader {
             "VERSION": 2,
             "SCENE_ORTHO": flat as i64,
             "HDR": self.gpu.hdr.get() as i64,
-            "LIGHTS_POINT": bulbs,
             // Done elsewhere.
             "BLENDMODE": 0,
             "SPRITESHEET": 0,
             "SKINNING": 0,
         });
+        light::KINDS.iter().zip(self.kinds).for_each(|(k, count)| combos[k.1] = count.into());
         // The mask itself says what is in it.
         let channels = mask.and_then(|m| self.files.get(&format!("materials/{m}.tex"))).map_or(0, |d| tex::channels(&d));
         for (i, name) in ["METALLIC_MAP", "ROUGHNESS_MAP", "REFLECTION_MAP", "EMISSIVE_MAP"].into_iter().enumerate() {
@@ -2505,24 +2503,14 @@ impl Renderer {
         }
     }
 
-    /// Tell a shader of the older kinds, which know only bulbs, of the first `count` lamps.
-    fn tell_bulbs(&self, program: glow::Program, count: usize) {
-        // The second kind has room for four: three colours, and the last one spread over what is left of them.
-        let mut spread = [[0.0; 4]; 3];
-        for i in 0..count.max(4) {
-            let (at, [r, g, b], radius) = self.lamps.get(i).map_or(([0.0, 0.0, 1e6], [0.0; 3], 1.0), |l| (l.at, l.color, l.radius));
-            self.gpu.set(program, &format!("g_LightsPosition[{i}]"), &at);
-            self.gpu.set(program, &format!("g_LPoint_Origin[{i}]"), &at);
-            self.gpu.set(program, &format!("g_LPoint_Color[{i}]"), &[r, g, b, radius]);
-            for (k, c) in [r, g, b].into_iter().enumerate() {
-                match i {
-                    0..3 => spread[i][k] = c * radius * radius,
-                    3 => spread[k][3] = c * radius * radius,
-                    _ => {}
-                }
-            }
+    /// Tell a shader of pictures of the second generation of the lamps of its time: it has room for four, three
+    /// colours and the last one spread over what is left of them.
+    fn tell_bulbs(&self, program: glow::Program) {
+        let old: Vec<&Lamp> = self.lamps.iter().filter(|l| l.old).collect();
+        for i in 0..4 {
+            self.gpu.set(program, &format!("g_LightsPosition[{i}]"), &old.get(i).map_or([0.0, 0.0, 1e6], |l| l.at));
         }
-        for (i, four) in spread.iter().enumerate() {
+        for (i, four) in light::for_older(&old).iter().enumerate() {
             self.gpu.set(program, &format!("g_LightsColorPremultiplied[{i}]"), four);
         }
     }
@@ -2602,7 +2590,8 @@ impl Renderer {
         gpu.set(program, "g_Time", &[time]);
         gpu.set(program, "g_Color4", &[l.tint[0], l.tint[1], l.tint[2], 1.0]);
         gpu.set(program, "g_LightAmbientColor", &vec3(&self.general["ambientcolor"], [0.3; 3]));
-        self.tell_bulbs(program, shine.bulbs);
+        self.tell_bulbs(program);
+        self.tell_kinds(program, &shine.pass.combos);
         self.tell_lamps(program);
         gpu.set(program, "u_cornerSize", &[1.0, 1.0, 0.0]);
         gpu.lend(program, "u_corners", 14, loader.white);
@@ -3184,7 +3173,7 @@ impl Renderer {
                     for i in 0..4 {
                         gpu.set(pass.program, &format!("g_LightsPosition[{i}]"), &self.lamps.get(i).map_or([0.0; 3], |l| l.at));
                     }
-                    for (i, four) in light::for_older(&self.lamps).iter().enumerate() {
+                    for (i, four) in light::for_older(&self.lamps.iter().collect::<Vec<_>>()).iter().enumerate() {
                         gpu.set(pass.program, &format!("g_LightsColorPremultiplied[{i}]"), four);
                     }
                 }
@@ -3842,11 +3831,8 @@ impl Stage {
         if !is_lit(pass, instance) || !flat && !self.deep {
             return None;
         }
-        let bulbs = self.objects.values().filter(|o| o["light"].is_string()).count().min(light::MOST);
-        let made = self
-            .loader
-            .shine(pass, instance, bulbs, flat)
-            .and_then(|(pass, reflects)| Ok(Shine { pass, out: self.gpu.target(w, h)?, reflects, bulbs }));
+        let made =
+            self.loader.shine(pass, instance, flat).and_then(|(pass, reflects)| Ok(Shine { pass, out: self.gpu.target(w, h)?, reflects }));
         match made {
             Ok(s) => {
                 // Even one that stands still needs the video: the still picture is not lit.
@@ -6369,6 +6355,25 @@ mod tests {
         assert!(of(alpha(serde_json::json!({"parent": {"key": "origin"}}))));
         let camera = |id: i32| serde_json::json!({"globalanimations": [{"id": 5}], "camera": {"paths": [{"scope": "global", "globalanimation": id}]}});
         assert!(of(camera(5)) && !of(camera(6)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lamps_that_shine_otherwise_make_a_new_video() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-lamps-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("materials")).unwrap();
+        std::fs::write(dir.join("project.json"), r#"{"file": "scene.json", "type": "scene"}"#).unwrap();
+        let of = |lamp: &str, pass: &str| {
+            std::fs::write(dir.join("scene.json"), format!(r#"{{"objects": [{{"id": 1, "light": "{lamp}"}}]}}"#)).unwrap();
+            std::fs::write(dir.join("materials/a.json"), format!(r#"{{"passes": [{pass}]}}"#)).unwrap();
+            uses(&dir, &Default::default())[17]
+        };
+        let pass = |shader: &str, lit: i32| format!(r#"{{"shader": "{shader}", "combos": {{"LIGHTING": {lit}}}}}"#);
+        assert!(of("lspot", &pass("generic2", 1)) && of("lpoint", &pass("generic2", 1)));
+        // The oldest lamps are new only to what does not see them any more.
+        assert!(!of("point", &pass("generic", 1)) && !of("point", &pass("genericimage2", 1)));
+        assert!(of("point", &pass("genericimage4", 1)) && !of("point", &pass("genericimage4", 0)));
+        assert!(of("point", r#"{"shader": "generic4"}"#) && !of("point", r#"{"shader": "genericparticle"}"#));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
