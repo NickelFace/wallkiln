@@ -601,6 +601,8 @@ pub struct System {
     gravity: [f32; 3],
     /// The point the emitter sits on.
     mouth: Point,
+    /// The parent's particles move the point the emitter sits on.
+    fed: bool,
     /// A turn of what comes out, from the scene's `controlpointangle` of that point.
     tilt: Cell<Option<f32>>,
     /// The turn the scene itself gives.
@@ -956,7 +958,10 @@ impl System {
     /// the control points of the child attached last, from `controlpointstartindex` on.
     pub fn link(&mut self, link: &Value) {
         if let Some(c) = self.children.last_mut().filter(|_| link["flags"].as_i64().unwrap_or(0) & 1 != 0) {
-            c.points = Some(num(&link["controlpointstartindex"], 0.0).max(0.0) as usize);
+            let start = num(&link["controlpointstartindex"], 0.0).max(0.0) as usize;
+            c.points = Some(start);
+            // What it put out while the parent had no particle there stays where it was too.
+            c.system.fed = c.system.mouth.id >= start;
         }
     }
 
@@ -1039,6 +1044,7 @@ impl System {
             held: Cell::new(Held::default()),
             gravity,
             mouth,
+            fed: false,
             own_tilt: vec3(&o[format!("controlpointangle{}", mouth.id)], 0.0)[2],
             tilt: Cell::new(None),
             homes: RefCell::default(),
@@ -1637,7 +1643,7 @@ impl System {
         let between = self.sequences.iter().any(|s| matches!(s.kind, Turn::Between(..)));
         if !between && emitter["name"] != "layerimage" && emitter["name"] != "layerpath" {
             // One that moves leaves its particles where it was.
-            let moves = self.mouth.mouse || held.set[self.mouth.id].is_some();
+            let moves = self.mouth.mouse || self.fed || held.set[self.mouth.id].is_some();
             let point = if moves { self.home(n).point } else { self.mouth.at };
             pos = std::array::from_fn(|i| pos[i] + point[i]);
         }
