@@ -19,7 +19,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 | [Transitions](#transitions) | [Playlist](#playlist) | [Settings for others](#settings-for-others) | [Desktop widget](#desktop-widget) |
 | [Screensaver](#screensaver) | [Day and night](#day-and-night) | [Export](#export) | [Presets](#presets) |
 | [Pausing](#pausing-by-itself) | [Rules for programs](#rules-for-programs) | [Catalogue of your own](#a-catalogue-of-your-own) | [Export as a scene](#export-as-a-scene) |
-| [Sound](#sound) and [shortcuts](#keyboard-shortcuts) | | | |
+| [Sound](#sound) and [shortcuts](#keyboard-shortcuts) | | [Bring a picture to life](#bring-a-picture-to-life) | |
 | [How a wallpaper is shown](#how-a-wallpaper-is-shown) | | | |
 | [Lights of the keyboard](#lights-of-the-keyboard) | | | |
 | [Games on the desktop](#games-on-the-desktop) | | | |
@@ -306,6 +306,17 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Use:** Start from a picture in the editor, or press **Quick effects…**.
 - **Example:** A photo of a street with **Rain** and **Fog**.
 - **Limits:** They know nothing about what is in the picture. Use the brush to keep an effect in one place.
+- **Linux and Windows:** The same.
+
+### Bring a picture to life
+
+**0.28.0**
+
+- **Problem:** You have a still picture and want one thing in it to move.
+- **How it works:** Rain on glass, moving clouds, water or depth with the mouse, over the whole picture or the part you mark. Saved as a new wallpaper.
+- **Use:** **Bring to life** on a picture in the library. [The editor](editor.md#bring-a-picture-to-life) says more.
+- **Example:** A photo of a lake where the sky drifts and only the water ripples.
+- **Limits:** Nothing is found by itself: you mark where it moves and what is near. An export as a scene of Wallpaper Engine keeps the picture still and says so.
 - **Linux and Windows:** The same.
 
 ### Export as a scene

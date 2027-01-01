@@ -82,7 +82,7 @@ const READY = { snow: { dir: 180, spread: 40, life: 9, flow: 25, swirl: 30, grai
 
 // ── Effects ── What effects.js knows, with words. The kinds stand in the order of the list one picks from.
 const FX = [
-    [T('Movement', 'Движение'), [['scroll', T('Scroll', 'Прокрутка')], ['shake', T('Shake', 'Тряска')], ['spin', T('Spin', 'Вращение')], ['pulse', T('Pulse', 'Пульс')], ['ripple', T('Water ripple', 'Рябь на воде')], ['waves', T('Waves', 'Волны')], ['sway', T('Leaves in the wind', 'Листва на ветру')], ['twirl', T('Twirl', 'Закручивание')]]],
+    [T('Movement', 'Движение'), [['scroll', T('Scroll', 'Прокрутка')], ['shake', T('Shake', 'Тряска')], ['spin', T('Spin', 'Вращение')], ['pulse', T('Pulse', 'Пульс')], ['ripple', T('Water ripple', 'Рябь на воде')], ['waves', T('Waves', 'Волны')], ['sway', T('Leaves in the wind', 'Листва на ветру')], ['drops', T('Rain on glass', 'Дождь на стекле')], ['drift', T('Drifting clouds', 'Плывущие облака')], ['twirl', T('Twirl', 'Закручивание')]]],
     [T('With the mouse', 'С мышью'), [['cursor', T('Waves from the mouse', 'Волны от курсора')], ['depth', T('Depth', 'Глубина')]]],
     [T('Colour', 'Цвет'), [['tint', T('Tint', 'Оттенить')], ['chroma', T('Split colours', 'Сдвиг цветов')], ['grain', T('Film grain', 'Зерно')], ['vhs', T('Old video tape', 'Видеокассета')], ['key', T('Remove a colour', 'Убрать цвет')], ['blend', T('Mix in a picture', 'Примешать картинку')]]],
     [T('Light', 'Свет'), [['light', T('Lit by lamps', 'Освещение лампами')], ['bloom', T('Bloom', 'Сияние')], ['rays', T('Rays of light', 'Лучи света')], ['shine', T('Shine', 'Блик')], ['edges', T('Glowing edges', 'Контуры')], ['reflection', T('Reflection', 'Отражение')]]],
@@ -93,6 +93,7 @@ const FX_NAMES = Object.fromEntries(FX.flatMap(g => g[1]));
 const FX_FIELDS = { x: T('Across', 'По горизонтали'), y: T('Down', 'По вертикали'), amount: T('How much', 'Сила'), speed: T('Speed', 'Скорость'), size: T('Size', 'Размер'), dir: T('Direction', 'Направление'), cx: T('Middle, across %', 'Центр по гориз., %'), cy: T('Middle, down %', 'Центр по верт., %'), color: T('Colour', 'Цвет'),
     tiltX: T('Tilt (X)', 'Наклон (X)'), tiltY: T('Turn (Y)', 'Поворот (Y)'), at: T('Water line, %', 'Линия воды, %'), wave: T('Waves', 'Волны'), wait: T('Pause, s', 'Пауза, с'), long: T('Length, %', 'Длина, %'), from: T('Bright from, %', 'Яркость от, %'), near: T('Like it, %', 'Похожесть, %'), soft: T('Soft edge', 'Мягкий край'),
     keep: T('Keep picture, %', 'Сама картинка, %'), how: T('How', 'Как'), ambient: T('From around, %', 'Вокруг, %'), relief: T('Relief, %', 'Рельеф, %'), gloss: T('Gloss, %', 'Глянец, %'),
+    lens: T('Lens of a drop', 'Преломление'), mist: T('Mist on the glass', 'Туман на стекле'),
     value1: T('Value 1', 'Значение 1'), value2: T('Value 2', 'Значение 2'), value3: T('Value 3', 'Значение 3'), value4: T('Value 4', 'Значение 4'), color2: T('Second colour', 'Второй цвет'),
     jx: T('Joint, across %', 'Сустав по гориз., %'), jy: T('Joint, down %', 'Сустав по верт., %'), tx: T('Tip, across %', 'Конец по гориз., %'), ty: T('Tip, down %', 'Конец по верт., %'), reach: T('Width of the part', 'Ширина части'), angle: T('Turn', 'Поворот'), swing: T('Swings by', 'Качается на'), phase: T('Starts at', 'Начало с') };
 const HOWS = { normal: T('Normal', 'Обычное'), multiply: T('Multiply', 'Умножение'), screen: T('Screen', 'Экран'), add: T('Add light', 'Свечение') };
@@ -156,7 +157,7 @@ function moreTracks(l) {
 // paths and more about particles (10) with 0.14.0, SVG pictures (11) with 0.15.0,
 // music, code that sets how loud a layer is and bones of puppets (12) with 0.16.0,
 // layers drawn by code, shaders of one's own and the keyboard (13) with 0.22.0,
-// a page under the layers (14) with 0.27.0.
+// a page under the layers (14) with 0.27.0, rain on glass and drifting clouds (15) with 0.28.0.
 const NAMES_OF = l => [...(l.files || []), l.asset, l.clipAsset, l.mask, l.fromAsset, ...(l.effects || []).flatMap(e => [e.asset, e.mask])];
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
@@ -165,6 +166,7 @@ function formatOf(design) {
     const scripts = WallKilnScripts.of(design);
     const pressesOrSounds = s => /\b(cursorDown|cursorUp|playSound)\b/.test(s.code);
     const eighth = l => Object.keys(PLAIN).some(n => l[n] != null && l[n] !== PLAIN[n]) || Object.entries(l.keys || {}).some(([t, keys]) => moreTracks(l).some(m => m[0] === t) || keys.some(key => key.e === 'step'));
+    if (all.some(l => (l.effects || []).some(e => e.kind === 'drops' || e.kind === 'drift'))) return 15;
     if (design.page) return 14;
     if (all.some(l => l.type === 'canvas' || (l.effects || []).some(e => e.kind === 'shader')) || WallKilnScripts.keyed(design)) return 13;
     if (all.some(l => l.type === 'music') || scripts.some(s => /\.\s*volume\b/.test(s.code)) || all.some(l => (l.effects || []).some(e => e.kind === 'bone'))) return 12;

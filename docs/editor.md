@@ -109,6 +109,29 @@ Beside them are helpers for looking. They are not saved with the wallpaper.
 | Q, W, E, R | Frame, move, turn, stretch |
 | Esc | Let go of what is picked |
 
+## Bring a picture to life
+
+For a still picture in the library, press **Bring to life** in its details or in its menu. The editor opens with the picture
+and one panel. Pick what should move and watch it at once:
+
+| Choice | What you set |
+| --- | --- |
+| Rain on glass | How many drops, how fast they run, their size and the mist on the glass |
+| Moving clouds | How far and how fast they drift, and which way. At first only the upper part of the picture moves |
+| Water | How strong and how fast the waves are. At first only the lower part moves |
+| Depth | How far near parts move with the mouse, and what is near |
+
+**Where it moves** takes the whole picture, a **Rectangle** you drag over it (a new one replaces the old), or what you
+paint with the **Brush**. With
+Depth you give a depth picture, where bright is near, or paint it. Without either, what is lower counts as nearer.
+
+**Save as a new wallpaper** makes another wallpaper in the library. The picture stays as it was. What was added are
+ordinary effects, so **All the tools of the editor** lets you change the rest.
+
+Clouds do not cross the whole sky: they go a short way and hand over to a second copy, so no seam ever shows. Clouds and
+water stretch and blend the picture a little; a strong setting shows it on sharp edges inside the chosen place.
+Nothing is painted in behind near things, so keep the depth small where near and far meet sharply.
+
 ## Quick effects
 
 **Quick effectsâ€¦** on the left shows your picture in twelve looks: rain, snow, dust in the light, sparkles, rays of light, a
@@ -141,7 +164,7 @@ Their numbers and colours can have keyframes, under **More to change over timeâ€
 
 | | |
 | --- | --- |
-| Movement | Scroll, Shake, Spin, Pulse, Water ripple, Waves, Leaves in the wind, Twirl |
+| Movement | Scroll, Shake, Spin, Pulse, Water ripple, Waves, Leaves in the wind, Twirl, Rain on glass, Drifting clouds |
 | With the mouse | Waves from the mouse, Depth |
 | Colour | Tint, Split colours, Film grain, Old video tape, Remove a colour, Mix in a picture |
 | Light | Lit by lamps, Bloom, Rays of light, Shine, Glowing edges, Reflection |
@@ -403,5 +426,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Bones of puppets | 0.16.0 |
 | Layers drawn by code, shaders of your own, the keyboard in code | 0.22.0 |
 | Layers over a web page | 0.27.0 |
+| Rain on glass, drifting clouds | 0.28.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.
