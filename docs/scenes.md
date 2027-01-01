@@ -10,7 +10,7 @@ Engine and without Steam. This page says what a scene can use, and how sure we a
 - [How a scene gets on the screen](#how-a-scene-gets-on-the-screen)
 - [Looking at a scene first](#looking-at-a-scene-first)
 - [What works](#what-works): [pictures and effects](#pictures-and-effects), [glow](#glow-bloom), [camera](#camera),
-  [puppets](#puppets), [particles](#particles), [paths](#paths), [animations](#animations), [texts](#texts), [videos and GIFs](#videos-and-gifs),
+  [variants of a texture](#variants-of-a-texture), [puppets](#puppets), [particles](#particles), [paths](#paths), [animations](#animations), [texts](#texts), [videos and GIFs](#videos-and-gifs),
   [3D models](#3d-models), [light](#light-shadows-and-fog), [scripts](#scripts), [colours](#colours-of-your-own), [sound](#sound)
 - [What was compared and what is a guess](#what-was-compared-and-what-is-a-guess)
 - [What is missing](#what-is-missing)
@@ -73,6 +73,12 @@ costs more.
 - Recorded flights of the camera in 3D scenes, one after the other, and the fade between them.
 - Cameras that are layers, in flat and 3D scenes: their place, turn, zoom, field of view and paths, played in order or at random.
 - The zoom of a flat scene.
+
+### Variants of a texture
+
+A texture can hold several versions of its picture, one for each value of a setting of the wallpaper, such as the colour of a
+character's clothes. WallKiln shows the one your settings ask for, and the usual picture when none does. A video inside a scene
+can have variants too. Change the setting and apply the wallpaper. `wallkiln check` names the settings that pick variants.
 
 ### Puppets
 
@@ -250,7 +256,8 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
 We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, with pictures
-standing in a 3D scene, with shared or linked animations, events or a day as the length, with camera flights that follow a shared clock, or with scripts that change the wind. These parts were seen only on scenes of our own. If a scene looks wrong, please
+standing in a 3D scene, with shared or linked animations, events or a day as the length, with camera flights that follow a shared clock, or with scripts that change the wind. These parts were seen only on scenes of our own.
+Variants of textures were seen in four wallpapers, but not compared with frames of Wallpaper Engine. If a scene looks wrong, please
 [open an issue](https://github.com/NickelFace/wallkiln/issues) and name it.
 
 On Windows scenes are drawn by the same code. Its build and tests run there for every change, but most of the newer parts have not been looked
