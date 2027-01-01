@@ -199,8 +199,12 @@ Scripts run in a sandbox without files and network, with limits on time and memo
 - change values over time (`engine.animate`),
 - choose the camera, run its paths and hear of them (`cameraEvent`),
 - change the settings of the scene: glow, colours, field of view, camera shake, parallax, fog, wind and gravity,
+- change, after 0.27.0, how a material of an effect is drawn (`blending`, `colorwrite`), the `sortorder` of a layer, `transparentsorting`,
+  `perspectiveoverridefov`, and whether the picture is wiped before each frame (`clearenabled`),
 - find an animation by its name, run it, and hear of its events (`getAnimation`, `animationEvent`),
 - follow the mouse and clicks, the sound, the time and the track that is playing,
+- hear of the end of an animation of bones, learn the program's language (`applyGeneralSettings`) and whether they run as the screensaver, and run the
+  functions of an effect (`executeMaterialFunction`),
 - keep values in `localStorage`.
 
 A script opens a program or a file only when you chose it in the settings of the wallpaper.
@@ -213,6 +217,10 @@ do not copy those of Wallpaper Engine. See [Colours of a scene](guide.md#colours
 ### Sound
 
 The sounds of a scene play when **Play sound** is on, also those that a script starts. Scenes that react to music follow what goes to the speakers.
+
+A sound of a 3D scene may be placed (**Spatialization**): it gets quieter with the distance from the camera and comes more from one side than the
+other. Such a scene is drawn live. On Linux this needs `mpv`, as the part that draws the scene plays these sounds itself; without it, or while the
+scene plays as a video, they sound as all others do.
 
 ## What was compared and what is a guess
 
@@ -227,6 +235,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Camera shake | How far one step of the setting moves the picture |
 | Wide glow on Ultra | Its strength, matched on frames of one scene |
 | Swinging bones | How strong gravity, wind and a push from a script are |
+| Placed sounds | How loud they are at a distance and on each side. Wallpaper Engine does not publish it; we do what the sound library it uses, miniaudio, does by default, and take a missing `attenuation` and `mindistance` as 1. In flat scenes sounds are not placed |
 | Particles | Values that a file leaves out, such as how close a flock keeps. Which setting in the file gives them the colours of a picture, and that these tint the particle's own colour |
 | Particles and pictures with bones | They pass through them. Wallpaper Engine says that they can hit boxes around the bones, but with the one picture with bones that we tried they passed through there too, in a flat scene. A wallpaper where they do not is needed |
 | Particles in 3D scenes | That those out of a picture or a path fly off to all sides; that an axis is counted in the system's own directions and is its upright one when the file has none; that they turn to where the camera looks, not each to the camera itself |
@@ -238,6 +247,8 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles; that particles which only came out of a path stay behind when it moves; that models hide what is bent along a path in a 3D scene; what an automatic end does next to a point that is not automatic, and letters on a closed path. Place, length, soft edge and shape were compared with Wallpaper Engine under Proton on scenes of our own |
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
 | Materials | Which lamps are left out when more than 64 reach one thing: Wallpaper Engine drew 200 on one wall. That a picture turned by a script, and not in the file, stays flat |
+| Blending of effects by scripts | Three and more effects on one layer: with two it was compared. As in Wallpaper Engine, the blending of the last one does nothing, and `depthtest`, `depthwrite` and `cullmode` have nothing to change there |
+| A picture that is never wiped (`clearenabled: false`) | That depth is not wiped either. Wallpaper Engine draws by turns on two pictures of the window, so what moves leaves stripes there and an unbroken trail here |
 | Camera fade | One second each way |
 | Cameras that are layers | How a scene stores them and their paths; that they look along -z; that the front one is used when several are shown; that in a flat scene the place 0 0 shows the whole scene |
 | Lamps, shadows, fog | Values that a file leaves out, how soft shadows are on Ultra, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes. Where lamps shine, their kinds on models, and the pictures they throw were compared with frames of Wallpaper Engine under Proton on scenes of our own. Not compared: which lamps the fluid sees |

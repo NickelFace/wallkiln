@@ -124,6 +124,7 @@ At run time WallKiln needs, with Kubuntu package names:
 | Plasma 5 support QML | `qml6-module-org-kde-plasma-plasma5support` | pausing on battery and on the lock screen |
 | QtWebEngine QML | `qml6-module-qtwebengine` | web wallpapers (optional) |
 | pactl, parec | `pulseaudio-utils` | sound outputs, scenes and pages that react to sound (optional) |
+| mpv | `mpv` | placed sounds of 3D scenes (optional) |
 | zip, unzip | `zip`, `unzip` | export and import of ZIP archives (optional) |
 | kdialog | `kdialog` | file dialogs (optional) |
 | gio | `libglib2.0-bin` | Remove sends library copies to the trash (optional) |

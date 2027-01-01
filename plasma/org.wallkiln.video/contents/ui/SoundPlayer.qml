@@ -13,6 +13,8 @@ Item {
     property real volume: 1
     property bool paused: false
     property string output
+    // A scene drawn live plays its spatialised sounds itself: they are mute here.
+    property bool elsewhere: false
 
     SoundDevice {
         id: devices
@@ -126,6 +128,7 @@ Item {
                 loops: track.mode === "loop" && track.files.length === 1 ? MediaPlayer.Infinite : 1
                 audioOutput: AudioOutput {
                     device: devices.device
+                    muted: sounds.elsewhere && (track.modelData.spatial || false)
                     volume: Math.max(0, Math.min(1, (track.modelData.volume ?? 1) * sounds.volume))
                 }
                 onErrorOccurred: (error, message) => console.warn("WallKiln sound:", message)

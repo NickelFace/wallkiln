@@ -505,6 +505,20 @@ impl Gpu {
         unsafe { self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4) };
     }
 
+    /// The same onto another picture, whose opacity takes part like its colours do.
+    pub fn draw_onto(&self, program: glow::Program, target: Target, textures: &[Tex], blend: Blend) {
+        self.prepare(program, target, textures, blend);
+        // SAFETY: the quad belongs to this context.
+        unsafe {
+            if blend != Blend::Replace {
+                let (source, there, sum) = blend.sum();
+                self.gl.blend_equation(sum);
+                self.gl.blend_func(source, there);
+            }
+            self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
     /// Upload a model's triangles. `parts` lists attribute, size and offset in floats.
     pub fn mesh(&self, vertices: &[f32], stride: usize, parts: &[(u32, i32, usize)], indices: &[u32]) -> Result<MeshBuf> {
         let gl = &self.gl;
