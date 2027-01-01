@@ -106,7 +106,17 @@ pub fn apply_image(image: &Path) -> Result<()> {
 }
 
 /// The tray process reads the pauses from the settings itself.
-pub fn set_pauses(_battery: bool, _lock: bool) -> Result<()> {
+pub fn set_playback() -> Result<()> {
+    Ok(())
+}
+
+/// The tray's host asks whether another program is heard itself.
+pub fn set_hush(_on: bool) -> Result<()> {
+    Ok(())
+}
+
+/// The tray process reads what the rules for programs say itself.
+pub fn set_rules(_actions: &std::collections::BTreeMap<u32, crate::playback::Action>) -> Result<()> {
     Ok(())
 }
 

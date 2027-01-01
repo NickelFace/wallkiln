@@ -19,7 +19,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 | [Transitions](#transitions) | [Playlist](#playlist) | [Settings for others](#settings-for-others) | [Desktop widget](#desktop-widget) |
 | [Screensaver](#screensaver) | [Day and night](#day-and-night) | [Export](#export) | [Presets](#presets) |
 | [Pausing](#pausing-by-itself) | [Rules for programs](#rules-for-programs) | [Catalogue of your own](#a-catalogue-of-your-own) | [Export as a scene](#export-as-a-scene) |
-| [Sound](#sound) | | | |
+| [Sound](#sound) and [shortcuts](#keyboard-shortcuts) | | | |
 | [How a wallpaper is shown](#how-a-wallpaper-is-shown) | | | |
 | [Lights of the keyboard](#lights-of-the-keyboard) | | | |
 | [Games on the desktop](#games-on-the-desktop) | | | |
@@ -126,11 +126,26 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 ### Pausing by itself
 
 - **Problem:** A wallpaper that nobody sees still takes power and slows games.
-- **How it works:** It stops on a monitor that a maximized or full-screen window covers, and everywhere on battery and on the lock screen. The last picture stays.
-- **Use:** It is on. **Pause on battery** and **Pause when locked** in the settings turn two of them off. **Pause wallpapers** in the tray stops all.
-- **Example:** `wallkiln pause --toggle` on a keyboard shortcut.
-- **Limits:** A window that covers only a part of the monitor does not pause the wallpaper.
-- **Linux and Windows:** The same. On Windows a notification says when the battery is why.
+- **How it works:** For another window in front, a maximized one, a full-screen one, the battery and displays that are switched off you choose what
+  the wallpaper does: keeps playing, falls silent, pauses, or stops and frees its memory (its last picture stays). A window counts for its own screen or
+  for all of them. It can also fall silent while another program plays sound. The sound fades out and in.
+- **Use:** **Settings → Playback, rules and shortcuts…**. At first it pauses under maximized and full-screen windows, on battery and on the lock screen,
+  and plays on with the displays off. **Pause wallpapers** in the tray stops all.
+- **Example:** **Mute** when another window is in front, **Stop and free memory** when one is full screen.
+- **Limits:** Silence for other sounds needs the tray icon. It goes by the streams that play, so a program that keeps a silent stream open counts; name it
+  in the exceptions. **When the displays are off** has not
+  been tried on real hardware: they should be noticed within five seconds where the graphics driver reports it. One wallpaper across all displays is paused, not stopped.
+- **Linux and Windows:** On Windows a stopped wallpaper leaves the desktop's own picture in place of its last one, a live scene falls silent without a fade,
+  and none of this has been tried by a person there.
+
+### Keyboard shortcuts
+
+- **Problem:** Pausing or changing the wallpaper should not need the window.
+- **How it works:** Keys that work in every program: pause, sound, next wallpaper, a wallpaper, a playlist, a profile. The tray icon takes them.
+- **Use:** **Settings → Playback, rules and shortcuts… → Keyboard shortcuts**. On Plasma they are also listed in System Settings, Shortcuts, under WallKiln.
+- **Example:** `Ctrl+Alt+P` for pause or play.
+- **Limits:** Only while the tray icon runs. A key another program has taken is not given to WallKiln.
+- **Linux and Windows:** Plasma (KGlobalAccel) and Windows. On another Linux desktop, give the commands (`wallkiln pause --toggle`) to its own shortcuts.
 
 ### Sound
 
@@ -263,11 +278,12 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 ### Rules for programs
 
 - **Problem:** A game or a program for editing video needs the whole graphics card, or you want a calm wallpaper while you work.
-- **How it works:** The tray icon looks every three seconds which programs run. The first one of your list that runs decides.
-- **Use:** **Settings → While a program runs**: pause, or show another wallpaper.
-- **Example:** Pause for `blender`, and another wallpaper for `witcher3.exe`. See [the guide](guide.md#while-a-program-runs).
-- **Limits:** The rule counts for all displays together.
-- **Linux and Windows:** The same. On Linux, Windows games in Wine or Proton go by the name of their `.exe`.
+- **How it works:** A rule names a program, when it holds (the program runs, is in front, is maximized or full screen) and what happens: keep playing,
+  mute, pause, stop, or another wallpaper, playlist or profile. The first rule that holds on a screen counts there.
+- **Use:** **Settings → Playback, rules and shortcuts…**.
+- **Example:** Stop for `blender`, keep playing while your terminal is maximized, the playlist "Work" for your editor. See [the guide](guide.md#rules-for-programs).
+- **Limits:** Only while the tray icon runs. One rule at a time changes the wallpapers. A program that only runs counts for all screens.
+- **Linux and Windows:** Both. On Linux, Windows games in Wine or Proton go by the name of their `.exe`.
 
 ## Making and sharing
 

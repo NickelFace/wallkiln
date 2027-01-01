@@ -106,7 +106,32 @@ program = "blender"
 
 [[programs]]                        # or another one is shown
 program = "witcher3.exe"
-wallpaper = "/home/me/.local/share/wallkiln/library/Lagoon"
+wallpaper = "/home/me/.local/share/wallkiln/library/Lagoon"   # or playlist = "Work", or profile = "Evening"
+
+[[programs]]
+program = "konsole"
+when = "focused"                    # running (if left out), focused, maximized, fullscreen
+action = "keep"                     # keep, mute, pause (if left out), stop
+
+[playback]                          # what is left out stays as shown here
+focused = "keep"                    # keep, mute, pause, stop
+maximized = "pause"
+fullscreen = "pause"
+battery = "pause"                   # left out: as pause_on_battery says
+asleep = "keep"                     # the displays are switched off; not tried on real hardware
+all_screens = false                 # a window counts for every screen
+mute_for_audio = false              # silent while another program plays sound
+audio_except = ["discord"]
+fade_ms = 500                       # the sound fades out and in
+
+[[hotkeys]]
+action = "pause"                    # pause, mute, next, wallpaper, playlist, profile
+keys = "Ctrl+Alt+P"                 # empty on Plasma: chosen in System Settings
+
+[[hotkeys]]
+action = "playlist"
+target = "Work"                     # the playlist, the profile or the wallpaper folder
+keys = "Meta+Shift+W"
 ```
 
 ## Folders

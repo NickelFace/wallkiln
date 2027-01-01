@@ -74,7 +74,10 @@ Item {
             gather.restart()
     }
 
-    onChoiceChanged: change()
+    onChoiceChanged: {
+        kept = null
+        change()
+    }
 
     Timer {
         id: gather
@@ -259,7 +262,7 @@ Item {
     function load() {
         web.active = false
         alive.stop()
-        if (page === "")
+        if (page === "" || unloaded)
             return
         if (!webInside) {
             Qt.callLater(() => web.active = true)
@@ -385,6 +388,53 @@ Item {
 
     // Everything that plays stops together, over several monitors when all of them may.
     readonly property bool paused: span ? spanRests : resting
+
+    // The sound fades out before the pause and in after it: 0 to 1 of the volume.
+    property real gain: paused || desktop.silenced ? 0 : 1
+    Behavior on gain {
+        NumberAnimation { duration: root.desktop.playback.fade }
+    }
+    // What plays stands still: at once when there is nothing to fade.
+    readonly property bool halted: paused && (gain === 0 || volume <= 0 || follows)
+
+    // "Stop": what plays is ended and its memory freed, and its last picture stays. One wallpaper over all
+    // monitors only pauses.
+    readonly property bool stopWanted: desktop.stopped && !span && halted
+    property bool unloaded: false
+    property var kept: null
+
+    onStopWantedChanged: {
+        if (!stopWanted) {
+            grabbing.stop()
+            unloaded = false
+            return
+        }
+        grabbing.restart()
+        const asked = root.grabToImage(picture => {
+            if (root.stopWanted && !root.unloaded) {
+                root.kept = picture
+                grabbing.stop()
+                root.unloaded = true
+            }
+        })
+        if (!asked)
+            unloaded = true
+    }
+    // Nothing is drawn behind the lock screen, so no picture comes.
+    Timer {
+        id: grabbing
+
+        interval: 1500
+        onTriggered: root.unloaded = root.stopWanted
+    }
+    // The picture goes when the wallpaper shows itself again.
+    Timer {
+        interval: 8000
+        running: !root.unloaded && root.kept !== null
+        onTriggered: root.kept = null
+    }
+    onUnloadedChanged: load()
+    onDrawnChanged: if (drawn && !unloaded) kept = null
     readonly property bool liveShown: live.item !== null && live.item.running
 
     // What the wallpaper is drawn on: this monitor, or all of them.
@@ -409,10 +459,10 @@ Item {
         // Kept shown under a live scene, which covers it: hidden and shown
         // again, it was black until the scene's first frame.
         visible: root.page === ""
-        source: root.now.VideoUrl
+        source: root.unloaded ? "" : root.now.VideoUrl
         // Under a live scene the video only waits, in case the scene fails.
-        paused: root.paused || root.liveShown
-        volume: root.follows ? 0 : root.volume
+        paused: root.halted || root.liveShown
+        volume: root.follows ? 0 : root.volume * root.gain
         output: root.configuration.SoundOutput
         rate: root.look.rate ?? 1
         align: root.align
@@ -480,7 +530,7 @@ Item {
             origin.x: root.width / 2 - live.x
             xScale: root.turned
         }
-        active: root.hasLive && !root.off && !root.restarting
+        active: root.hasLive && !root.off && !root.restarting && !root.unloaded
         source: "LiveView.qml"
         onLoaded: {
             // First: one that follows starts no renderer.
@@ -490,12 +540,12 @@ Item {
             }
             item.program = Qt.binding(() => root.own("LiveProgram"))
             item.folder = Qt.binding(() => root.now.LiveScene)
-            item.paused = Qt.binding(() => root.paused)
+            item.paused = Qt.binding(() => root.halted)
             if ("stretched" in item)
                 item.stretched = Qt.binding(() => root.align === "stretch")
             // One built for an older WallKiln has no such property, and every sound plays here.
             if ("soundVolume" in item)
-                item.soundVolume = Qt.binding(() => sounds.item && !root.follows ? root.volume : 0)
+                item.soundVolume = Qt.binding(() => sounds.item && !root.follows ? root.volume * root.gain : 0)
         }
         onStatusChanged: if (status === Loader.Error) console.warn("WallKiln live: the org.wallkiln.live module is not available, showing the video")
     }
@@ -505,11 +555,12 @@ Item {
         id: sounds
 
         active: root.page === "" && root.now.Sound !== "" && root.volume > 0 && !root.follows && !root.off && !root.restarting
+            && !root.unloaded
         sourceComponent: SoundPlayer {
             description: root.now.Sound
-            volume: root.volume
+            volume: root.volume * root.gain
             output: root.configuration.SoundOutput
-            paused: root.paused
+            paused: root.halted
             elsewhere: live.item !== null && "soundVolume" in live.item && live.item.running
         }
     }
@@ -544,6 +595,7 @@ Item {
     Component.onCompleted: {
         // From here on `change` says when.
         now = chosen()
+        unloaded = stopWanted
         saySpan()
         load()
         sayHeard()
@@ -551,7 +603,7 @@ Item {
 
     // Of the screens with the same page one plays its music.
     property bool leads: true
-    readonly property bool unheard: volume <= 0 || paused || follows
+    readonly property bool unheard: volume <= 0 || halted || follows || (desktop.silenced && gain === 0)
 
     function sayHeard() {
         Heard.say(root, page, unheard, value => root.leads = value)
@@ -572,7 +624,7 @@ Item {
         onStatusChanged: if (status === Loader.Error) console.warn("WallKiln lights: the org.wallkiln.live module is not available")
         onLoaded: {
             item.target = root
-            item.paused = Qt.binding(() => root.paused || root.off)
+            item.paused = Qt.binding(() => root.halted || root.off)
             item.from = Qt.binding(() => "from " + (root.configuration.Monitor || "0") + " " + root.number + " " + root.own("Chosen"))
             item.wallkiln = Qt.binding(() => root.configuration.Program || "wallkiln")
         }
@@ -621,13 +673,21 @@ Item {
             item.source = Qt.binding(() => root.page)
             item.properties = Qt.binding(() => root.now.WebProperties)
             item.program = Qt.binding(() => root.own("LiveProgram"))
-            item.paused = Qt.binding(() => root.paused)
+            item.paused = Qt.binding(() => root.halted)
             // As on Windows: the page is heard while sound is on in WallKiln.
             item.muted = Qt.binding(() => root.unheard)
-            item.volume = Qt.binding(() => root.level)
+            item.volume = Qt.binding(() => root.level * root.gain)
             item.fps = Qt.binding(() => root.look.fps ?? 0)
             item.leads = Qt.binding(() => root.leads)
         }
+    }
+
+    // The last picture of a stopped wallpaper.
+    Image {
+        anchors.fill: parent
+        z: 60
+        visible: root.kept !== null
+        source: root.kept !== null ? root.kept.url : ""
     }
 
     // How to play, over the wallpaper until the next click.

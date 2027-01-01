@@ -21,6 +21,7 @@
 //! monitor, on battery and on the lock screen, as the settings say. Child
 //! processes run in a job object, so they end with the tray process.
 
+use crate::playback::{Action, Covering, Now};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -35,6 +36,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -480,27 +482,28 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
     Shown::read(before.clone())?.save()
 }
 
-/// The file names of all running programs.
-pub fn process_names() -> Vec<String> {
+/// Every running program: its number, that of the one that started it, and the name of its file.
+pub fn process_list() -> Vec<(u32, u32, String)> {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
-    let mut names = Vec::new();
+    let mut all = Vec::new();
     // SAFETY: the size is set as asked, the names end with a zero, and the handle is closed again.
     unsafe {
         let list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if list == INVALID_HANDLE_VALUE {
-            return names;
+            return all;
         }
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut more = Process32FirstW(list, &mut entry) != 0;
         while more {
             let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            names.push(String::from_utf16_lossy(&entry.szExeFile[..len]));
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            all.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
             more = Process32NextW(list, &mut entry) != 0;
         }
         CloseHandle(list);
     }
-    names
+    all
 }
 
 /// Whether one wallpaper is shown over all monitors.
@@ -631,11 +634,13 @@ fn class_name(window: HWND) -> String {
     String::from_utf16_lossy(&class[..n.max(0) as usize])
 }
 
-/// Which monitors have a maximised or full-screen window on them.
-fn covered(monitors: &[RECT]) -> Vec<bool> {
+/// For each monitor what kind of windows are on it, and for the rules for programs which they are.
+fn look(monitors: &[RECT]) -> (Vec<Covering>, BTreeMap<u32, Vec<crate::programs::Window>>) {
     struct Scan<'a> {
         monitors: &'a [RECT],
-        covered: Vec<bool>,
+        front: HWND,
+        covering: Vec<Covering>,
+        windows: BTreeMap<u32, Vec<crate::programs::Window>>,
     }
     unsafe extern "system" fn each(window: HWND, scan: LPARAM) -> BOOL {
         let scan = &mut *(scan as *mut Scan);
@@ -655,20 +660,33 @@ fn covered(monitors: &[RECT]) -> Vec<bool> {
         let mut r: RECT = std::mem::zeroed();
         GetWindowRect(window, &mut r);
         let zoomed = IsZoomed(window) != 0;
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, &mut pid);
         for (i, m) in scan.monitors.iter().enumerate() {
             let full = r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
             let centre = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
             let on = centre.0 >= m.left && centre.0 < m.right && centre.1 >= m.top && centre.1 < m.bottom;
-            if full || (zoomed && on) {
-                scan.covered[i] = true;
+            let found = Covering { focused: on && window == scan.front, maximized: zoomed && on, fullscreen: full && !zoomed };
+            if found == Covering::default() {
+                continue;
             }
+            let all = &mut scan.covering[i];
+            all.focused |= found.focused;
+            all.maximized |= found.maximized;
+            all.fullscreen |= found.fullscreen;
+            let Covering { focused, maximized, fullscreen } = found;
+            let window = crate::programs::Window { pid, app: String::new(), focused, maximized, fullscreen };
+            scan.windows.entry(i as u32).or_default().push(window);
         }
         TRUE
     }
-    let mut scan = Scan { monitors, covered: vec![false; monitors.len()] };
+    let windows = (0..monitors.len() as u32).map(|n| (n, Vec::new())).collect();
+    // SAFETY: only asks which window has the keyboard.
+    let front = unsafe { GetForegroundWindow() };
+    let mut scan = Scan { monitors, front, covering: vec![Covering::default(); monitors.len()], windows };
     // SAFETY: the callback only runs during the call.
     unsafe { EnumWindows(Some(each), &mut scan as *mut _ as LPARAM) };
-    scan.covered
+    (scan.covering, scan.windows)
 }
 
 fn same_rect(a: &RECT, b: &RECT) -> bool {
@@ -764,7 +782,45 @@ unsafe extern "system" fn wallpaper_proc(window: HWND, message: u32, w: WPARAM, 
             MoveWindow(child, 0, 0, width, height, 1);
         }
     }
+    if message == WM_POWERBROADCAST && w == PBT_POWERSETTINGCHANGE as usize {
+        let setting = &*(l as *const POWERBROADCAST_SETTING);
+        if setting.PowerSetting.data1 == CONSOLE_DISPLAY_STATE.data1 {
+            // 0: off, 1: on, 2: dimmed.
+            DISPLAY_OFF.store(setting.Data[0] == 0, Ordering::Relaxed);
+        }
+    }
     DefWindowProcW(window, message, w, l)
+}
+
+/// Whether Windows has switched the displays off to save power.
+static DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
+/// `GUID_CONSOLE_DISPLAY_STATE`.
+const CONSOLE_DISPLAY_STATE: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
+
+/// A hidden window that Windows tells when the displays are switched off and on.
+fn watch_the_display() -> Option<OwnedWindow> {
+    // SAFETY: a plain window of this thread, never shown, and a notification for it that ends with it.
+    unsafe {
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            wide(CLASS).as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null(),
+        );
+        if window.is_null() {
+            return None;
+        }
+        RegisterPowerSettingNotification(window, &CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+        Some(OwnedWindow(window))
+    }
 }
 
 fn register_class() {
@@ -817,6 +873,14 @@ impl Drop for OwnedWindow {
     }
 }
 
+/// Whether a wallpaper is to stand still and to be silent, and whether nobody sees it.
+#[derive(Clone, Copy, Default)]
+struct Asked {
+    paused: bool,
+    muted: bool,
+    out_of_sight: bool,
+}
+
 /// One wallpaper in one window behind the icons. Fields are dropped in
 /// order, so the view goes before its window.
 struct Slot {
@@ -825,6 +889,11 @@ struct Slot {
     rect: RECT,
     paused: bool,
     muted: bool,
+    /// What was last asked for, and how loud it is on the way there, 0 to 1.
+    asked: Asked,
+    gain: f64,
+    stepped: Instant,
+    fade: u32,
     /// How it is shown, as it was last told.
     dress: Dress,
     started: Instant,
@@ -1017,6 +1086,10 @@ impl Slot {
             rect,
             paused: false,
             muted,
+            asked: Asked { paused: false, muted, out_of_sight: false },
+            gain: 1.0,
+            stepped: Instant::now(),
+            fade: start.config.playback.fade_ms,
             started: Instant::now(),
             before: None,
             drawing: None,
@@ -1196,6 +1269,59 @@ impl Slot {
         }
     }
 
+    /// Pause and silence it, or let it play and be heard: the sound fades there over `fade` milliseconds, and
+    /// what is to pause does so at the end of it.
+    fn ask(&mut self, asked: Asked, fade: u32) {
+        self.asked = asked;
+        self.fade = fade;
+        self.settle(Instant::now());
+    }
+
+    fn settle(&mut self, now: Instant) {
+        let Asked { paused, muted, out_of_sight } = self.asked;
+        let target = if paused || muted { 0.0 } else { 1.0 };
+        let passed = now.duration_since(self.stepped).as_secs_f64();
+        self.stepped = now;
+        if self.gain != target {
+            // One that cannot be heard anyway has nothing to fade.
+            let at_once = self.fade == 0 || (target == 0.0 && (self.muted || self.paused));
+            // A step is never longer than a tick, or the first one after a long rest would be all of it.
+            let step = passed.min(0.05) * 1000.0 / f64::from(self.fade.max(1));
+            self.gain = if at_once {
+                target
+            } else if target > self.gain {
+                (self.gain + step).min(target)
+            } else {
+                (self.gain - step).max(target)
+            };
+            self.volume(self.gain);
+        }
+        let there = target == 1.0 || self.gain == 0.0;
+        if there {
+            self.mute(muted);
+        } else {
+            self.mute(false);
+        }
+        self.pause(paused && there, out_of_sight);
+    }
+
+    /// Its volume at `gain` of the volume the user gave it. A live scene is only silenced.
+    fn volume(&mut self, gain: f64) {
+        let full = self.dress.shown.volume / 100.0;
+        match &mut self.view {
+            View::Mpv { pipe, .. } => {
+                // mpv's steps are cubic, those of the slider are not.
+                let volume = (full * gain).cbrt() * 100.0;
+                mpv_command(pipe, &format!("{{\"command\":[\"set_property\",\"volume\",{volume:.1}]}}"));
+            }
+            View::Web(web) => web.level(full * gain),
+            View::Live { .. } => {}
+        }
+        if let Some(before) = &mut self.before {
+            before.volume(gain);
+        }
+    }
+
     /// The window was lost (Explorer restarted), or what plays in it ended.
     fn broken(&mut self) -> bool {
         // SAFETY: only asks whether the handle is still a window.
@@ -1221,6 +1347,7 @@ impl Slot {
     /// `false` when the view has died.
     fn tick(&mut self, now: Instant) -> bool {
         self.come_forward();
+        self.settle(now);
         match &mut self.view {
             View::Web(web) => web.tick(now),
             _ => true,
@@ -1294,6 +1421,7 @@ enum Why {
     User,
     Program,
     Battery,
+    Asleep,
     Locked,
 }
 
@@ -1303,6 +1431,7 @@ impl Why {
             Why::User => "the user paused them",
             Why::Program => "a program with a rule in the settings runs",
             Why::Battery => "the computer runs on battery",
+            Why::Asleep => "the displays are switched off",
             Why::Locked => "the screen is locked",
         }
     }
@@ -1377,9 +1506,77 @@ impl Host {
         let every = monitors;
         let whole = if shown.span { around(&every) } else { None };
         let monitors = whole.map_or_else(|| every.clone(), |whole| vec![whole]);
+        let config = &self.settings.config;
+        let locked = config.pause_on_lock && locked();
+        let battery = on_battery();
+        let asleep = DISPLAY_OFF.load(Ordering::Relaxed);
+        // For checking wallpapers behind windows: WALLKILN_KEEP_PLAYING=1 never looks at the windows.
+        let keep_playing = std::env::var_os("WALLKILN_KEEP_PLAYING").is_some_and(|v| v == "1");
+        let (covering, windows) = if keep_playing || self.front.is_some() {
+            (vec![Covering::default(); every.len()], (0..every.len() as u32).map(|n| (n, Vec::new())).collect())
+        } else {
+            look(&every)
+        };
+        crate::programs::saw_windows(windows);
+        let any = covering.iter().fold(Covering::default(), |all, c| Covering {
+            focused: all.focused || c.focused,
+            maximized: all.maximized || c.maximized,
+            fullscreen: all.fullscreen || c.fullscreen,
+        });
+        let rules = crate::programs::actions();
+        let of = |screen: usize| {
+            let rule = rules.get(&(screen as u32)).or_else(|| rules.get(&crate::programs::EVERY_SCREEN)).copied();
+            let now = Now {
+                windows: if config.playback.all_screens { any } else { covering[screen] },
+                rule,
+                user_paused: paused_by_user,
+                battery,
+                locked,
+                asleep,
+                others_heard: crate::hush::on(),
+            };
+            let hidden = !config.playback.all_screens && (covering[screen].maximized || covering[screen].fullscreen);
+            (now.action(&config.playback, config.pause_on_battery), hidden || locked || asleep)
+        };
+        // One wallpaper over all monitors rests only when nobody sees any part of it.
+        let states: Vec<(Action, bool)> = if whole.is_some() {
+            let all = (0..every.len()).map(of);
+            vec![all.reduce(|a, b| (a.0.min(b.0), a.1 && b.1)).unwrap_or((Action::Keep, false))]
+        } else {
+            (0..every.len()).map(of).collect()
+        };
+        // Why all of them stand still, if it is not the windows.
+        let still = !states.is_empty() && states.iter().all(|(a, _)| *a >= Action::Pause);
+        let why = if locked {
+            Some(Why::Locked)
+        } else if paused_by_user {
+            Some(Why::User)
+        } else if !still {
+            None
+        } else if battery && config.playback.on_battery(config.pause_on_battery) >= Action::Pause {
+            Some(Why::Battery)
+        } else if asleep && config.playback.asleep >= Action::Pause {
+            Some(Why::Asleep)
+        } else {
+            crate::programs::pausing().map(|_| Why::Program)
+        };
+        if why != self.why {
+            match why {
+                Some(why) => log::info!("tray: every wallpaper pauses: {}", why.text()),
+                None => log::info!("tray: the wallpapers go on"),
+            }
+            self.why = why;
+        }
         self.slots.resize_with(monitors.len().max(self.slots.len()), || None);
         self.slots.truncate(monitors.len());
         for (i, rect) in monitors.iter().enumerate() {
+            // Stopped: what played ends and gives its memory back; Windows shows the desktop's own picture.
+            if states.get(i).is_some_and(|(a, _)| *a == Action::Stop) {
+                if self.slots[i].take().is_some() {
+                    log::info!("tray: screen {}: stopped", i + 1);
+                }
+                continue;
+            }
             let dress = Dress {
                 shown: shown.chosen_for(i as u32).map_or_else(crate::showing::Showing::shared, |f| crate::showing::Showing::of(&f)),
                 // One over all screens is never turned.
@@ -1449,48 +1646,19 @@ impl Host {
             }
         }
         let config = &self.settings.config;
-        let locked = config.pause_on_lock && locked();
-        let why = if locked {
-            Some(Why::Locked)
-        } else if paused_by_user {
-            Some(Why::User)
-        } else if crate::programs::pausing().is_some() {
-            Some(Why::Program)
-        } else if config.pause_on_battery && on_battery() {
-            Some(Why::Battery)
-        } else {
-            None
-        };
-        if why != self.why {
-            match why {
-                Some(why) => log::info!("tray: every wallpaper pauses: {}", why.text()),
-                None => log::info!("tray: the wallpapers go on"),
-            }
-            self.why = why;
-        }
-        let everywhere = why.is_some();
-        // For checking wallpapers behind windows: WALLKILN_KEEP_PLAYING=1 never pauses for a covering window.
-        let keep_playing = std::env::var_os("WALLKILN_KEEP_PLAYING").is_some_and(|v| v == "1");
-        let covering = if keep_playing || self.front.is_some() {
-            vec![false; monitors.len()]
-        } else if whole.is_some() {
-            // It rests only when nobody sees any part of it.
-            vec![covered(&every).iter().all(|c| *c)]
-        } else {
-            covered(&every)
-        };
         let mut screens = Vec::new();
-        for (n, (slot, covered)) in self.slots.iter_mut().zip(covering).enumerate() {
+        for (n, (slot, (action, out_of_sight))) in self.slots.iter_mut().zip(states).enumerate() {
             // One wallpaper over all monitors has one sound.
             let quiet = !config.sound || (whole.is_none() && config.muted_screens.contains(&(n as u32)));
             let mut page = None;
             if let Some(slot) = slot {
-                slot.pause(everywhere || covered, covered || locked);
+                let paused = action >= Action::Pause;
                 // A page paused in view is not asleep: its timers might still play something.
-                let silent = matches!(slot.view, View::Web(_)) && (everywhere || covered);
-                slot.mute(quiet || silent);
+                let silent = matches!(slot.view, View::Web(_)) && paused;
+                let muted = quiet || silent || action == Action::Mute;
+                slot.ask(Asked { paused, muted, out_of_sight }, config.playback.fade_ms);
                 if let (View::Web(_), Show::Page { page: file, .. }) = (&slot.view, &slot.show) {
-                    page = Some((file.clone(), quiet || everywhere || covered));
+                    page = Some((file.clone(), quiet || action >= Action::Mute));
                 }
             }
             screens.push(page);
@@ -1793,6 +1961,8 @@ pub fn run_host() -> Result<()> {
     }
     crate::win_web::init_thread();
     register_class();
+    let _display = watch_the_display();
+    let mut keys = crate::hotkeys::Registered::default();
     // Unpacked now, so that the first wallpaper does not wait for it.
     let _ = bundled("mpv");
     if let Some(shown) = shown_text() {
@@ -1849,6 +2019,9 @@ pub fn run_host() -> Result<()> {
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_HOTKEY {
+                    keys.pressed(msg.wParam);
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -1887,6 +2060,7 @@ pub fn run_host() -> Result<()> {
                 pause.set_text(if paused_by_user { t!("Resume wallpapers") } else { t!("Pause wallpapers") });
             }
             host.update(paused_by_user);
+            keys.refresh(&host.settings.config.hotkeys);
             // It reads several files, so not as often as the rest.
             if more_read.elapsed() > Duration::from_secs(3) {
                 if screens.0.elapsed() > Duration::from_secs(30) {
@@ -2022,7 +2196,7 @@ fn tell_of_battery() {
         let told = toast(
             "battery",
             t!("Wallpapers are paused on battery"),
-            t!("They go on when the charger is plugged in. To keep them playing, turn off Pause on battery in Settings."),
+            t!("They go on when the charger is plugged in. To keep them playing, change On battery in Settings, Playback and rules."),
             crate::desktop::open_window,
         );
         if let Err(e) = told {

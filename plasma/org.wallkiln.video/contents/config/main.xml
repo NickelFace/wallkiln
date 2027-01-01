@@ -41,6 +41,17 @@
     <entry name="Paused" type="String">
       <default>0</default>
     </entry>
+    <!-- `[playback]` (playback.rs) as JSON; empty: as usual. What a rule for a program says of this screen,
+         and "1" while another program is heard. -->
+    <entry name="Playback" type="String">
+      <default></default>
+    </entry>
+    <entry name="Rule" type="String">
+      <default></default>
+    </entry>
+    <entry name="Hush" type="String">
+      <default></default>
+    </entry>
     <entry name="Rules" type="String">
       <default></default>
     </entry>

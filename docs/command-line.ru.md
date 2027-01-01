@@ -106,7 +106,32 @@ program = "blender"
 
 [[programs]]                        # или показаны другие
 program = "witcher3.exe"
-wallpaper = "/home/me/.local/share/wallkiln/library/Lagoon"
+wallpaper = "/home/me/.local/share/wallkiln/library/Lagoon"   # или playlist = "Работа", или profile = "Вечер"
+
+[[programs]]
+program = "konsole"
+when = "focused"                    # running (если не указано), focused, maximized, fullscreen
+action = "keep"                     # keep, mute, pause (если не указано), stop
+
+[playback]                          # пропущенное остаётся как здесь
+focused = "keep"                    # keep, mute, pause, stop
+maximized = "pause"
+fullscreen = "pause"
+battery = "pause"                   # не указано: как говорит pause_on_battery
+asleep = "keep"                     # экраны выключены; вживую не проверено
+all_screens = false                 # окно действует на все экраны
+mute_for_audio = false              # без звука, пока звучит другая программа
+audio_except = ["discord"]
+fade_ms = 500                       # затухание и возврат звука
+
+[[hotkeys]]
+action = "pause"                    # pause, mute, next, wallpaper, playlist, profile
+keys = "Ctrl+Alt+P"                 # пусто на Plasma: назначается в Параметрах системы
+
+[[hotkeys]]
+action = "playlist"
+target = "Work"                     # плейлист, профиль или папка обоев
+keys = "Meta+Shift+W"
 ```
 
 ## Папки

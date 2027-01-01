@@ -180,14 +180,23 @@ it. With a wallpaper on two screens at once, the last values kept for it count o
 The tray's menu also has **Pause wallpapers**. The same from a terminal or a keyboard shortcut of your desktop:
 `wallkiln pause --toggle`, `wallkiln mute --toggle` and `wallkiln next` ([all commands](command-line.md)).
 
-## While a program runs
+## Rules for programs
 
-**Settings → While a program runs** has a list of programs. Choose one that runs now or type the name of its file, then say what
-happens: the wallpapers pause, or another wallpaper of your library is shown on every screen. When the program ends, the
-wallpapers go on, or those from before come back. A wallpaper you chose in the meantime stays.
+**Settings → Playback, rules and shortcuts…** has a list of rules. Choose a program that runs now or type the name of its file, then when the rule holds
+(it runs, is in front, is maximized, is full screen) and what happens: the wallpaper keeps playing, falls silent, pauses, stops and frees its memory, or
+another wallpaper, playlist or profile of yours is shown. When the rule ends, the wallpapers go on, or those from before come back. A wallpaper you chose
+in the meantime stays.
 
-The first program of the list that runs counts. The tray icon looks every three seconds, so the rules work while it runs. The
-playlist waits as long as a rule holds. Windows games in Wine or Proton go by the name of their `.exe`.
+The first rule of the list that holds on a screen counts there. A rule about a window holds on the screen of the window (or on all screens, if **A window
+counts for** says so) and takes the place of what is set for windows in general, so **Keep playing** excepts a program from pausing. The tray icon looks
+every three seconds, every second when a rule is about windows, so the rules work while it runs. Windows games in Wine or Proton go by the name of their
+`.exe`.
+
+## Keyboard shortcuts
+
+Under **Keyboard shortcuts** in the same window, choose what a key does and type it, such as `Ctrl+Alt+P`. A letter or a digit needs Ctrl, Alt or Meta;
+F1 to F12 may stand alone. On Plasma the actions are also in System Settings, Shortcuts, under WallKiln, and a key left empty here can be chosen there.
+The button with ⌘ copies the command that does the same, for a shortcut of another desktop.
 
 ## Exporting
 
@@ -213,7 +222,7 @@ signature fits the key built into WallKiln.
 | Sound output | Where it plays |
 | Wallpapers listen to, Noise threshold | The output or microphone that moves spectrum wallpapers, and how loud sound has to be |
 | Album covers from the internet | On Linux: fetch covers that a player such as Spotify names by an https address |
-| Pause on battery, Pause when locked | Save power. A paused wallpaper keeps its last picture; on Windows a notification says when the battery is why |
+| Playback, rules and shortcuts | What the wallpapers do under other windows, on battery, on the lock screen, with the displays off and while other programs are heard; [rules for programs](#rules-for-programs) and [keys](#keyboard-shortcuts) |
 | Scene smoothness, Scene size | How scenes are rendered: 30 or 60 fps, and the longer side in pixels |
 | Scenes in Ultra quality | Wide glow in HDR scenes, softer shadows and darker corners in 3D scenes. Needs more from the graphics card. Off at first. See [Scenes](scenes.md) |
 | Keep rendered scenes | How much disk space their videos may take |
@@ -228,7 +237,7 @@ signature fits the key built into WallKiln.
 | Duplicates | Find wallpapers that are in the library twice, or in Steam too. After each download and import WallKiln itself puts second copies inside the library into the trash; copies of what Steam has are only listed here |
 | AI assistants | See [AI assistants](ai-assistants.md) |
 
-A wallpaper also pauses while a maximized or full-screen window covers its monitor.
+At first a wallpaper pauses while a maximized or full-screen window covers its monitor, on battery and on the lock screen. What to do while the displays are switched off can be chosen too; at first nothing changes, and this condition has not been tried on real hardware.
 
 ## Updates
 

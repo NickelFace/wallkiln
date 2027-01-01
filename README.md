@@ -24,8 +24,9 @@ The [documentation](docs/README.md) ([по-русски](docs/README.ru.md)) has
 ## What it does
 
 - **Video wallpapers** through its own Plasma wallpaper plugin, so desktop icons stay visible. Playback
-  pauses while a maximized or fullscreen window covers that monitor, on battery and on the lock screen
-  (both can be switched off in Settings). It can also pause, or show another wallpaper, while a program you chose runs.
+  pauses while a maximized or fullscreen window covers that monitor, on battery and on the lock screen. What happens then,
+  and with another window in front, is yours to choose, as are rules for programs, silence while other programs are heard
+  and keyboard shortcuts.
 - **Animated scenes.** Image layers, effect shaders and particle systems from a `scene.pkg` are rendered
   headless with OpenGL and baked into a short looping video (30 or 60 fps, up to 3840 px), which then
   plays like any other video.
@@ -189,7 +190,7 @@ monitor (the `WorkerW` window Explorer makes for wallpapers) and shows the wallp
   to `wallkiln.exe`.
 - `wallkiln.exe gui` opens the library. The first wallpaper you apply starts the tray process,
   which keeps the wallpapers on screen. It pauses a monitor while a maximized or fullscreen window covers
-  it, and every monitor on battery and on the lock screen when Settings say so.
+  it, and every monitor on battery and on the lock screen, unless Settings say otherwise.
 - A web page sees only its own files. "Let this page use the internet" in its settings (or
   `wallkiln run FOLDER --allow-internet`) lets that one page reach https sites, in a browser profile of
   its own; the sites then see your address.

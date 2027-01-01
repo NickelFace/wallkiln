@@ -798,6 +798,11 @@ impl Web {
         }
     }
 
+    /// How loud the page's own sounds are, 0 to 1: for fading out and in.
+    pub fn level(&self, volume: f64) {
+        self.run(&format!("if (window.wallkilnLevel) window.wallkilnLevel({volume:.3});"));
+    }
+
     pub fn mute(&self, muted: bool) {
         // SAFETY: COM call on a live view.
         unsafe {

@@ -35,7 +35,8 @@ const OWN: [&str; 16] = [
     "Look",
 ];
 
-const FILES: [(&str, &str); 32] = [
+const FILES: [(&str, &str); 33] = [
+    ("contents/ui/Playback.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Playback.js")),
     ("contents/ui/Part.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Part.qml")),
     ("contents/ui/FrameLights.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/FrameLights.qml")),
     ("contents/ui/Parts.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Parts.js")),
@@ -397,7 +398,7 @@ pub fn snapshot() -> Result<serde_json::Value> {
 }
 
 /// What the user can change while another wallpaper is shown: not brought back.
-const SETTINGS: [&str; 6] = ["Volume", "SoundOutput", "PauseOnBattery", "PauseOnLock", "Paused", "Words"];
+const SETTINGS: [&str; 9] = ["Volume", "SoundOutput", "PauseOnBattery", "PauseOnLock", "Paused", "Words", "Playback", "Rule", "Hush"];
 
 /// The desktops of `before` to bring back: those that `now` still show what
 /// they did `after` the change, and not what the user chose since.
@@ -426,7 +427,8 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
     }
     let (volume, output) = sound_settings();
     let (battery, lock, paused) = pause_settings();
-    let flipped = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().flipped_screens;
+    let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+    let flipped = config.flipped_screens.clone();
     let mut script = String::new();
     for d in back {
         let mut values = d["values"].as_object().cloned().unwrap_or_default();
@@ -438,7 +440,9 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
         values.retain(|k, _| !SETTINGS.contains(&k.as_str()) && !of_now(k));
         if d["plugin"] == PLUGIN {
             let settings = [volume, &output, battery, lock, paused, &words()].map(serde_json::Value::from);
+            // The rest (`Rule`, `Hush`) stays as the desktop has it now.
             values.extend(SETTINGS.map(str::to_owned).into_iter().zip(settings));
+            values.insert("Playback".into(), playback_settings(&config).1.into());
         }
         // JSON is safe JavaScript.
         script.push_str(&format!(
@@ -491,11 +495,11 @@ fn sound_settings() -> (&'static str, String) {
 }
 
 /// Whether to pause on battery and while the screen is locked, as the plugin reads them.
-/// The third says whether the user, or a rule for a program, paused the wallpapers.
+/// The third says whether the user paused the wallpapers.
 fn pause_settings() -> (&'static str, &'static str, &'static str) {
     let cfg = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
     let flag = |on: bool| if on { "1" } else { "0" };
-    (flag(cfg.pause_on_battery), flag(cfg.pause_on_lock), flag(cfg.paused || crate::programs::pausing().is_some()))
+    (flag(cfg.pause_on_battery), flag(cfg.pause_on_lock), flag(cfg.paused))
 }
 
 /// Pause or play every desktop that shows our plugin, at once.
@@ -511,7 +515,6 @@ pub fn set_paused(paused: bool) -> Result<()> {
     Ok(())
 }
 
-/// Change the pauses on every desktop that shows our plugin, at once.
 /// The words of the plugin's menu and of the game window in WallKiln's
 /// language, keyed by the English ones the QML has.
 pub fn words() -> String {
@@ -591,17 +594,59 @@ pub fn set_words() -> Result<()> {
     Ok(())
 }
 
-pub fn set_pauses(battery: bool, lock: bool) -> Result<()> {
+/// How the plugin is told of `[playback]`, and whether to pause while locked.
+fn playback_settings(config: &crate::config::Config) -> (&'static str, String, String) {
+    let watch = config.programs.iter().any(|r| r.when != crate::config::When::Running);
+    let program = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let lock = if config.pause_on_lock { "1" } else { "0" };
+    (lock, config.playback.told(config.pause_on_battery, watch), program)
+}
+
+/// Tell every desktop that shows our plugin how to behave under windows, on battery and so on, at once.
+pub fn set_playback() -> Result<()> {
     if !is_plasma() {
         return Ok(());
     }
-    let flag = |on: bool| if on { "1" } else { "0" };
+    let config = crate::config::Config::load(&crate::config::Config::system_path())?;
+    let (lock, playback, program) = playback_settings(&config);
+    let (playback, program) = (serde_json::to_string(&playback)?, serde_json::to_string(&program)?);
     evaluate(&format!(
         "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
            d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
-           d.writeConfig('PauseOnBattery', '{}'); d.writeConfig('PauseOnLock', '{}'); }}",
-        flag(battery),
-        flag(lock)
+           d.writeConfig('PauseOnLock', '{lock}'); d.writeConfig('Program', {program}); d.writeConfig('Playback', {playback}); }}"
+    ))?;
+    Ok(())
+}
+
+/// What the rules for programs say of each screen ([`crate::programs::EVERY_SCREEN`]: of all).
+pub fn set_rules(actions: &std::collections::BTreeMap<u32, crate::playback::Action>) -> Result<()> {
+    if !is_plasma() {
+        return Ok(());
+    }
+    evaluate(&rules_script(actions))?;
+    Ok(())
+}
+
+fn rules_script(actions: &std::collections::BTreeMap<u32, crate::playback::Action>) -> String {
+    let every = actions.get(&crate::programs::EVERY_SCREEN).map_or("", |a| a.word());
+    let screens: serde_json::Map<String, serde_json::Value> =
+        actions.iter().filter(|(n, _)| **n != crate::programs::EVERY_SCREEN).map(|(n, a)| (n.to_string(), a.word().into())).collect();
+    format!(
+        "const rules = {rules}; for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; d.writeConfig('Rule', rules[d.screen] || '{every}'); }}",
+        rules = serde_json::Value::Object(screens)
+    )
+}
+
+/// Whether another program is heard now, so the wallpapers are to be silent.
+pub fn set_hush(on: bool) -> Result<()> {
+    if !is_plasma() {
+        return Ok(());
+    }
+    evaluate(&format!(
+        "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; d.writeConfig('Hush', '{}'); }}",
+        if on { "1" } else { "0" }
     ))?;
     Ok(())
 }
@@ -1077,6 +1122,7 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
     let time = config.transition_ms.to_string();
     let (lights, program) = light_settings(&config);
     let look = chosen_look();
+    let playback = playback_settings(&config).1;
     // The transition is told first: it holds back what follows.
     let shared = [
         ("TransitionTime", &time[..]),
@@ -1087,6 +1133,7 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
         ("Lights", lights),
         ("Monitor", ""),
         ("Program", &program),
+        ("Playback", &playback),
         ("Look", &look),
         ("Image", ""),
     ];
@@ -1338,6 +1385,16 @@ mod tests {
         let s = wallpaper_script("org.kde.image", "Image", "file:///a.png", Some(1));
         assert!(s.contains("d.wallpaperPlugin = 'org.kde.image'"));
         assert!(s.contains("d.screen == 1"));
+    }
+
+    #[test]
+    fn rules_are_written_by_screen() {
+        use crate::playback::Action;
+        let some = std::collections::BTreeMap::from([(1, Action::Stop)]);
+        let s = rules_script(&some);
+        assert!(s.contains(r#"const rules = {"1":"stop"};"#) && s.contains("rules[d.screen] || ''"), "{s}");
+        let every = std::collections::BTreeMap::from([(crate::programs::EVERY_SCREEN, Action::Keep)]);
+        assert!(rules_script(&every).contains("rules[d.screen] || 'keep'"));
     }
 
     #[test]

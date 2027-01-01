@@ -262,7 +262,7 @@ fn repoint_file(file: &Path, moved: &[(PathBuf, PathBuf)]) -> Result<()> {
 
 /// The settings with every wallpaper named in them at its new place: the
 /// playlists and what single wallpapers have of their own there, the
-/// timetable, the program rules and the lights.
+/// timetable, the program rules, the shortcuts and the lights.
 fn repoint_config(config: &crate::config::Config, moved: &[(PathBuf, PathBuf)]) -> Result<crate::config::Config> {
     let mut value = serde_json::to_value(config)?;
     repoint(&mut value, moved);
@@ -449,7 +449,12 @@ mod tests {
             playlist: list(""),
             playlists: vec![list("work")],
             schedule: vec![Slot { from: 480, to: 600, wallpaper: Some(old.clone()), ..Default::default() }],
-            programs: vec![ProgramRule { program: "game".into(), wallpaper: Some(old.clone()) }],
+            programs: vec![ProgramRule { program: "game".into(), wallpaper: Some(old.clone()), ..Default::default() }],
+            hotkeys: vec![crate::hotkeys::Hotkey {
+                action: "wallpaper".into(),
+                target: old.to_string_lossy().into_owned(),
+                keys: String::new(),
+            }],
             lights_off: vec![old.clone()],
             ..Default::default()
         };
@@ -462,6 +467,7 @@ mod tests {
         assert_eq!((moved.schedule[0].from, moved.schedule[0].to), (480, 600));
         assert_eq!(moved.schedule[0].wallpaper.as_ref(), Some(&new));
         assert_eq!(moved.programs[0].wallpaper.as_ref(), Some(&new));
+        assert_eq!(moved.hotkeys[0].target, new.to_string_lossy());
         assert_eq!(moved.lights_off, [new]);
     }
 

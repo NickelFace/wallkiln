@@ -107,7 +107,8 @@ fn watch_for(minutes: u32) -> Result<()> {
 /// Not while the wallpapers are paused, and not on battery when they pause there.
 fn may_show() -> bool {
     let config = settings();
-    !config.paused && crate::programs::pausing().is_none() && !(config.pause_on_battery && on_battery())
+    let battery = config.playback.on_battery(config.pause_on_battery) >= crate::playback::Action::Pause;
+    !config.paused && crate::programs::pausing().is_none() && !(battery && on_battery())
 }
 
 fn on_battery() -> bool {
