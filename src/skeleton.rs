@@ -6,12 +6,13 @@
 //! After the meshes of a `.mdl` file come blocks, each with a tag, a four digit version, a NUL and where the block ends in
 //! the file:
 //! - `MDLS`, the bones: for each its name, a kind, its parent, a 4×4 matrix (where it was when the mesh was bound to it, seen
-//!   from its parent) and the settings of its physics as JSON. Then where the bones rest, if that is not where they were bound,
-//!   boxes around what each one moves, the order of the bones, and how deep each one is (neither is used here);
+//!   from its parent) and the settings of its physics as JSON. Then the points that limbs go by (`goals`), where the bones rest, if
+//!   that is not where they were bound, the limbs (`limbs`), boxes around what each one moves, the order in which pictures draw what follows each bone, and the depths that order comes
+//!   from: 100 more for every bone, and what the editor was told besides. The deepest is the lowest and drawn first;
 //! - `MDAT`, the places other layers may be fixed to: the number of a bone, a name and a matrix seen from that bone;
 //! - `MDLA`, the animations: for every bone its position, angles and size in each frame, then the same for the points that
-//!   limbs reach for, then opacities of the bones, weights of blend shapes, a box, depths of the bones (only the box is in every
-//!   file, and none of these is used here) and events;
+//!   limbs go by, then opacities of the bones, weights of blend shapes (`morph.rs`), a box, what the depths of the bones
+//!   change by (only the box is in every file) and events;
 //! - `MDLE`, one more matrix for every bone: where the parts of a picture lay before they were put together in the editor.
 //!   The mesh is bound to the bones of `MDLS` and every animation begins there, so this changes nothing in the picture.
 //!
@@ -21,6 +22,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 use crate::model::{self, Mat, Reader};
+use crate::morph::{self, Shapes};
 use crate::sway::Sway;
 use crate::swing::Swing;
 use crate::we::{numbers, plain};
@@ -35,6 +37,8 @@ pub struct Bone {
     pub unbind: Mat,
     /// Where it is while nothing moves it.
     rest: Pose,
+    /// Pictures draw what follows a bone with a higher number later.
+    pub depth: i32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -54,8 +58,14 @@ struct Animation {
     frames: u32,
     /// For each bone, its pose in every frame, and mostly in the one after the last.
     tracks: Vec<Vec<Pose>>,
-    /// For each limb, the point it reaches for, seen from the whole.
+    /// The same for each point of `Skeleton::goals`, seen from the whole.
     goals: Vec<Vec<Pose>>,
+    /// For each bone how opaque it is in every frame; empty when the animation does not change that.
+    opacities: Vec<Vec<f32>>,
+    /// For each bone what its depth changes by; empty as above.
+    depths: Vec<Vec<f32>>,
+    /// Blend shapes it moves: the mesh, the shape and its weight in every frame.
+    weights: Vec<(usize, usize, Vec<f32>)>,
     /// Frames at which scripts hear a name.
     events: Vec<(f32, String)>,
 }
@@ -76,10 +86,23 @@ pub struct Skeleton {
     /// How bones swing by themselves, in a picture and in space.
     pub swings: Vec<Option<Swing>>,
     pub sways: Vec<Option<Sway>>,
-    /// The last bones of limbs that reach for a point, and how many bones above take part.
-    limbs: Vec<(usize, usize)>,
+    /// The points that limbs reach for or bend to, where they are while nothing moves them.
+    goals: Vec<Pose>,
+    limbs: Vec<Limb>,
     /// Some limbs have no point to reach for: they only follow the others here.
     pub chains: bool,
+    /// The blend shapes of every mesh of the file.
+    pub shapes: Vec<Shapes>,
+}
+
+/// Bones in a row that bend so that the last one gets to a point.
+struct Limb {
+    bones: Vec<usize>,
+    /// The places of that point and of the one that says which way it bends among `Skeleton::goals`.
+    goal: usize,
+    hint: Option<usize>,
+    /// Turns the last bone to the point once it is out of reach, all the way from this far on.
+    turns: Option<f32>,
 }
 
 /// What a script does with the bones of a layer.
@@ -93,6 +116,8 @@ pub enum Order {
     Push(Option<usize>, [f32; 3], [f32; 3]),
     /// A bone, or all, hang still again.
     Still(Option<usize>),
+    /// The weights of blend shapes in this picture only, by their places in `Skeleton::shape_names`.
+    Weigh(Vec<(usize, f32)>),
 }
 
 /// An animation that a scene plays on a skeleton.
@@ -132,7 +157,7 @@ impl Play {
 }
 
 /// The place after the tag, its version and its NUL, where the block ends, and the version.
-fn block(data: &[u8], tag: &[u8; 4], from: usize) -> Option<(usize, usize, u32)> {
+pub fn block(data: &[u8], tag: &[u8; 4], from: usize) -> Option<(usize, usize, u32)> {
     let at = from + data.get(from..)?.windows(9).position(|w| w.starts_with(tag) && w[4..8].iter().all(u8::is_ascii_digit) && w[8] == 0)?;
     let version = std::str::from_utf8(&data[at + 4..at + 8]).ok()?.parse().ok()?;
     let end = u32::from_le_bytes(data.get(at + 9..at + 13)?.try_into().ok()?) as usize;
@@ -276,9 +301,35 @@ fn track(r: &mut Reader) -> Result<Vec<Pose>> {
     (0..size / 36).map(|_| floats(r)).collect()
 }
 
-/// One animation, if a whole one for `bones` bones begins here. `before` are those already read: an animation cut out of one
+/// So many bytes of numbers as come next says.
+fn curve(r: &mut Reader) -> Result<Vec<f32>> {
+    let size = r.u32()? as usize;
+    let all: Vec<f32> = r.bytes(size)?.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+    if all.is_empty() || all.iter().any(|v| !v.is_finite()) {
+        bail!("a curve of an animation is broken");
+    }
+    Ok(all)
+}
+
+/// What an animation says of every bone, if it says something: a curve for each.
+fn curves(r: &mut Reader, bones: usize) -> Result<Vec<Vec<f32>>> {
+    if !r.flag()? {
+        return Ok(Vec::new());
+    }
+    (0..bones).map(|_| r.u32().and_then(|_| curve(r))).collect()
+}
+
+/// What is known of a model file before its animations are read.
+struct Known {
+    version: u32,
+    bones: usize,
+    meshes: usize,
+    goals: usize,
+}
+
+/// One animation, if a whole one for these bones begins here. `before` are those already read: an animation cut out of one
 /// of them may have no poses of its own.
-fn animation(r: &mut Reader, version: u32, bones: usize, limbs: &[(usize, usize)], before: &[Animation]) -> Result<Animation> {
+fn animation(r: &mut Reader, known: &Known, before: &[Animation]) -> Result<Animation> {
     let id = r.u32()?;
     r.u32()?;
     let name = r.text()?;
@@ -292,19 +343,31 @@ fn animation(r: &mut Reader, version: u32, bones: usize, limbs: &[(usize, usize)
     let [fps] = floats(r)?;
     let frames = r.u32()?;
     let flags = r.u32()?;
-    let cut = version >= 6 && flags & 1 != 0;
+    let cut = known.version >= 6 && flags & 1 != 0;
     let count = r.u32()? as usize;
-    if fps <= 0.0 || count != bones && !(cut && count == 0) || frames == 0 && !cut {
+    if fps <= 0.0 || count != known.bones && !(cut && count == 0) || frames == 0 && !cut {
         bail!("an animation does not fit the skeleton");
     }
     let tracks = (0..count).map(|_| track(r)).collect::<Result<_>>()?;
-    let mut made = Animation { id, name, mode, fps, frames: frames.max(1), tracks, goals: Vec::new(), events: Vec::new() };
+    let mut made = Animation {
+        id,
+        name,
+        mode,
+        fps,
+        frames: frames.max(1),
+        tracks,
+        goals: Vec::new(),
+        opacities: Vec::new(),
+        depths: Vec::new(),
+        weights: Vec::new(),
+        events: Vec::new(),
+    };
     // What follows in older files is not known, and the next animation is looked for.
-    if version < 6 {
+    if known.version < 6 {
         return Ok(made);
     }
     let from = r.at;
-    if let Err(err) = tail(r, &mut made, version, cut, limbs, before) {
+    if let Err(err) = tail(r, &mut made, known, cut, before) {
         // What it says of the bones is still good, and the next one is looked for.
         if made.tracks.is_empty() {
             return Err(err);
@@ -312,49 +375,37 @@ fn animation(r: &mut Reader, version: u32, bones: usize, limbs: &[(usize, usize)
         log::debug!("{}: {err:#}", made.name);
         r.at = from;
         (made.goals, made.events) = (Vec::new(), Vec::new());
+        (made.opacities, made.depths, made.weights) = (Vec::new(), Vec::new(), Vec::new());
     }
     Ok(made)
 }
 
 /// What follows the poses of the bones in an animation of a newer file.
-fn tail(r: &mut Reader, made: &mut Animation, version: u32, cut: bool, limbs: &[(usize, usize)], before: &[Animation]) -> Result<()> {
+fn tail(r: &mut Reader, made: &mut Animation, known: &Known, cut: bool, before: &[Animation]) -> Result<()> {
     let bones = made.tracks.len();
-    // For limbs that bend in one place where the bend points, then for each where it ends.
     if bones > 0 {
-        for _ in limbs.iter().filter(|l| l.1 == 2) {
-            track(r)?;
-        }
-        made.goals = limbs.iter().map(|_| track(r)).collect::<Result<_>>()?;
+        made.goals = (0..known.goals).map(|_| track(r)).collect::<Result<_>>()?;
     }
     r.u32()?;
-    let skip = |r: &mut Reader, count: usize, before: usize| -> Result<()> {
-        for _ in 0..count {
-            r.bytes(before)?;
-            let size = r.u32()? as usize;
-            r.bytes(size)?;
-        }
-        Ok(())
-    };
-    // How opaque each bone is.
-    if r.bytes(1)?[0] != 0 {
-        skip(r, bones, 4)?;
-    }
-    // The weights of blend shapes, for each mesh that has some.
-    if r.bytes(1)?[0] != 0 {
-        for _ in 0..r.u32()? {
+    made.opacities = curves(r, bones)?;
+    // The weights of blend shapes: for each mesh whether it has some, how far its shapes lead at most, and which ones move.
+    if r.flag()? {
+        for mesh in 0..known.meshes {
+            if r.u32()? == 0 {
+                continue;
+            }
             r.bytes(4)?;
-            let count = u16::from_le_bytes(r.bytes(2)?.try_into()?) as usize;
-            skip(r, count, 2)?;
+            for _ in 0..r.u16()? {
+                let shape = r.u16()? as usize;
+                made.weights.push((mesh, shape, curve(r)?));
+            }
         }
     }
     // A box around it all.
     r.bytes(24)?;
-    // How deep each bone is.
-    if r.bytes(1)?[0] != 0 {
-        skip(r, bones, 4)?;
-    }
+    made.depths = curves(r, bones)?;
     if cut {
-        let of = u16::from_le_bytes(r.bytes(2)?.try_into()?) as usize;
+        let of = r.u16()? as usize;
         let from = r.u32()? as usize;
         r.bytes(12)?;
         if bones == 0 {
@@ -371,14 +422,15 @@ fn tail(r: &mut Reader, made: &mut Animation, version: u32, cut: bool, limbs: &[
         let frame = said["frame"].as_f64().map_or(time * made.fps, |f| f as f32);
         made.events.push((frame, said["name"].as_str().unwrap_or_default().to_owned()));
     }
-    if version >= 7 {
+    if known.version >= 7 {
         r.u32()?;
     }
     Ok(())
 }
 
 impl Animation {
-    fn at(&self, track: &[Pose], time: f32) -> Pose {
+    /// Of a curve with so many frames the two around `time`, and how far it is from the first to the second.
+    fn frame(&self, count: usize, time: f32) -> (usize, usize, f32) {
         let frames = self.frames as f32;
         let t = time * self.fps;
         let t = match self.mode {
@@ -389,17 +441,27 @@ impl Animation {
             }
             Mode::Single => t.clamp(0.0, frames),
         };
-        let last = track.len() - 1;
+        let last = count - 1;
         let i = (t as usize).min(last);
         // Newer files leave out the frame after the last, which is the first one again.
         let next = if i < last {
             i + 1
-        } else if self.mode == Mode::Loop && track.len() == self.frames as usize {
+        } else if self.mode == Mode::Loop && count == self.frames as usize {
             0
         } else {
             last
         };
-        between(&track[i], &track[next], t.fract())
+        (i, next, t.fract())
+    }
+
+    fn at(&self, track: &[Pose], time: f32) -> Pose {
+        let (i, next, part) = self.frame(track.len(), time);
+        between(&track[i], &track[next], part)
+    }
+
+    fn value(&self, curve: &[f32], time: f32) -> f32 {
+        let (i, next, part) = self.frame(curve.len(), time);
+        curve[i] + (curve[next] - curve[i]) * part
     }
 
     fn period(&self) -> f32 {
@@ -414,8 +476,14 @@ impl Animation {
 }
 
 impl Skeleton {
-    /// The bones of a model file; `None` when it has none.
+    /// The bones and blend shapes of a model file; `None` when it has no bones.
     pub fn read(data: &[u8]) -> Result<Option<Skeleton>> {
+        // The header of the file: its tag, its flags, skins and meshes.
+        let meshes = (Reader { data, at: 17 }).u32().unwrap_or(0).min(4096) as usize;
+        let shapes = morph::read(data, meshes).unwrap_or_else(|err| {
+            log::warn!("blend shapes: {err:#}");
+            Vec::new()
+        });
         let Some((at, end, _)) = block(data, b"MDLS", 0) else { return Ok(None) };
         let mut r = Reader { data: &data[..end], at };
         let count = r.u32()? as usize;
@@ -427,7 +495,7 @@ impl Skeleton {
         }
         let (mut names, mut parents) = (Vec::new(), Vec::new());
         let mut bound = Vec::new();
-        let (mut swings, mut sways, mut limbs) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut swings, mut sways, mut turns) = (Vec::new(), Vec::new(), Vec::new());
         for i in 0..count {
             names.push(r.text()?);
             r.u32()?;
@@ -439,21 +507,30 @@ impl Skeleton {
             let settings: Value = serde_json::from_str(&r.text()?).unwrap_or_default();
             swings.push(Swing::of(&settings));
             sways.push(Sway::of(&settings));
-            if settings["ik"] == true {
-                limbs.push((i, settings["ikd"].as_u64().unwrap_or(2).clamp(1, 64) as usize));
-            }
+            turns.push((settings["ikr"] == true).then(|| settings["ikrd"].as_f64().unwrap_or(25.0) as f32));
             parents.push(match parent {
                 p if p < i => Some(p),
                 0xffff_ffff => None,
                 _ => bail!("a bone comes before its parent"),
             });
         }
+        // Older files end here.
+        let goals = goals(&mut r, count).unwrap_or_else(|_| {
+            r.at = end;
+            Vec::new()
+        });
         // Newer files may say where the bones rest, if not where the picture was bound to them.
-        let has_rest = r.bytes(3).is_ok_and(|b| b[2] == 1);
+        let has_rest = r.flag().unwrap_or(false);
         let rest = if has_rest { (0..count).map(|_| floats::<16>(&mut r)).collect::<Result<_>>()? } else { bound.clone() };
         let bound = whole(&parents, &bound);
+        let limbs = if r.at < end { limbs(&mut r, &parents, &turns, &goals) } else { Ok(Vec::new()) };
+        let limbs = limbs.unwrap_or_else(|err| {
+            log::warn!("limbs: {err:#}");
+            Vec::new()
+        });
+        let depths = depths(&mut r, count).unwrap_or_else(|_| (0..count as i32).map(|i| i * 100).collect());
         let bones: Vec<Bone> = (names.into_iter().enumerate())
-            .map(|(i, name)| Bone { name, parent: parents[i], unbind: model::inverse(&bound[i]), rest: pose(&rest[i]) })
+            .map(|(i, name)| Bone { name, parent: parents[i], unbind: model::inverse(&bound[i]), rest: pose(&rest[i]), depth: depths[i] })
             .collect();
 
         let mut animations: Vec<Animation> = Vec::new();
@@ -461,10 +538,11 @@ impl Skeleton {
         if let Some((at, end, version)) = moved {
             let mut r = Reader { data: &data[..end], at };
             let wanted = r.u32()? as usize;
+            let known = Known { version, bones: count, meshes, goals: goals.len() };
             while animations.len() < wanted && r.at < end {
                 // Events and more follow each one, as many bytes as its version likes.
                 let from = r.at;
-                match animation(&mut r, version, count, &limbs, &animations) {
+                match animation(&mut r, &known, &animations) {
                     Ok(a) => animations.push(a),
                     Err(_) => r.at = from + 1,
                 }
@@ -478,7 +556,17 @@ impl Skeleton {
             None => Vec::new(),
         };
         let chains = !limbs.is_empty() && animations.iter().any(|a| a.goals.is_empty());
-        Ok(Some(Skeleton { bones, animations, hooks, swings, sways, limbs, chains }))
+        Ok(Some(Skeleton {
+            bones,
+            animations,
+            hooks,
+            swings,
+            sways,
+            goals: goals.into_iter().map(|g| g.2).collect(),
+            limbs,
+            chains,
+            shapes,
+        }))
     }
 
     pub fn parents(&self) -> Vec<Option<usize>> {
@@ -532,7 +620,94 @@ impl Skeleton {
             "bones": bones.collect::<Vec<_>>(),
             "animations": animations.collect::<Vec<_>>(),
             "hooks": hooks.collect::<Vec<_>>(),
+            "shapes": self.shape_names(),
         })
+    }
+
+    /// A number that animations change: `rest` while none does, and what each of them makes of it. One that adds to others does
+    /// not add here: `both` says what its number, by how much it takes part, makes of that of the others.
+    fn mixed<'a>(
+        &'a self,
+        (plays, time): (&[Play], f32),
+        rest: f32,
+        both: fn(f32, f32, f32) -> f32,
+        curve: impl Fn(&'a Animation, f32) -> Option<f32>,
+    ) -> f32 {
+        let known = plays.iter().filter(|p| p.blend != 0.0).filter_map(|p| Some((p, self.animation(p)?)));
+        known.fold(rest, |now, (p, a)| {
+            let there = curve(a, p.time(time)).unwrap_or(rest);
+            if p.additive {
+                both(now, there, p.blend)
+            } else {
+                now + p.blend * (there - now)
+            }
+        })
+    }
+
+    /// How opaque each bone is at `time`; `None` when no animation changes that.
+    pub fn opacities(&self, plays: &[Play], time: f32) -> Option<Vec<f32>> {
+        plays.iter().filter_map(|p| self.animation(p)).any(|a| !a.opacities.is_empty()).then(|| {
+            // As seen with Wallpaper Engine 2.9: it takes away, but not more than down to the less opaque of the two.
+            let both = |now: f32, there: f32, blend: f32| (now + (there - 1.0) * blend).max(now.min(there));
+            let of = |bone: usize| self.mixed((plays, time), 1.0, both, |a, t| Some(a.value(a.opacities.get(bone)?, t))).clamp(0.0, 1.0);
+            (0..self.bones.len()).map(of).collect()
+        })
+    }
+
+    /// How deep each bone is at `time`; `None` when no animation changes that.
+    pub fn depths(&self, plays: &[Play], time: f32) -> Option<Vec<i32>> {
+        plays.iter().filter_map(|p| self.animation(p)).any(|a| !a.depths.is_empty()).then(|| {
+            // The deeper one counts, however much it takes part.
+            let both = |now: f32, there: f32, _: f32| now.min(there);
+            let of = |(i, bone): (usize, &Bone)| {
+                // Nothing is between one depth and the next.
+                let held = |a: &Animation, t| {
+                    let curve = a.depths.get(i)?;
+                    Some(curve[a.frame(curve.len(), t).0])
+                };
+                bone.depth + self.mixed((plays, time), 0.0, both, held).round() as i32
+            };
+            self.bones.iter().enumerate().map(of).collect()
+        })
+    }
+
+    /// The names of all blend shapes. Meshes of a model may share some.
+    pub fn shape_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        for s in self.shapes.iter().flat_map(|s| &s.shapes) {
+            if !names.contains(&s.name.as_str()) {
+                names.push(&s.name);
+            }
+        }
+        names
+    }
+
+    /// The weight of each blend shape of a mesh at `time`; `weighed` says what scripts make of some.
+    pub fn weights(&self, plays: &[Play], weighed: &[(usize, f32)], time: f32, mesh: usize) -> Vec<f32> {
+        let Some(own) = self.shapes.get(mesh).filter(|s| !s.shapes.is_empty()) else { return Vec::new() };
+        let names = if weighed.is_empty() { Vec::new() } else { self.shape_names() };
+        let of = |shape| {
+            let curve = |a: &Animation, t| a.weights.iter().find(|w| (w.0, w.1) == (mesh, shape)).map(|w| a.value(&w.2, t));
+            self.mixed((plays, time), 0.0, |now, there, blend| now.max(there * blend), curve)
+        };
+        let told = |s: &morph::Shape| weighed.iter().rev().find(|w| names.get(w.0) == Some(&s.name.as_str())).map(|w| w.1);
+        own.shapes.iter().enumerate().map(|(i, s)| told(s).unwrap_or_else(|| of(i))).collect()
+    }
+
+    /// The weights of all blend shapes by their names, as animations have them.
+    pub fn named_weights(&self, plays: &[Play], time: f32) -> Vec<f32> {
+        let all = self
+            .shapes
+            .iter()
+            .enumerate()
+            .flat_map(|(mesh, s)| s.shapes.iter().map(|s| s.name.as_str()).zip(self.weights(plays, &[], time, mesh)));
+        let all: Vec<_> = all.collect();
+        self.shape_names().iter().map(|n| all.iter().find(|a| a.0 == *n).map_or(0.0, |a| a.1)).collect()
+    }
+
+    /// Whether animations of it make bones fade, change their order or move blend shapes.
+    pub fn changes_looks(&self) -> bool {
+        self.animations.iter().any(|a| !a.opacities.is_empty() || !a.depths.is_empty() || !a.weights.is_empty())
     }
 
     /// Where the animations want each bone at `time`, seen from its parent.
@@ -556,25 +731,25 @@ impl Skeleton {
             matrix(&now)
         });
         let mut own: Vec<Mat> = poses.collect();
-        for (n, limb) in self.limbs.iter().enumerate() {
-            let goals = plays.iter().filter_map(|(p, a)| Some((p, a.at(a.goals.get(n)?, p.time(time)))));
-            let goals: Vec<_> = goals.collect();
-            if goals.is_empty() {
-                continue;
-            }
-            let rest = self.placed(limb.0, |i| matrix(&self.bones[i].rest));
-            let rest: Pose = std::array::from_fn(|i| if i < 3 { rest[12 + i] } else { 0.0 });
-            let goal = goals.iter().fold(
-                rest,
-                |now, (p, there)| {
-                    if p.additive {
-                        added(&now, &rest, there, p.blend)
-                    } else {
-                        between(&now, there, p.blend)
-                    }
-                },
-            );
-            self.reach(&mut own, *limb, [goal[0], goal[1], goal[2]]);
+        for limb in &self.limbs {
+            let point = |n: usize| {
+                let rest = self.goals[n];
+                let mut there = plays.iter().filter_map(|(p, a)| Some((p, a.at(a.goals.get(n)?, p.time(time))))).peekable();
+                there.peek()?;
+                Some(there.fold(
+                    rest,
+                    |now, (p, there)| {
+                        if p.additive {
+                            added(&now, &rest, &there, p.blend)
+                        } else {
+                            between(&now, &there, p.blend)
+                        }
+                    },
+                ))
+            };
+            let Some(goal) = point(limb.goal) else { continue };
+            let hint = limb.hint.and_then(point).map(|h| [h[0], h[1], h[2]]);
+            self.reach(&mut own, limb, &goal, hint);
         }
         own
     }
@@ -585,14 +760,11 @@ impl Skeleton {
         above.fold(own(bone), |m, p| model::mul(&own(p), &m))
     }
 
-    /// Turn the bones above `end` so that it gets to `goal`, as far as they are long enough. They bend to the side they are
-    /// bent to already; the point that says which side is not asked.
-    fn reach(&self, own: &mut [Mat], (end, deep): (usize, usize), goal: [f32; 3]) {
-        let mut chain: Vec<usize> = std::iter::successors(Some(end), |b| self.bones[*b].parent).take(deep + 1).collect();
-        chain.reverse();
-        if chain.len() < 2 {
-            return;
-        }
+    /// Turn the bones of a limb so that the last one gets to `goal`, as far as they are long enough, and is turned as `goal` is.
+    /// They bend to the side where `hint` is, or else to the one they are bent to already.
+    fn reach(&self, own: &mut [Mat], limb: &Limb, goal: &Pose, hint: Option<[f32; 3]>) {
+        let chain = &limb.bones;
+        let (mut end, goal) = (*goal, [goal[0], goal[1], goal[2]]);
         let place = |own: &[Mat], b: usize| {
             let m = self.placed(b, |i| own[i]);
             [m[12], m[13], m[14]]
@@ -605,11 +777,13 @@ impl Skeleton {
         let joints: Vec<[f32; 3]> = chain.iter().map(|b| place(own, *b)).collect();
         let long: Vec<f32> = joints.windows(2).map(|j| far(j[0], j[1])).collect();
         let (all, root) = (long.iter().sum::<f32>(), joints[0]);
-        if far(joints[joints.len() - 1], goal) < all * 1e-5 {
-            return;
+        // A limb that is straight has no side yet.
+        let mut to = joints;
+        if let Some(hint) = hint {
+            let count = to.len();
+            to[1..count - 1].iter_mut().for_each(|j| *j = std::array::from_fn(|i| j[i] + (hint[i] - j[i]) * 1e-3));
         }
         // From the end to the root and back, pulling every joint to the next one.
-        let mut to = joints;
         let pulled = |from: [f32; 3], joint: [f32; 3], long: f32| {
             let way = less(joint, from);
             let k = long / model::dot(way, way).sqrt().max(1e-9);
@@ -622,6 +796,20 @@ impl Skeleton {
             (0..long.len()).for_each(|i| to[i + 1] = pulled(to[i], to[i + 1], long[i]));
             if far(to[long.len()], goal) < all * 1e-4 {
                 break;
+            }
+        }
+        // Turned over when they bend away from the point that says where to. With more than two bones Wallpaper Engine gets there in
+        // another way: on the same side, but not as round.
+        let line = less(goal, root);
+        let straight = model::dot(line, line).max(1e-12);
+        let along = |v: [f32; 3]| model::dot(v, line) / straight;
+        if let Some(hint) = hint.map(|h| less(h, root)) {
+            let aside: [f32; 3] = std::array::from_fn(|i| hint[i] - along(hint) * line[i]);
+            if to[1..long.len()].iter().map(|j| model::dot(less(*j, root), aside)).sum::<f32>() < 0.0 {
+                for j in &mut to[1..long.len()] {
+                    let v = less(*j, root);
+                    *j = std::array::from_fn(|i| root[i] + 2.0 * along(v) * line[i] - v[i]);
+                }
             }
         }
         for (i, bone) in chain[..chain.len() - 1].iter().enumerate() {
@@ -640,7 +828,82 @@ impl Skeleton {
             let [x, y, z] = angles_of(q.map(|v| v / size));
             own[*bone] = model::mul(&own[*bone], &model::rotate(x, y, z));
         }
+        let [.., above, last] = chain[..] else { return };
+        // The first unit does not count.
+        let beyond = straight.sqrt() - all - 1.0;
+        if let Some(over) = limb.turns.filter(|_| lies(&end) && beyond > 0.0) {
+            end[5] += turn(end[5], line[1].atan2(line[0])) * (beyond / over.max(1e-6)).min(1.0);
+        }
+        // It keeps its place and its size.
+        let over = self.placed(above, |i| own[i]);
+        let now = pose(&model::mul(&over, &own[last]));
+        let then = [now[0], now[1], now[2], end[3], end[4], end[5], now[6], now[7], now[8]];
+        own[last] = model::mul(&model::inverse(&over), &matrix(&then));
     }
+}
+
+/// The points that limbs go by: how many, then for each a name, the bone it is for, whether it says where that bone goes (0) or
+/// which way the bones above it bend (1), and where it is.
+fn goals(r: &mut Reader, bones: usize) -> Result<Vec<(usize, u32, Pose)>> {
+    let count = r.u16()?;
+    let goal = |_| {
+        r.text()?;
+        let (bone, kind) = (r.u32()? as usize, r.u32()?);
+        if bone >= bones {
+            bail!("a limb ends in a bone that is not there");
+        }
+        Ok((bone, kind, pose(&floats::<16>(r)?)))
+    };
+    (0..count).map(goal).collect()
+}
+
+/// The limbs. First come a zero, how long every bone is and where its children are from it, which their places say already.
+/// Then how many limbs, and for each its first bone, the numbers of its points, its first and its last bones, its settings, how
+/// long it is, a zero and all its bones.
+fn limbs(r: &mut Reader, parents: &[Option<usize>], turns: &[Option<f32>], goals: &[(usize, u32, Pose)]) -> Result<Vec<Limb>> {
+    r.u32()?;
+    let long = r.u16()? as usize;
+    r.bytes(long * 4)?;
+    for _ in 0..long {
+        let children = r.u16()? as usize;
+        r.bytes(children * 16)?;
+    }
+    let count = r.u16()?;
+    let mut limb = |_: u16| {
+        r.u32()?;
+        let points: Vec<u32> = (0..r.u32()?).map(|_| r.u32()).collect::<Result<_>>()?;
+        for _ in 0..2 {
+            let ends = r.u16()? as usize;
+            r.bytes(ends * 4)?;
+        }
+        let on = r.u32()? & 1 != 0;
+        r.bytes(8)?;
+        let bones: Vec<usize> = (0..r.u16()?).map(|_| Ok(r.u32()? as usize)).collect::<Result<_>>()?;
+        let goal = *points.first().context("a limb reaches for nothing")? as usize;
+        let row = bones.windows(2).all(|b| parents.get(b[1]) == Some(&Some(b[0])));
+        let (Some(end), true, true) = (bones.last(), row && bones.len() > 1, goal < goals.len()) else {
+            bail!("the bones of a limb are not in a row");
+        };
+        let hint = goals.iter().position(|g| (g.0, g.1) == (*end, 1));
+        let turns = turns[*end];
+        Ok(on.then_some(Limb { bones, goal, hint, turns }))
+    };
+    (0..count).filter_map(|n| limb(n).transpose()).collect()
+}
+
+/// How deep each bone is, which is the last thing said of them.
+fn depths(r: &mut Reader, bones: usize) -> Result<Vec<i32>> {
+    if r.flag()? {
+        // Half the size of a box and where it is.
+        r.bytes(bones * 76)?;
+    }
+    if r.flag()? {
+        r.bytes(bones * 4)?;
+    }
+    if !r.flag()? {
+        bail!("the bones have no depths");
+    }
+    (0..bones).map(|_| Ok(r.u32()? as i32)).collect()
 }
 
 /// The places other layers may be fixed to.
@@ -698,15 +961,36 @@ mod tests {
     /// Three bones in a row, each 10 above the one before, the last reaching for a point if `limb`.
     fn file(limb: bool, clips: &[Clip]) -> Vec<u8> {
         let mut d = b"MDLV0023\0".to_vec();
+        put(&mut d, &[0, 1, 1]);
         let mut b = Vec::new();
         put(&mut b, &[3]);
         for i in 0..3u32 {
             b.extend(format!("bone{i}\0").as_bytes());
             put(&mut b, &[0, i.wrapping_sub(1), 64]);
             put_all(&mut b, &model::translate(0.0, if i == 0 { 0.0 } else { 10.0 }, 0.0));
-            b.extend(if limb && i == 2 { &b"{\"ik\":true,\"ikd\":2}\0"[..] } else { &b"\0"[..] });
+            b.extend(if limb && i == 2 { &b"{\"ikr\":true,\"ikrd\":10}\0"[..] } else { &b"\0"[..] });
         }
-        b.extend([0; 20]);
+        if limb {
+            // Where the limb bends to, and where it reaches.
+            b.extend([2, 0]);
+            for (kind, at) in [(1, 5.0), (0, 0.0)] {
+                b.push(0);
+                put(&mut b, &[2, kind]);
+                put_all(&mut b, &model::translate(at, 20.0 - at, 0.0));
+            }
+            b.extend([0, 0, 0, 0, 0, 0, 0, 1, 0]);
+            put(&mut b, &[0, 1, 1]);
+            for end in [0, 2] {
+                b.extend([1, 0]);
+                put(&mut b, &[end]);
+            }
+            put(&mut b, &[1, 20f32.to_bits(), 0]);
+            b.extend([3, 0]);
+            put(&mut b, &[0, 1, 2]);
+            b.extend([0; 3]);
+        } else {
+            b.extend([0; 20]);
+        }
         closed(&mut d, "MDLS0004", &b);
         let mut b = vec![1, 0, 2, 0];
         b.extend(b"hand\0");
@@ -729,14 +1013,24 @@ mod tests {
                 b.extend([0; 27]);
             } else {
                 // Opacities, a blend shape, the box and depths.
-                let each = |b: &mut Vec<u8>| (0..3).for_each(|_| put(b, &[0, 8, 0, 0]));
+                let each = |b: &mut Vec<u8>, last: [f32; 2]| {
+                    (0..3).for_each(|i| {
+                        put(b, &[0, 8]);
+                        put_all(b, if i == 2 { &last } else { &[0.0, 0.0] });
+                    })
+                };
                 b.push(1);
-                each(&mut b);
+                each(&mut b, [1.0, 0.5]);
                 b.push(1);
-                put(&mut b, &[1, 0, 1, 8, 0, 0]);
+                put(&mut b, &[1]);
+                put_all(&mut b, &[1.0]);
+                // One shape, the second one.
+                b.extend([1, 0, 1, 0]);
+                put(&mut b, &[8]);
+                put_all(&mut b, &[0.0, 0.5]);
                 b.extend([0; 24]);
                 b.push(1);
-                each(&mut b);
+                each(&mut b, [0.0, -250.0]);
             }
             if flags & 1 != 0 {
                 // The second frame of the first one.
@@ -753,6 +1047,19 @@ mod tests {
         }
         b.extend([0; 12]);
         closed(&mut d, "MDLA0007", &b);
+        // Two blend shapes of one point.
+        let mut b = vec![2, 0];
+        put_all(&mut b, &[10.0]);
+        put(&mut b, &[1]);
+        for (name, way, opacity) in [("smile", [16384i16, 0, 0], 32767i16), ("blink", [0, -32767, 0], 0)] {
+            put(&mut b, &[600, 0]);
+            b.extend(format!("{name}\0").as_bytes());
+            put(&mut b, &[6]);
+            way.iter().for_each(|w| b.extend(w.to_le_bytes()));
+            put(&mut b, &[2]);
+            b.extend(opacity.to_le_bytes());
+        }
+        closed(&mut d, "MDMP0001", &b);
         d
     }
 
@@ -784,6 +1091,17 @@ mod tests {
         assert_eq!(end(&s, &[play(7)], 0.5), [2.0, 20.0, 4.0]);
         // After the last frame comes the first one again.
         assert_eq!([1.5, 2.0].map(|t| end(&s, &[play(7)], t)), [[2.0, 20.0, 4.0], [0.0, 20.0, 0.0]]);
+        // What else the first one changes.
+        assert!(s.changes_looks() && s.opacities(&[play(9)], 0.0).is_none() && s.depths(&[play(9)], 0.0).is_none());
+        assert_eq!(s.opacities(&[play(7)], 0.5), Some(vec![0.0, 0.0, 0.75]));
+        assert_eq!(s.depths(&[play(7)], 1.0), Some(vec![0, 100, -50]));
+        assert_eq!(s.weights(&[play(7)], &[], 0.5, 0), [0.0, 0.25]);
+        assert_eq!(s.weights(&[play(7)], &[(0, 0.75), (9, 2.0)], 0.5, 0), [0.75, 0.25]);
+        assert_eq!((s.shape_names(), s.named_weights(&[play(7)], 1.0)), (vec!["smile", "blink"], vec![0.0, 0.5]));
+        let halves = [play(7), Play { additive: true, blend: 0.5, ..play(7) }, Play { blend: 0.5, ..play(9) }];
+        assert_eq!(s.opacities(&halves, 1.0), Some(vec![0.5, 0.5, 0.75]));
+        assert_eq!(s.weights(&halves, &[], 1.0, 0), [0.0, 0.25]);
+        assert!(s.weights(&halves, &[], 1.0, 1).is_empty());
         // One that is a single frame of another is held.
         assert_eq!([0.0, 0.7].map(|t| end(&s, &[play(8)], t)), [[4.0, 20.0, 8.0]; 2]);
         assert_eq!([7, 8, 9].map(|n| s.period(&[play(n)])), [2.0, 0.0, 0.0]);
@@ -821,6 +1139,31 @@ mod tests {
         // Bones keep their length when it is too far.
         let far = end(&s, &[play(8)], 0.0);
         assert!(far[1] > 19.9 && far[1] < 20.01, "{far:?}");
+    }
+
+    #[test]
+    fn limbs_bend_to_their_side() {
+        let turned = |angle: f32, mut p: Pose| {
+            p[5] = angle;
+            p
+        };
+        let to = |side: f32, goal: Pose| {
+            let bones = [0.0, 10.0, 10.0].map(|y| still(moved(0.0, y, 0.0)));
+            bones.into_iter().chain([still(moved(side, 5.0, 0.0)), still(goal)]).collect::<Vec<_>>()
+        };
+        let clips = [
+            Clip(7, "loop", 4, to(5.0, turned(0.5, moved(0.0, 12.0, 0.0))), &[]),
+            Clip(8, "loop", 4, to(-5.0, moved(0.0, 12.0, 0.0)), &[]),
+            // Half the way from where the last bone is turned to the point.
+            Clip(9, "loop", 4, to(5.0, moved(0.0, 26.0, 0.0)), &[]),
+        ];
+        let s = Skeleton::read(&file(true, &clips)).unwrap().unwrap();
+        let whole = |id| whole(&s.parents(), &s.posed(&[play(id)], 0.0));
+        let (right, left, far) = (whole(7), whole(8), whole(9));
+        assert!((right[1][12] - 8.0).abs() < 0.01 && (left[1][12] + 8.0).abs() < 0.01, "{:?} {:?}", right[1], left[1]);
+        let angle = |m: &Mat| m[1].atan2(m[0]);
+        assert!((angle(&right[2]) - 0.5).abs() < 1e-4 && angle(&left[2]).abs() < 1e-4);
+        assert!((angle(&far[2]) - FRAC_PI_2 / 2.0).abs() < 1e-4 && (far[2][13] - 20.0).abs() < 1e-3);
     }
 
     #[test]

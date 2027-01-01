@@ -699,6 +699,10 @@
             this.animations = facts.animations;
             this.pose = facts.bones.map((b) => new Mat4(b[2]));
             this.forced = new Map();
+            // Blend shapes: their names, the weights animations give them and those of scripts.
+            this.shapes = facts.shapes || [];
+            this.weights = this.shapes.map(() => 0);
+            this.weighed = new Map();
             this.told = null;
             this.plays = (layer._object.animationlayers || []).map((o) => {
                 const animation = this.animation(plain(o.animation));
@@ -741,8 +745,13 @@
             this.plays.splice(first < 0 ? this.plays.length : first, 0, made);
             return made;
         }
-        step(dt, pose) {
+        shape(which) {
+            const n = typeof which === "string" ? this.shapes.indexOf(which) : which;
+            return Number.isInteger(n) && n >= 0 && n < this.shapes.length ? n : -1;
+        }
+        step(dt, pose, weights) {
             if (pose) this.pose = pose.map((m) => new Mat4(m));
+            if (weights) this.weights = weights;
             const told = this.plays.flatMap((p) => p._step(dt));
             this.plays = this.plays.filter((p) => !p._once || p._now.playing);
             return told.map((e) => [this.layer, e]);
@@ -754,6 +763,9 @@
             if (this.forced.size || this.held) emit("bones", this.id, "force", [...this.forced].map(([n, m]) => [n, m.m]));
             this.held = this.forced.size > 0;
             this.forced = new Map();
+            if (this.weighed.size || this.pressed) emit("bones", this.id, "weigh", [...this.weighed]);
+            this.pressed = this.weighed.size > 0;
+            this.weighed = new Map();
         }
     }
     function puppetOf(layer) {
@@ -938,6 +950,16 @@
         resetBonePhysicsSimulation(which) {
             const n = which === undefined || which === null ? null : puppetOf(this)?.bone(which) ?? -1;
             if (n !== -1) emit("bones", this.id, "still", n);
+        }
+        // Other shapes its points may go to, by name or number. What is set counts for one picture.
+        getBlendShapeIndex(name) { return puppetOf(this)?.shape(String(name)) ?? -1; }
+        getBlendShapeWeight(which) {
+            const puppet = puppetOf(this), n = puppet?.shape(which) ?? -1;
+            return n < 0 ? 0 : puppet.weighed.get(n) ?? puppet.weights[n];
+        }
+        setBlendShapeWeight(which, weight) {
+            const puppet = puppetOf(this), n = puppet?.shape(which) ?? -1;
+            if (n >= 0 && Number.isFinite(+weight)) puppet.weighed.set(n, +weight);
         }
         // What the scene may change of a particle system, while it runs.
         get instance() {
@@ -2145,7 +2167,7 @@
         films.forEach((f) => f._step(engine.frametime));
         gifs.forEach((g) => g._step(engine.frametime));
         const told = [];
-        puppets.forEach((p, id) => (byId.has(id) ? told.push(...p.step(engine.frametime, (now.bones || {})[id])) : puppets.delete(id)));
+        puppets.forEach((p, id) => (byId.has(id) ? told.push(...p.step(engine.frametime, (now.bones || {})[id], (now.shapes || {})[id])) : puppets.delete(id)));
         for (const [layer, e] of told) tellAnimation(layer, e);
         stepAnimations(engine.frametime);
         stepChanges(engine.frametime);
