@@ -1780,8 +1780,8 @@ impl WallkilnApp {
                         });
                     ui.end_row();
 
-                    ui.label(t!("Wide glow in HDR scenes:")).on_hover_text(t!(
-                        "HDR scenes get the wide, soft glow they have in Wallpaper Engine with post-processing on Ultra"
+                    ui.label(t!("Scenes in Ultra quality:")).on_hover_text(t!(
+                        "Wide glow in HDR scenes, soft shadows and darker corners in 3D scenes, as in Wallpaper Engine on Ultra. Needs more from the graphics card"
                     ));
                     ui.checkbox(&mut self.state.settings.hdr_glow, "");
                     ui.end_row();

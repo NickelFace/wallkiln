@@ -9,6 +9,7 @@
 use crate::compose::{package_path, transform, world_transform};
 use crate::fx::{Blend, Depth, Gpu, MeshBuf, Target, Tex};
 use crate::grade::Grade;
+use crate::light::{self, Lamp, FOGS};
 use crate::model::{self, Mat};
 use crate::particles::{Spawn, Sprite, System};
 use crate::path::{Bend, Lie, Path as Curve};
@@ -137,25 +138,6 @@ const PRELUDE: &str = "#version 130
 
 /// The combo that brings `LIGHTS` into a shader.
 const LIT: &str = "WALLKILN_LIGHTS";
-/// Newer shaders of models leave the lights to Wallpaper Engine (`#require LightingV1`). Here they are
-/// round lights and matt surfaces, without shadows.
-const MOST_LIGHTS: usize = 32;
-const LIGHTS: &str = "
-uniform int u_lights;
-uniform vec3 u_lightAt[32];
-uniform vec4 u_lightColor[32];
-vec3 PerformLighting_V1(vec3 at, vec3 albedo, vec3 normal, vec3 view, vec3 tint, vec3 f0, float roughness, float metallic) {
-    vec3 sum = vec3(0.0);
-    for (int i = 0; i < 32 && i < u_lights; i++) {
-        vec3 to = u_lightAt[i] - at;
-        float far = max(length(to), 1e-4);
-        float near = clamp(1.0 - far / max(u_lightColor[i].w, 1e-4), 0.0, 1.0);
-        sum += u_lightColor[i].rgb * max(dot(to / far, normal), 0.0) * near * near;
-    }
-    return sum * albedo * (1.0 - metallic);
-}
-";
-
 /// For shaders that do not compile as they are: Wallpaper Engine lets `max`,
 /// `min` and `pow` take a number and a vector in either order, and has `inverse`.
 const LENIENT: &str = "
@@ -756,6 +738,33 @@ struct Model {
     deep: bool,
 }
 
+/// How a model is seen at a moment.
+struct Sight {
+    view: Mat,
+    proj: Mat,
+    eye: [f32; 3],
+    right: [f32; 3],
+    up: [f32; 3],
+}
+
+/// What lamps need besides the picture itself. Each part is made when something needs it.
+struct Shades {
+    /// Draws only how far things are.
+    far: glow::Program,
+    /// The shadows of all lamps side by side.
+    map: Option<Target>,
+    /// How far everything in the picture is.
+    seen: Option<Target>,
+    air: Option<glow::Program>,
+    /// How open each place is, before and after smoothing.
+    corners: Option<[Target; 2]>,
+    draw_corners: Option<[glow::Program; 2]>,
+    /// The shadows of this moment and the first one of each lamp.
+    tiles: RefCell<(Vec<light::Tile>, Vec<Option<usize>>)>,
+    /// What stood where when the shadows were drawn.
+    drawn: RefCell<Vec<Mat>>,
+}
+
 /// Where the camera is at a moment: eye, the point it looks at, and up.
 #[derive(Clone, Copy)]
 struct Look {
@@ -783,8 +792,6 @@ struct Camera {
     path: Option<Vec<Flight>>,
     ambient: [f32; 3],
     skylight: [f32; 3],
-    /// Position, then colour and radius, of up to `MOST_LIGHTS` lights.
-    lights: Vec<([f32; 3], [f32; 4])>,
 }
 
 // A scene has few of them.
@@ -806,6 +813,8 @@ impl Item {
 }
 
 struct Loader {
+    /// Whether the scene has fog by distance and by height.
+    fogs: [bool; 2],
     gpu: Rc<Gpu>,
     files: Files,
     /// The wallpaper's folder, and the one the user picked (a preset's may differ).
@@ -1104,11 +1113,16 @@ impl Loader {
                 head.push_str(&format!("#define {k} {v}\n"));
             }
         }
-        if combos.contains_key(LIT) {
-            head.push_str(LIGHTS);
-        }
-        let program = self.gpu.program(&format!("{head}{vert}"), &format!("{head}{frag}")).or_else(|strict| {
-            let lenient = |src: &str| format!("{head}{LENIENT}{}", arguments_converted(&samplers_first(&converted(src))));
+        // The lamps are for the surface alone.
+        let lamps = if !combos.contains_key(LIT) {
+            String::new()
+        } else {
+            let own = if frag.contains("vec3 ComputePBRLightShadow(") { "" } else { "#define WALLKILN_OWN\n" };
+            [light::SHADOWS, own, light::LIGHTING].concat()
+        };
+        let program = self.gpu.program(&format!("{head}{vert}"), &format!("{head}{lamps}{frag}")).or_else(|strict| {
+            let lamps = |src: &str| if src.contains("gl_FragColor") { lamps.clone() } else { String::new() };
+            let lenient = |src: &str| format!("{head}{}{LENIENT}{}", lamps(src), arguments_converted(&samplers_first(&converted(src))));
             let (vert, frag) = narrow_varyings(&vert, &frag);
             self.gpu.program(&lenient(&vert), &lenient(&frag)).map_err(|e| {
                 log::debug!("in the lenient form: {e:#}");
@@ -1130,6 +1144,9 @@ impl Loader {
         let mut combos = serde_json::json!({LIT: 1});
         if mesh.layout.color.is_some() {
             combos["VERTEXCOLOR"] = 1.into();
+        }
+        if def["combos"]["FOG"] != 0 {
+            FOGS.iter().zip(self.fogs).filter(|f| f.1).for_each(|f| combos[f.0.define] = 1.into());
         }
         let pass = self.pass(def, &serde_json::json!({"combos": combos}), &[], -1)?;
         // Models draw straight onto the canvas: there is no picture before them,
@@ -1641,7 +1658,11 @@ struct Renderer {
     /// Only scenes with 3D models need one.
     camera: Option<Camera>,
     /// The lights of the scene, for particles.
-    lamps: Vec<([f32; 3], [f32; 4])>,
+    lamps: Vec<Lamp>,
+    /// Shadows, light in the air and dark corners, for scenes with models that need them.
+    shades: Option<Shades>,
+    /// What costs more: softer shadows, dark corners.
+    ultra: bool,
     /// Objects that follow a path, and how they were turned before.
     followers: Vec<(i64, [f32; 3])>,
     /// The reflected models seen in a mirror at the floor (height 0).
@@ -1741,13 +1762,10 @@ impl Renderer {
     fn shine(&self, [x, y]: [f32; 2], ambient: bool) -> [f32; 3] {
         let at = [x / self.stage.k, self.stage.ch - y / self.stage.k, 0.0];
         let mut sum = if ambient { vec3(&self.general["ambientcolor"], [0.3; 3]) } else { [0.0; 3] };
-        for (lamp, [r, g, b, radius]) in &self.lamps {
-            let to: [f32; 3] = std::array::from_fn(|i| lamp[i] - at[i]);
-            let far = to.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-4);
-            let near = (1.0 - far / radius.max(1e-4)).clamp(0.0, 1.0);
+        for lamp in &self.lamps {
             // Without a picture of its bumps a particle is lit from both sides.
-            let part = near * near * (to[2] / far).abs();
-            sum = [sum[0] + r * part, sum[1] + g * part, sum[2] + b * part];
+            let light = lamp.on_flat(at);
+            sum = std::array::from_fn(|i| sum[i] + light[i]);
         }
         sum
     }
@@ -1902,15 +1920,13 @@ impl Renderer {
         }
     }
 
-    /// Draw a model into `target`, or its mirror image below the floor.
-    fn model(&self, m: &Model, time: f32, target: Target, mirror: bool) {
-        let Some(cam) = &self.camera else { return };
-        let gpu = &self.gpu;
+    /// Where a model is seen from; a `deep` one in a flat scene has a camera of its own.
+    fn sight(&self, cam: &Camera, deep: bool, time: f32) -> Sight {
         let (mut view, mut eye, right, up) = cam.view(time);
         let mut proj = cam.proj;
         // How far from the scene the camera stands.
         let mut away = 1.0;
-        if m.deep {
+        if deep {
             let (w, h) = (self.stage.cw, self.stage.ch);
             let fov = numbers(&self.general["fov"]).first().copied().unwrap_or(50.0).clamp(1.0, 170.0);
             away = h / 2.0 / (fov.to_radians() / 2.0).tan();
@@ -1931,6 +1947,161 @@ impl Renderer {
             };
             view = model::mul(&model::translate(x, y, 0.0), &view);
         }
+        Sight { view, proj, eye, right, up }
+    }
+
+    fn models(&self) -> impl Iterator<Item = &Model> {
+        self.items.iter().filter_map(|i| if let Item::Model(m) = i { Some(m) } else { None }).filter(|m| !m.hidden)
+    }
+
+    /// Tell a shader of the lamps and their shadows.
+    fn tell_lamps(&self, program: glow::Program) {
+        let gpu = &self.gpu;
+        gpu.set(program, "u_lights", &[self.lamps.len() as f32]);
+        let tiles = self.shades.as_ref().map(|s| s.tiles.borrow());
+        for (i, lamp) in self.lamps.iter().enumerate() {
+            let numbers = lamp.numbers(tiles.as_ref().and_then(|t| t.1.get(i).copied().flatten()));
+            for (name, four) in ["u_lightAt", "u_lightColor", "u_lightWay", "u_lightCone"].into_iter().zip(numbers) {
+                gpu.set(program, &format!("{name}[{i}]"), &four);
+            }
+        }
+        for (i, t) in tiles.iter().flat_map(|t| &t.0).enumerate() {
+            gpu.set(program, &format!("u_shade[{i}]"), &t.sees);
+            gpu.set(program, &format!("u_grain[{i}]"), &[t.grain]);
+        }
+        gpu.set(program, "u_soft", &[self.ultra as u8 as f32]);
+        gpu.lend(program, "u_shades", 15, self.shades.as_ref().and_then(|s| s.map).map_or(self.stage.loader.white, |m| m.tex));
+    }
+
+    /// Make what the lamps of the scene need, once one of them needs it.
+    fn need_shades(&mut self) {
+        let lit =
+            self.models().flat_map(|m| &m.pieces).any(|p| p.pass.combos.contains_key(LIT) && p.pass.combos.get("LIGHTING") != Some(&0));
+        if self.camera.is_none() || !lit && self.lamps.iter().all(|l| l.air.is_none()) {
+            return;
+        }
+        let shadows = light::tiles(&self.lamps, [0.0; 3], None).1.iter().any(Option::is_some);
+        let air = self.lamps.iter().any(|l| l.air.is_some());
+        let corners = self.ultra && lit;
+        if !shadows && !air && !corners {
+            return;
+        }
+        if let Err(e) = self.make_shades(shadows, air, corners) {
+            log::warn!("no room for shadows: {e:#}");
+        }
+    }
+
+    fn make_shades(&mut self, shadows: bool, air: bool, corners: bool) -> Result<()> {
+        let gpu = self.gpu.clone();
+        let (w, h) = (self.canvas.tex.w, self.canvas.tex.h);
+        if self.shades.is_none() {
+            let far = "#version 130\nin vec3 a_Position; uniform mat4 u_see;\nvoid main() { gl_Position = u_see * vec4(a_Position, 1.0); }";
+            self.shades = Some(Shades {
+                far: gpu.program(far, "#version 130\nvoid main() {}")?,
+                map: None,
+                seen: None,
+                air: None,
+                corners: None,
+                draw_corners: None,
+                tiles: RefCell::default(),
+                drawn: RefCell::default(),
+            });
+        }
+        let Some(s) = &mut self.shades else { return Ok(()) };
+        let whole = |body: &str| gpu.program(WHOLE, &format!("#version 130\n{body}"));
+        if shadows && s.map.is_none() {
+            let side = light::TILE * light::ROW as u32;
+            s.map = Some(gpu.depth_target(side, side)?);
+        }
+        if (air || corners) && s.seen.is_none() {
+            s.seen = Some(gpu.depth_target(w, h)?);
+        }
+        if air && s.air.is_none() {
+            s.air = Some(whole(&[light::SHADOWS, light::AIR].concat())?);
+        }
+        if corners && s.corners.is_none() {
+            s.draw_corners = Some([whole(light::CORNERS)?, whole(light::SMOOTH)?]);
+            s.corners = Some([gpu.target_of(w, h, false)?, gpu.target_of(w, h, false)?]);
+        }
+        Ok(())
+    }
+
+    /// Before the picture: shadows, and how far everything in it is.
+    fn prepare_light(&self, time: f32) {
+        let (Some(s), Some(cam)) = (&self.shades, &self.camera) else { return };
+        let gpu = &self.gpu;
+        let solid = |m: &Model| -> Vec<MeshBuf> { m.pieces.iter().filter(|p| matches!(p.blend, Blend::Replace)).map(|p| p.buf).collect() };
+        if let Some(map) = s.map {
+            let sight = self.sight(cam, false, time);
+            let flat = self.is_flat().then(|| self.stage.cw.max(self.stage.ch));
+            let middle = if flat.is_some() { [self.stage.cw / 2.0, self.stage.ch / 2.0, 0.0] } else { sight.eye };
+            let (tiles, first) = light::tiles(&self.lamps, middle, flat);
+            let casts = |m: &&Model| {
+                let o = self.stage.objects.get(&m.id);
+                o.is_none_or(|o| plain(&o["castshadow"]).as_bool() != Some(false))
+            };
+            // As long as nothing moves the shadows stay. Shapes made by scripts may change without moving.
+            let now: Vec<Mat> = tiles.iter().map(|t| t.sees).chain(self.models().filter(casts).map(|m| m.world)).collect();
+            if *s.drawn.borrow() != now || self.models().any(|m| m.made.is_some()) {
+                gpu.clear_depth(map);
+                for (i, t) in tiles.iter().enumerate() {
+                    let (x, y) = ((i % light::ROW) as u32 * light::TILE, (i / light::ROW) as u32 * light::TILE);
+                    for m in self.models().filter(casts) {
+                        gpu.set(s.far, "u_see", &model::mul(&t.sees, &m.world));
+                        solid(m).into_iter().for_each(|buf| gpu.draw_depth(s.far, map, [x, y, light::TILE, light::TILE], buf, true));
+                    }
+                }
+                *s.drawn.borrow_mut() = now;
+            }
+            *s.tiles.borrow_mut() = (tiles, first);
+        }
+        if let Some(seen) = s.seen {
+            gpu.clear_depth(seen);
+            for m in self.models() {
+                let sight = self.sight(cam, m.deep, time);
+                let see = model::mul(&model::mul(&sight.proj, &sight.view), &m.world);
+                gpu.set(s.far, "u_see", &see);
+                solid(m).into_iter().for_each(|buf| gpu.draw_depth(s.far, seen, [0, 0, seen.tex.w, seen.tex.h], buf, false));
+            }
+            if let (Some([draw, smooth]), Some([rough, even])) = (s.draw_corners, s.corners) {
+                let sight = self.sight(cam, false, time);
+                let back = model::inverse(&model::mul(&sight.proj, &sight.view));
+                // As far as Wallpaper Engine looks, or what looks like it in a scene measured in pixels.
+                let reach = if self.is_flat() { self.stage.ch / 40.0 } else { 1.0 };
+                let reach = [1.0 / seen.tex.w as f32, 1.0 / seen.tex.h as f32, reach, 0.0];
+                for program in [draw, smooth] {
+                    gpu.set(program, "u_back", &back);
+                    gpu.set(program, "u_reach", &reach);
+                    gpu.lend(program, "u_depth", 13, seen.tex);
+                }
+                gpu.draw(draw, rough, &[], Blend::Replace);
+                gpu.draw(smooth, even, &[rough.tex], Blend::Replace);
+            }
+        }
+    }
+
+    /// The light of lamps in the air, over everything.
+    fn light_the_air(&self, time: f32) {
+        let (Some(s), Some(cam)) = (&self.shades, &self.camera) else { return };
+        let (Some(program), Some(seen)) = (s.air, s.seen) else { return };
+        let gpu = &self.gpu;
+        let sight = self.sight(cam, false, time);
+        gpu.set(program, "u_back", &model::inverse(&model::mul(&sight.proj, &sight.view)));
+        self.tell_lamps(program);
+        gpu.lend(program, "u_depth", 13, seen.tex);
+        for (i, lamp) in self.lamps.iter().enumerate() {
+            let Some(air) = lamp.air else { continue };
+            gpu.set(program, "u_lamp", &[i as f32]);
+            gpu.set(program, "u_air", &[air.density, air.bright, air.exponent, air.distance]);
+            gpu.draw(program, self.canvas, &[], Blend::Additive);
+        }
+    }
+
+    /// Draw a model into `target`, or its mirror image below the floor.
+    fn model(&self, m: &Model, time: f32, target: Target, mirror: bool) {
+        let Some(cam) = &self.camera else { return };
+        let gpu = &self.gpu;
+        let Sight { view, proj, eye, right, up } = self.sight(cam, m.deep, time);
         let view_proj = model::mul(&proj, &view);
         let world = if mirror { model::mul(&model::scale(1.0, -1.0, 1.0), &m.world) } else { m.world };
         let mvp = model::mul(&view_proj, &world);
@@ -1970,15 +2141,23 @@ impl Renderer {
             gpu.set(program, "g_ViewUp", &up);
             gpu.set(program, "g_LightAmbientColor", &cam.ambient);
             gpu.set(program, "g_LightSkylightColor", &cam.skylight);
-            gpu.set(program, "u_lights", &[cam.lights.len() as f32]);
-            for (i, (pos, color)) in cam.lights.iter().enumerate() {
-                // Older shaders know four.
-                if i < 4 {
-                    gpu.set(program, &format!("g_LightsPosition[{i}]"), pos);
-                    gpu.set(program, &format!("g_LightsColorRadius[{i}]"), color);
-                }
-                gpu.set(program, &format!("u_lightAt[{i}]"), pos);
-                gpu.set(program, &format!("u_lightColor[{i}]"), color);
+            // Older shaders know four, and only bulbs.
+            for (i, lamp) in self.lamps.iter().take(4).enumerate() {
+                let [r, g, b] = lamp.color;
+                gpu.set(program, &format!("g_LightsPosition[{i}]"), &lamp.at);
+                gpu.set(program, &format!("g_LightsColorRadius[{i}]"), &[r, g, b, lamp.radius]);
+            }
+            if p.pass.combos.contains_key(LIT) {
+                self.tell_lamps(program);
+                let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
+                let corners = self.shades.as_ref().and_then(|s| s.corners).filter(|_| !mirror);
+                gpu.set(program, "u_cornerSize", &[w, h, corners.is_some() as u8 as f32]);
+                gpu.lend(program, "u_corners", 14, corners.map_or(self.stage.loader.white, |c| c[1].tex));
+            }
+            for (fog, name) in FOGS.iter().zip(["Distance", "Height"]) {
+                let (color, numbers) = fog.numbers(&self.general);
+                gpu.set(program, &format!("g_Fog{name}Color"), &color);
+                gpu.set(program, &format!("g_Fog{name}Params"), &numbers);
             }
             gpu.draw_mesh(program, target, &textures, p.blend, p.buf, Depth { mirror, ..p.depth });
         }
@@ -1988,6 +2167,7 @@ impl Renderer {
         let gpu = &self.gpu;
         self.stage.loader.films.show(time, !self.stage.live);
         self.swing.set(self.shake.map_or([0.0; 2], |s| s.at(time, self.shake_period)));
+        self.prepare_light(time);
         gpu.clear(self.canvas, self.background);
         if self.camera.is_some() {
             gpu.clear_depth(self.canvas);
@@ -2051,6 +2231,7 @@ impl Renderer {
                 _ => {}
             }
         }
+        self.light_the_air(time);
         if let Some(bloom) = self.bloom.as_ref().filter(|b| b.on) {
             bloom.draw(gpu, self.canvas);
         }
@@ -2433,6 +2614,8 @@ impl Renderer {
             for item in &mut self.items {
                 self.stage.arrange(item);
             }
+            self.lamps = lights_of(&self.stage.objects);
+            self.need_shades();
         }
         rest
     }
@@ -2567,7 +2750,7 @@ impl Renderer {
             "camera": stage.look,
             "objects": stage.objects.values().filter(|o| o["light"].is_string()).collect::<Vec<_>>(),
         });
-        self.camera = Some(scene_camera(&root, &stage.loader.files, &stage.objects, &stage.scene, stage.cw, stage.ch));
+        self.camera = Some(scene_camera(&root, &stage.loader.files, &stage.scene, stage.cw, stage.ch));
     }
 
     fn effect_mut(&mut self, id: i64, index: usize) -> Option<&mut Effect> {
@@ -3060,11 +3243,9 @@ impl Stage {
             }
         }
         // Models read the object itself.
-        if let Some(o) = self
-            .objects
-            .get_mut(&id)
-            .filter(|_| name.starts_with("path") || ["origin", "scale", "angles", "visible", "parent"].contains(&name))
-        {
+        if let Some(o) = self.objects.get_mut(&id).filter(|o| {
+            name.starts_with("path") || o["light"].is_string() || ["origin", "scale", "angles", "visible", "parent"].contains(&name)
+        }) {
             o[name] = if list.is_empty() { value.clone() } else { list.iter().map(f32::to_string).collect::<Vec<_>>().join(" ").into() };
         }
     }
@@ -3412,6 +3593,8 @@ void main() {
     };
     let warped = [gpu.program(&warp, &fading(PUT))?, gpu.program(&warp, &fading(MIX))?];
     let loader = Loader {
+        // A script may switch it on later.
+        fogs: [0, 1].map(|i| FOGS[i].is_on(&root["general"]) || root["objects"].to_string().contains(FOGS[i].name)),
         gpu: gpu.clone(),
         files,
         folder: folder.clone(),
@@ -3500,7 +3683,7 @@ void main() {
         }
         if camera.is_none() {
             gpu.add_depth(canvas)?;
-            camera = Some(scene_camera(&root, &stage.loader.files, &stage.objects, &stage.scene, cw, ch));
+            camera = Some(scene_camera(&root, &stage.loader.files, &stage.scene, cw, ch));
         }
         // Even a still model needs the video: the still picture cannot draw it.
         stage.animated += 1;
@@ -3523,7 +3706,7 @@ void main() {
     let bg = stage.scene.background;
     let background = [bg[0], bg[1], bg[2], 1.0];
     let shake = Shake::of(&root["general"]);
-    let lamps = lights_of(&root["objects"], &stage.objects);
+    let lamps = lights_of(&stage.objects);
     let all = root["objects"].as_array().into_iter().flatten().filter(|o| !o["pathfollow"].is_null());
     let followers: Vec<(i64, [f32; 3])> = all.filter_map(|o| Some((o["id"].as_i64()?, vec3(&o["angles"], [0.0; 3])))).collect();
     let (animated, loop_period, skipped) = (
@@ -3541,6 +3724,7 @@ void main() {
     }
     let bloom = Bloom::of(&gpu, &root["general"], canvas)?;
     let colours = grade.map(|g| Colours::of(&gpu, g, canvas)).transpose()?;
+    let ultra = quality.ultra;
     let mut built = Built {
         renderer: Renderer {
             stage,
@@ -3571,6 +3755,8 @@ void main() {
             behind,
             camera,
             lamps,
+            shades: None,
+            ultra: false,
             followers,
             reflection,
             bloom,
@@ -3582,6 +3768,8 @@ void main() {
         skipped,
         started: Vec::new(),
     };
+    built.renderer.ultra = ultra;
+    built.renderer.need_shades();
     if !built.renderer.followers.is_empty() {
         built.renderer.go_along_paths();
         let r = &mut built.renderer;
@@ -3777,26 +3965,16 @@ fn perspective(general: &Value, w: f32, h: f32) -> Mat {
     upside_down(&model::perspective(number("fov", 50.0), w / h, number("nearz", 0.01), number("farz", 10000.0)))
 }
 
-/// Position, then colour and radius, of the lights among `list`.
-fn lights_of(list: &Value, objects: &HashMap<i64, Value>) -> Vec<([f32; 3], [f32; 4])> {
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .filter(|o| o["light"].is_string())
-        .filter_map(|o| {
-            let m = object_matrix(objects, o)?;
-            let [r, g, b] = vec3(&o["color"], [1.0; 3]);
-            let k = numbers(&o["intensity"]).first().copied().unwrap_or(1.0);
-            let radius = numbers(&o["radius"]).first().copied().unwrap_or(1.0);
-            Some(([m[12], m[13], m[14]], [r * k, g * k, b * k, radius]))
-        })
-        .take(MOST_LIGHTS)
-        .collect()
+/// The lamps among the objects of a scene that are switched on.
+fn lights_of(objects: &HashMap<i64, Value>) -> Vec<Lamp> {
+    let mut all: Vec<_> = objects.iter().filter(|o| o.1["light"].is_string()).collect();
+    all.sort_by_key(|o| *o.0);
+    all.into_iter().filter_map(|(_, o)| Some(Lamp::of(o, &object_matrix(objects, o)?))).take(light::MOST).collect()
 }
 
 /// The scene's camera: a flat one over the canvas when the scene is drawn in
 /// pixels, otherwise a perspective one from `camera`.
-fn scene_camera(root: &Value, files: &Files, objects: &HashMap<i64, Value>, scene: &ScenePkg, w: f32, h: f32) -> Camera {
+fn scene_camera(root: &Value, files: &Files, scene: &ScenePkg, w: f32, h: f32) -> Camera {
     let general = &root["general"];
     let flat = scene.canvas_width > 0 && scene.canvas_height > 0;
     let (proj, path) = if flat {
@@ -3804,8 +3982,7 @@ fn scene_camera(root: &Value, files: &Files, objects: &HashMap<i64, Value>, scen
     } else {
         (perspective(general, w, h), Some(camera_path(files, &root["camera"])))
     };
-    let lights = lights_of(&root["objects"], objects);
-    Camera { proj, path, ambient: vec3(&general["ambientcolor"], [0.3; 3]), skylight: vec3(&general["skylightcolor"], [0.3; 3]), lights }
+    Camera { proj, path, ambient: vec3(&general["ambientcolor"], [0.3; 3]), skylight: vec3(&general["skylightcolor"], [0.3; 3]) }
 }
 
 /// What `render` produced.
@@ -4466,7 +4643,8 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
                 .into_iter()
                 .flatten()
                 .any(|o| looks_around(&files, &o["particle"], 0) || !o["pathfollow"].is_null() || !o["pathdeform"].is_null())
-            || root["objects"].as_array().into_iter().flatten().filter(|o| o["light"].is_string()).count() > 4,
+            || models && root["objects"].as_array().into_iter().flatten().any(|o| o["light"].is_string())
+            || models && FOGS.iter().any(|f| f.is_on(&root["general"])),
     ]
 }
 
@@ -4810,7 +4988,6 @@ mod tests {
             path: Some(camera_path(&files, &serde_json::json!({"eye": "7 0 1", "paths": paths}))),
             ambient: [0.0; 3],
             skylight: [0.0; 3],
-            lights: Vec::new(),
         };
         let tour = camera(serde_json::json!(["a.json"]));
         for (time, x) in [(0.0, 0.0), (5.0, 5.0), (10.0, 100.0), (20.0, 150.0), (35.0, 200.0), (45.0, 5.0)] {
