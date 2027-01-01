@@ -699,6 +699,9 @@ struct Layer {
     angle: f32,
     tint: [f32; 4],
     look: Meets,
+    /// The shader of the wallpaper's own that draws it takes its colour and its opacity itself, or does without: they
+    /// do not count once more when the layer is shown.
+    own_shader: bool,
     /// Shows what is behind it: its shader asks for no colour and no opacity of the layer.
     clear: bool,
     /// Its picture begins anew at its edges on a model (`clampuvs: false`).
@@ -3788,7 +3791,11 @@ impl Renderer {
                         self.fog(program, true);
                     }
                     // The light has its colour already.
-                    let tint = if l.shine.is_some() { [1.0, 1.0, 1.0, l.tint[3]] } else { l.tint };
+                    let tint = match l {
+                        _ if l.own_shader => [1.0; 4],
+                        _ if l.shine.is_some() => [1.0, 1.0, 1.0, l.tint[3]],
+                        _ => l.tint,
+                    };
                     gpu.set(program, "u_tint", &tint);
                     gpu.set(program, "u_uv", &[0.0, 1.0]);
                     let all = mesh.map_or(0, MeshBuf::corners);
@@ -4040,6 +4047,11 @@ impl Renderer {
                         i => found(i),
                     })
                     .collect();
+                // The first shader of a layer takes its looks. Effects get none: a guess, as none of the shared ones asks.
+                let looks = if effect.index.is_none() { l.tint } else { [1.0; 4] };
+                gpu.set(pass.program, "g_Color4", &looks);
+                gpu.set(pass.program, "g_Color", &looks[..3]);
+                gpu.set(pass.program, "g_Alpha", &looks[3..]);
                 for (name, value) in &pass.uniforms {
                     gpu.set(pass.program, name, value);
                 }
@@ -4823,6 +4835,7 @@ impl Stage {
             made.puppet = self.puppet(&model, object, &layer.name);
             made.shine = self.shine(&model, instance, &layer.name, buffer);
         }
+        made.own_shader = made.effects.iter().any(|e| e.index.is_none());
         made.clear = on_canvas && !fullscreen;
         made.full = fullscreen || layer.model.contains("fullscreenlayer");
         if !on_canvas {
@@ -4956,6 +4969,7 @@ impl Stage {
             angle: 0.0,
             tint: [1.0; 4],
             look: if at.additive { Meets { blend: Blend::Additive, ..Meets::USUAL } } else { Meets::USUAL },
+            own_shader: false,
             clear: false,
             tiles: plain(&object["clampuvs"]).as_bool() == Some(false),
             deep: false,
