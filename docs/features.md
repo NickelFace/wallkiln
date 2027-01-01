@@ -3,7 +3,7 @@
 **English** · [Русский](features.ru.md)
 
 What WallKiln can do, what each function is good for, and where its limits are. The details are on the pages that are linked, this one is for
-finding them. Functions marked **0.22.0** come with the next version.
+finding them. Functions marked **0.22.0** need that version or a newer one.
 
 **How sure we are.** WallKiln is made and used on KDE Plasma 6 with two monitors. On Windows every change is built and tested by machine, but most
 functions since 0.17.0 have not been tried by a person there. Where a function is known to differ, its part says so.

@@ -8,7 +8,7 @@ behind your desktop icons, and has an editor for making your own. It is free, op
 <p align="center"><img src="docs/images/wallpapers.webp" width="800" alt="Eight of the wallpapers in Discover, running on a Plasma desktop"></p>
 
 **[Download](https://github.com/NickelFace/wallkiln/releases)** for Kubuntu or Windows 10 and 11, or
-**[try the wallpapers in your browser](https://wallkiln.maks.top)** first. Discover, inside the app, has 17 of them. They
+**[try the wallpapers in your browser](https://wallkiln.maks.top)** first. Discover, inside the app, has 18 of them. They
 were made for WallKiln and are free for any use (CC0). WallKiln can also show wallpapers you already have on disk,
 including many made for Wallpaper Engine.
 
