@@ -1,5 +1,7 @@
 # Code in a wallpaper
 
+**English** · [Русский](scripting.ru.md)
+
 Since 0.9.0 a wallpaper made in the [editor](editor.md) can have JavaScript of its own. Each layer can have code, and so
 can the wallpaper as a whole. Use it for what the editor has no switch for: an eye that follows the mouse, a counter of
 clicks, a colour that changes with the music.
@@ -282,7 +284,7 @@ What people chose under [Settings for others](editor.md#settings-for-others) is 
 setting: `settings.s1` is a number, `true` or `false`, a text or a colour like `'#ff8800'`. A list gives the value of the choice:
 `'1'` for the first one, `'2'` for the second.
 
-`storage` keeps values until the wallpaper is started again:
+`storage` keeps values, also after the wallpaper is started again:
 
 ```js
 let clicks = storage.get('clicks', 0);   // 0 when nothing is kept yet

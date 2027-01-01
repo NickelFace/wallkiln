@@ -2,6 +2,8 @@
 
 # WallKiln Plasma plugins
 
+**English** · [Русский](plugins.ru.md)
+
 WallKiln shows wallpapers in KDE Plasma 6 through three parts that live in this repository:
 
 | Part | Folder | What it is |

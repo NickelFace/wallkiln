@@ -1,0 +1,170 @@
+# Scenes made for Wallpaper Engine
+
+**English** · [Русский](scenes.ru.md)
+
+WallKiln shows scenes that were made in Wallpaper Engine's editor. It does this with a renderer of its own, without Wallpaper
+Engine and without Steam. This page says what a scene can use, and how sure we are that it looks right.
+
+## Contents
+
+- [How a scene gets on the screen](#how-a-scene-gets-on-the-screen)
+- [Looking at a scene first](#looking-at-a-scene-first)
+- [What works](#what-works): [pictures and effects](#pictures-and-effects), [glow](#glow-bloom), [camera](#camera),
+  [puppets](#puppets), [particles](#particles), [paths](#paths), [texts](#texts), [videos and GIFs](#videos-and-gifs),
+  [3D models](#3d-models), [light](#light-shadows-and-fog), [scripts](#scripts), [colours](#colours-of-your-own), [sound](#sound)
+- [What was compared and what is a guess](#what-was-compared-and-what-is-a-guess)
+- [What is missing](#what-is-missing)
+
+## How a scene gets on the screen
+
+A scene is drawn in one of two ways. WallKiln chooses by itself.
+
+| | When | What it costs |
+| --- | --- | --- |
+| Rendered video | Nothing in the scene depends on you | Minutes the first time, then as little as any video |
+| Drawn live | It reacts to sound or the mouse, has scripts that need to run, or several flights of the camera | The graphics card works all the time |
+
+The rendered videos are kept, so a scene that you show again starts at once. **Settings → Keep rendered scenes** says how much disk
+they may take, and **Scene smoothness** and **Scene size** how they are made. **Prepare video** renders a scene before you need
+it. Some new versions of WallKiln draw a part of a scene better than before. Then only the scenes that have this part are rendered again.
+
+On Plasma the live drawing needs the module `org.wallkiln.live`, which the `.deb` package brings. Without it such scenes play as
+videos that do not react.
+
+Some shaders and textures belong to Wallpaper Engine and are not part of WallKiln. When Wallpaper Engine is installed, WallKiln
+reads them from its folder. Without it WallKiln uses short headers of its own, and some scenes lose effects.
+
+## Looking at a scene first
+
+```bash
+wallkiln check ~/Downloads/some-scene
+```
+
+It names what the scene uses and WallKiln does not do. It cannot name everything: what is missing in the light of 3D scenes is not
+in its answer. To see one moment of a scene without putting it on the desktop:
+
+```bash
+wallkiln screenshot --wallpaper ~/Downloads/some-scene --time 5 picture.png
+```
+
+## What works
+
+### Pictures and effects
+
+Layers with their places, groups, blending and opacity, and the effects that come with Wallpaper Engine, such as waves, blur, shimmer,
+water caustics and cloud motion. Effects that remember the last picture work too: motion blur and the fluid simulation, which the
+mouse stirs in a live scene. Shaders that an author wrote are compiled as they are. A layer whose shader cannot be compiled is shown without
+that effect.
+
+### Glow (bloom)
+
+Bright parts glow with the strength, threshold and tint of the author. HDR scenes get this glow as well. With **Settings → Scenes in
+Ultra quality** they get the wide, soft one that Wallpaper Engine draws with post-processing on Ultra. This is off at first, because it
+costs more.
+
+### Camera
+
+- Parallax: layers move by their depth when the mouse moves.
+- Camera shake, with the speed, strength and roughness of the scene.
+- Recorded flights of the camera in 3D scenes, one after the other, and the fade between them.
+
+### Puppets
+
+Pictures with bones (puppet warp) move as they were animated, with several animations on top of each other. Bones that swing by
+themselves do so, with the gravity and wind of the scene, and lag behind when the layer moves. Hair and ribbons are made this way.
+
+### Particles
+
+All the usual emitters, and 51 kinds of steps: movement, turning, colours and sizes over the life of a particle, vortices, turbulence,
+points that attract, collisions with planes, balls, boxes, the edges of the scene and 3D models, flocks, values that follow other values. Particles
+can come out of a picture or a text, leave trails and ropes, start other particles, and be lit by the lamps of the scene.
+
+### Paths
+
+A layer can go along a curve at an even speed and turn with it. A picture or a text can lie along a curve, a text also letter by
+letter or word by word. Particles can come out of a curve, travel along it or be drawn to it.
+
+### Texts
+
+Texts of scripts and clocks, in the font of the scene, with outline, shadow, blur, a background, letter and line spacing, and lines stretched to the
+width of the text. They stay sharp at any size.
+
+### Videos and GIFs
+
+A layer whose picture is a video plays it, also inside effects, on particles and on models. Scripts can play, pause and stop it, go to a
+moment and change its speed, and do the same with GIFs. The sound of such a video is not played.
+
+### 3D models
+
+Models with their materials, normal maps, metal and roughness, reflections in the floor, and a camera with perspective. Their bones do not move.
+
+### Light, shadows and fog
+
+Since 0.22.0, for models with Wallpaper Engine's newer shaders (`generic4` and its kin):
+
+- Up to 32 lamps: bulbs, spotlights with a soft edge, tubes and suns.
+- Shadows of bulbs, spotlights and suns. There is room for 16 shadow pictures: a bulb takes six, a sun three, a spotlight one. Lamps that
+  find no room shine without shadows.
+- Fog by distance and by height.
+- Light in the air: the beam of a spotlight, the shine around a bulb, rays of a sun, cut by shadows.
+- With **Scenes in Ultra quality**: softer shadows the further they fall, and darker corners where little light gets in.
+
+Models with the older shaders take every lamp for a bulb, know four of them and get no shadows.
+
+A scene with many shadows is heavy. With a sun and six spotlights that all had shadows and beams, 20 seconds of video at 1920 × 1080 took 28 seconds
+to render on our machine. With one plain bulb it took 7.
+
+### Scripts
+
+Scripts run in a sandbox without files and network, with limits on time and memory. They can:
+
+- read and change layers, their effects, texts, sounds, particles, lamps and bones,
+- make, copy and remove layers, and build shapes of their own (`createModelData`),
+- change values over time (`engine.animate`),
+- change the settings of the scene: glow, colours, field of view, camera shake, parallax, fog,
+- follow the mouse and clicks, the sound, the time and the track that is playing,
+- keep values in `localStorage`.
+
+A script opens a program or a file only when you chose it in the settings of the wallpaper.
+
+### Colours of your own
+
+Below the settings of every scene are 25 **colour filters** and brightness, contrast, saturation and hue. The filters are WallKiln's own and
+do not copy those of Wallpaper Engine. See [Colours of a scene](guide.md#colours-of-a-scene).
+
+### Sound
+
+The sounds of a scene play when **Play sound** is on, also those that a script starts. Scenes that react to music follow what goes to the speakers.
+
+## What was compared and what is a guess
+
+We compared frames of 16 scenes with Wallpaper Engine 2.4.82, which ran under Proton and not on Windows. The average colour of 11 of them was almost
+the same. Most other parts were checked against the previews of wallpapers, with the examples that come with Wallpaper Engine, or on scenes
+made for the test.
+
+Wallpaper Engine does not write everything down. These things were chosen by eye and may differ:
+
+| Part | What is a guess |
+| --- | --- |
+| Camera shake | How far one step of the setting moves the picture |
+| Wide glow on Ultra | Its strength, matched on frames of one scene |
+| Swinging bones | How strong gravity, wind and a push from a script are |
+| Particles | Values that a file leaves out, such as how close a flock keeps |
+| Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles |
+| Texts | How wide an outline of 1 is, the usual shadow and blur |
+| Camera fade | One second each way |
+| Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach |
+| Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
+
+We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, or with scripts that reach for
+bones. These parts were seen only on scenes of our own. If a scene looks wrong, please
+[open an issue](https://github.com/NickelFace/wallkiln/issues) and name it.
+
+On Windows scenes are drawn by the same code. Its build and tests run there for every change, but most of the newer parts have not been looked
+at on a Windows desktop.
+
+## What is missing
+
+The list is in the [README](../README.md#not-done-yet), so that it is kept in one place. The parts you are most likely to meet: bones of 3D models
+do not move, ropes and limbs of puppets that reach for a point only follow the other bones, and pictures are not lit by normal and metal
+maps, so armour shines less than in the original.

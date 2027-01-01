@@ -1,5 +1,7 @@
 # Command line, settings file and folders
 
+**English** · [Русский](command-line.ru.md)
+
 `wallkiln --help` lists the commands, `wallkiln <command> --help` explains one.
 
 ## Commands
@@ -17,6 +19,7 @@
 | `wallkiln import-wallpaper-engine` | Copies what the library does not have yet |
 | `wallkiln export <folder> [out.zip]` | Packs a wallpaper. `--as-video` for a scene as its video |
 | `wallkiln editor [folder]` | Opens the editor |
+| `wallkiln saver` | Shows the [screensaver](guide.md#settings-of-wallkiln) at once |
 | `wallkiln play` | Opens the wallpaper of a screen as a game. `--at x,y` picks the screen |
 | `wallkiln check <folder>` | Says which parts of a wallpaper are supported |
 | `wallkiln doctor` | Says what is missing on this computer |
@@ -109,12 +112,12 @@ window.wallpaperPropertyListener = {
 English where it is missing. On Linux the window gets a `wallkilnlanguage` event when it changes, on Windows a page learns it when
 it is set again.
 
-A setting of the type `directory` lets the user choose a folder of pictures (`"fileType": "video"`: of videos). On Linux the page
+A setting of the type `directory` lets the user choose a folder of pictures (`"fileType": "video"`: of videos). The page
 then takes a file at a time with `window.wallpaperRequestRandomFileForProperty(name, (name, file) => ...)`, where every file comes
 once before any comes again; with `"mode": "fetchall"` it is told of all of them through `userDirectoryFilesAddedOrChanged` and
 `userDirectoryFilesRemoved` of its `wallpaperPropertyListener`, as in Wallpaper Engine. Put `file:///` before a file's name.
 
-On Linux a page can colour the lights of the keyboard, the mouse and the case, as with Wallpaper Engine's LED plugin: it sets
+A page can colour the lights of the keyboard, the mouse and the case, as with Wallpaper Engine's LED plugin: it sets
 `window.wallpaperPluginListener = { onPluginLoaded(name) { ... } }`, and once that is called with `"led"` it sends small pictures
 with `window.wpPlugins.led.setAllDevicesByImageData(text, width, height)`, where `text` has a character for the red, the green and
 the blue of every point, row after row. WallKiln spreads the picture over the lights through [OpenRGB](https://openrgb.org), which

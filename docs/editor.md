@@ -1,5 +1,7 @@
 # The editor
 
+**English** · [Русский](editor.ru.md)
+
 Press **Create** to make a wallpaper, or **Edit** in the details of one to change it. The editor opens in a window of Edge on
 Windows and in the default browser on Linux. It talks only to WallKiln on your computer, and WallKiln closes it when you
 close the window.
