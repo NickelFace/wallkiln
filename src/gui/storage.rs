@@ -37,6 +37,13 @@ pub struct Storage {
 /// While the library moves, another process changes gui.json: this one must not.
 static HANDS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+impl Storage {
+    /// A dialog of these is open.
+    pub fn asking(&self) -> bool {
+        self.confirm.is_some() || self.doubles.is_some()
+    }
+}
+
 pub fn may_save() -> bool {
     !HANDS_OFF.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -160,6 +167,8 @@ impl WallkilnApp {
             self.state.duplicates_cleaned = true;
             let selected = self.selected.and_then(|i| self.library.get(i)).map(|e| e.path.clone());
             for second in &removed {
+                self.state.shelves.carry(&second.path, &second.kept);
+                crate::address::forget(&second.path);
                 self.drop_entry(&second.path);
             }
             if !removed.is_empty() {
@@ -323,6 +332,11 @@ impl WallkilnApp {
                     failed += 1;
                     return true;
                 }
+                match &d.kept {
+                    Some(kept) => self.state.shelves.carry(&d.path, kept),
+                    None => self.state.shelves.forget(&d.path),
+                }
+                crate::address::forget(&d.path);
                 self.drop_entry(&d.path);
                 false
             });

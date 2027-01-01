@@ -16,6 +16,7 @@ one you had before comes back.
 
 ## Importing
 
+Drop files or folders into the window, or use the **Import** menu.
 **Import, File…** and **Folder…** copy into the library, so the original can be moved or deleted afterwards.
 
 | What | Types |
@@ -29,7 +30,33 @@ one you had before comes back.
 **From Wallpaper Engine** copies every wallpaper you have there and the library does not. They then stay when Steam is gone.
 You can also use them from Steam's folder without copying.
 
-An archive or folder may have up to 4 GB and 20,000 files.
+An archive or folder may have up to 4 GB and 20,000 files. What cannot be imported is named at the bottom of the window, and the
+rest is imported.
+
+### A page from the internet
+
+**Import, Web address…** makes a wallpaper of a page that stays on its site. Only `http` and `https` addresses are taken, and
+WallKiln asks before it adds one. A wallpaper with such an address that came from elsewhere, for example in a ZIP, is not
+loaded until you apply it in the window and agree. It is marked **Online** in the library.
+
+It differs from a page that is a wallpaper of its own:
+
+- It is loaded from the internet each time, so it changes when the site changes and is empty without a connection. It is
+  tried again every 30 seconds.
+- The site sees your address, as with any browser.
+- It cannot read files on your computer. It gets the sound spectrum, but not the track that is playing, not the keys, not the
+  load of the computer and not the lights.
+- A click may take it to other pages of the same site, not away from it.
+- An `http` address is not encrypted: others on the network can see the page and change it. The window says so.
+
+## Finding wallpapers in the library
+
+The star on a card marks a favourite, and **Favourites** at the top shows only those. Folders are yours to make with
+**All folders**: create, rename and delete them there, and put a wallpaper into one with a right click or in the panel on
+the right. A wallpaper is in one folder at most. Folders and stars are settings of WallKiln: no file is moved, and deleting a
+folder keeps its wallpapers.
+
+**Delete** on the keyboard removes the selected wallpapers after the same question as **Remove**. They go to the trash.
 
 ## Kinds of wallpapers
 
@@ -37,7 +64,7 @@ An archive or folder may have up to 4 GB and 20,000 files.
 - **Scene** comes from Wallpaper Engine. It is rendered to a short video the first time, which can take minutes. Scenes that
   react to sound or the mouse are drawn live. `wallkiln check <folder>` says which parts of a scene are not supported. More in
   [Scenes made for Wallpaper Engine](scenes.md).
-- **Web page** runs in an embedded browser. It sees only its own files. A page reaches the internet only when you allow it in its
+- **Web page** runs in an embedded browser. A page in a folder sees only its own files. A page reaches the internet only when you allow it in its
   settings on Windows. On Linux see [Plasma plugins](plugins.md).
 - **Program** (`.exe`) is not run: a program can do anything on the computer. The library shows it as not supported.
 

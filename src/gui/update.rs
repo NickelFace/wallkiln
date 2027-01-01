@@ -34,6 +34,13 @@ pub struct Update {
     getting: Option<Getting>,
 }
 
+impl Update {
+    /// The user is being asked whether to update now.
+    pub fn asking(&self) -> bool {
+        self.sure
+    }
+}
+
 struct Getting {
     got: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
