@@ -98,6 +98,8 @@ pub struct Scripts {
     pub listens: bool,
     /// Some script asks where bones are.
     pub bones: bool,
+    /// Of any layer, and not only of those that others are fixed to.
+    pub all_bones: bool,
 }
 
 /// Whether any value in `v` has a script.
@@ -140,7 +142,18 @@ impl Scripts {
             Ok((Persistent::save(&ctx, frame), text))
         })?;
         let listens = ["objects", "general"].iter().any(|k| host[*k].to_string().contains("registerAudioBuffers"));
-        Ok((Scripts { frame: Some(frame), context, _runtime: runtime, deadline, listens, bones: sees_bones(host) }, changes(&text)))
+        Ok((
+            Scripts {
+                frame: Some(frame),
+                context,
+                _runtime: runtime,
+                deadline,
+                listens,
+                bones: sees_bones(host),
+                all_bones: asks(host, &["Bone", "ttachment"]),
+            },
+            changes(&text),
+        ))
     }
 
     /// Run what is due for one picture.

@@ -10,7 +10,8 @@
 //!   boxes around what each one moves, the order of the bones, and how deep each one is (neither is used here);
 //! - `MDAT`, the places other layers may be fixed to: the number of a bone, a name and a matrix seen from that bone;
 //! - `MDLA`, the animations: for every bone its position, angles and size in each frame, then the same for the points that
-//!   limbs reach for, then opacities of the bones and weights of blend shapes (not used here), a box, and events;
+//!   limbs reach for, then opacities of the bones, weights of blend shapes, a box, depths of the bones (only the box is in every
+//!   file, and none of these is used here) and events;
 //! - `MDLE`, one more matrix for every bone: where the parts of a picture lay before they were put together in the editor.
 //!   The mesh is bound to the bones of `MDLS` and every animation begins there, so this changes nothing in the picture.
 //!
@@ -302,30 +303,54 @@ fn animation(r: &mut Reader, version: u32, bones: usize, limbs: usize, before: &
     if version < 6 {
         return Ok(made);
     }
+    let from = r.at;
+    if let Err(err) = tail(r, &mut made, version, cut, limbs, before) {
+        // What it says of the bones is still good, and the next one is looked for.
+        if made.tracks.is_empty() {
+            return Err(err);
+        }
+        log::debug!("{}: {err:#}", made.name);
+        r.at = from;
+        (made.goals, made.events) = (Vec::new(), Vec::new());
+    }
+    Ok(made)
+}
+
+/// What follows the poses of the bones in an animation of a newer file.
+fn tail(r: &mut Reader, made: &mut Animation, version: u32, cut: bool, limbs: usize, before: &[Animation]) -> Result<()> {
+    let bones = made.tracks.len();
     // For each limb where its bend points, then for each where it ends.
-    let ends = if count == 0 { 0 } else { limbs * 2 };
+    let ends = if bones == 0 { 0 } else { limbs * 2 };
     made.goals = (0..ends).map(|_| track(r)).collect::<Result<Vec<_>>>()?.split_off(ends / 2);
     r.u32()?;
-    if r.bytes(1)?[0] != 0 {
+    let skip = |r: &mut Reader, count: usize, before: usize| -> Result<()> {
         for _ in 0..count {
-            r.u32()?;
+            r.bytes(before)?;
             let size = r.u32()? as usize;
             r.bytes(size)?;
         }
-    }
+        Ok(())
+    };
+    // How opaque each bone is.
     if r.bytes(1)?[0] != 0 {
-        for _ in 0..r.u32()? {
-            r.bytes(8)?;
-            let size = r.u32()? as usize;
-            r.bytes(size)?;
-        }
+        skip(r, bones, 4)?;
     }
-    r.bytes(25)?;
+    // The weights of blend shapes.
+    if r.bytes(1)?[0] != 0 {
+        let count = r.u32()? as usize;
+        skip(r, count, 8)?;
+    }
+    // A box around it all.
+    r.bytes(24)?;
+    // How deep each bone is.
+    if r.bytes(1)?[0] != 0 {
+        skip(r, bones, 4)?;
+    }
     if cut {
         let of = u16::from_le_bytes(r.bytes(2)?.try_into()?) as usize;
         let from = r.u32()? as usize;
         r.bytes(12)?;
-        if count == 0 {
+        if bones == 0 {
             // A single frame of the other one, held.
             let source = before.get(of).context("an animation cut out of nothing")?;
             let held = |t: &Vec<Pose>| vec![t[from.min(t.len() - 1)]];
@@ -336,13 +361,13 @@ fn animation(r: &mut Reader, version: u32, bones: usize, limbs: usize, before: &
     for _ in 0..r.u32()? {
         let [time] = floats(r)?;
         let said: Value = serde_json::from_str(&r.text()?).unwrap_or_default();
-        let frame = said["frame"].as_f64().map_or(time * fps, |f| f as f32);
+        let frame = said["frame"].as_f64().map_or(time * made.fps, |f| f as f32);
         made.events.push((frame, said["name"].as_str().unwrap_or_default().to_owned()));
     }
     if version >= 7 {
         r.u32()?;
     }
-    Ok(made)
+    Ok(())
 }
 
 impl Animation {
@@ -684,8 +709,19 @@ mod tests {
                 t.iter().for_each(|p| put_all(&mut b, p));
             }
             put(&mut b, &[0]);
-            b.extend([0, 0]);
-            b.extend([0; 25]);
+            if flags & 8 == 0 {
+                b.extend([0; 27]);
+            } else {
+                // Opacities, a blend shape, the box and depths.
+                let each = |b: &mut Vec<u8>| (0..3).for_each(|_| put(b, &[0, 8, 0, 0]));
+                b.push(1);
+                each(&mut b);
+                b.push(1);
+                put(&mut b, &[1, 0, 1, 8, 0, 0]);
+                b.extend([0; 24]);
+                b.push(1);
+                each(&mut b);
+            }
             if flags & 1 != 0 {
                 // The second frame of the first one.
                 b.extend([0, 0]);
@@ -722,7 +758,7 @@ mod tests {
         let up = || still(moved(0.0, 10.0, 0.0));
         let walk = vec![vec![moved(0.0, 0.0, 0.0), moved(4.0, 0.0, 8.0)], up(), up()];
         let clips = [
-            Clip(7, "loop", 4, walk, &[(1.0, "step")]),
+            Clip(7, "loop", 12, walk, &[(1.0, "step")]),
             Clip(8, "", 1, Vec::new(), &[]),
             Clip(9, "single", 4, vec![up(), up(), up()], &[]),
         ];

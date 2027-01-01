@@ -3380,12 +3380,18 @@ impl Renderer {
         let Some(scripts) = &self.scripts else { return Vec::new() };
         let mut bones = serde_json::Map::new();
         if scripts.bones {
+            let hung = self.stage.objects.values().filter(|o| !scripts.all_bones && crate::script::is_hung(o));
+            let carry: HashSet<i64> = hung.filter_map(|o| o["parent"].as_i64()).collect();
             for item in &self.items {
                 let (id, skeleton, plays) = match item {
                     Item::Layer(Layer { id, puppet: Some(p), .. }) => (id, &p.puppet.skeleton, &p.plays),
                     Item::Model(Model { id, hidden: false, limbs: Some(l), .. }) => (id, &*l.skeleton, &l.plays),
                     _ => continue,
                 };
+                // Telling all of them takes longer than drawing them.
+                if !scripts.all_bones && !carry.contains(id) {
+                    continue;
+                }
                 bones.insert(id.to_string(), serde_json::json!(skeleton.posed(plays, input.time)));
             }
         }
