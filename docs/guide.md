@@ -118,6 +118,29 @@ sunrise and sunset, or the light or dark theme of the system. Then right click w
 set to **Never**. For the sun WallKiln takes the city of your time zone, or the latitude and longitude you enter. It does not
 ask the internet. On Windows enter them yourself: until then the day is from 07:00 to 19:00.
 
+### Several playlists and a schedule
+
+**Settings → Playlists and schedule…** keeps further playlists with names of their own. Make one, then add wallpapers with
+**Add** for the one selected in the library, or with a right click and **Playlists**. **Show on** puts a playlist on all screens
+or on one, so each screen can have its own. The same from the tray's **Playlists**, or with `wallkiln playlist Work`
+(`--screen 1` for the second screen, `wallkiln playlist main` to go back, `wallkiln playlist` to list them).
+
+Every playlist has its own time and order, and may:
+
+- **Always start with the first wallpaper** when it is opened and after logging in;
+- treat the first wallpaper as an **introduction**, shown at the start only;
+- **change at login** (this needs **Start at login**, as do the two above after logging in);
+- **change when a video has played to its end**, instead of after the minutes (screens on one playlist change together,
+  after the longest of their videos);
+- give a wallpaper a time of its own, and with **Keep its settings** the values its settings have now.
+
+The **schedule** shows a wallpaper or a playlist from one time to another on the days you choose. The first line that fits counts.
+Choosing a playlist yourself puts it before the schedule until its next line begins or ends. Outside all lines the playlists are
+as usual; if they are empty, the scheduled wallpaper stays.
+
+The length of a video is counted by the tray, so a pause by a maximised window, a locked screen or the battery is not taken off
+it. With a wallpaper on two screens at once, the last values kept for it count on both.
+
 The tray's menu also has **Pause wallpapers**. The same from a terminal or a keyboard shortcut of your desktop:
 `wallkiln pause --toggle`, `wallkiln mute --toggle` and `wallkiln next` ([all commands](command-line.md)).
 

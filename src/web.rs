@@ -85,6 +85,9 @@ pub fn chosen(original: &Path) -> anyhow::Result<serde_json::Value> {
     if let Some(file) = crate::we::user_file(original) {
         with_overrides(&mut properties, &file);
     }
+    if let Some(file) = crate::we::playlist_file_in_force(original) {
+        with_overrides(&mut properties, &file);
+    }
     Ok(properties)
 }
 

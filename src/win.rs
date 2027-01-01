@@ -1805,7 +1805,12 @@ pub fn run_host() -> Result<()> {
     let quit = MenuItem::new(t!("Quit (stop wallpapers)"), true, None);
     let menu = Menu::new();
     menu.append_items(&[&open, &pause, &following, &PredefinedMenuItem::separator(), &quit])?;
-    let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("WallKiln");
+    // Playlists, recent wallpapers and the sound, made anew when they change.
+    let mut more = More::default();
+    let mut screens = (Instant::now(), crate::traymenu::screens());
+    more.refresh(&menu, crate::traymenu::read(&screens.1));
+    let mut more_read = Instant::now();
+    let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu.clone())).with_tooltip("WallKiln");
     if let Some(icon) = icon() {
         builder = builder.with_icon(icon);
     }
@@ -1866,6 +1871,8 @@ pub fn run_host() -> Result<()> {
                 });
             } else if event.id == quit.id() {
                 break 'run;
+            } else {
+                more.picked(&event.id);
             }
         }
         while let Ok(event) = TrayIconEvent::receiver().try_recv() {
@@ -1880,6 +1887,14 @@ pub fn run_host() -> Result<()> {
                 pause.set_text(if paused_by_user { t!("Resume wallpapers") } else { t!("Pause wallpapers") });
             }
             host.update(paused_by_user);
+            // It reads several files, so not as often as the rest.
+            if more_read.elapsed() > Duration::from_secs(3) {
+                if screens.0.elapsed() > Duration::from_secs(30) {
+                    screens = (Instant::now(), crate::traymenu::screens());
+                }
+                more.refresh(&menu, crate::traymenu::read(&screens.1));
+                more_read = Instant::now();
+            }
             let battery = host.why == Some(Why::Battery) && host.slots.iter().any(Option::is_some);
             if battery != on_battery {
                 on_battery = battery;
@@ -1902,6 +1917,90 @@ pub fn run_host() -> Result<()> {
     drop(host);
     drop(tray);
     Ok(())
+}
+
+/// What a line of [`More`] does.
+enum Choice {
+    List(String, Option<u32>),
+    Recent(PathBuf),
+    Sound,
+}
+
+/// The lines of the tray menu that follow the settings (`traymenu`).
+#[derive(Default)]
+struct More {
+    shown: crate::traymenu::Menu,
+    added: Vec<Box<dyn tray_icon::menu::IsMenuItem>>,
+    choices: Vec<(tray_icon::menu::MenuId, Choice)>,
+}
+
+impl More {
+    /// Where they begin: after Open, Pause and Next.
+    const AT: usize = 3;
+
+    fn refresh(&mut self, menu: &tray_icon::menu::Menu, now: crate::traymenu::Menu) {
+        use tray_icon::menu::{CheckMenuItem, IsMenuItem, MenuItem, PredefinedMenuItem, Submenu};
+        if now == self.shown && !self.added.is_empty() {
+            return;
+        }
+        for item in self.added.drain(..) {
+            let _ = menu.remove(item.as_ref());
+        }
+        self.choices.clear();
+        // An `&` would underline the letter after it.
+        let plain = |s: &str| s.replace('&', "&&");
+        let mut lists = |to: &Submenu, screen: Option<u32>, current: Option<&String>| {
+            for name in &now.lists {
+                let item = CheckMenuItem::new(plain(&crate::playlist::label(name)), true, current == Some(name), None);
+                let _ = to.append(&item);
+                self.choices.push((item.id().clone(), Choice::List(name.clone(), screen)));
+            }
+        };
+        let mut added: Vec<Box<dyn IsMenuItem>> = Vec::new();
+        if now.lists.len() > 1 {
+            let all = Submenu::new(t!("Playlists"), true);
+            lists(&all, None, now.all.as_ref());
+            if !now.screens.is_empty() {
+                let _ = all.append(&PredefinedMenuItem::separator());
+                for (n, current) in &now.screens {
+                    let one = Submenu::new(tf!("Display {n}", n = n + 1), true);
+                    lists(&one, Some(*n), Some(current));
+                    let _ = all.append(&one);
+                }
+            }
+            added.push(Box::new(all));
+        }
+        if !now.recent.is_empty() {
+            let recent = Submenu::new(t!("Recent wallpapers"), true);
+            for (path, title) in &now.recent {
+                let item = MenuItem::new(plain(title), true, None);
+                let _ = recent.append(&item);
+                self.choices.push((item.id().clone(), Choice::Recent(path.clone())));
+            }
+            added.push(Box::new(recent));
+        }
+        let sound = CheckMenuItem::new(t!("Wallpaper sound"), true, now.sound, None);
+        self.choices.push((sound.id().clone(), Choice::Sound));
+        added.push(Box::new(sound));
+        for (i, item) in added.iter().enumerate() {
+            if let Err(e) = menu.insert(item.as_ref(), Self::AT + i) {
+                log::warn!("tray menu: {e}");
+            }
+        }
+        self.added = added;
+        self.shown = now;
+    }
+
+    fn picked(&mut self, id: &tray_icon::menu::MenuId) {
+        let Some((_, choice)) = self.choices.iter().find(|(line, _)| line == id) else { return };
+        match choice {
+            Choice::List(name, screen) => crate::traymenu::open_list(name.clone(), *screen),
+            Choice::Recent(path) => crate::traymenu::apply(path),
+            Choice::Sound => crate::traymenu::switch_sound(),
+        }
+        // A check mark flips by itself: drawn again as things are.
+        self.shown = Default::default();
+    }
 }
 
 // ── News of a newer version ───────────────────────────────────────────────────

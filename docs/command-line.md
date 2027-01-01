@@ -16,6 +16,7 @@
 | `wallkiln mute`, `wallkiln unmute` | Turns the sound of wallpapers off and on. `mute --toggle` for a keyboard shortcut |
 | `wallkiln split <grid>` | Divides a screen into parts, each with a wallpaper of its own: `2x1`, `1x2`, `3x1`, `1x3`, `2x2` (columns x rows), and `1x1` makes it whole again. `--screen <n>`, the first one when left out. Plasma only |
 | `wallkiln next` | Shows the next wallpaper of the [playlist](guide.md#playlist). `--screen <n>` for one screen |
+| `wallkiln playlist <name>` | Takes that [playlist](guide.md#several-playlists-and-a-schedule) and shows it; `main` is the unnamed one. `--screen <n>` for one screen. Without a name, lists them |
 | `wallkiln add <file or folder>` | Imports into the library. A wallpaper folder is copied there; added again, the copy is replaced |
 | `wallkiln import-wallpaper-engine` | Copies what the library does not have yet |
 | `wallkiln export <folder> [out.zip]` | Packs a wallpaper. `--as-video` for a scene as its video |
@@ -72,6 +73,28 @@ by = "sun"                          # off (one playlist), clock, sun or theme (o
 day = "07:00"                       # for clock
 night = "19:00"
 place = [-33.87, 151.21]            # for sun; without it the city of the time zone (Linux)
+
+[[playlists]]                       # further playlists, by name; the keys of [playlist]
+name = "Work"
+minutes = 60
+from_first = false                  # begin with the first wallpaper when opened and after login
+intro = false                       # the first wallpaper at the start only
+at_login = false                    # change after logging in
+video_end = true                    # a video stays until it ends
+wallpapers = ["/home/me/.local/share/wallkiln/library/Lagoon"]
+
+[playlists.items."/home/me/.local/share/wallkiln/library/Lagoon"]
+minutes = 5                         # its own time
+preset = { schemecolor = "0.2 0.4 0.8" }   # values of its settings while this playlist shows it
+
+[screen_playlists]                  # screens with a playlist of their own; "" is [playlist]
+1 = "Work"
+
+[[schedule]]                        # the first that fits counts
+days = ["mon", "tue", "wed", "thu", "fri"]   # none: every day
+from = "09:00"
+to = "17:00"                        # the same as from: all day; earlier: over midnight
+playlist = "Work"                   # or wallpaper = "/path"
 
 [[programs]]                        # while it runs the wallpapers pause
 program = "blender"

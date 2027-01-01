@@ -13,6 +13,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 // ── Top-level config ─────────────────────────────────────────────────────────
@@ -129,9 +130,25 @@ pub struct Config {
     #[serde(default)]
     pub paused: bool,
 
+    /// The named playlist in use; empty for `[playlist]`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub active_playlist: String,
+
     /// Wallpapers that follow each other by the clock. After the values: it is a table.
     #[serde(default)]
     pub playlist: Playlist,
+
+    /// Screens with a playlist of their own, by number; the empty name is `[playlist]`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub screen_playlists: BTreeMap<String, String>,
+
+    /// Further playlists, told apart by their names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playlists: Vec<Playlist>,
+
+    /// Wallpapers and playlists for hours of the week; the first that fits counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedule: Vec<Slot>,
 
     /// What happens while a program runs; the first whose program runs counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -149,8 +166,12 @@ pub struct ProgramRule {
 }
 
 /// The wallpapers that take turns, and how often.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Playlist {
+    /// Empty for `[playlist]`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+
     /// Minutes one wallpaper stays; 0 changes them only on `wallkiln next`.
     #[serde(default)]
     pub minutes: u32,
@@ -158,6 +179,22 @@ pub struct Playlist {
     /// In any order instead of the order of the list.
     #[serde(default)]
     pub shuffle: bool,
+
+    /// When the playlist is opened, and after logging in, it begins with its first wallpaper.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub from_first: bool,
+
+    /// The first wallpaper is shown only then; the others take turns after it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub intro: bool,
+
+    /// Change the wallpaper after logging in.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub at_login: bool,
+
+    /// A video stays until it has played to its end, instead of for the minutes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub video_end: bool,
 
     /// Folders of wallpapers, or videos.
     #[serde(default)]
@@ -170,6 +207,10 @@ pub struct Playlist {
     /// How day and night are told apart. After the lists: it is a table.
     #[serde(default)]
     pub daynight: crate::daynight::DayNight,
+
+    /// What single wallpapers of the lists have of their own, by their path.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub items: BTreeMap<String, Item>,
 }
 
 impl Playlist {
@@ -189,6 +230,87 @@ impl Playlist {
             list
         }
     }
+}
+
+// ── Named playlists and the schedule ─────────────────────────────────────────
+
+/// What one wallpaper of a playlist has of its own.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    /// Minutes it stays; 0 takes those of the playlist.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub minutes: u32,
+
+    /// Values of the wallpaper's settings while the playlist shows it.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub preset: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A wallpaper or a playlist for some hours of some days.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    /// `mon` to `sun`; none means every day.
+    #[serde(default)]
+    pub days: Vec<String>,
+
+    /// As `08:00`. The same as `to`: the whole day; later than `to`: over midnight.
+    #[serde(default, with = "crate::daynight::clock")]
+    pub from: u32,
+    #[serde(default, with = "crate::daynight::clock")]
+    pub to: u32,
+
+    /// The playlist by its name (empty for `[playlist]`), unless `wallpaper` is set.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub playlist: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper: Option<PathBuf>,
+}
+
+impl Config {
+    /// The playlist of that name; the empty name is `[playlist]`.
+    pub fn list(&self, name: &str) -> Option<&Playlist> {
+        if name.is_empty() {
+            Some(&self.playlist)
+        } else {
+            self.playlists.iter().find(|l| l.name == name)
+        }
+    }
+
+    pub fn list_mut(&mut self, name: &str) -> Option<&mut Playlist> {
+        if name.is_empty() {
+            Some(&mut self.playlist)
+        } else {
+            self.playlists.iter_mut().find(|l| l.name == name)
+        }
+    }
+
+    /// The name of the playlist of the screen `screen`. One that is gone gives `[playlist]`.
+    pub fn list_of_screen(&self, screen: u32) -> &str {
+        let name = self.screen_playlists.get(&screen.to_string()).unwrap_or(&self.active_playlist);
+        if self.list(name).is_some() {
+            name
+        } else {
+            ""
+        }
+    }
+
+    /// Take a named playlist away, with what points to it.
+    pub fn remove_list(&mut self, name: &str) {
+        if name.is_empty() {
+            return;
+        }
+        self.playlists.retain(|l| l.name != name);
+        if self.active_playlist == name {
+            self.active_playlist.clear();
+        }
+        self.screen_playlists.retain(|_, n| n != name);
+        self.schedule.retain(|s| s.wallpaper.is_some() || s.playlist != name);
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn default_language() -> String {
@@ -223,6 +345,10 @@ impl Default for Config {
             library: None,
             catalogue: None,
             sound: false,
+            active_playlist: String::new(),
+            screen_playlists: BTreeMap::new(),
+            playlists: Vec::new(),
+            schedule: Vec::new(),
             muted_screens: Vec::new(),
             sound_output: String::new(),
             render_fps: default_fps(),

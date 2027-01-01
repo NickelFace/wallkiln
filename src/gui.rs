@@ -24,6 +24,7 @@ mod daynight;
 mod discover;
 mod displays;
 mod lights;
+mod playlists;
 mod programs;
 mod progress;
 pub mod properties;
@@ -245,6 +246,9 @@ pub struct WallkilnApp {
     playlist: Vec<PathBuf>,
     /// Those for the night.
     night_playlist: Vec<PathBuf>,
+    /// The named playlists and their wallpapers.
+    named_lists: Vec<(String, Vec<PathBuf>)>,
+    lists_window: playlists::Window,
     add_folder_buf: String,        // text field for Add Folder
     daemon_process: Option<Child>, // child `wallkiln run` process
     applying: progress::Progress,  // of the scene that process renders, if it does
@@ -345,6 +349,8 @@ impl WallkilnApp {
             running: Vec::new(),
             playlist: Vec::new(),
             night_playlist: Vec::new(),
+            named_lists: Vec::new(),
+            lists_window: Default::default(),
             add_folder_buf: String::new(),
             daemon_process: None,
             applying: Default::default(),
@@ -389,8 +395,7 @@ impl WallkilnApp {
             hovered: None,
             state: state.clone(),
         };
-        let lists = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().playlist;
-        (app.playlist, app.night_playlist) = (lists.wallpapers, lists.night);
+        app.read_lists();
         // The screen chosen last time; Screen 1 at first or when that screen is gone.
         if app.places.len() > 1 {
             let saved = state.target_screen.as_deref();
@@ -937,6 +942,7 @@ impl WallkilnApp {
                 }
                 Err(e) => self.status_msg = tf!("Failed: {e}", e = format!("{e:#}")),
             },
+            Picked::Named(n) => self.toggle_named(n, &path),
             Picked::Lights => self.toggle_lights(&path),
             Picked::Remove => self.remove_selected(),
         }
@@ -1411,9 +1417,14 @@ impl WallkilnApp {
                 if response.secondary_clicked() {
                     self.selected = Some(idx);
                 }
-                if let Some(picked) =
-                    entry_menu(&response, self.library[idx].editable, self.lists_of(idx), self.has_night(), self.lights_of(idx, ui))
-                {
+                if let Some(picked) = entry_menu(
+                    &response,
+                    self.library[idx].editable,
+                    self.lists_of(idx),
+                    self.has_night(),
+                    self.lights_of(idx, ui),
+                    &self.named_of(idx),
+                ) {
                     picked_in_menu = Some((idx, picked));
                 }
                 if response.double_clicked() {
@@ -1648,6 +1659,7 @@ impl WallkilnApp {
                             self.lists_of(idx),
                             self.has_night(),
                             self.lights_of(idx, ui),
+                            &self.named_of(idx),
                         ) {
                             picked_in_menu = Some((idx, picked));
                         }
@@ -1820,6 +1832,9 @@ impl WallkilnApp {
                         );
                         ui.checkbox(&mut self.state.settings.playlist_shuffle, t!("Shuffle"));
                         ui.label(egui::RichText::new(tf!("{n} in the playlist", n = self.playlist.len())).weak());
+                        if ui.button(t!("Playlists and schedule…")).clicked() {
+                            self.lists_window.open = true;
+                        }
                     });
                     ui.end_row();
 
@@ -2063,6 +2078,7 @@ impl eframe::App for WallkilnApp {
 
         // Settings modal
         self.draw_settings(ctx);
+        self.draw_playlists(ctx);
         self.draw_confirm_remove(ctx);
         self.draw_assistants(ctx);
         self.draw_rename(ctx);
@@ -2605,6 +2621,16 @@ fn gui_state_path() -> PathBuf {
     dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("wallkiln").join("gui.json")
 }
 
+/// The name of a wallpaper as the window has it: the user's, its own, or that of its file.
+pub fn title_of(wallpaper: &Path) -> String {
+    if let Some(name) = load_gui_state().names.get(wallpaper) {
+        return name.clone();
+    }
+    let title = crate::library::read_project(wallpaper).ok().and_then(|p| p["title"].as_str().map(str::to_owned));
+    let file = || wallpaper.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    title.filter(|t| !t.trim().is_empty()).unwrap_or_else(file)
+}
+
 /// What was applied last: it comes back at the next login.
 pub fn last_applied() -> Option<PathBuf> {
     load_gui_state().last_applied
@@ -2912,13 +2938,22 @@ enum Picked {
     NightPlaylist,
     /// Whether it colours the lights.
     Lights,
+    /// The same with a named one, by its number.
+    Named(usize),
     Remove,
 }
 
 /// The menu the right button opens on a wallpaper, and what was picked in it.
 /// `lists` says whether it is in the playlist and in the one for the night, `night` whether there is one,
-/// `lights` whether it colours the lights while those follow wallpapers.
-fn entry_menu(response: &egui::Response, editable: bool, lists: [bool; 2], night: bool, lights: Option<bool>) -> Option<Picked> {
+/// `lights` whether it colours the lights while those follow wallpapers, `named` the further playlists.
+fn entry_menu(
+    response: &egui::Response,
+    editable: bool,
+    lists: [bool; 2],
+    night: bool,
+    lights: Option<bool>,
+    named: &[(String, bool)],
+) -> Option<Picked> {
     let mut picked = None;
     response.context_menu(|ui| {
         let playlist = match (night, lists[0]) {
@@ -2941,6 +2976,16 @@ fn entry_menu(response: &egui::Response, editable: bool, lists: [bool; 2], night
                 picked = Some(line);
                 ui.close_menu();
             }
+        }
+        if !named.is_empty() {
+            ui.menu_button(t!("Playlists"), |ui| {
+                for (n, (name, mut inside)) in named.iter().cloned().enumerate() {
+                    if ui.checkbox(&mut inside, name).changed() {
+                        picked = Some(Picked::Named(n));
+                        ui.close_menu();
+                    }
+                }
+            });
         }
         ui.separator();
         if ui.button(t!("Remove")).clicked() {

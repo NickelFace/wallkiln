@@ -82,6 +82,7 @@ mod system;
 mod tex;
 mod text;
 mod transition;
+mod traymenu;
 mod update;
 mod video_cache;
 mod we;
@@ -370,6 +371,15 @@ enum Command {
         screen: Option<u32>,
     },
 
+    /// Take a playlist and show it; without a name, list them.
+    Playlist {
+        /// Its name; "main" for the one without.
+        name: Option<String>,
+        /// Only on this screen, counted from 0; otherwise on every screen.
+        #[arg(long)]
+        screen: Option<u32>,
+    },
+
     /// Divide a screen into parts, each with a wallpaper of its own (Plasma only).
     #[cfg(target_os = "linux")]
     Split {
@@ -414,6 +424,11 @@ fn main() -> Result<()> {
 
     match cli.command {
         Command::Run { path, screen, part, span, allow_internet } => {
+            // Applied by hand: no playlist has its own values for it any more.
+            if std::env::var_os(playlist::FROM_PLAYLIST).is_none() {
+                we::set_playlist_values(&path, None);
+            }
+            std::env::remove_var(playlist::FROM_PLAYLIST);
             plasma::set_chosen(&path);
             if span {
                 plasma::span_screens();
@@ -433,6 +448,7 @@ fn main() -> Result<()> {
             } else {
                 anyhow::bail!("{} is neither a wallpaper folder with project.json nor a video", path.display());
             }
+            playlist::remember(&path);
         }
 
         #[cfg(windows)]
@@ -655,6 +671,20 @@ fn main() -> Result<()> {
         Command::Next { screen } => {
             for wallpaper in playlist::next(screen)? {
                 println!("{}", wallpaper.display());
+            }
+        }
+
+        Command::Playlist { name: Some(name), screen } => {
+            for wallpaper in playlist::open(&name, screen)? {
+                println!("{}", wallpaper.display());
+            }
+        }
+        Command::Playlist { name: None, .. } => {
+            let config = config::Config::load(&config::Config::system_path())?;
+            for list in std::iter::once(&config.playlist).chain(&config.playlists) {
+                let used = config.active_playlist == list.name || config.screen_playlists.values().any(|n| *n == list.name);
+                let mark = if used { "*" } else { " " };
+                println!("{mark} {} ({})", playlist::label(&list.name), list.wallpapers.len());
             }
         }
 
