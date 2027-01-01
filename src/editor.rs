@@ -52,7 +52,7 @@ const SANDBOX_POLICY: &str =
 /// Letters one script may have (`code.js` says the same).
 const LONGEST_CODE: usize = 20_000;
 /// The scripts of the editor's page, in the order it loads them.
-const SCRIPTS: [(&str, &str); 13] = [
+const SCRIPTS: [(&str, &str); 14] = [
     ("ui.js", include_str!("../editor/ui.js")),
     ("kinds.js", include_str!("../editor/kinds.js")),
     ("state.js", include_str!("../editor/state.js")),
@@ -65,6 +65,7 @@ const SCRIPTS: [(&str, &str); 13] = [
     ("timeline.js", include_str!("../editor/timeline.js")),
     ("files.js", include_str!("../editor/files.js")),
     ("objects.js", include_str!("../editor/objects.js")),
+    ("quick.js", include_str!("../editor/quick.js")),
     ("main.js", include_str!("../editor/main.js")),
 ];
 const DESIGN_START: &str = "const WALLKILN_DESIGN = ";
@@ -328,15 +329,18 @@ fn check_design(design: &Value) -> Result<()> {
     // 2 has keyframes and groups, which WallKiln knows since 0.4.0; 3 has effects, and 4 reactions,
     // hours and particles of one's own, since 0.8.0; 5 has code, since 0.9.0; 6 sheets of frames,
     // sharp pixels, mirroring and the order by height, since 0.10.1; 7 has 3D models, since 0.11.0;
-    // 8 has settings of its own and 9 lists of effects, since 0.14.0; 10 has paths, since 0.14.0; 11 SVG pictures, since 0.15.0.
-    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=12).contains(&f)), "made by a newer WallKiln");
+    // 8 has settings of its own and 9 lists of effects, since 0.14.0; 10 has paths, since 0.14.0; 11 SVG pictures, since 0.15.0;
+    // 13 has layers drawn by code, shaders of one's own and the keyboard, since 0.22.0.
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=13).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     let layers = design["layers"].as_array().context("the design has no layers")?;
     anyhow::ensure!(layers.len() <= 500, "too many layers");
     anyhow::ensure!(layers.iter().all(|l| l["id"].is_string() && l["type"].is_string()), "a layer is damaged");
     let short = |code: &Value| code.is_null() || code.as_str().is_some_and(|c| c.encode_utf16().count() <= LONGEST_CODE);
-    anyhow::ensure!(layers.iter().chain([design]).all(|l| short(&l["code"])), "the code of a layer is longer than {LONGEST_CODE} letters");
+    let effects = layers.iter().flat_map(|l| l["effects"].as_array().into_iter().flatten());
+    let mut coded = layers.iter().chain([design]).chain(effects);
+    anyhow::ensure!(coded.all(|l| short(&l["code"])), "the code of a layer is longer than {LONGEST_CODE} letters");
     Ok(())
 }
 
@@ -1048,9 +1052,9 @@ mod tests {
                 && of(json!(8))
                 && of(json!(9))
                 && of(json!(11))
-                && of(json!(12))
+                && of(json!(13))
                 && !of(json!(0))
-                && !of(json!(13))
+                && !of(json!(14))
                 && !of(Value::Null)
         );
     }
@@ -1197,7 +1201,39 @@ mod tests {
         assert!(check_design(&design).is_err());
         design["layers"][0]["code"] = json!({"x": 1});
         assert!(check_design(&design).is_err());
+        design["layers"][0]["code"] = Value::Null;
+        for (length, good) in [(LONGEST_CODE, true), (LONGEST_CODE + 1, false)] {
+            design["layers"][0]["effects"] = json!([{"id": "e1", "kind": "shader", "code": "x".repeat(length)}]);
+            assert_eq!(check_design(&design).is_ok(), good);
+        }
+        assert!(include_str!("../editor/effects.js").contains(&format!("static LONGEST = {LONGEST_CODE};")));
         assert!(include_str!("../editor/code.js").contains(&format!("static LONGEST = {LONGEST_CODE};")));
+    }
+
+    #[test]
+    fn code_hears_keys_and_draws() {
+        let mut keys = moment(1.0, &[], &[]);
+        keys["frame"]["keys"] = json!([{"down": true, "code": "KeyA", "key": "a"}, {"down": true, "code": "ArrowUp", "key": "ArrowUp"}, {"down": false, "code": "KeyA", "key": "a"}]);
+        let text = "let typed = ''; function keyDown(k) { typed += k.key; } function keyUp(k) { typed += '-' + k.code; }\n\
+            function update() { thisLayer.text = typed; thisLayer.x = input.isDown('ArrowUp') ? 1 : 2; thisLayer.y = input.isDown('KeyA') ? 1 : 2; }";
+        let said = code_says(json!([{"id": "l2", "code": text}]), &[keys, moment(2.0, &[], &[])]);
+        assert_eq!(said[0]["ready"]["l2"], json!(["update", "keyDown", "keyUp"]));
+        assert_eq!(said[1]["set"]["l2"], json!({"text": "aArrowUp-KeyA", "x": 1, "y": 2}));
+        assert_eq!(said[2]["set"], json!({}), "it stays down until it goes up");
+
+        // Of the canvas a worker of a browser has, only what is called here.
+        let canvas = "globalThis.OffscreenCanvas = class { getContext() { return { scale: (x, y) => { this.by = [x, y]; } }; } \
+            transferToImageBitmap() { return [this.width, this.height, ...this.by]; } };";
+        let mut board = moment(1.0, &[], &[]);
+        board["frame"]["boards"] = json!({"l1": {"w": 100, "h": 50, "pw": 200, "ph": 100}});
+        let text = format!(
+            "{canvas} let n = 0; function draw(g, w, h) {{ n++; if (n === 2) return false; if (n > 2) throw new Error(w + 'x' + h); }}"
+        );
+        let said = code(&text, &[board.clone(), board.clone(), board.clone(), board]);
+        assert_eq!(said[1]["pictures"], json!([{"id": "l1", "bitmap": [200, 100, 2, 2]}]));
+        assert!(said[2].get("pictures").is_none(), "the last picture stays");
+        assert!(said[3]["notes"][0]["text"].as_str().unwrap().contains("100x50"), "{}", said[3]);
+        assert_eq!(said[4]["notes"], json!([]), "code with an error stops");
     }
 
     #[test]
@@ -1228,7 +1264,7 @@ mod tests {
     fn sheets_of_frames_make_format_six_and_code_may_pick_their_frames() {
         let mut design = json!({"format": 6, "width": 640, "height": 360, "layers": [{"id": "l1", "type": "image", "cols": 6, "rows": 8}]});
         check_design(&design).unwrap();
-        design["format"] = 13.into();
+        design["format"] = 14.into();
         assert!(check_design(&design).is_err());
         let picks = code_says(
             json!([{"id": "l1", "code": "function update() { thisLayer.row = 2; thisLayer.fps = 9; thisLayer.flip = true; }"}]),

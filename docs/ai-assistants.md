@@ -1,5 +1,7 @@
 # AI assistants
 
+**English** · [Русский](ai-assistants.ru.md)
+
 An assistant that knows the Model Context Protocol (MCP) can choose wallpapers for you and make new ones. You say "make me a
 calm wallpaper with rain and a clock", and it builds the layers, looks at a picture of the result and saves it.
 
@@ -58,7 +60,6 @@ Sound files added with `add_file` and listed in `sounds` of `change_design` can 
 
 ## What it cannot do
 
-- Start a wallpaper that is a program.
 - Let a page use the internet.
 - Choose what a button of a wallpaper opens.
 - Delete wallpapers, or change the ones you have. It changes a copy.

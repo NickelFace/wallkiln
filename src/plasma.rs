@@ -13,7 +13,13 @@ use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 19] = [
+const FILES: [(&str, &str); 26] = [
+    ("contents/ui/Saver.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Saver.qml")),
+    ("contents/ui/SaverLayer.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SaverLayer.qml")),
+    ("contents/ui/SaverWindow.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SaverWindow.qml")),
+    ("contents/ui/Transitions.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Transitions.js")),
+    ("contents/ui/Curtain.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Curtain.qml")),
+    ("contents/ui/Span.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Span.js")),
     ("contents/ui/Heard.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Heard.js")),
     ("contents/ui/Play.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Play.qml")),
     ("contents/ui/LiveView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/LiveView.qml")),
@@ -25,6 +31,7 @@ const FILES: [(&str, &str); 19] = [
     ("contents/ui/WebRemote.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebRemote.qml")),
     ("contents/ui/WebAudio.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebAudio.qml")),
     ("contents/ui/WebMedia.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebMedia.qml")),
+    ("contents/ui/Keyboard.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Keyboard.qml")),
     ("contents/ui/WebSystem.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebSystem.qml")),
     ("contents/ui/WebLed.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebLed.qml")),
     ("contents/ui/ClockOverlay.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/ClockOverlay.qml")),
@@ -49,6 +56,15 @@ fn install() -> Result<()> {
         changed |= path.exists();
         std::fs::create_dir_all(path.parent().context("bad path")?)?;
         std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
+    }
+    let maps = root.join("contents/ui/maps");
+    for kind in crate::transition::mapped() {
+        let path = maps.join(format!("{kind}.png"));
+        if !path.is_file() {
+            std::fs::create_dir_all(&maps)?;
+            let map = crate::transition::picture(kind).context("a transition without a picture")?;
+            std::fs::write(&path, map).with_context(|| format!("writing {}", path.display()))?;
+        }
     }
     if changed {
         if let Some(mark) = updated_mark() {
@@ -118,6 +134,64 @@ static SCREEN: OnceLock<u32> = OnceLock::new();
 
 pub fn set_target_screen(screen: u32) {
     let _ = SCREEN.set(screen);
+}
+
+/// The wallpaper the user chose, whatever is made of it to show it.
+static CHOSEN: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_chosen(wallpaper: &Path) {
+    let _ = CHOSEN.set(wallpaper.canonicalize().unwrap_or_else(|_| wallpaper.to_path_buf()));
+}
+
+/// The volume in a script: screens the user silenced stay silent, but one wallpaper over all of them has one sound.
+fn volume_of(volume: &str) -> String {
+    let muted = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().muted_screens;
+    format!("(d.readConfig('Span') != '1' && {muted:?}.includes(d.screen) ? '0' : '{volume}')")
+}
+
+/// Whether a screen shows its wallpaper as in a mirror, in a script. One over all of them is never turned.
+fn flip_of(flipped: &[u32]) -> String {
+    format!("(d.readConfig('Span') != '1' && {flipped:?}.includes(d.screen) ? '1' : '0')")
+}
+
+/// Give the desktops that show our plugin the transition and the mirrors of the settings file, at once.
+pub fn set_looks() -> Result<()> {
+    if !is_plasma() {
+        return Ok(());
+    }
+    let config = crate::config::Config::load(&crate::config::Config::system_path())?;
+    if !config.transition.is_empty() && dirs::data_dir().is_some_and(|d| d.join("plasma/wallpapers").join(PLUGIN).is_dir()) {
+        install()?;
+    }
+    evaluate(&format!(
+        "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           d.writeConfig('TransitionTime', '{ms}'); d.writeConfig('Transition', {kind}); d.writeConfig('Flip', {flip}); }}",
+        ms = config.transition_ms,
+        kind = serde_json::to_string(&config.transition)?,
+        flip = flip_of(&config.flipped_screens),
+    ))?;
+    Ok(())
+}
+
+/// One wallpaper over all monitors instead of a copy on each.
+static SPAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn span_screens() {
+    SPAN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn spans() -> bool {
+    SPAN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether one wallpaper is shown over all monitors now.
+pub fn spanned_now() -> bool {
+    let script = format!(
+        "print(desktops().some(d => {{ d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           return d.screen >= 0 && d.wallpaperPlugin == '{PLUGIN}' && d.readConfig('Span') == '1'; }}))"
+    );
+    is_plasma() && evaluate(&script).is_ok_and(|o| o.trim() == "true")
 }
 
 pub fn is_plasma() -> bool {
@@ -285,7 +359,7 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
     let mut script = String::new();
     for d in back {
         let mut values = d["values"].as_object().cloned().unwrap_or_default();
-        values.retain(|k, _| !SETTINGS.contains(&k.as_str()));
+        values.retain(|k, _| !SETTINGS.contains(&k.as_str()) && !["Transition", "TransitionTime", "Flip"].contains(&k.as_str()));
         if d["plugin"] == PLUGIN {
             let settings = [volume, &output, battery, lock, paused, &words()].map(serde_json::Value::from);
             values.extend(SETTINGS.map(str::to_owned).into_iter().zip(settings));
@@ -293,7 +367,8 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
         // JSON is safe JavaScript.
         script.push_str(&format!(
             "for (const d of desktops()) {{ if (d.id != {id}) continue; const values = {values}; d.wallpaperPlugin = {plugin}; \
-               d.currentConfigGroup = ['Wallpaper', {plugin}, 'General']; for (const k in values) d.writeConfig(k, values[k]); }}",
+               d.currentConfigGroup = ['Wallpaper', {plugin}, 'General']; for (const k in values) d.writeConfig(k, k == 'Volume' ? {volume} : values[k]); }}",
+            volume = volume_of(volume),
             id = d["id"],
             plugin = d["plugin"],
             values = serde_json::Value::Object(values),
@@ -305,6 +380,27 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
 
 /// Show a still picture.
 pub fn apply_image(image: &Path) -> Result<()> {
+    let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+    if spans() || !config.transition.is_empty() || !config.flipped_screens.is_empty() {
+        // Plasma's own plugin knows only its monitor, and neither transitions nor mirrors.
+        install()?;
+        let (battery, lock, paused) = pause_settings();
+        return show(&[
+            ("VideoUrl", ""),
+            ("WebUrl", ""),
+            ("LiveScene", ""),
+            ("Overlay", ""),
+            ("Sound", ""),
+            ("PauseOnBattery", battery),
+            ("PauseOnLock", lock),
+            ("Paused", paused),
+            ("Rules", ""),
+            ("Game", "0"),
+            ("LiveOff", "0"),
+            ("Words", &words()),
+            ("Image", &file_url(image)),
+        ]);
+    }
     set_wallpaper("org.kde.image", "Image", image)
 }
 
@@ -657,6 +753,49 @@ pub fn play(at: Option<(i32, i32)>, open: Option<&str>, data: Option<&str>) -> R
     Ok(())
 }
 
+/// Open the wallpapers of all screens over all windows. `None`: no wallpaper of WallKiln is shown, or a
+/// window like this, or a game, is open.
+pub fn saver() -> Result<Option<std::process::Child>> {
+    let keys = [
+        ("video", "VideoUrl"),
+        ("web", "WebUrl"),
+        ("live", "LiveScene"),
+        ("image", "Image"),
+        ("overlay", "Overlay"),
+        ("properties", "WebProperties"),
+        ("program", "LiveProgram"),
+        ("off", "LiveOff"),
+        ("flip", "Flip"),
+        ("span", "Span"),
+    ];
+    let read: String = keys.iter().map(|(k, key)| format!(", {k}: d.readConfig('{key}')")).collect();
+    let script = format!(
+        "const out = []; for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}' || d.screen < 0) continue; \
+           const g = screenGeometry(d.screen); d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           out.push(JSON.stringify({{x: g.x, y: g.y{read}}})); }} \
+         print(out.join('\\n'));"
+    );
+    let mut desktops: Vec<serde_json::Value> = evaluate(&script)?.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    desktops.iter_mut().for_each(|d| d["language"] = crate::i18n::current().into());
+    if desktops.is_empty() || Command::new("pgrep").args(["-x", "wallkiln-play"]).output().is_ok_and(|o| o.status.success()) {
+        return Ok(None);
+    }
+    let module = live_module().context("the org.wallkiln.live module is not installed: run live/install.sh")?;
+    let launcher = module.join("org/wallkiln/live/wallkiln-play");
+    install()?;
+    let page = dirs::data_dir().context("no data directory")?.join("plasma/wallpapers").join(PLUGIN).join("contents/ui/Saver.qml");
+    let child = Command::new(&launcher)
+        .arg(&page)
+        .env("WALLKILN_PLAY_KIND", "saver")
+        .env("WALLKILN_PLAY_SOURCE", serde_json::to_string(&desktops)?)
+        .env("WALLKILN_PLAY_PROGRAM", crate::desktop::executable())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .with_context(|| format!("starting {}", launcher.display()))?;
+    Ok(Some(child))
+}
+
 /// Show a web page with the user properties of its project.
 pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
     if !is_plasma() {
@@ -665,6 +804,7 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
     let page = page.canonicalize().with_context(|| format!("no page at {}", page.display()))?;
     install()?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis().to_string();
+    let (volume, output) = sound_settings();
     let (battery, lock, paused) = pause_settings();
     // With the live module a page that asks for the sound spectrum gets it.
     let program = if live_ready() {
@@ -681,6 +821,8 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
         ("LiveProgram", &program),
         ("Overlay", ""),
         ("Sound", ""),
+        ("Volume", volume),
+        ("SoundOutput", &output),
         ("WebProperties", properties),
         ("WebStamp", &stamp),
         ("PauseOnBattery", battery),
@@ -743,14 +885,14 @@ pub fn set_sound(on: bool, output: &str) -> Result<()> {
     if !is_plasma() {
         return Ok(());
     }
-    let volume = if on { "1" } else { "0" };
+    let volume = volume_of(if on { "1" } else { "0" });
     // A JSON string is also a safe JavaScript string literal.
     let output = serde_json::to_string(&output_description(output))?;
     evaluate(&format!(
         "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
            d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
            d.writeConfig('SoundOutput', {output}); \
-           d.writeConfig('Volume', '{volume}'); }}"
+           d.writeConfig('Volume', {volume}); }}"
     ))?;
     Ok(())
 }
@@ -760,11 +902,30 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
     let (first, rest) = values.split_first().context("nothing to show")?;
     remember_previous();
     let screen = SCREEN.get().copied();
+    // What the last wallpaper left there.
+    let picture = values.iter().any(|(k, _)| *k == "Image");
+    let chosen = CHOSEN.get().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+    let time = config.transition_ms.to_string();
+    // The transition is told first: it holds back what follows.
+    let shared = [
+        ("TransitionTime", &time[..]),
+        ("Transition", &config.transition),
+        ("Span", if spans() { "1" } else { "0" }),
+        ("Flip", ""),
+        ("Chosen", &chosen),
+        ("Image", ""),
+    ];
+    let shared = &shared[..shared.len() - picture as usize];
     let mut script = wallpaper_script(PLUGIN, first.0, "", screen);
     script.truncate(script.len() - " }".len());
-    for (key, value) in std::iter::once(first).chain(rest) {
+    for (key, value) in shared.iter().chain(std::iter::once(first)).chain(rest) {
         // A JSON string is also a safe JavaScript string literal.
-        let value = serde_json::to_string(value)?;
+        let value = match *key {
+            "Volume" => volume_of(value),
+            "Flip" => flip_of(&config.flipped_screens),
+            _ => serde_json::to_string(value)?,
+        };
         script.push_str(&format!(" d.writeConfig('{key}', {value});"));
     }
     script.push_str(" }");
@@ -777,6 +938,8 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
 pub struct Screen {
     pub index: u32,
     pub label: String,
+    /// Left, top, width and height.
+    pub rect: [i32; 4],
 }
 
 fn parse_screens(output: &str) -> Vec<Screen> {
@@ -785,7 +948,8 @@ fn parse_screens(output: &str) -> Vec<Screen> {
         .filter_map(|line| {
             let v: Vec<i64> = line.split_whitespace().filter_map(|n| n.parse().ok()).collect();
             let [index, x, y, w, h] = v[..] else { return None };
-            Some(Screen { index: u32::try_from(index).ok()?, label: format!("Screen {} ({w}x{h} at {x},{y})", index + 1) })
+            let rect = [x, y, w, h].map(|v| v as i32);
+            Some(Screen { index: u32::try_from(index).ok()?, label: format!("Screen {} ({w}x{h} at {x},{y})", index + 1), rect })
         })
         .collect();
     screens.sort_by_key(|s| s.index);
@@ -821,7 +985,7 @@ pub fn shown_anywhere() -> Option<Vec<String>> {
 pub fn shown() -> Vec<(Screen, Option<String>)> {
     let script = "print(JSON.stringify(desktops().filter(d => d.screen >= 0).map(d => { \
         d.currentConfigGroup = ['Wallpaper', d.wallpaperPlugin, 'General']; \
-        return {screen: d.screen, plugin: d.wallpaperPlugin, what: ['WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k)))}; })))";
+        return {screen: d.screen, plugin: d.wallpaperPlugin, what: ['Chosen', 'WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k)))}; })))";
     let now: Vec<serde_json::Value> =
         if is_plasma() { evaluate(script).ok().and_then(|o| serde_json::from_str(o.trim()).ok()).unwrap_or_default() } else { Vec::new() };
     let data = dirs::data_dir().map(|d| d.join("wallkiln").to_string_lossy().into_owned()).unwrap_or_default();

@@ -24,26 +24,33 @@ mod check;
 mod clock;
 mod compose;
 mod config;
+mod daynight;
 mod desktop;
 mod doctor;
 mod duplicates;
 mod editor;
 mod film;
 mod fx;
+mod grade;
 mod gui;
 mod journal;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod jukebox;
 mod led;
+mod light;
 mod particles;
+mod path;
 mod pkg;
 #[cfg(target_os = "linux")]
 mod plasma;
 mod playlist;
-#[cfg(target_os = "linux")]
-mod program;
 mod programs;
+mod remap;
 #[cfg(target_os = "linux")]
 mod rules;
 mod setup;
+mod swarm;
 // On Windows the same calls show wallpapers through windows behind the desktop
 // icons, so the rest of the program does not need to know which system it runs on.
 mod library;
@@ -55,6 +62,9 @@ mod model;
 #[cfg(windows)]
 #[path = "win_plasma.rs"]
 mod plasma;
+mod puppet;
+#[cfg(target_os = "linux")]
+mod saver;
 mod script;
 #[cfg_attr(windows, path = "win_shortcut.rs")]
 mod shortcut;
@@ -62,10 +72,12 @@ mod sound;
 mod standin;
 mod storage;
 mod support;
+mod swing;
 #[cfg_attr(windows, path = "win_system.rs")]
 mod system;
 mod tex;
 mod text;
+mod transition;
 mod update;
 mod video_cache;
 mod we;
@@ -102,9 +114,9 @@ enum Command {
         /// Plasma screen number, starting at 0 (default: every screen)
         #[arg(long)]
         screen: Option<u32>,
-        /// Allow a wallpaper that is a program (Windows) to run from now on
-        #[arg(long)]
-        allow_program: bool,
+        /// One wallpaper over all screens together instead of a copy on each.
+        #[arg(long, conflicts_with = "screen")]
+        span: bool,
         /// Let a web wallpaper (Windows) use the internet from now on
         #[arg(long)]
         allow_internet: bool,
@@ -183,6 +195,10 @@ enum Command {
         data: Option<String>,
     },
 
+    /// Show the wallpapers over all windows until a key is pressed or the mouse moves.
+    #[cfg(target_os = "linux")]
+    Saver,
+
     /// Write the spectrum of the sound that is playing for a web wallpaper
     /// (the Plasma plugin starts this itself, when the page asks for it).
     #[command(hide = true)]
@@ -198,7 +214,7 @@ enum Command {
     Media,
 
     /// Write how busy the computer is for a web wallpaper, a line of JSON
-    /// every two seconds (the Plasma plugin starts this itself).
+    /// every second (the Plasma plugin starts this itself).
     #[command(hide = true)]
     System,
 
@@ -380,7 +396,12 @@ fn main() -> Result<()> {
     let cli = if double_clicked { Cli::parse_from(["wallkiln", "gui"]) } else { Cli::parse() };
 
     match cli.command {
-        Command::Run { path, screen, allow_program, allow_internet } => {
+        Command::Run { path, screen, span, allow_internet } => {
+            #[cfg(target_os = "linux")]
+            plasma::set_chosen(&path);
+            if span {
+                plasma::span_screens();
+            }
             if let Some(n) = screen {
                 plasma::set_target_screen(n);
             }
@@ -391,7 +412,7 @@ fn main() -> Result<()> {
             if is_video {
                 run_video(&path, None)?;
             } else if path.join("project.json").is_file() {
-                run_we_wallpaper(&path, allow_program, allow_internet)?;
+                run_we_wallpaper(&path, allow_internet)?;
             } else {
                 anyhow::bail!("{} is neither a wallpaper folder with project.json nor a video", path.display());
             }
@@ -400,7 +421,7 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::Refresh { path } => {
             plasma::only_refresh();
-            run_we_wallpaper(&path, false, false)?
+            run_we_wallpaper(&path, false)?
         }
 
         Command::Convert { src, out } => {
@@ -431,11 +452,7 @@ fn main() -> Result<()> {
         #[cfg(unix)]
         Command::Live { path, shm, .. } => {
             let shm = shm.context("--shm is needed")?;
-            if program::program(&library::resolve_preset(&path).0).is_some() {
-                program::live(&path, &shm)?
-            } else {
-                animate::live(&path, &shm)?
-            }
+            animate::live(&path, &shm)?
         }
         #[cfg(windows)]
         Command::Live { path, window, .. } => animate::live_window(&path, window.context("--window is needed")?)?,
@@ -465,6 +482,12 @@ fn main() -> Result<()> {
                 None => None,
             };
             plasma::play(at, open.as_deref(), data.as_deref())?
+        }
+        #[cfg(target_os = "linux")]
+        Command::Saver => {
+            if let Some(mut child) = plasma::saver()? {
+                child.wait()?;
+            }
         }
         #[cfg(not(target_os = "linux"))]
         Command::Play { .. } => anyhow::bail!("games open in a window of their own only in KDE Plasma"),
@@ -630,13 +653,11 @@ fn main() -> Result<()> {
 
 // ── Wallpaper runners ─────────────────────────────────────────────────────────
 
-fn run_we_wallpaper(original: &std::path::Path, allow_program: bool, allow_internet: bool) -> Result<()> {
+fn run_we_wallpaper(original: &std::path::Path, allow_internet: bool) -> Result<()> {
     let (path, _) = library::resolve_preset(original);
     let path = path.as_path();
     let project = library::read_project(path)?;
     let file = project["file"].as_str().map(str::to_owned);
-    #[cfg(not(windows))]
-    let _ = allow_program;
 
     let we_type = library::project_kind(&project);
     match we_type.as_str() {
@@ -653,21 +674,8 @@ fn run_we_wallpaper(original: &std::path::Path, allow_program: bool, allow_inter
                 ),
             }
         }
-        #[cfg(windows)]
         "application" => {
-            let file = file.context("project.json names no program")?;
-            let program = library::inside(path, &file).context("the program is missing or lies outside the wallpaper folder")?;
-            anyhow::ensure!(
-                program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")),
-                "{} is not a Windows program",
-                program.display()
-            );
-            if allow_program {
-                win::allow_program(&program)?;
-            }
-            plasma::apply_program(&program)?;
-            log::info!("Program set as the wallpaper");
-            Ok(())
+            anyhow::bail!("this wallpaper is a program (.exe): WallKiln does not run those, as they can do anything on this computer")
         }
         "video" => {
             if let Some(vp) = file.as_deref().and_then(|f| library::inside(path, f)) {
@@ -742,12 +750,6 @@ fn run_we_wallpaper(original: &std::path::Path, allow_program: bool, allow_inter
             }
             plasma::apply_image(&picture.canonicalize()?)?;
             log::info!("Picture set as the wallpaper");
-            Ok(())
-        }
-        #[cfg(target_os = "linux")]
-        "application" => {
-            program::apply_to_plasma(original)?;
-            log::info!("Program set as the wallpaper");
             Ok(())
         }
         // Refuse instead of covering the desktop with a placeholder.

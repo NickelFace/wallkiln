@@ -22,6 +22,21 @@ struct Turn {
     shown: Vec<PathBuf>,
     #[serde(default)]
     changed: u64,
+    /// The part of the day they are for, when the playlist tells day from night.
+    #[serde(default)]
+    night: Option<bool>,
+    /// What was shown last in the other part: its turn goes on there.
+    #[serde(default)]
+    other: Vec<PathBuf>,
+}
+
+impl Turn {
+    fn begin(&mut self, night: bool) {
+        if self.night == Some(!night) {
+            std::mem::swap(&mut self.shown, &mut self.other);
+        }
+        self.night = Some(night);
+    }
 }
 
 fn turn_path() -> Option<PathBuf> {
@@ -74,11 +89,11 @@ fn pick(list: &[PathBuf], shown: &[PathBuf], count: usize, shuffle: bool, mut se
     picked
 }
 
-/// Put the wallpaper in the playlist, or take it out. Says whether it is in now.
-pub fn toggle(wallpaper: &Path) -> Result<bool> {
+/// Put the wallpaper in the playlist, or in the one for the night, or take it out. Says whether it is in now.
+pub fn toggle(wallpaper: &Path, night: bool) -> Result<bool> {
     let path = Config::system_path();
     let mut config = Config::load(&path)?;
-    let list = &mut config.playlist.wallpapers;
+    let list = if night { &mut config.playlist.night } else { &mut config.playlist.wallpapers };
     let was = list.len();
     list.retain(|p| p != wallpaper);
     let added = list.len() == was;
@@ -93,10 +108,13 @@ pub fn toggle(wallpaper: &Path) -> Result<bool> {
 /// on every screen. Returns what was shown.
 pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
     let config = Config::load(&Config::system_path())?;
-    // A wallpaper removed from the library is passed over.
-    let list: Vec<PathBuf> = config.playlist.wallpapers.iter().filter(|p| p.exists()).cloned().collect();
+    let night = config.playlist.at_night();
+    let list = config.playlist.of(night);
     anyhow::ensure!(!list.is_empty(), "the playlist is empty: add wallpapers to it in the window (right click, Add to playlist)");
+    // One wallpaper over all screens is followed by one over all of them.
+    let span = screen.is_none() && crate::plasma::spanned_now();
     let screens: Vec<Option<u32>> = match screen {
+        None if span => vec![None],
         Some(n) => vec![Some(n)],
         None => {
             let all = crate::plasma::screens();
@@ -108,6 +126,7 @@ pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
         }
     };
     let mut turn = read_turn();
+    turn.begin(night);
     let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
     let picked = pick(&list, &turn.shown, screens.len(), config.playlist.shuffle, seed);
     // Written first: a wallpaper that fails is not tried again every minute.
@@ -118,7 +137,7 @@ pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
     crate::gui::send_socket_cmd("stop");
     for (wallpaper, screen) in picked.iter().zip(&screens) {
         let mut command = std::process::Command::new(crate::desktop::executable());
-        command.arg("run").arg(wallpaper).args(screen.map(|n| format!("--screen={n}")));
+        command.arg("run").arg(wallpaper).args(screen.map(|n| format!("--screen={n}"))).args(span.then_some("--span"));
         let status = command.status().context("starting wallkiln run")?;
         anyhow::ensure!(status.success(), "{} could not be shown", wallpaper.display());
     }
@@ -153,6 +172,40 @@ pub fn set_muted(muted: Option<bool>) -> Result<bool> {
     Ok(!config.sound)
 }
 
+/// Turn the sound of one of the screens `all` on or off; the others stay as they are.
+pub fn switch_sound_of(screen: u32, all: &[u32]) -> Result<()> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    (config.sound, config.muted_screens) = switched(config.sound, &config.muted_screens, screen, all);
+    config.save(&path)?;
+    crate::plasma::set_sound(config.sound, &config.sound_output)
+}
+
+/// Show the wallpaper of a screen as in a mirror, or as it is again.
+pub fn turn_around(screen: u32) -> Result<()> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    let was = config.flipped_screens.len();
+    config.flipped_screens.retain(|n| *n != screen);
+    if config.flipped_screens.len() == was {
+        config.flipped_screens.push(screen);
+    }
+    config.save(&path)?;
+    crate::plasma::set_looks()
+}
+
+/// Whether sound is on after the switch, and which screens stay silent.
+fn switched(sound: bool, muted: &[u32], screen: u32, all: &[u32]) -> (bool, Vec<u32>) {
+    let silent = |n: &u32| if *n == screen { sound && !muted.contains(n) } else { !sound || muted.contains(n) };
+    let muted: Vec<u32> = all.iter().copied().filter(silent).collect();
+    // With all of them silent sound is off, and comes back everywhere.
+    if muted.len() == all.len() {
+        (false, Vec::new())
+    } else {
+        (true, muted)
+    }
+}
+
 /// In the tray: change the wallpaper when its minutes are over. Paused
 /// wallpapers stay, and so does the time they were shown.
 pub fn watch() {
@@ -160,10 +213,21 @@ pub fn watch() {
         std::thread::sleep(Duration::from_secs(15));
         let Ok(config) = Config::load(&Config::system_path()) else { continue };
         let playlist = &config.playlist;
-        if playlist.minutes == 0 || config.paused || playlist.wallpapers.is_empty() || crate::programs::holding().is_some() {
+        let part = playlist.daynight.is_night();
+        let nothing = playlist.wallpapers.is_empty() && playlist.night.is_empty();
+        if playlist.minutes == 0 && part.is_none() || config.paused || nothing || crate::programs::holding().is_some() {
             continue;
         }
         let mut turn = read_turn();
+        // The day or the night begins: its wallpapers come at once, unless both parts have the same.
+        if part.is_some() && part != turn.night && playlist.of(true) != playlist.of(false) {
+            log::info!("playlist: the {} begins", if part == Some(true) { "night" } else { "day" });
+            show_next();
+            continue;
+        }
+        if playlist.minutes == 0 {
+            continue;
+        }
         if turn.changed == 0 || turn.changed > now() {
             // Turned on just now: the first change comes after the minutes.
             turn.changed = now();
@@ -171,11 +235,15 @@ pub fn watch() {
             continue;
         }
         if now() - turn.changed >= u64::from(playlist.minutes) * 60 {
-            match next(None) {
-                Ok(shown) => log::info!("playlist: {}", shown.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")),
-                Err(e) => log::warn!("playlist: {e:#}"),
-            }
+            show_next();
         }
+    }
+}
+
+fn show_next() {
+    match next(None) {
+        Ok(shown) => log::info!("playlist: {}", shown.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")),
+        Err(e) => log::warn!("playlist: {e:#}"),
     }
 }
 
@@ -207,6 +275,14 @@ mod tests {
     }
 
     #[test]
+    fn each_screen_has_its_own_sound() {
+        assert_eq!(super::switched(false, &[], 1, &[0, 1]), (true, vec![0]));
+        assert_eq!(super::switched(true, &[0], 0, &[0, 1]), (true, vec![]));
+        assert_eq!(super::switched(true, &[], 0, &[0, 1]), (true, vec![0]));
+        assert_eq!(super::switched(true, &[0], 1, &[0, 1]), (false, vec![]));
+    }
+
+    #[test]
     fn a_shuffled_turn_is_never_what_is_shown_now() {
         let list = paths(&["a", "b", "c", "d"]);
         for seed in 0..200 {
@@ -222,6 +298,30 @@ mod tests {
     }
 
     #[test]
+    fn day_and_night_keep_their_turns() {
+        let mut turn = Turn { shown: paths(&["day 2"]), ..Turn::default() };
+        turn.begin(false);
+        assert_eq!(turn.shown, paths(&["day 2"]));
+        turn.begin(true);
+        assert!(turn.shown.is_empty());
+        turn.shown = paths(&["night 1"]);
+        turn.begin(true);
+        assert_eq!(turn.shown, paths(&["night 1"]));
+        turn.begin(false);
+        assert_eq!((turn.shown, turn.other), (paths(&["day 2"]), paths(&["night 1"])));
+    }
+
+    #[test]
+    fn a_part_without_wallpapers_takes_the_other_ones() {
+        let here = vec![std::env::temp_dir()];
+        let mut list = crate::config::Playlist { wallpapers: here.clone(), night: paths(&["/not/there"]), ..Default::default() };
+        // Nobody asked for a night: an old list stays one list.
+        assert!(!list.at_night() && list.of(false) == here && list.of(true).is_empty());
+        list.daynight.by = crate::daynight::By::Clock;
+        assert_eq!(list.of(true), here);
+    }
+
+    #[test]
     fn an_old_settings_file_has_no_playlist_and_is_not_paused() {
         let config: Config = toml::from_str("sound = true\n").unwrap();
         assert!(!config.paused && config.playlist.minutes == 0 && config.playlist.wallpapers.is_empty());
@@ -231,5 +331,9 @@ mod tests {
         let again: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
         assert_eq!(again.playlist.minutes, 30);
         assert_eq!(again.playlist.wallpapers, paths(&["/library/a"]));
+        config.playlist.night = paths(&["/library/b"]);
+        config.playlist.daynight.place = Some([-33.9, 151.2]);
+        let again: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
+        assert_eq!((again.playlist.night, again.playlist.daynight), (config.playlist.night, config.playlist.daynight));
     }
 }

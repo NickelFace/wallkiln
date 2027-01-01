@@ -1,5 +1,7 @@
 # The editor
 
+**English** · [Русский](editor.ru.md)
+
 Press **Create** to make a wallpaper, or **Edit** in the details of one to change it. The editor opens in a window of Edge on
 Windows and in the default browser on Linux. It talks only to WallKiln on your computer, and WallKiln closes it when you
 close the window.
@@ -36,6 +38,7 @@ The editor speaks the language chosen in *Settings → Language*.
 | Album cover | A picture that shows the cover of the music that is playing |
 | Effects layer | Nothing of its own: its effects, blur and colours act on everything under it |
 | Lamp | A light for layers that have the effect Lit by lamps |
+| Drawn by code | What the function `draw` of its code draws, see [Code in a wallpaper](scripting.md#drawing) |
 | Path | A line that layers, texts and particles follow |
 
 The list at the left shows the front layer first. Drag a layer to another place, or use ▲ and ▼. The lock keeps it from
@@ -87,6 +90,13 @@ Beside them are helpers for looking. They are not saved with the wallpaper.
 | Q, W, E, R | Frame, move, turn, stretch |
 | Esc | Let go of what is picked |
 
+## Quick effects
+
+**Quick effects…** on the left shows your picture in twelve looks: rain, snow, dust in the light, sparkles, rays of light, a
+shine, hot air, under water, fog, following the mouse, a soft glow and an old film. Choose one or more and press **Add**. They
+are ordinary layers and effects, so everything in them can be changed. The window opens by itself when you start a new
+wallpaper from one picture.
+
 ## What a layer can do
 
 The panel on the right has these parts:
@@ -116,6 +126,7 @@ Their numbers and colours can have keyframes, under **More to change over time�
 | With the mouse | Waves from the mouse, Depth |
 | Colour | Tint, Split colours, Film grain, Old video tape, Remove a colour, Mix in a picture |
 | Light | Lit by lamps, Bloom, Rays of light, Shine, Glowing edges, Reflection |
+| My own | Shader of my own: GLSL that you write, see [Shaders of your own](scripting.md#shaders-of-your-own) |
 | Form | Blur from the middle, Blur along a line, Fisheye, Perspective, Bone of a puppet |
 
 - **Depth** moves near parts of a picture more than far ones when the mouse moves. It needs to know what is near: take a
@@ -352,5 +363,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | SVG pictures | 0.15.0 |
 | Music, volume in code | 0.16.0 |
 | Bones of puppets | 0.16.0 |
+| Layers drawn by code, shaders of your own, the keyboard in code | 0.22.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

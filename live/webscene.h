@@ -34,6 +34,10 @@ class WebScene : public QQuickItem
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     // Frames come as textures, without copying.
     Q_PROPERTY(bool direct READ direct NOTIFY directChanged)
+    // One page over several monitors: this one starts nothing of its own and
+    // shows the frames of `leader`, once there is one.
+    Q_PROPERTY(bool follows READ follows WRITE setFollows NOTIFY followsChanged)
+    Q_PROPERTY(WebScene *leader READ leader WRITE setLeader NOTIFY leaderChanged)
 
 public:
     explicit WebScene(QQuickItem *parent = nullptr);
@@ -43,6 +47,10 @@ public:
     void setState(const QVariantMap &state);
     bool running() const { return m_running; }
     bool direct() const { return m_direct; }
+    bool follows() const { return m_follows; }
+    void setFollows(bool follows);
+    WebScene *leader() const { return m_leader; }
+    void setLeader(WebScene *leader);
 
     // Whether this installation can do it at all.
     Q_INVOKABLE bool available() const;
@@ -56,8 +64,14 @@ Q_SIGNALS:
     void stateChanged();
     void runningChanged();
     void directChanged();
+    void followsChanged();
+    void leaderChanged();
+    // There is a new frame, or its process is gone.
+    void shown();
     // The page wants a window of its own.
     void playAsked(const QString &query, const QString &data);
+    // The page wants the keyboard, or no longer.
+    void keysAsked(bool wants);
 
 protected:
     void componentComplete() override;
@@ -75,7 +89,15 @@ private:
     void copyFrame();
     void ended();
     void setRunning(bool running);
+    void renew();
+    void follow();
+    std::atomic<quint32> *held();
 
+    bool m_follows = false;
+    QPointer<WebScene> m_leader;
+    // Which of MoreHeldAt is this one's; a leader marks those in use.
+    int m_place = -1;
+    quint32 m_places = 0;
     QUrl m_host;
     QString m_store;
     QPoint m_corner;

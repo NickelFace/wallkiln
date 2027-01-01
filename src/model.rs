@@ -7,7 +7,7 @@
 //! that says what each vertex holds, the number of skins and the number of
 //! meshes. Every mesh names one material a skin, then gives its vertices (floats) and
 //! its triangles (16-bit indices), each preceded by its size in bytes.
-//! Skeletons (`MDLS`) and animations (`MDLA`) may follow; they are not read.
+//! Skeletons (`MDLS`) and animations (`MDLA`) may follow; `puppet.rs` reads them for pictures.
 
 use anyhow::{bail, Context, Result};
 
@@ -17,8 +17,11 @@ pub struct Layout {
     pub stride: usize,
     pub normal: Option<usize>,
     pub tangent: Option<usize>,
+    /// The numbers of four bones (whole numbers), then how much each one pulls.
+    pub bones: Option<usize>,
     pub uv: Option<usize>,
     pub uv2: Option<usize>,
+    pub color: Option<usize>,
 }
 
 impl Layout {
@@ -32,41 +35,92 @@ impl Layout {
         };
         let normal = take(2, 3);
         let tangent = take(4, 4);
+        let bones = take(0x0180_0000, 8);
         // 0x20 brings a second pair of texture coordinates, and the first with it.
         let uv = take(8 | 0x20, 2);
         let uv2 = take(0x20, 2);
-        Layout { stride: at, normal, tangent, uv, uv2 }
+        Layout { stride: at, normal, tangent, bones, uv, uv2, color: None }
+    }
+
+    /// The parts as scripts name them (`IModelData.POSITION` and the others), in their order.
+    pub fn named(format: &[&str]) -> Result<Layout> {
+        let mut l = Layout { stride: 0, normal: None, tangent: None, bones: None, uv: None, uv2: None, color: None };
+        for (i, part) in format.iter().enumerate() {
+            let at = l.stride;
+            l.stride += match *part {
+                "position" if i == 0 => 3,
+                "normal" => {
+                    l.normal = Some(at);
+                    3
+                }
+                "tangentSigned" => {
+                    l.tangent = Some(at);
+                    4
+                }
+                "uv" => {
+                    l.uv = Some(at);
+                    2
+                }
+                "uvVec4" => {
+                    (l.uv, l.uv2) = (Some(at), Some(at + 2));
+                    4
+                }
+                "color" => {
+                    l.color = Some(at);
+                    4
+                }
+                other => bail!("vertices with {other} in place {i}"),
+            };
+        }
+        if l.stride == 0 {
+            bail!("vertices without a position");
+        }
+        Ok(l)
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Mesh {
     pub material: String,
     /// The material of each skin, the first being `material`; a scene object picks one (`skin`).
     pub skins: Vec<String>,
     pub layout: Layout,
     pub vertices: Vec<f32>,
-    pub indices: Vec<u16>,
+    pub indices: Vec<u32>,
 }
 
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
+impl Mesh {
+    /// Whether its vertices are whole and its triangles have all their corners.
+    pub fn check(&self) -> Result<()> {
+        if !self.vertices.len().is_multiple_of(self.layout.stride) {
+            bail!("{} numbers are not whole vertices of {}", self.vertices.len(), self.layout.stride);
+        }
+        let n = self.vertices.len() / self.layout.stride;
+        if self.indices.iter().any(|&i| i as usize >= n) {
+            bail!("triangles point past the {n} vertices");
+        }
+        Ok(())
+    }
+}
+
+pub struct Reader<'a> {
+    pub data: &'a [u8],
+    pub at: usize,
 }
 
 impl Reader<'_> {
-    fn bytes(&mut self, n: usize) -> Result<&[u8]> {
+    pub fn bytes(&mut self, n: usize) -> Result<&[u8]> {
         let end = self.at.checked_add(n).filter(|&e| e <= self.data.len()).context("the model file ends too early")?;
         let b = &self.data[self.at..end];
         self.at = end;
         Ok(b)
     }
 
-    fn u32(&mut self) -> Result<u32> {
+    pub fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(self.bytes(4)?.try_into()?))
     }
 
-    fn text(&mut self) -> Result<String> {
+    pub fn text(&mut self) -> Result<String> {
         let rest = &self.data[self.at..];
         let end = rest.iter().position(|&b| b == 0).context("unterminated name in the model file")?;
         let s = String::from_utf8_lossy(&rest[..end]).into_owned();
@@ -118,12 +172,16 @@ fn read(data: &[u8], per_mesh_flags: bool) -> Result<Vec<Mesh>> {
             layout = Layout::from_flags(flags);
         }
         let size = r.u32()? as usize;
+        // An empty box read as the size of the vertices.
+        if size == 0 && !per_mesh_flags {
+            bail!("{material} has no vertices");
+        }
         if !size.is_multiple_of(layout.stride * 4) {
             bail!("vertices of {material} do not match the model's flags {flags:#x}");
         }
         let vertices: Vec<f32> = r.bytes(size)?.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
         let size = r.u32()? as usize;
-        let indices: Vec<u16> = r.bytes(size)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        let indices: Vec<u32> = r.bytes(size)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c) as u32).collect();
         let n = vertices.len() / layout.stride;
         if indices.iter().any(|&i| i as usize >= n) {
             bail!("triangles of {material} point past its vertices");
@@ -166,6 +224,11 @@ pub fn scale(x: f32, y: f32, z: f32) -> Mat {
     m[5] = y;
     m[10] = z;
     m
+}
+
+/// Where a matrix that only moves, turns and scales puts a point.
+pub fn put(m: &Mat, p: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r])
 }
 
 /// Rotation about the x, y and z axes, applied in that order.
@@ -288,7 +351,7 @@ mod tests {
         let meshes = parse(&model(0x9, &v, &[0, 1, 2, 0, 2, 3])).unwrap();
         assert_eq!(meshes.len(), 1);
         assert_eq!(meshes[0].material, "materials/a.json");
-        assert_eq!(meshes[0].layout, Layout { stride: 5, normal: None, tangent: None, uv: Some(3), uv2: None });
+        assert_eq!(meshes[0].layout, Layout { stride: 5, normal: None, tangent: None, bones: None, uv: Some(3), uv2: None, color: None });
         assert_eq!(meshes[0].vertices.len(), 20);
         assert_eq!(meshes[0].indices, [0, 1, 2, 0, 2, 3]);
     }
@@ -371,9 +434,16 @@ mod tests {
     #[test]
     fn knows_vertex_layouts() {
         assert_eq!(Layout::from_flags(0xb).stride, 8);
-        assert_eq!(Layout::from_flags(0xf), Layout { stride: 12, normal: Some(3), tangent: Some(6), uv: Some(10), uv2: None });
+        assert_eq!(
+            Layout::from_flags(0xf),
+            Layout { stride: 12, normal: Some(3), tangent: Some(6), bones: None, uv: Some(10), uv2: None, color: None }
+        );
         assert_eq!(Layout::from_flags(0x27).stride, 14);
         assert_eq!(Layout::from_flags(0x27).uv2, Some(12));
+        assert_eq!(
+            Layout::from_flags(0x0180_0009),
+            Layout { stride: 13, normal: None, tangent: None, bones: Some(3), uv: Some(11), uv2: None, color: None }
+        );
     }
 
     #[test]

@@ -34,7 +34,13 @@ pub enum Change {
     Scene(String, Value),
     /// The camera: where it is, what it looks at, which way is up, and its zoom.
     Camera([f32; 3], [f32; 3], [f32; 3], f32),
+    /// What a camera that is a layer sees now; `None`: back to the scene's own camera.
+    Shot(Option<Shot>),
     Create(Value),
+    /// The shapes scripts made for models, by their number; `None`: no longer needed.
+    Model(i64, Option<Vec<crate::model::Mesh>>),
+    /// New vertices or triangles for one of these shapes.
+    Mesh(i64, usize, Option<Vec<f32>>, Option<Vec<u32>>),
     Destroy(i64),
     /// All layers, from back to front.
     Order(Vec<i64>),
@@ -44,12 +50,28 @@ pub enum Change {
     Gif(i64, Option<usize>),
     /// The video a layer shows is told where to be and how to play.
     Film(i64, crate::film::Order),
+    /// What scripts do with the bones of a layer.
+    Bones(i64, crate::puppet::Order),
     /// A particle system is told to play, pause, stop, or emit that many at once.
     Particles(i64, crate::particles::Order),
     /// Open what the user chose for a setting of kind `usershortcut`.
     Open(String),
     /// `localStorage`, to be kept.
     Store(Value),
+}
+
+/// The view of a camera that is a layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shot {
+    pub eye: [f32; 3],
+    pub center: [f32; 3],
+    pub up: [f32; 3],
+    /// For flat scenes.
+    pub zoom: f32,
+    /// For 3D scenes, in degrees.
+    pub fov: f32,
+    /// How much of the picture is covered between two paths, 0..1.
+    pub covered: f32,
 }
 
 /// What the scripts get to know for one picture.
@@ -74,6 +96,8 @@ pub struct Scripts {
     deadline: Rc<Cell<Instant>>,
     /// Some script asked for the sound spectrum.
     pub listens: bool,
+    /// Some script asks for bones or their animations.
+    pub bones: bool,
 }
 
 /// Whether any value in `v` has a script.
@@ -116,11 +140,17 @@ impl Scripts {
             Ok((Persistent::save(&ctx, frame), text))
         })?;
         let listens = ["objects", "general"].iter().any(|k| host[*k].to_string().contains("registerAudioBuffers"));
-        Ok((Scripts { frame: Some(frame), context, _runtime: runtime, deadline, listens }, changes(&text)))
+        Ok((Scripts { frame: Some(frame), context, _runtime: runtime, deadline, listens, bones: moves_bones(host) }, changes(&text)))
     }
 
     /// Run what is due for one picture.
+    #[cfg(test)]
     pub fn frame(&self, input: &Input) -> Vec<Change> {
+        self.frame_with(input, Value::Null)
+    }
+
+    /// What the scripts change in the next picture. `bones` has the matrices of the bones of each layer.
+    pub fn frame_with(&self, input: &Input, bones: Value) -> Vec<Change> {
         let Some(frame) = &self.frame else { return Vec::new() };
         self.deadline.set(Instant::now() + PATIENCE);
         let [x, y] = input.mouse.unwrap_or_default();
@@ -130,6 +160,7 @@ impl Scripts {
             "mouse": {"known": input.mouse.is_some(), "x": x, "y": y, "buttons": input.buttons},
             "audio": input.audio,
             "events": input.events,
+            "bones": bones,
         })
         .to_string();
         let out = self.context.with(|ctx: Ctx| -> Result<String> {
@@ -159,10 +190,32 @@ fn changes(text: &str) -> Vec<Change> {
     list.iter().filter_map(change).collect()
 }
 
+fn floats(v: &Value) -> Vec<f32> {
+    v.as_array().into_iter().flatten().map(|n| n.as_f64().unwrap_or(0.0) as f32).collect()
+}
+
+fn whole(v: &Value) -> Vec<u32> {
+    v.as_array().into_iter().flatten().map(|n| n.as_f64().map_or(u32::MAX, |n| n as u32)).collect()
+}
+
+/// A shape of `createModelData`. Without `indices` every three vertices are a triangle.
+fn shape(v: &Value) -> Result<crate::model::Mesh> {
+    use crate::model::{Layout, Mesh};
+    let format: Vec<&str> = v["format"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let layout = Layout::named(&format)?;
+    let vertices = floats(&v["vertices"]);
+    let indices = if v["indices"].is_array() { whole(&v["indices"]) } else { (0..(vertices.len() / layout.stride) as u32).collect() };
+    let mesh = Mesh { material: v["material"].as_str().unwrap_or_default().to_owned(), skins: Vec::new(), layout, vertices, indices };
+    mesh.check()?;
+    Ok(mesh)
+}
+
 fn change(c: &Value) -> Option<Change> {
     let id = || c[1].as_i64();
     let index = |i: usize| c[i].as_u64().map(|n| n as usize);
     let text = |i: usize| c[i].as_str().map(str::to_owned);
+    let three = |i: usize| <[f32; 3]>::try_from(floats(&c[i])).ok();
+    let number = |i: usize| c[i].as_f64().map(|n| n as f32);
     Some(match c[0].as_str()? {
         "layer" => Change::Layer(id()?, text(2)?, c[3].clone()),
         "effect" => Change::Effect(id()?, index(2)?, c[3].as_bool()?),
@@ -171,14 +224,31 @@ fn change(c: &Value) -> Option<Change> {
             Change::Value(id()?, index(2)?, index(3)?, text(4)?, numbers)
         }
         "scene" => Change::Scene(text(1)?, c[2].clone()),
-        "camera" => {
-            let three = |i: usize| {
-                let v: Vec<f32> = c[i].as_array()?.iter().filter_map(Value::as_f64).map(|n| n as f32).collect();
-                <[f32; 3]>::try_from(v).ok()
-            };
-            Change::Camera(three(1)?, three(2)?, three(3)?, c[4].as_f64()? as f32)
-        }
+        "camera" => Change::Camera(three(1)?, three(2)?, three(3)?, number(4)?),
+        "shot" if c[1].is_null() => Change::Shot(None),
+        "shot" => Change::Shot(Some(Shot {
+            eye: three(1)?,
+            center: three(2)?,
+            up: three(3)?,
+            zoom: number(4)?,
+            fov: number(5)?,
+            covered: number(6)?,
+        })),
         "create" => Change::Create(c[1].clone()),
+        "model" => {
+            let shapes = c[2].as_array().map(|s| s.iter().map(shape).collect::<Result<Vec<_>>>());
+            match shapes.transpose() {
+                Ok(shapes) => Change::Model(id()?, shapes),
+                Err(e) => {
+                    log::warn!("a model made by a script cannot be drawn: {e:#}");
+                    return None;
+                }
+            }
+        }
+        "mesh" => {
+            let indices = c[4].is_array().then(|| whole(&c[4]));
+            Change::Mesh(id()?, index(2)?, c[3].is_array().then(|| floats(&c[3])), indices)
+        }
         "destroy" => Change::Destroy(id()?),
         "order" => Change::Order(c[1].as_array()?.iter().filter_map(Value::as_i64).collect()),
         "sound" => Change::Sound(id()?, text(2)?),
@@ -187,6 +257,20 @@ fn change(c: &Value) -> Option<Change> {
             id()?,
             crate::film::Order { to: c[2].as_f64(), rate: c[3].as_f64()?, playing: c[4].as_bool()?, looped: c[5].as_bool()? },
         ),
+        "bones" => {
+            use crate::puppet::{Order, Play};
+            let bone = || c[3].as_u64().map(|n| n as usize);
+            let matrix = |v: &Value| Some((v[0].as_u64()? as usize, <[f32; 16]>::try_from(floats(&v[1])).ok()?));
+            Change::Bones(
+                id()?,
+                match c[2].as_str()? {
+                    "plays" => Order::Plays(Play::all(&json!({"animationlayers": c[3]}))),
+                    "force" => Order::Force(c[3].as_array()?.iter().filter_map(matrix).collect()),
+                    "push" => Order::Push(bone(), <[f32; 2]>::try_from(floats(&c[4])).ok()?, c[5].as_f64()? as f32),
+                    _ => Order::Still(bone()),
+                },
+            )
+        }
         "particles" => {
             use crate::particles::Order;
             Change::Particles(
@@ -226,6 +310,8 @@ const ENGINE: &[&str] = &[
     "setTimeout",
     "setInterval",
     "openUserShortcut",
+    "animate",
+    "isObjectValid",
     "isDesktopDevice",
     "isMobileDevice",
     "isWallpaper",
@@ -244,11 +330,16 @@ const SCENE: &[&str] = &[
     "enumerateLayers",
     "getInitialLayerConfig",
     "createLayer",
+    "duplicateLayer",
+    "createModelData",
+    "destroyModelData",
     "destroyLayer",
     "sortLayer",
     "getAnimation",
     "getCameraTransforms",
     "setCameraTransforms",
+    "getActiveCamera",
+    "setActiveCamera",
     "bloom",
     "bloomstrength",
     "bloomthreshold",
@@ -260,6 +351,18 @@ const SCENE: &[&str] = &[
     "nearz",
     "farz",
     "camerafade",
+    "fogdistance",
+    "fogdistancecolor",
+    "fogdistancestart",
+    "fogdistanceend",
+    "fogdistancestartdensity",
+    "fogdistanceenddensity",
+    "fogheight",
+    "fogheightcolor",
+    "fogheightstart",
+    "fogheightend",
+    "fogheightstartdensity",
+    "fogheightenddensity",
     "camerashake",
     "camerashakespeed",
     "camerashakeamplitude",
@@ -291,26 +394,16 @@ const METHODS: &[&str] = &[
     "getAttachmentOrigin",
     "getAttachmentAngles",
     "getAttachmentIndex",
-    "getBoneCount",
-    "getBoneTransform",
-    "setBoneTransform",
-    "getLocalBoneTransform",
-    "setLocalBoneTransform",
-    "getLocalBoneAngles",
-    "setLocalBoneAngles",
-    "getLocalBoneOrigin",
-    "setLocalBoneOrigin",
-    "getBoneIndex",
-    "getAnimationLayer",
-    "getAnimationLayerCount",
-    "createAnimationLayer",
-    "playSingleAnimation",
-    "destroyAnimationLayer",
     "getBlendShapeIndex",
     "getBlendShapeWeight",
     "setBlendShapeWeight",
-    "applyBonePhysicsImpulse",
     "transformAttachmentToTexture",
+    "setBlendParameter",
+    "getBlendParameter",
+    "resetBlendParameter",
+    "resetBlendParameters",
+    "requestTarget",
+    "executeMaterialFunction",
 ];
 /// What scripts could not do with layers and particles before `LAYERS_VERSION` of the videos.
 const LAYER_CALLS: &[&str] = &["emitParticles", "lookAt", "lookAtYaw", "getTransformMatrix", "rotateObjectSpace", "play", "pause", "stop"];
@@ -322,6 +415,85 @@ pub fn turns_layers(objects: &Value) -> bool {
         let code = without_comments(s);
         code.contains("Mat3") || code.contains("Mat4") || LAYER_CALLS.iter().any(|n| code.contains(&format!(".{n}(")))
     })
+}
+
+/// Whether an animation in `v` counts from the value itself or leads back to its first key.
+pub fn has_new_animations(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => {
+            o.get("animation").is_some_and(|a| a["relative"] == true || a["options"]["wraploop"] == true)
+                || o.values().any(has_new_animations)
+        }
+        Value::Array(a) => a.iter().any(has_new_animations),
+        _ => false,
+    }
+}
+
+/// What scripts could not do before `CALLS_VERSION` of the videos. New layers took no vectors.
+const NEW_CALLS: &[&str] = &[
+    "engine.animate",
+    "isObjectValid(",
+    "duplicateLayer(",
+    "createLayer(",
+    "createModelData(",
+    "lookAtSmooth(",
+    "lookAtYawSmooth(",
+    "setMaterialProperty(",
+];
+
+/// Whether scripts ask for bones or their animations.
+pub fn moves_bones(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    for part in ["objects", "general"] {
+        crate::support::find_scripts(&root[part], &mut scripts);
+    }
+    scripts.iter().any(|s| {
+        let code = without_comments(s);
+        code.contains("Bone") || code.contains("AnimationLayer") || code.contains("playSingleAnimation")
+    })
+}
+
+pub fn has_new_calls(root: &Value) -> bool {
+    if moves_bones(root) {
+        return true;
+    }
+    let mut scripts = Vec::new();
+    crate::support::find_scripts(root, &mut scripts);
+    scripts.iter().any(|s| {
+        let code = without_comments(s);
+        NEW_CALLS.iter().any(|n| code.contains(n))
+    })
+}
+
+/// Whether an object of a scene is a camera.
+pub fn is_camera(object: &Value) -> bool {
+    !object["camera"].is_null()
+}
+
+pub fn has_cameras(objects: &Value) -> bool {
+    objects.as_array().into_iter().flatten().any(is_camera)
+}
+
+/// Whether a scene has cameras that are layers, or a flat one may be zoomed: left out before `LATER_VERSION` of the videos.
+pub fn looks_through_cameras(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    crate::support::find_scripts(root, &mut scripts);
+    has_cameras(&root["objects"])
+        || zoom_of(&root["general"]) != 1.0
+        || scripts.iter().any(|s| {
+            let code = without_comments(s);
+            code.contains("setCameraTransforms") || code.contains("createLayer(") && code.contains("camera")
+        })
+}
+
+/// The zoom of a flat scene's own camera.
+pub fn zoom_of(general: &Value) -> f32 {
+    let zoom = crate::we::vec3(&general["zoom"], [1.0; 3])[0];
+    if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        1.0
+    }
 }
 
 /// Whether scripts of layers run their GIFs.
@@ -463,6 +635,143 @@ mod tests {
         assert!(!changes_scene(&host(json!([{"id": 1, "origin": "1 2 3"}]))));
     }
 
+    /// A camera with two paths of a second each, and a text that keeps what its script heard.
+    fn camera_scene(camera: Value, script: &str) -> Value {
+        let key = |frame: i32, value: f32| json!({"frame": frame, "value": value});
+        let heard = format!(
+            "const t = thisScene.getLayer('says'); let said = ''; const say = (x) => {{ said += x + ';'; t.text = said; }};
+            export function cameraEvent(e, value) {{ say(e.type + (e.path ? ' ' + e.path + e.pathid : '')); return value; }} {script}"
+        );
+        let mut object = json!({"id": 1, "name": "cam", "camera": "perspective", "origin": "0 0 5",
+            "visible": {"script": heard, "value": true}, "paths": [
+                {"id": 7, "options": {"name": "a", "fps": 10, "length": 10}, "fov": [key(0, 40.0)],
+                    "eye": {"c0": [key(0, 0.0), key(10, 10.0)], "c1": [key(0, 1.0)], "c2": [key(0, 2.0)]}},
+                {"id": 8, "name": "b", "duration": 1, "transforms": [
+                    {"timestamp": 0, "eye": "100 0 0", "center": "100 0 -9", "up": "0 1 0"},
+                    {"timestamp": 1, "eye": "200 0 0", "center": "200 0 -9", "up": "0 1 0"}]}]});
+        object.as_object_mut().unwrap().extend(camera.as_object().unwrap().clone());
+        let mut h = host(json!([{"id": 2, "name": "says", "text": ""}, object]));
+        h["fade"] = json!(0.5);
+        h
+    }
+
+    /// What was heard last, and where the camera is.
+    fn heard(out: &[Change]) -> (Option<String>, Option<Shot>) {
+        let text = out.iter().rev().find_map(|c| match c {
+            Change::Layer(2, _, v) => v.as_str().map(str::to_owned),
+            _ => None,
+        });
+        // Curves are met closely, not exactly.
+        let near = |v: [f32; 3]| v.map(|n| (n * 1000.0).round() / 1000.0);
+        let shot = out.iter().rev().find_map(|c| if let Change::Shot(s) = c { s.clone() } else { None });
+        (text, shot.map(|s| Shot { eye: near(s.eye), center: near(s.center), ..s }))
+    }
+
+    #[test]
+    fn a_camera_goes_along_its_paths_and_tells_its_script() {
+        let h = camera_scene(json!({"repeatsequence": false, "disableaftercompletion": true}), "");
+        let (s, first) = Scripts::start(&h).unwrap();
+        let (said, shot) = heard(&first);
+        assert_eq!(said.unwrap(), "pathstarted a7;cameraactivated;");
+        // It looks along -z, and its path says nothing of the way up.
+        let shot = shot.unwrap();
+        assert_eq!((shot.eye, shot.center, shot.up, shot.fov), ([0.0, 1.0, 2.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0], 40.0));
+        let shot = heard(&s.frame(&at(0.5))).1.unwrap();
+        assert!((shot.eye[0] - 5.0).abs() < 1e-3, "{shot:?}");
+        let (said, shot) = heard(&s.frame(&at(1.0)));
+        assert!(said.unwrap().ends_with("pathcompleted a7;pathstarted b8;"));
+        assert_eq!((shot.clone().unwrap().eye[0], shot.unwrap().fov), (100.0, 50.0));
+        s.frame(&at(1.5));
+        let last = s.frame(&at(2.0));
+        assert!(heard(&last).0.unwrap().ends_with("pathcompleted b8;allpathscompleted;cameradeactivated;"), "{last:?}");
+        assert!(last.contains(&Change::Layer(1, "visible".into(), json!(false))) && last.contains(&Change::Shot(None)), "{last:?}");
+        assert!(s.frame(&at(2.5)).is_empty());
+    }
+
+    #[test]
+    fn cameras_start_over_and_take_orders() {
+        let (s, _) = Scripts::start(&camera_scene(json!({"queuemode": "sequential"}), "")).unwrap();
+        let eyes: Vec<f32> = (1..=5).map(|i| heard(&s.frame(&at(i as f32 / 2.0))).1.unwrap().eye[0]).collect();
+        assert!(eyes.iter().zip([5.0, 100.0, 150.0, 0.0, 5.0]).all(|(a, b)| (a - b).abs() < 1e-2), "{eyes:?}");
+        // What it was told from a script, and what a script gets to know.
+        let orders = "export function update() { const c = thisLayer, t = engine.runtime;
+            if (t === 1) say([c.getPathCount(), c.queuePath('a'), c.queuePath('none'), c.playPath({id: '8'}), c.getPath(5), c.getCurrentPath().name].join());
+            if (t === 2) { const p = c.getCurrentPath(); p.pause(); p.setFrame(15); say([p.name, p.isPlaying(), p.fps, p.frameCount, p.duration, p.getFrame()].join()); }
+            if (t === 3) c.skipPath();
+            if (t === 4) c.restartSequence(); }";
+        let (s, _) = Scripts::start(&camera_scene(json!({}), orders)).unwrap();
+        let (said, shot) = heard(&s.frame(&at(1.0)));
+        assert!(said.unwrap().ends_with("2,true,false,true,,a;pathstarted b8;"));
+        assert_eq!(shot.unwrap().eye[0], 100.0);
+        let (said, shot) = heard(&s.frame(&at(2.0)));
+        assert!(said.unwrap().ends_with("b,false,30,30,1,15;"));
+        assert!((shot.unwrap().eye[0] - 150.0).abs() < 1e-2);
+        assert!(heard(&s.frame(&at(3.0))).0.unwrap().ends_with("pathstarted a7;"));
+        assert!(s.frame(&at(3.5)).iter().any(|c| matches!(c, Change::Shot(Some(s)) if (s.eye[0] - 5.0).abs() < 1e-2)));
+        assert!(heard(&s.frame(&at(4.0))).0.unwrap().ends_with("pathstarted a7;"));
+    }
+
+    #[test]
+    fn a_script_of_the_end_may_start_a_camera_again() {
+        let again = "export function update() {} let once = false;
+            const old = cameraEvent; cameraEvent = (e, v) => { old(e, v); if (e.type === CameraEvent.TYPE_ALL_PATHS_COMPLETED && !once) { once = true; thisLayer.restartSequence(); } };";
+        let h = camera_scene(json!({"repeatsequence": false, "disableaftercompletion": true}), again);
+        let (s, _) = Scripts::start(&h).unwrap();
+        let all: Vec<_> = (1..=4).map(|i| heard(&s.frame(&at(i as f32 / 2.0)))).collect();
+        assert!(all[3].0.as_ref().unwrap().ends_with("allpathscompleted;pathstarted a7;"), "{all:?}");
+        assert_eq!(all[3].1.as_ref().unwrap().eye[0], 0.0);
+    }
+
+    #[test]
+    fn the_picture_fades_between_the_paths_of_a_camera() {
+        let mut h = camera_scene(json!({}), "");
+        h["general"] = json!({"camerafade": true});
+        let (s, first) = Scripts::start(&h).unwrap();
+        let step = |time: f32| heard(&s.frame(&Input { dt: 0.25, time, ..Input::default() })).1.unwrap().covered;
+        assert_eq!(heard(&first).1.unwrap().covered, 0.0);
+        let covered: Vec<f32> = (1..=6).map(|i| step(i as f32 / 4.0)).collect();
+        assert!(covered.iter().zip([0.0, 0.0, 0.5, 1.0, 0.5, 0.0]).all(|(a, b)| (a - b).abs() < 1e-3), "{covered:?}");
+    }
+
+    #[test]
+    fn one_of_several_cameras_is_used() {
+        let script = "export function update() { const s = thisScene, t = engine.runtime, name = () => s.getActiveCamera()?.name;
+            if (t === 1) thisLayer.text = [name(), s.setActiveCamera('left'), name(), s.setActiveCamera('off'), s.setActiveCamera('says')].join();
+            if (t === 2) { thisLayer.text = name(); s.setActiveCamera(null); }
+            if (t === 3) { s.getLayer('left').visible = s.getLayer('right').visible = false; }
+            if (t === 4) { thisLayer.text = String(s.getActiveCamera()); s.createLayer({camera: 'x', origin: new Vec3(3, 0, 0), zoom: 2}); } }";
+        let objects = json!([{"id": 2, "name": "says", "text": {"script": script, "value": ""}},
+            {"id": 3, "name": "left", "camera": "a", "origin": "1 0 0"}, {"id": 4, "name": "right", "camera": "a", "origin": "2 0 0", "angles": "0 0 0.5"},
+            {"id": 5, "name": "off", "camera": "a", "visible": false}]);
+        let mut h = host(objects);
+        h["flat"] = json!(true);
+        assert!(has_cameras(&h["objects"]) && looks_through_cameras(&h));
+        assert!(!looks_through_cameras(&host(json!([{"id": 1, "image": "a.json"}]))));
+        assert!(missing(script).is_empty());
+        let (s, first) = Scripts::start(&h).unwrap();
+        let x = |out: &[Change]| heard(out).1.map(|s| s.eye[0]);
+        assert_eq!(x(&first), Some(2.0));
+        let out = s.frame(&at(1.0));
+        assert_eq!((heard(&out).0.unwrap().as_str(), x(&out)), ("right,true,right,false,false", Some(1.0)));
+        let out = s.frame(&at(2.0));
+        assert_eq!((heard(&out).0.unwrap().as_str(), x(&out)), ("left", Some(2.0)));
+        assert!(s.frame(&at(3.0)).contains(&Change::Shot(None)));
+        let out = s.frame(&at(4.0));
+        assert_eq!((heard(&out).0.unwrap().as_str(), heard(&out).1.unwrap().zoom), ("null", 2.0));
+    }
+
+    #[test]
+    fn the_mouse_is_where_the_camera_sees_it() {
+        let script = "export function update() { const p = input.cursorWorldPosition, s = input.cursorScreenPosition; thisLayer.text = [p.x, p.y, s.x, s.y].map(Math.round).join(); }";
+        let mut h = host(json!([{"id": 2, "text": {"script": script, "value": ""}},
+            {"id": 3, "camera": "a", "origin": "10 0 0", "zoom": 2, "angles": "0 0 1.5707963"}]));
+        h["flat"] = json!(true);
+        let (s, _) = Scripts::start(&h).unwrap();
+        // 20 to the right of the middle: with this turn that is 10 up in the scene.
+        let out = s.frame(&Input { mouse: Some([70.0, 25.0]), ..at(1.0) });
+        assert_eq!(heard(&out).0.unwrap(), "60,35,70,25");
+    }
+
     #[test]
     fn matrices_turn_and_place_layers() {
         // Every line that is not true is told.
@@ -584,6 +893,40 @@ mod tests {
     }
 
     #[test]
+    fn points_of_a_path_move() {
+        let keys = |a: f32, b: f32| json!([{"frame": 0, "value": a}, {"frame": 10, "value": b}]);
+        let options = json!({"fps": 10, "length": 20, "mode": "loop", "wraploop": true});
+        let mut moving = json!({"c0": keys(0.0, 40.0), "c1": keys(0.0, 0.0), "c2": keys(0.0, 0.0), "options": options, "relative": true});
+        let points = json!([
+            {"id": 1, "mode": 1, "position": {"animation": moving, "value": "10 20 0"}, "outgoing": "5 0 0"},
+            {"id": 2, "mode": 0, "position": {"script": "export function update(v) { v.y += 1; return v; }", "value": "100 0 0"}}
+        ]);
+        let objects = json!([{"id": 1, "path": {"closed": false, "points": points}}]);
+        assert!(has_new_animations(&objects));
+        let (s, _) = Scripts::start(&host(objects)).unwrap();
+        // One change for the whole path. What did not move is as the scene says.
+        let points_at = |t: f32| match &s.frame(&Input { dt: 0.1, ..at(t) })[..] {
+            [Change::Layer(1, name, path)] if name == "path" => path["points"].clone(),
+            other => panic!("{other:?}"),
+        };
+        let x = |p: &Value| crate::we::vec3(&p["position"], [0.0; 3]);
+        points_at(0.0);
+        let all: Vec<Value> = (1..=20).map(|i| points_at(i as f32 / 10.0)).collect();
+        assert_eq!(all[0][0]["outgoing"], "5 0 0");
+        assert!(all[0][1]["incoming"].is_null());
+        // From its own place to 40 beside it, and back by the end of the loop.
+        let most = all.iter().map(|p| x(&p[0])[0]).fold(0.0, f32::max);
+        assert!((most - 50.0).abs() < 0.1, "{most}");
+        assert!(all.windows(2).all(|w| (x(&w[1][0])[0] - x(&w[0][0])[0]).abs() < 10.0), "{all:?}");
+        assert!(all.iter().all(|p| x(&p[0])[1] == 20.0));
+        assert!(x(&all[19][1])[1] > x(&all[0][1])[1]);
+        // Neither is new without the two words.
+        moving["relative"] = json!(false);
+        moving["options"]["wraploop"] = json!(false);
+        assert!(!has_new_animations(&json!({"origin": {"animation": moving, "value": "0 0 0"}})));
+    }
+
+    #[test]
     fn one_broken_script_does_not_stop_the_others() {
         let objects = json!([
             {"id": 1, "alpha": {"script": "this is not code", "value": 1}},
@@ -592,6 +935,41 @@ mod tests {
         ]);
         let (s, _) = Scripts::start(&host(objects)).unwrap();
         assert_eq!(s.frame(&at(0.0)), vec![Change::Layer(3, "alpha".into(), json!(0.5))]);
+    }
+
+    #[test]
+    fn scripts_reach_bones_and_their_animations() {
+        use crate::puppet::{Order, Play};
+        let script = "let a; export function init() { a = thisLayer.getAnimationLayer('Idle'); thisLayer.playSingleAnimation('Jump', {blend: 0.5}); }
+            export function update() {
+                if (engine.runtime === 1) { a.rate = 2; a.setFrame(3); }
+                if (engine.runtime === 2) {
+                    thisLayer.text = [thisLayer.getAnimationLayerCount(), a.getFrame(), thisLayer.getBoneCount(), thisLayer.getBoneIndex('hand'),
+                        thisLayer.getBoneParentIndex('hand'), thisLayer.getBoneTransform('hand').translation()].join(' ');
+                    thisLayer.setLocalBoneOrigin('hand', new Vec3(1, 2, 0));
+                    thisLayer.applyBonePhysicsImpulse(1, new Vec3(3, 4, 0), new Vec3(0, 0, 180));
+                }
+            }";
+        let plays = json!([{"animation": 7, "name": "Idle", "rate": 1.0, "visible": true}]);
+        let mut host = host(json!([{"id": 1, "image": "models/a.json", "origin": "100 0 0", "animationlayers": plays,
+            "visible": {"script": script, "value": true}}]));
+        let still = |x: f32| crate::model::translate(x, 0.0, 0.0);
+        host["puppets"] = json!({"models/a.json": {"bones": [["", -1, still(0.0)], ["hand", 0, still(10.0)]], "animations": [
+            {"id": 7, "name": "Wave", "mode": "loop", "fps": 10.0, "frames": 20}, {"id": 8, "name": "Jump", "mode": "loop", "fps": 10.0, "frames": 5}]}});
+        let (s, first) = Scripts::start(&host).unwrap();
+        assert!(s.bones);
+        let layer = |animation, blend, rate, from| json!({"animation": animation, "blend": blend, "rate": rate, "from": from});
+        let told = |layers: Value| Change::Bones(1, Order::Plays(Play::all(&json!({"animationlayers": layers}))));
+        assert_eq!(first, vec![told(json!([layer(7, 1.0, 1.0, 0.0), layer(8, 0.5, 1.0, 0.0)]))]);
+        // The jump is over after half a second.
+        assert_eq!(s.frame(&at(0.5)), vec![told(json!([layer(7, 1.0, 1.0, 0.0)]))]);
+        assert_eq!(s.frame(&at(1.0)), vec![told(json!([layer(7, 1.0, 2.0, -1.7)]))]);
+        let out = s.frame_with(&Input { dt: 1.0, ..at(2.0) }, json!({"1": [still(0.0), still(20.0)]}));
+        let text = Change::Layer(1, "text".into(), json!("1 3 2 1 0 120 0 0"));
+        let force = Change::Bones(1, Order::Force(vec![(1, crate::model::translate(1.0, 2.0, 0.0))]));
+        assert_eq!(out, vec![text, Change::Bones(1, Order::Push(Some(1), [3.0, 4.0], std::f32::consts::PI)), force]);
+        // What was set counts for one picture.
+        assert_eq!(s.frame(&at(2.5)), vec![Change::Bones(1, Order::Force(Vec::new()))]);
     }
 
     #[test]
@@ -638,6 +1016,90 @@ mod tests {
     }
 
     #[test]
+    fn a_value_changes_over_time_and_says_when_it_is_done() {
+        let script = "let log = []; const say = () => { thisLayer.text = log.join(' '); };
+            export function init() {
+                const o = {seconds: 1, onComplete: () => log.push('done'), onCancelled: () => log.push('stopped')};
+                engine.animate(thisLayer, 'alpha', 0, o).then(() => { log.push('then'); say(); });
+                engine.animate(thisLayer, 'scale', new Vec3(1), new Vec3(3), {milliseconds: 1000, easing: IEngineAnimationOptions.EASING_EASE_IN});
+                const stop = engine.animate(() => 0, (v) => log.push(v), 1, o);
+                log.push(stop(), stop());
+                try { engine.animate(thisLayer, 'alpha', 1, {seconds: -1}); } catch (e) { log.push(e.name); }
+                engine.animate(thisLayer, 'pointsize', 40, {seconds: 0, delayseconds: 1});
+            }";
+        let (s, first) = Scripts::start(&host(json!([{"id": 1, "text": {"script": script, "value": ""}}]))).unwrap();
+        assert!(first.is_empty(), "{first:?}");
+        let layer = |name: &str, v: Value| Change::Layer(1, name.into(), v);
+        assert_eq!(s.frame(&at(0.5)), vec![layer("alpha", json!(0.5)), layer("scale", json!([1.5, 1.5, 1.5]))]);
+        let words = layer("text", json!("true false TypeError stopped done then"));
+        assert_eq!(
+            s.frame(&at(1.0)),
+            vec![layer("alpha", json!(0)), words, layer("scale", json!([3, 3, 3])), layer("pointsize", json!(40))]
+        );
+        assert!(s.frame(&at(1.5)).is_empty());
+    }
+
+    #[test]
+    fn layers_are_copied_with_their_children_and_scripts() {
+        let counts = "export function init() { shared.n = (shared.n || 0) + 1; }";
+        let script = "export function init() {
+                const a = thisScene.getLayer('a'); a.origin = new Vec3(5, 6, 0); a.angles = new Vec3(0, 0, 180);
+                const b = thisScene.duplicateLayer(a);
+                const near = thisScene.createLayer({text: 'x', origin: a.origin}, IScene.BEFORE);
+                thisScene.destroyLayer(a);
+                thisLayer.text = [shared.n, b.id, b.origin, Math.round(b.angles.z), b.getChildren().map((c) => c.id), near.origin,
+                    thisScene.enumerateLayers().map((l) => l.id), engine.isObjectValid(a), engine.isObjectValid(b)].join('|');
+            }";
+        let objects = json!([
+            {"id": 1, "name": "a", "origin": {"script": counts, "value": "1 2 0"}},
+            {"id": 2, "parent": 1, "image": "models/coin.json"},
+            {"id": 3, "text": {"script": script, "value": ""}},
+        ]);
+        let (_, first) = Scripts::start(&host(objects)).unwrap();
+        let text = first.iter().rev().find_map(|c| if let Change::Layer(3, _, v) = c { v.as_str() } else { None });
+        assert_eq!(text, Some("2|4|5 6 0|180|5|5 6 0|2,4,5,6,3|false|true"));
+        let made: Vec<i64> = first.iter().filter_map(|c| if let Change::Create(o) = c { o["id"].as_i64() } else { None }).collect();
+        assert_eq!(made, [4, 5, 6]);
+    }
+
+    #[test]
+    fn layers_turn_slowly_and_keep_their_place_under_a_new_parent() {
+        let script = "export function init() { thisLayer.setParent('p', true); thisLayer.name; }
+            export function update() { const t = thisScene.getLayer('t'); t.lookAtSmooth(new Vec3(100, 0, 0), 90);
+                const at = thisLayer.getTransformMatrix().translation();
+                thisLayer.text = [t.angles.y.toFixed(1), at.x.toFixed(2), at.y.toFixed(2), thisLayer.origin.x.toFixed(2)].join(' '); }";
+        let objects = json!([
+            {"id": 1, "origin": "30 10 0", "text": {"script": script, "value": ""}},
+            {"id": 2, "name": "p", "origin": "10 10 0", "scale": "2 2 2", "angles": "0 0 1"},
+            {"id": 3, "name": "t"},
+        ]);
+        let (s, _) = Scripts::start(&host(objects)).unwrap();
+        let text =
+            |out: Vec<Change>| out.iter().find_map(|c| if let Change::Layer(1, _, v) = c { v.as_str().map(str::to_owned) } else { None });
+        assert_eq!(text(s.frame(&at(0.5))).as_deref(), Some("45.0 30.00 10.00 5.40"));
+        assert_eq!(text(s.frame(&at(1.0))).as_deref(), Some("90.0 30.00 10.00 5.40"));
+    }
+
+    #[test]
+    fn scripts_make_shapes() {
+        let script = "let data; export function init() {
+                data = thisScene.createModelData({shapes: [{vertexFormat: [IModelData.POSITION, IModelData.COLOR], material: engine.registerAsset('materials/a.json'),
+                    vertexBuffer: new Float32Array([0,0,0,1,1,1,1, 9,0,0,1,1,1,1, 0,9,0,1,1,1,1]), indexBuffer: new Uint16Array([0, 1, 2])}]});
+                thisScene.createLayer({model: data, perspective: true});
+            }
+            export function update() { data.applyData({indexBuffer: new Uint16Array([2, 1, 0])}); try { data.replaceData({}); } catch (e) { thisLayer.text = 'no'; } }
+            export function destroy() {}";
+        let (s, first) = Scripts::start(&host(json!([{"id": 1, "text": {"script": script, "value": ""}}]))).unwrap();
+        let [Change::Model(1, Some(shapes)), Change::Create(object)] = &first[..] else { panic!("{first:?}") };
+        assert_eq!((shapes[0].layout.stride, shapes[0].layout.color, &shapes[0].material[..]), (7, Some(3), "materials/a.json"));
+        assert_eq!((shapes[0].vertices.len(), &shapes[0].indices[..], &object["model"]), (21, &[0, 1, 2][..], &json!({"made": 1})));
+        let out = s.frame(&at(0.5));
+        assert_eq!(out, vec![Change::Mesh(1, 0, None, Some(vec![2, 1, 0])), Change::Layer(1, "text".into(), json!("no"))]);
+        // A triangle without a corner is not drawn.
+        assert!(changes(r#"[["model", 1, [{"format": ["position"], "vertices": [0, 0, 0], "indices": [0, 1, 2]}]]]"#).is_empty());
+    }
+
+    #[test]
     fn storage_gives_vectors_back_and_the_clock_of_a_video_is_its_own() {
         let script = "export function init() { const p = localStorage.get('p'); thisLayer.origin = p; localStorage.set('p', p.add(new Vec3(1, 1, 1))); }
             export function update() { thisLayer.text = Date.now() + ' ' + new Date().getTime(); }";
@@ -668,7 +1130,7 @@ mod tests {
 
     #[test]
     fn names_wallkiln_does_not_have_are_found() {
-        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBoneCount(); thisScene.bloom = 1; thisScene.fogdistance = 1;";
-        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.fogdistance", "getBoneCount"]);
+        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBlendShapeWeight(); thisScene.bloom = 1; thisScene.windstrength = 1;";
+        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.windstrength", "getBlendShapeWeight"]);
     }
 }

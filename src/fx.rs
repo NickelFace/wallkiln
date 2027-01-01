@@ -22,12 +22,16 @@ pub struct Gpu {
     uniforms: RefCell<Uniforms>,
     /// Vertices of the full quad that most drawing uses.
     quad: glow::VertexArray,
+    /// Targets made from now on keep light brighter than white (HDR scenes).
+    pub hdr: std::cell::Cell<bool>,
 }
 
 /// Triangles of a model on the GPU.
 #[derive(Clone, Copy)]
 pub struct MeshBuf {
     vao: glow::VertexArray,
+    vertices: glow::Buffer,
+    indices: glow::Buffer,
     count: i32,
 }
 
@@ -41,10 +45,18 @@ pub struct Depth {
     pub mirror: bool,
 }
 
+impl Depth {
+    /// For flat pictures: no depth buffer, both sides seen.
+    pub const NONE: Depth = Depth { test: false, write: false, cull: false, mirror: false };
+}
+
 /// Vertex attributes after position (0) and texture coordinates (1).
 pub const NORMAL: u32 = 2;
 pub const TANGENT: u32 = 3;
 pub const UV2: u32 = 4;
+pub const COLOR: u32 = 5;
+/// How a point of a picture is turned by its bones.
+pub const TURN: u32 = 6;
 
 #[derive(Clone, Copy)]
 pub struct Tex {
@@ -222,7 +234,7 @@ impl Gpu {
             gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 20, 12);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-            Ok(Self { gl, uniforms: RefCell::default(), quad: vao })
+            Ok(Self { gl, uniforms: RefCell::default(), quad: vao, hdr: Default::default() })
         }
     }
 
@@ -264,8 +276,20 @@ impl Gpu {
         }
     }
 
+    /// Make smaller and smaller copies of a picture for shaders that want it blurred. Says how many there are.
+    pub fn shrink(&self, t: Tex) -> u32 {
+        let gl = &self.gl;
+        // SAFETY: t is a valid texture of this context.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(t.id));
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+        }
+        t.w.max(t.h).ilog2()
+    }
+
     pub fn target(&self, w: u32, h: u32) -> Result<Target> {
-        self.target_of(w, h, false)
+        self.target_of(w, h, self.hdr.get())
     }
 
     /// A target for `target`; a `fine` one holds fractions and numbers below 0 and above 1.
@@ -331,6 +355,10 @@ impl Gpu {
             gl.bind_attrib_location(program, NORMAL, "a_Normal");
             gl.bind_attrib_location(program, TANGENT, "a_Tangent4");
             gl.bind_attrib_location(program, UV2, "a_TexCoordC2");
+            for name in ["a_Color", "a_Color4", "a_Color4u"] {
+                gl.bind_attrib_location(program, COLOR, name);
+            }
+            gl.bind_attrib_location(program, TURN, "we_Turn");
             gl.link_program(program);
             if !gl.get_program_link_status(program) {
                 return Err(anyhow!("shader does not link: {}", gl.get_program_info_log(program).trim()));
@@ -395,7 +423,7 @@ impl Gpu {
     }
 
     /// Upload a model's triangles. `parts` lists attribute, size and offset in floats.
-    pub fn mesh(&self, vertices: &[f32], stride: usize, parts: &[(u32, i32, usize)], indices: &[u16]) -> Result<MeshBuf> {
+    pub fn mesh(&self, vertices: &[f32], stride: usize, parts: &[(u32, i32, usize)], indices: &[u32]) -> Result<MeshBuf> {
         let gl = &self.gl;
         // SAFETY: the buffers are filled from slices of the given sizes.
         unsafe {
@@ -412,7 +440,37 @@ impl Gpu {
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(indices), glow::STATIC_DRAW);
             gl.bind_vertex_array(Some(self.quad));
-            Ok(MeshBuf { vao, count: indices.len() as i32 })
+            Ok(MeshBuf { vao, vertices: vbo, indices: ibo, count: indices.len() as i32 })
+        }
+    }
+
+    /// Give triangles new vertices, as many as they had.
+    pub fn refill(&self, mesh: MeshBuf, vertices: &[f32]) {
+        // SAFETY: the buffer belongs to this context and is filled from a slice of the given size.
+        unsafe {
+            self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(mesh.vertices));
+            self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(vertices), glow::STREAM_DRAW);
+        }
+    }
+
+    /// Give it other triangles.
+    pub fn reindex(&self, mesh: &mut MeshBuf, indices: &[u32]) {
+        // SAFETY: the buffer belongs to this context and is filled from a slice of the given size.
+        unsafe {
+            self.gl.bind_vertex_array(Some(mesh.vao));
+            self.gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(mesh.indices));
+            self.gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(indices), glow::STREAM_DRAW);
+            self.gl.bind_vertex_array(Some(self.quad));
+        }
+        mesh.count = indices.len() as i32;
+    }
+
+    pub fn forget_mesh(&self, mesh: MeshBuf) {
+        // SAFETY: they belong to this context.
+        unsafe {
+            self.gl.delete_vertex_array(mesh.vao);
+            self.gl.delete_buffer(mesh.vertices);
+            self.gl.delete_buffer(mesh.indices);
         }
     }
 
@@ -434,11 +492,79 @@ impl Gpu {
                 gl.cull_face(glow::BACK);
             }
             gl.bind_vertex_array(Some(mesh.vao));
-            gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_SHORT, 0);
+            gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_INT, 0);
             gl.bind_vertex_array(Some(self.quad));
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
             gl.depth_mask(true);
+        }
+    }
+
+    /// A target that keeps only how far things are, to be read as a picture.
+    pub fn depth_target(&self, w: u32, h: u32) -> Result<Target> {
+        let tex = self.texture(w.max(1), h.max(1), None, false)?;
+        let gl = &self.gl;
+        // SAFETY: tex is a valid texture of this context; no pixels are given.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex.id));
+            let (w, h) = (tex.w as i32, tex.h as i32);
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::DEPTH_COMPONENT24 as i32, w, h, 0, glow::DEPTH_COMPONENT, glow::UNSIGNED_INT, None);
+            for (name, value) in [
+                (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+                (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+            ] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
+            }
+            let fbo = gl.create_framebuffer().map_err(|e| anyhow!(e))?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::TEXTURE_2D, Some(tex.id), 0);
+            gl.draw_buffer(glow::NONE);
+            gl.read_buffer(glow::NONE);
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                return Err(anyhow!("cannot create a {w}x{h} depth target"));
+            }
+            Ok(Target { fbo, tex })
+        }
+    }
+
+    /// Draw how far a mesh is into a part (x, y, width, height) of a depth target. `leaning`: a
+    /// little further than it is, more so on slopes, so that it throws no shadow on itself.
+    pub fn draw_depth(&self, program: glow::Program, target: Target, part: [u32; 4], mesh: MeshBuf, leaning: bool) {
+        let gl = &self.gl;
+        // SAFETY: every object belongs to this context; the state is put back afterwards.
+        unsafe {
+            gl.use_program(Some(program));
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            let [x, y, w, h] = part.map(|n| n as i32);
+            gl.viewport(x, y, w, h);
+            gl.disable(glow::BLEND);
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::LEQUAL);
+            gl.depth_mask(true);
+            if leaning {
+                gl.enable(glow::POLYGON_OFFSET_FILL);
+                gl.polygon_offset(2.0, 4.0);
+            }
+            gl.bind_vertex_array(Some(mesh.vao));
+            gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_INT, 0);
+            gl.bind_vertex_array(Some(self.quad));
+            gl.disable(glow::POLYGON_OFFSET_FILL);
+            gl.disable(glow::DEPTH_TEST);
+        }
+    }
+
+    /// Give a shader a picture under a name of its own. The first places are those of `draw`.
+    pub fn lend(&self, program: glow::Program, name: &str, place: u32, picture: Tex) {
+        // SAFETY: both belong to this context.
+        unsafe {
+            self.gl.use_program(Some(program));
+            if let Some(at) = self.gl.get_uniform_location(program, name) {
+                self.gl.uniform_1_i32(Some(&at), place as i32);
+                self.gl.active_texture(glow::TEXTURE0 + place);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(picture.id));
+            }
         }
     }
 

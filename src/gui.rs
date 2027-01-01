@@ -20,7 +20,9 @@
 //! ```
 
 mod assistants;
+mod daynight;
 mod discover;
+mod displays;
 mod programs;
 mod progress;
 pub mod properties;
@@ -53,6 +55,19 @@ struct GuiState {
     /// The duplicates from before WallKiln removed them by itself are gone.
     #[serde(default)]
     duplicates_cleaned: bool,
+    /// The map of the displays opens with the window, when there are several.
+    #[serde(default = "yes")]
+    displays_on_start: bool,
+    /// Arrangements of the displays, by name.
+    #[serde(default)]
+    profiles: std::collections::BTreeMap<String, displays::Profile>,
+    /// What the displays showed before one wallpaper went over all of them.
+    #[serde(default)]
+    before_group: Option<displays::Profile>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -69,6 +84,8 @@ struct GuiSettings {
     /// Rendered scenes: frames per second (30 or 60) and the longer side.
     render_fps: u32,
     render_size: u32,
+    /// HDR scenes glow as with post-processing on Ultra.
+    hdr_glow: bool,
     /// How many gigabytes rendered scenes may take.
     video_cache_gb: u32,
     /// Code of the language (`i18n::LANGUAGES`); empty takes the settings file's.
@@ -76,6 +93,16 @@ struct GuiSettings {
     /// Minutes a wallpaper of the playlist stays (0: until `wallkiln next`), and whether in any order.
     playlist_minutes: u32,
     playlist_shuffle: bool,
+    /// How a new wallpaper takes the place of the old one, and for how long; kept in the settings file alone.
+    #[serde(skip)]
+    transition: String,
+    #[serde(skip)]
+    transition_ms: u32,
+    #[serde(skip)]
+    screensaver_minutes: u32,
+    /// How the playlist tells day from night; kept in the settings file alone.
+    #[serde(skip)]
+    daynight: crate::daynight::DayNight,
     /// Web wallpapers may colour the lights of the keyboard and the case, through OpenRGB.
     lights: bool,
     /// What happens while a program runs; kept in the settings file alone.
@@ -94,10 +121,15 @@ impl Default for GuiSettings {
             pause_on_lock: true,
             render_fps: 30,
             render_size: 1920,
+            hdr_glow: false,
             video_cache_gb: 2,
             language: String::new(),
             playlist_minutes: 0,
             playlist_shuffle: false,
+            transition: String::new(),
+            transition_ms: 1500,
+            screensaver_minutes: 0,
+            daynight: Default::default(),
             lights: false,
             programs: Vec::new(),
         }
@@ -199,6 +231,8 @@ pub struct WallkilnApp {
     running: Vec<String>,                 // so are the programs that run
     /// The wallpapers of the playlist, as the settings file has them.
     playlist: Vec<PathBuf>,
+    /// Those for the night.
+    night_playlist: Vec<PathBuf>,
     add_folder_buf: String,        // text field for Add Folder
     daemon_process: Option<Child>, // child `wallkiln run` process
     applying: progress::Progress,  // of the scene that process renders, if it does
@@ -209,6 +243,7 @@ pub struct WallkilnApp {
     status_msg: String,            // status bar message
     screens: Vec<crate::plasma::Screen>,
     target_screen: Option<u32>, // None = every monitor
+    span: bool,                 // then one wallpaper over all of them
     filter: &'static str,       // wallpaper type shown, "all" for every one
     search: String,             // words the title or folder name must contain
     focus_search: bool,
@@ -232,13 +267,13 @@ pub struct WallkilnApp {
     storage: storage::Storage,
     assistants: assistants::Assistants,
     discover: discover::Discover,
+    displays: displays::Displays,
     update: update::Update,
-    confirm_program: Option<(PathBuf, PathBuf)>, // a wallpaper that is a program, and the program, waiting for "allow?"
-    previews: Previews,                          // pictures decoded off the drawing thread
-    plugin_updated: bool,                        // Plasma still runs an older copy of the plugin
-    props: Option<properties::Panel>,            // settings of the selected wallpaper
-    logo: Option<TextureHandle>,                 // for the top bar and the empty library
-    hovered: Option<usize>,                      // card under the mouse in the last frame
+    previews: Previews,               // pictures decoded off the drawing thread
+    plugin_updated: bool,             // Plasma still runs an older copy of the plugin
+    props: Option<properties::Panel>, // settings of the selected wallpaper
+    logo: Option<TextureHandle>,      // for the top bar and the empty library
+    hovered: Option<usize>,           // card under the mouse in the last frame
 }
 
 /// What an editor window tells this one.
@@ -290,7 +325,8 @@ impl WallkilnApp {
             settings_open: false,
             sound_outputs: Vec::new(),
             running: Vec::new(),
-            playlist: crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().playlist.wallpapers,
+            playlist: Vec::new(),
+            night_playlist: Vec::new(),
             add_folder_buf: String::new(),
             daemon_process: None,
             applying: Default::default(),
@@ -301,6 +337,7 @@ impl WallkilnApp {
             status_msg: String::new(),
             screens: crate::plasma::screens(),
             target_screen: None,
+            span: false,
             filter: "all",
             search: String::new(),
             focus_search: false,
@@ -323,8 +360,8 @@ impl WallkilnApp {
             storage: Default::default(),
             assistants: Default::default(),
             discover: Default::default(),
+            displays: Default::default(),
             update: Default::default(),
-            confirm_program: None,
             previews: Previews::start(cc.egui_ctx.clone()),
             plugin_updated: crate::plasma::plugin_waits_for_restart(),
             props: None,
@@ -332,11 +369,14 @@ impl WallkilnApp {
             hovered: None,
             state: state.clone(),
         };
+        let lists = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().playlist;
+        (app.playlist, app.night_playlist) = (lists.wallpapers, lists.night);
         // The screen chosen last time; Screen 1 at first or when that screen is gone.
         if app.screens.len() > 1 {
             let saved = state.target_screen.as_deref();
+            app.span = saved == Some("span");
             app.target_screen = match saved {
-                Some("all") => None,
+                Some("all" | "span") => None,
                 _ => saved
                     .and_then(|n| n.parse().ok())
                     .filter(|n| app.screens.iter().any(|s| s.index == *n))
@@ -361,6 +401,8 @@ impl WallkilnApp {
             if let Some(path) = state.last_applied.clone() {
                 app.apply_wallpaper(&path);
             }
+        } else if app.screens.len() > 1 && app.state.displays_on_start {
+            app.open_displays();
         }
 
         app
@@ -822,17 +864,23 @@ impl WallkilnApp {
             Picked::Apply => self.apply_wallpaper(&path),
             Picked::Edit => self.open_editor(ctx, Some(&path)),
             Picked::Rename => self.renaming = Some((path, entry.title.clone())),
-            Picked::Playlist => match crate::playlist::toggle(&path) {
+            Picked::Playlist | Picked::NightPlaylist => match crate::playlist::toggle(&path, picked == Picked::NightPlaylist) {
                 Ok(true) => {
-                    self.playlist.push(path);
-                    self.status_msg = if self.state.settings.playlist_minutes == 0 {
+                    let night = picked == Picked::NightPlaylist;
+                    if night { &mut self.night_playlist } else { &mut self.playlist }.push(path);
+                    let settings = &self.state.settings;
+                    self.status_msg = if night {
+                        t!("In the night playlist.").into()
+                    } else if settings.daynight.by != crate::daynight::By::Off {
+                        t!("In the day playlist.").into()
+                    } else if settings.playlist_minutes == 0 {
                         t!("In the playlist. Settings say how often the wallpaper changes.").into()
                     } else {
                         t!("In the playlist.").into()
                     };
                 }
                 Ok(false) => {
-                    self.playlist.retain(|p| *p != path);
+                    if picked == Picked::NightPlaylist { &mut self.night_playlist } else { &mut self.playlist }.retain(|p| *p != path);
                     self.status_msg = t!("Not in the playlist any more.").into();
                 }
                 Err(e) => self.status_msg = tf!("Failed: {e}", e = format!("{e:#}")),
@@ -972,48 +1020,13 @@ impl WallkilnApp {
 
     // ── Wallpaper control ─────────────────────────────────────────────────────
 
-    /// A wallpaper that is a program runs only after the user said yes to it.
-    fn draw_confirm_program(&mut self, ctx: &egui::Context) {
-        let Some((folder, program)) = self.confirm_program.clone() else { return };
-        let title = folder_info(&folder).0;
-        egui::Window::new(t!("Run a program?")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
-            ctx,
-            |ui| {
-                ui.label(tf!(
-                    "\"{title}\" is not a picture or a page but a program:\n{program}\n\n\
-                     WallKiln would start it behind your desktop icons. It runs with your rights and can do \
-                     whatever a program you start yourself can do, so allow it only if you trust where it came from. \
-                     WallKiln asks again if the program changes.",
-                    title = title,
-                    program = program.display()
-                ));
-                ui.horizontal(|ui| {
-                    if ui.add(theme::primary(t!("Allow and apply"))).clicked() {
-                        self.confirm_program = None;
-                        #[cfg(windows)]
-                        match crate::win::allow_program(&program) {
-                            Ok(()) => self.apply_wallpaper(&folder),
-                            Err(e) => self.status_msg = tf!("Could not allow {title}: {e}", title = title, e = format!("{e:#}")),
-                        }
-                    }
-                    if ui.button(t!("Cancel")).clicked() {
-                        self.confirm_program = None;
-                    }
-                });
-            },
-        );
+    fn apply_wallpaper(&mut self, path: &Path) {
+        self.displays.queue.clear();
+        self.start_applying(path, self.target_screen, self.span);
     }
 
-    fn apply_wallpaper(&mut self, path: &Path) {
-        log::info!("apply {}{}", path.display(), self.target_screen.map(|n| format!(" on screen {n}")).unwrap_or_default());
-        #[cfg(windows)]
-        if let Some(program) = wallpaper_program(path) {
-            if !crate::win::program_allowed(&program) {
-                log::info!("waiting for the user to allow the program {}", program.display());
-                self.confirm_program = Some((path.to_path_buf(), program));
-                return;
-            }
-        }
+    fn start_applying(&mut self, path: &Path, screen: Option<u32>, span: bool) {
+        log::info!("apply {}{}", path.display(), screen.map(|n| format!(" on screen {n}")).unwrap_or_default());
         // Replace whatever is running: one wallpaper process at a time.
         if send_socket_cmd("stop") {
             log::info!("asked the running wallpaper process to stop");
@@ -1028,7 +1041,8 @@ impl WallkilnApp {
 
         let exe = crate::desktop::executable();
         let mut command = std::process::Command::new(&exe);
-        command.arg("run").arg(path).args(self.target_screen.map(|n| format!("--screen={n}")));
+        command.arg("run").arg(path).args(screen.map(|n| format!("--screen={n}")));
+        command.args(span.then_some("--span"));
         match progress::Progress::spawn(&mut command) {
             Ok((child, progress)) => {
                 log::info!("started the apply process {}", child.id());
@@ -1158,7 +1172,7 @@ impl WallkilnApp {
                 });
             ui.add_space(4.0);
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add_space(4.0);
             if let Some(logo) = &self.logo {
                 ui.add(egui::Image::new(egui::load::SizedTexture::new(logo.id(), Vec2::splat(24.0))));
@@ -1238,7 +1252,7 @@ impl WallkilnApp {
     }
 
     fn draw_filter_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add_space(4.0);
             for (kind, label) in
                 [("all", t!("All")), ("scene", t!("Scenes")), ("video", t!("Video")), ("image", t!("Images")), ("web", t!("Web"))]
@@ -1270,7 +1284,7 @@ impl WallkilnApp {
             if !self.search.is_empty() && ui.small_button("✕").on_hover_text(t!("Clear the search")).clicked() {
                 self.search.clear();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            at_right(ui, |ui| {
                 if ui.selectable_label(self.list_view, t!("List")).clicked() {
                     self.list_view = true;
                 }
@@ -1318,7 +1332,7 @@ impl WallkilnApp {
                 if response.secondary_clicked() {
                     self.selected = Some(idx);
                 }
-                if let Some(picked) = entry_menu(&response, self.library[idx].editable, self.playlist.contains(&self.library[idx].path)) {
+                if let Some(picked) = entry_menu(&response, self.library[idx].editable, self.lists_of(idx), self.has_night()) {
                     picked_in_menu = Some((idx, picked));
                 }
                 if response.double_clicked() {
@@ -1341,18 +1355,22 @@ impl WallkilnApp {
                 .screens
                 .iter()
                 .find(|s| Some(s.index) == self.target_screen)
-                .map_or(t!("All screens"), |s| s.label.as_str())
-                .to_owned();
-            let before = self.target_screen;
+                .map_or(if self.span { t!("Across all screens").to_owned() } else { t!("All screens").to_owned() }, screen_name);
+            if ui.button(t!("🖥 Displays")).on_hover_text(t!("What each display shows")).clicked() {
+                self.open_displays();
+            }
+            let before = (self.target_screen, self.span);
+            let mut chosen = before;
             egui::ComboBox::from_id_salt("screen").selected_text(current).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.target_screen, None, t!("All screens"));
+                ui.selectable_value(&mut chosen, (None, false), t!("All screens"));
+                ui.selectable_value(&mut chosen, (None, true), t!("Across all screens"))
+                    .on_hover_text(t!("One wallpaper over all screens together, each showing its part"));
                 for s in &self.screens {
-                    ui.selectable_value(&mut self.target_screen, Some(s.index), &s.label);
+                    ui.selectable_value(&mut chosen, (Some(s.index), false), screen_name(s));
                 }
             });
-            if self.target_screen != before {
-                self.state.target_screen = Some(self.target_screen.map_or("all".to_owned(), |n| n.to_string()));
-                save_gui_state(&self.state);
+            if chosen != before {
+                self.set_target(chosen.0, chosen.1);
             }
         }
     }
@@ -1396,43 +1414,68 @@ impl WallkilnApp {
     }
 
     fn draw_action_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        // What does not fit beside the buttons goes under them.
+        let beside = ui.horizontal_wrapped(|ui| {
             // These are for what is picked in the library.
             if self.discover.open {
                 self.draw_screen_choice(ui);
             } else {
                 self.draw_library_actions(ui);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some((_, _, _, title)) = &self.exporting {
-                    // Wallpapers done, plus the share of the current one.
-                    let done = self.export_total - self.export_queue.len() - 1;
-                    let part = self.exported.fraction().unwrap_or(0.0);
-                    let fraction = (done as f32 + part) / self.export_total.max(1) as f32;
-                    let text = if self.export_total > 1 {
-                        format!("{} of {} · {:.0}%", done + 1, self.export_total, fraction * 100.0)
-                    } else {
-                        format!("{:.0}%", fraction * 100.0)
-                    };
-                    ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(text).animate(true))
-                        .on_hover_text(tf!("Exporting {title}", title = title));
-                    if ui.small_button(t!("Stop")).on_hover_text(t!("Stop exporting; what is saved stays")).clicked() {
-                        self.stop_export();
-                    }
-                }
-                let applying = self.daemon_process.is_some().then_some(&self.applying);
-                let preparing = self.preparing.is_some().then_some(&self.prepared);
-                for progress in applying.into_iter().chain(preparing) {
-                    if let Some(fraction) = progress.fraction() {
-                        ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(progress.text()).animate(true))
-                            .on_hover_text(t!("The scene is rendered once; after that it is applied at once"));
-                    }
-                }
-                if !self.status_msg.is_empty() {
-                    ui.label(RichText::new(&self.status_msg).size(11.5).color(theme::message_color(&self.status_msg)));
-                }
-            });
+            let fits = self.width_of_progress(ui) <= ui.available_size_before_wrap().x;
+            if fits {
+                at_right(ui, |ui| self.draw_progress(ui));
+            }
+            fits
         });
+        if !beside.inner {
+            ui.horizontal_wrapped(|ui| self.draw_progress(ui));
+        }
+    }
+
+    /// How wide `draw_progress` is on one line.
+    fn width_of_progress(&self, ui: &egui::Ui) -> f32 {
+        const BAR: f32 = 230.0;
+        let bars = [
+            self.daemon_process.is_some() && self.applying.fraction().is_some(),
+            self.preparing.is_some() && self.prepared.fraction().is_some(),
+        ];
+        let stop =
+            |text: &str| ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(14.0), Color32::WHITE).size().x + 40.0;
+        let message = ui.painter().layout_no_wrap(self.status_msg.clone(), egui::FontId::proportional(11.5), Color32::WHITE).size().x;
+        let exporting = if self.exporting.is_some() { BAR + stop(t!("Stop")) } else { 0.0 };
+        exporting + bars.iter().filter(|b| **b).count() as f32 * BAR + message + 12.0
+    }
+
+    /// How far exports and renders are, and the last message.
+    fn draw_progress(&mut self, ui: &mut egui::Ui) {
+        if let Some((_, _, _, title)) = &self.exporting {
+            // Wallpapers done, plus the share of the current one.
+            let done = self.export_total - self.export_queue.len() - 1;
+            let part = self.exported.fraction().unwrap_or(0.0);
+            let fraction = (done as f32 + part) / self.export_total.max(1) as f32;
+            let text = if self.export_total > 1 {
+                format!("{} of {} · {:.0}%", done + 1, self.export_total, fraction * 100.0)
+            } else {
+                format!("{:.0}%", fraction * 100.0)
+            };
+            ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(text).animate(true))
+                .on_hover_text(tf!("Exporting {title}", title = title));
+            if ui.small_button(t!("Stop")).on_hover_text(t!("Stop exporting; what is saved stays")).clicked() {
+                self.stop_export();
+            }
+        }
+        let applying = self.daemon_process.is_some().then_some(&self.applying);
+        let preparing = self.preparing.is_some().then_some(&self.prepared);
+        for progress in applying.into_iter().chain(preparing) {
+            if let Some(fraction) = progress.fraction() {
+                ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(progress.text()).animate(true))
+                    .on_hover_text(t!("The scene is rendered once; after that it is applied at once"));
+            }
+        }
+        if !self.status_msg.is_empty() {
+            ui.label(RichText::new(&self.status_msg).size(11.5).color(theme::message_color(&self.status_msg)));
+        }
     }
 
     fn draw_library_grid(&mut self, ui: &mut egui::Ui) {
@@ -1510,9 +1553,7 @@ impl WallkilnApp {
                         if card_response.secondary_clicked() {
                             new_selected = Some(idx);
                         }
-                        if let Some(picked) =
-                            entry_menu(&card_response, self.library[idx].editable, self.playlist.contains(&self.library[idx].path))
-                        {
+                        if let Some(picked) = entry_menu(&card_response, self.library[idx].editable, self.lists_of(idx), self.has_night()) {
                             picked_in_menu = Some((idx, picked));
                         }
                         if card_response.double_clicked() {
@@ -1641,6 +1682,30 @@ impl WallkilnApp {
                     ui.checkbox(&mut self.state.settings.pause_on_lock, "");
                     ui.end_row();
 
+                    ui.label(t!("Screensaver:")).on_hover_text(t!(
+                        "The wallpapers come before all windows while nobody uses the computer. The tray icon has to run"
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        let minutes = &mut self.state.settings.screensaver_minutes;
+                        let name = |n: u32| if n == 0 { t!("Never").to_owned() } else { tf!("After {n} min", n = n) };
+                        egui::ComboBox::from_id_salt("saver_cb").selected_text(name(*minutes)).show_ui(ui, |ui| {
+                            for n in [0, 1, 2, 3, 5, 10, 15, 30, 60] {
+                                ui.selectable_value(minutes, n, name(n));
+                            }
+                        });
+                        #[cfg(target_os = "linux")]
+                        if ui.button(t!("Show now")).clicked() {
+                            match crate::plasma::saver() {
+                                Ok(Some(mut child)) => {
+                                    std::thread::spawn(move || child.wait());
+                                }
+                                Ok(None) => self.status_msg = t!("No screen shows a wallpaper of WallKiln.").to_owned(),
+                                Err(e) => self.status_msg = format!("{e:#}"),
+                            }
+                        }
+                    });
+                    ui.end_row();
+
                     ui.label(t!("Change the wallpaper:")).on_hover_text(t!(
                         "The wallpapers of the playlist take turns while the tray icon runs. Right click a wallpaper to add it"
                     ));
@@ -1660,6 +1725,33 @@ impl WallkilnApp {
                         );
                         ui.checkbox(&mut self.state.settings.playlist_shuffle, t!("Shuffle"));
                         ui.label(egui::RichText::new(tf!("{n} in the playlist", n = self.playlist.len())).weak());
+                    });
+                    ui.end_row();
+
+                    self.draw_daynight_row(ui);
+
+                    ui.label(t!("Transition:")).on_hover_text(t!("How a new wallpaper takes the place of the old one"));
+                    ui.horizontal(|ui| {
+                        use crate::transition::{KINDS, RANDOM};
+                        let settings = &mut self.state.settings;
+                        let name = match &settings.transition[..] {
+                            "" => t!("None"),
+                            RANDOM => t!("Random"),
+                            kind => KINDS.iter().find(|k| k.0 == kind).map_or("", |k| crate::i18n::t(k.1)),
+                        };
+                        egui::ComboBox::from_id_salt("transition_cb").selected_text(name).height(320.0).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut settings.transition, String::new(), t!("None"));
+                            ui.selectable_value(&mut settings.transition, RANDOM.to_owned(), t!("Random"));
+                            for (kind, name) in KINDS {
+                                ui.selectable_value(&mut settings.transition, kind.to_owned(), crate::i18n::t(name));
+                            }
+                        });
+                        if !settings.transition.is_empty() {
+                            let mut seconds = settings.transition_ms as f32 / 1000.0;
+                            if ui.add(egui::Slider::new(&mut seconds, 0.3..=5.0).step_by(0.1).suffix(" s")).changed() {
+                                settings.transition_ms = (seconds * 1000.0).round() as u32;
+                            }
+                        }
                     });
                     ui.end_row();
 
@@ -1686,6 +1778,12 @@ impl WallkilnApp {
                                 ui.selectable_value(&mut self.state.settings.render_size, size, format!("{size} px"));
                             }
                         });
+                    ui.end_row();
+
+                    ui.label(t!("Scenes in Ultra quality:")).on_hover_text(t!(
+                        "Wide glow in HDR scenes, soft shadows and darker corners in 3D scenes, as in Wallpaper Engine on Ultra. Needs more from the graphics card"
+                    ));
+                    ui.checkbox(&mut self.state.settings.hdr_glow, "");
                     ui.end_row();
 
                     self.draw_storage_rows(ui);
@@ -1758,8 +1856,9 @@ impl eframe::App for WallkilnApp {
             self.daemon_process = None;
             log::info!("the apply process ended: {status}");
             self.status_msg =
-                if status.success() { "Wallpaper applied.".into() } else { tf!("Failed to apply ({status}).", status = status) };
+                if status.success() { t!("Wallpaper applied.").into() } else { tf!("Failed to apply ({status}).", status = status) };
             self.plugin_updated = crate::plasma::plugin_waits_for_restart();
+            self.apply_waiting(status.success());
         }
         if let Some(status) = self.exporting.as_mut().and_then(|(c, _, _, _)| c.try_wait().ok().flatten()) {
             if let Some((_, folder, zip, title)) = self.exporting.take() {
@@ -1836,6 +1935,8 @@ impl eframe::App for WallkilnApp {
             ui.add_space(2.0);
         });
 
+        self.draw_choosing(ctx);
+
         // Action bar at the bottom
         egui::TopBottomPanel::bottom("action_bar").min_height(32.0).show(ctx, |ui| {
             ui.add_space(3.0);
@@ -1867,7 +1968,7 @@ impl eframe::App for WallkilnApp {
         self.draw_rename(ctx);
         self.draw_storage(ctx);
         self.draw_confirm_update(ctx);
-        self.draw_confirm_program(ctx);
+        self.draw_displays(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1878,6 +1979,30 @@ impl eframe::App for WallkilnApp {
             self.render_retuned();
         }
         // Don't kill the daemon on GUI exit — it keeps running as background wallpaper
+    }
+}
+
+/// A display in the words of the user's language.
+fn screen_name(screen: &crate::plasma::Screen) -> String {
+    let [_, _, w, h] = screen.rect;
+    format!("{} ({w}x{h})", tf!("Display {n}", n = screen.index + 1))
+}
+
+/// Put something at the right end of a row of a wrapped layout, or of the next row when it is wider than what is left.
+fn at_right(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.next_auto_id().with("at_right");
+    let wide: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    if wide > ui.available_size_before_wrap().x {
+        ui.end_row();
+    }
+    let size = Vec2::new(ui.available_size_before_wrap().x, ui.spacing().interact_size.y);
+    let inner = ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        add(ui);
+        ui.min_rect().width()
+    });
+    if inner.inner != wide {
+        ui.data_mut(|d| d.insert_temp(id, inner.inner));
+        ui.ctx().request_repaint();
     }
 }
 
@@ -2067,34 +2192,15 @@ fn check_status(original: &Path) -> WallpaperStatus {
                     WallpaperStatus::Partial(gaps)
                 }
             }
-            "application" => application_status(path),
+            "application" => WallpaperStatus::NotSupported(
+                t!("it is a program (.exe), and WallKiln does not run those: they can do anything on this computer").into(),
+            ),
             "" => WallpaperStatus::NotSupported(t!("project.json does not say what kind of wallpaper it is").into()),
             other => WallpaperStatus::NotSupported(tf!("Unsupported WE type: {other}", other = other)),
         };
     }
 
     WallpaperStatus::NotSupported(t!("Not a recognized wallpaper folder").into())
-}
-
-/// A Windows program runs through Wine, drawn by the live module.
-#[cfg(target_os = "linux")]
-fn application_status(path: &Path) -> WallpaperStatus {
-    if crate::program::program(path).is_none() {
-        return WallpaperStatus::NotSupported(t!("the Windows program is missing").into());
-    }
-    match crate::program::missing() {
-        Some(why) => WallpaperStatus::NotSupported(tf!("a Windows program; {why}", why = why)),
-        None => WallpaperStatus::Works,
-    }
-}
-
-/// It runs after the user allows it, and pauses and is muted like the others.
-#[cfg(windows)]
-fn application_status(path: &Path) -> WallpaperStatus {
-    match wallpaper_program(path) {
-        Some(_) => WallpaperStatus::Works,
-        None => WallpaperStatus::NotSupported(t!("the program it names is missing").into()),
-    }
 }
 
 /// What tells copies of one wallpaper apart.
@@ -2274,18 +2380,6 @@ pub(crate) fn move_to_trash(path: &Path) -> anyhow::Result<()> {
     crate::win::move_to_recycle_bin(path)
 }
 
-/// The program of a wallpaper that is one (Wallpaper Engine's "application").
-#[cfg(windows)]
-pub(crate) fn wallpaper_program(folder: &Path) -> Option<PathBuf> {
-    let base = crate::library::resolve_preset(folder).0;
-    let project = crate::library::read_project(&base).ok()?;
-    if crate::library::project_kind(&project) != "application" {
-        return None;
-    }
-    let program = crate::library::inside(&base, project["file"].as_str()?)?;
-    (program.is_file() && program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))).then_some(program)
-}
-
 fn find_ext(dir: &Path, exts: &[&str]) -> Option<PathBuf> {
     std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
         let p = e.path();
@@ -2411,7 +2505,12 @@ fn load_gui_state() -> GuiState {
         }
         state.settings.playlist_minutes = cfg.playlist.minutes;
         state.settings.playlist_shuffle = cfg.playlist.shuffle;
+        state.settings.daynight = cfg.playlist.daynight;
+        state.settings.transition = cfg.transition;
+        state.settings.transition_ms = cfg.transition_ms;
+        state.settings.screensaver_minutes = cfg.screensaver_minutes;
         state.settings.lights = cfg.lights;
+        state.settings.hdr_glow = cfg.hdr_glow;
         state.settings.programs = cfg.programs;
     }
     state
@@ -2454,15 +2553,21 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
     if let Ok(mut cfg) = crate::config::Config::load(&cfg_path) {
         let changed = cfg.sound != settings.sound || cfg.sound_output != settings.sound_output;
         let pauses = cfg.pause_on_battery != settings.pause_on_battery || cfg.pause_on_lock != settings.pause_on_lock;
-        let quality = cfg.render_fps != settings.render_fps || cfg.render_size != settings.render_size;
+        let quality = cfg.render_fps != settings.render_fps || cfg.render_size != settings.render_size || cfg.hdr_glow != settings.hdr_glow;
         cfg.pause_on_battery = settings.pause_on_battery;
         cfg.pause_on_lock = settings.pause_on_lock;
         cfg.render_fps = settings.render_fps;
         cfg.render_size = settings.render_size;
+        cfg.hdr_glow = settings.hdr_glow;
         cfg.video_cache_gb = settings.video_cache_gb;
         cfg.playlist.minutes = settings.playlist_minutes;
         cfg.playlist.shuffle = settings.playlist_shuffle;
+        cfg.playlist.daynight = settings.daynight.clone();
         cfg.lights = settings.lights;
+        let looks = cfg.transition != settings.transition || cfg.transition_ms != settings.transition_ms;
+        cfg.transition = settings.transition.clone();
+        cfg.transition_ms = settings.transition_ms;
+        cfg.screensaver_minutes = settings.screensaver_minutes;
         cfg.programs = settings.programs.iter().filter(|r| !r.program.trim().is_empty()).cloned().collect();
         let language = crate::i18n::known(&settings.language);
         if cfg.language != language {
@@ -2483,6 +2588,11 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.sound = settings.sound;
         cfg.sound_output = settings.sound_output.clone();
         let _ = cfg.save(&cfg_path);
+        if looks {
+            if let Err(e) = crate::plasma::set_looks() {
+                log::warn!("the transition cannot be changed: {e:#}");
+            }
+        }
         // Wallpapers already shown change without another Apply.
         if changed {
             if let Err(e) = crate::plasma::set_sound(settings.sound, &settings.sound_output) {
@@ -2658,25 +2768,36 @@ fn draw_picture(ui: &mut egui::Ui, texture: Option<&TextureHandle>) {
 
 /// A wallpaper in a grid: its picture, its name, and perhaps a note.
 /// A line of the menu of a wallpaper in the library.
+#[derive(Clone, Copy, PartialEq)]
 enum Picked {
     Apply,
     Edit,
     Rename,
     /// Into the playlist, or out of it.
     Playlist,
+    /// The same with the one for the night.
+    NightPlaylist,
     Remove,
 }
 
 /// The menu the right button opens on a wallpaper, and what was picked in it.
-fn entry_menu(response: &egui::Response, editable: bool, in_playlist: bool) -> Option<Picked> {
+/// `lists` says whether it is in the playlist and in the one for the night, `night` whether there is one.
+fn entry_menu(response: &egui::Response, editable: bool, lists: [bool; 2], night: bool) -> Option<Picked> {
     let mut picked = None;
     response.context_menu(|ui| {
-        let playlist = if in_playlist { t!("Remove from playlist") } else { t!("Add to playlist") };
+        let playlist = match (night, lists[0]) {
+            (false, false) => t!("Add to playlist"),
+            (false, true) => t!("Remove from playlist"),
+            (true, false) => t!("Add to day playlist"),
+            (true, true) => t!("Remove from day playlist"),
+        };
+        let nightly = if lists[1] { t!("Remove from night playlist") } else { t!("Add to night playlist") };
         let lines = [
             (Picked::Apply, t!("Apply"), true),
             (Picked::Edit, t!("Edit"), editable),
             (Picked::Rename, t!("Rename"), true),
             (Picked::Playlist, playlist, true),
+            (Picked::NightPlaylist, nightly, night),
         ];
         for (line, text, shown) in lines {
             if shown && ui.button(text).clicked() {

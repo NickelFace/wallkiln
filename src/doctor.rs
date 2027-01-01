@@ -12,9 +12,6 @@ pub enum Group {
     Required,
     /// A part of WallKiln is missing without it.
     Recommended,
-    /// Only wallpapers that are programs for Windows need it.
-    #[cfg(target_os = "linux")]
-    Programs,
 }
 
 #[cfg(target_os = "linux")]
@@ -23,7 +20,6 @@ impl Group {
         match self {
             Group::Required => "needed to work",
             Group::Recommended => "recommended",
-            Group::Programs => "for wallpapers that are Windows programs",
         }
     }
 }
@@ -158,15 +154,6 @@ pub fn checks() -> Vec<Check> {
             Recommended,
             &["libglib2.0-bin"],
             &["glib2"],
-        ),
-        check(on_path("wine"), "wine: runs wallpapers that are Windows programs", "Install wine.", Programs, &["wine"], &["wine"]),
-        check(
-            on_path("Xvfb"),
-            "Xvfb: the hidden screen such programs draw on",
-            "Install xvfb.",
-            Programs,
-            &["xvfb"],
-            &["xorg-server-xvfb"],
         ),
     ]
 }

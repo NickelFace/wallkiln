@@ -1,5 +1,7 @@
 # Using WallKiln
 
+**English** · [Русский](guide.ru.md)
+
 ## First steps
 
 1. Install WallKiln, see [Install](../README.md#install) for Linux and [Windows](../README.md#windows).
@@ -33,10 +35,11 @@ An archive or folder may have up to 4 GB and 20,000 files.
 
 - **Video and picture** are played or shown as they are.
 - **Scene** comes from Wallpaper Engine. It is rendered to a short video the first time, which can take minutes. Scenes that
-  react to sound or the mouse are drawn live. `wallkiln check <folder>` says which parts of a scene are not supported.
+  react to sound or the mouse are drawn live. `wallkiln check <folder>` says which parts of a scene are not supported. More in
+  [Scenes made for Wallpaper Engine](scenes.md).
 - **Web page** runs in an embedded browser. It sees only its own files. A page reaches the internet only when you allow it in its
   settings on Windows. On Linux see [Plasma plugins](plugins.md).
-- **Program** runs with your rights, so WallKiln asks before it starts one. Say yes only to programs you trust.
+- **Program** (`.exe`) is not run: a program can do anything on the computer. The library shows it as not supported.
 
 ## Settings of a wallpaper
 
@@ -45,7 +48,38 @@ on the desktop at once, except in rendered scenes, which are rendered again. **R
 
 ## Several monitors
 
-Choose the screen before you apply a wallpaper, or leave it at every screen. Each one can have its own.
+With two monitors or more WallKiln opens with a map of them, **Your displays**. Each has its own buttons: change the wallpaper, turn
+its sound off, take the wallpaper off. A click on the picture of a display chooses a wallpaper for it too: the library opens, and a
+double click puts a wallpaper there.
+
+At the top you choose the arrangement: a wallpaper for each display, the same one on all, or one across all. When you go back to
+a wallpaper for each display, those from before return. **Profiles** keep which wallpaper is on which display under a name.
+
+Untick **Show on start** if you do not want the map at every start. **Displays**, at the bottom of the window, opens it any time.
+
+**One wallpaper across all displays** shows one wallpaper over all of them together, and each screen has its part. A wallpaper is cut to the
+shape of all screens, so with two monitors side by side the top and the bottom of a usual one are missing. For a sharp scene
+choose a larger **Settings → Scene size**.
+
+## Transitions
+
+**Settings → Transition** says how a new wallpaper takes the place of the old one, and for how many seconds. There are 27, from
+a plain fade to burning paper, and **Random** takes another one each time. It works for every change: your own, the playlist and
+the rules for programs. While wallpapers are paused or covered by a window they change at once.
+
+On Windows the old wallpaper is cut away in pieces. Transitions that move or fade the whole picture look like a circle, a
+mosaic or a wipe there.
+
+## A display as in a mirror
+
+In **Displays** the button with the two arrows turns the wallpaper of a display around, so that two displays side by side can
+mirror each other. It is on Linux only, and not for one wallpaper across all displays.
+
+## Colours of a scene
+
+Click a scene in the library. Below its own settings are **Colour filter** with 25 filters and their strength, and **Change the
+colours** with brightness, contrast, saturation and hue. Then **Apply to desktop**. They work for scenes made for Wallpaper
+Engine. For a picture or a video open the editor, which has colours for every layer.
 
 ## Playlist
 
@@ -56,6 +90,12 @@ With several monitors every screen gets the following wallpaper of the list, so 
 The tray icon keeps the time, so the playlist works while it runs, with the window closed too. The time does not run while the
 wallpapers are paused. **Next wallpaper** in the tray's menu, or `wallkiln next`, changes them at once, also when the playlist
 is set to **Never**.
+
+**Settings → Day and night** gives the night a playlist of its own. Choose how to tell them apart: two times of the day,
+sunrise and sunset, or the light or dark theme of the system. Then right click wallpapers and choose **Add to day playlist** or
+**Add to night playlist**. When the day or the night begins, its wallpapers come at once, also when **Change the wallpaper** is
+set to **Never**. For the sun WallKiln takes the city of your time zone, or the latitude and longitude you enter. It does not
+ask the internet. On Windows enter them yourself: until then the day is from 07:00 to 19:00.
 
 The tray's menu also has **Pause wallpapers**. The same from a terminal or a keyboard shortcut of your desktop:
 `wallkiln pause --toggle`, `wallkiln mute --toggle` and `wallkiln next` ([all commands](command-line.md)).
@@ -93,10 +133,14 @@ signature fits the key built into WallKiln.
 | Sound output | Where it plays |
 | Pause on battery, Pause when locked | Save power. A paused wallpaper keeps its last picture; on Windows a notification says when the battery is why |
 | Scene smoothness, Scene size | How scenes are rendered: 30 or 60 fps, and the longer side in pixels |
+| Scenes in Ultra quality | Wide glow in HDR scenes, softer shadows and darker corners in 3D scenes. Needs more from the graphics card. Off at first. See [Scenes](scenes.md) |
 | Keep rendered scenes | How much disk space their videos may take |
 | Start at login | The wallpaper is back after a restart |
+| Screensaver | After so many minutes without the mouse and the keyboard the wallpapers come before all windows, without sound of their own. Any key, click or move of the mouse ends it. It waits while a program keeps the screen on, such as a video player, and while the wallpapers are paused. It needs the tray icon, and on Linux a Wayland session. It does not lock the screen: that stays with the settings of the system |
+| Transition | See [Transitions](#transitions) |
 | Change the wallpaper | How often the wallpapers of the [playlist](#playlist) take turns, and whether shuffled |
-| Lights follow the wallpaper | Linux: web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs [OpenRGB](https://openrgb.org) running with its SDK server on (in OpenRGB: **SDK Server → Start Server**). Off unless you turn it on |
+| Day and night | One [playlist](#playlist), or one for the day and one for the night |
+| Lights follow the wallpaper | Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs [OpenRGB](https://openrgb.org) running with its SDK server on (in OpenRGB: **SDK Server → Start Server**). Off unless you turn it on |
 | Look for updates | Looks at WallKiln's releases on GitHub once an hour, from the tray and from the window. A newer one that is signed brings the **Update** button and, once for each version, a notification. See [Updates](#updates) |
 | Library folder | Move the library to another disk. Copies are checked before the old ones go to the trash |
 | Duplicates | Find wallpapers that are in the library twice, or in Steam too. After each download and import WallKiln itself puts second copies inside the library into the trash; copies of what Steam has are only listed here |

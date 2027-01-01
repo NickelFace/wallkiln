@@ -1,5 +1,7 @@
 # Command line, settings file and folders
 
+**English** · [Русский](command-line.ru.md)
+
 `wallkiln --help` lists the commands, `wallkiln <command> --help` explains one.
 
 ## Commands
@@ -8,8 +10,7 @@
 | --- | --- |
 | `wallkiln gui` | Opens the window. `--minimized` starts it small, `--restore` applies the last wallpaper again |
 | `wallkiln tray` | Only the tray icon |
-| `wallkiln run <folder or video>` | Applies a wallpaper. `--screen <n>` for one screen, counted from 0 |
-| `wallkiln run <folder> --allow-program` | Windows: lets this program run from now on |
+| `wallkiln run <folder or video>` | Applies a wallpaper. `--screen <n>` for one screen, counted from 0, `--span` for one wallpaper over all screens together |
 | `wallkiln run <folder> --allow-internet` | Windows: lets this page use the internet from now on |
 | `wallkiln pause`, `wallkiln resume` | Pauses every wallpaper, and lets them play again. `pause --toggle` does the one or the other, for a keyboard shortcut |
 | `wallkiln mute`, `wallkiln unmute` | Turns the sound of wallpapers off and on. `mute --toggle` for a keyboard shortcut |
@@ -18,6 +19,7 @@
 | `wallkiln import-wallpaper-engine` | Copies what the library does not have yet |
 | `wallkiln export <folder> [out.zip]` | Packs a wallpaper. `--as-video` for a scene as its video |
 | `wallkiln editor [folder]` | Opens the editor |
+| `wallkiln saver` | Shows the [screensaver](guide.md#settings-of-wallkiln) at once |
 | `wallkiln play` | Opens the wallpaper of a screen as a game. `--at x,y` picks the screen |
 | `wallkiln check <folder>` | Says which parts of a wallpaper are supported |
 | `wallkiln doctor` | Says what is missing on this computer |
@@ -41,6 +43,7 @@ sound = false                       # play sounds of scenes and videos
 sound_output = ""                   # empty: the default output
 render_fps = 30                     # 30 or 60
 render_size = 1920                  # longer side of rendered scenes, in pixels
+hdr_glow = false                    # what costs more, as on Ultra: wide glow in HDR scenes, softer shadows and darker corners in 3D
 video_cache_gb = 2                  # rendered scenes may take this much
 ai = false                          # AI assistants may use WallKiln
 ai_folders = []                     # folders they may use
@@ -54,6 +57,13 @@ paused = false                      # what `wallkiln pause` and the tray set
 minutes = 30                        # a wallpaper stays this long; 0: until `wallkiln next`
 shuffle = false                     # in any order
 wallpapers = ["/home/me/.local/share/wallkiln/library/Lagoon"]
+night = ["/home/me/.local/share/wallkiln/library/Vesper"]   # for the night
+
+[playlist.daynight]
+by = "sun"                          # off (one playlist), clock, sun or theme (of the system)
+day = "07:00"                       # for clock
+night = "19:00"
+place = [-33.87, 151.21]            # for sun; without it the city of the time zone (Linux)
 
 [[programs]]                        # while it runs the wallpapers pause
 program = "blender"
@@ -102,12 +112,12 @@ window.wallpaperPropertyListener = {
 English where it is missing. On Linux the window gets a `wallkilnlanguage` event when it changes, on Windows a page learns it when
 it is set again.
 
-A setting of the type `directory` lets the user choose a folder of pictures (`"fileType": "video"`: of videos). On Linux the page
+A setting of the type `directory` lets the user choose a folder of pictures (`"fileType": "video"`: of videos). The page
 then takes a file at a time with `window.wallpaperRequestRandomFileForProperty(name, (name, file) => ...)`, where every file comes
 once before any comes again; with `"mode": "fetchall"` it is told of all of them through `userDirectoryFilesAddedOrChanged` and
 `userDirectoryFilesRemoved` of its `wallpaperPropertyListener`, as in Wallpaper Engine. Put `file:///` before a file's name.
 
-On Linux a page can colour the lights of the keyboard, the mouse and the case, as with Wallpaper Engine's LED plugin: it sets
+A page can colour the lights of the keyboard, the mouse and the case, as with Wallpaper Engine's LED plugin: it sets
 `window.wallpaperPluginListener = { onPluginLoaded(name) { ... } }`, and once that is called with `"led"` it sends small pictures
 with `window.wpPlugins.led.setAllDevicesByImageData(text, width, height)`, where `text` has a character for the red, the green and
 the blue of every point, row after row. WallKiln spreads the picture over the lights through [OpenRGB](https://openrgb.org), which
@@ -136,10 +146,13 @@ The names of settings can come in several languages: `general.localization` of `
 
 What is not known is `null`: a battery the computer does not have, on Linux the graphics card with Intel's driver, on Windows the
 temperature of a card that is part of the processor. Look first whether the function is there: other engines do not have it.
-WallKiln 0.21 and older has it on Linux only, every two seconds, with `cpu`, `cores`, `memory` and `gpu`.
+WallKiln 0.23 and older has it on Linux only, every two seconds, with `cpu`, `cores`, `memory` and `gpu`.
 
 On Linux, `window.wallkilnFree` says how many pixels Plasma's panels cover at each side: `{ top, right, bottom, left }`. The
 window gets a `wallkilnpanels` event when they change, and `screen.availHeight` and the like follow them.
+
+A page that sets `window.wallkilnWantsKeys = true` gets `keydown` and `keyup` events while the desktop itself has the keyboard, that is
+after a click on an empty place of it. Keys together with Ctrl, Alt or Meta, Esc, Tab, Delete and F1 to F12 are left out.
 
 On Linux a page with a game can ask, on a click, for a window of its own over the whole screen, where the keyboard, the wheel and
 the right button are its own too. `window.wallkilnPlay(query, data)` opens the page there with `?query`; `data` is an object that

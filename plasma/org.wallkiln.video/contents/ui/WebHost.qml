@@ -33,6 +33,8 @@ Item {
             page.pointerMoved(Qt.point(what.with[0], what.with[1]))
         } else if (what.call === "button") {
             page.pointerButton(what.with[0], Qt.point(what.with[1], what.with[2]))
+        } else if (what.call === "key") {
+            page.key(what.with[0], what.with[1], what.with[2])
         } else if (what.call === "played") {
             page.played(what.with[0])
         }
@@ -49,6 +51,7 @@ Item {
         anchors.fill: parent
         // Plasma starts a new process, as after any crash.
         onDied: Qt.exit(7)
+        onWantsKeysChanged: host.asked(JSON.stringify({ keys: wantsKeys }))
         onPlayAsked: (query, data) => host.asked(JSON.stringify({ play: [query, data] }))
     }
 }

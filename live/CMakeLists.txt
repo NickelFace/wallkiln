@@ -27,7 +27,7 @@ qt_add_qml_module(wallkiln_live
     VERSION 1.0
     PLUGIN_TARGET wallkiln_live
     OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml/org/wallkiln/live
-    SOURCES livescene.h livescene.cpp audiospectrum.h audiospectrum.cpp medianews.h medianews.cpp webscene.h webscene.cpp webframe.h
+    SOURCES livescene.h livescene.cpp audiospectrum.h audiospectrum.cpp medianews.h medianews.cpp webscene.h webscene.cpp webframe.h keywatcher.h keywatcher.cpp
 )
 target_link_libraries(wallkiln_live PRIVATE Qt6::Quick OpenGL::EGL)
 

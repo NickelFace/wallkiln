@@ -232,34 +232,6 @@ mod loopback {
     }
 }
 
-/// Mute or unmute what process `pid` plays on the default output, as the
-/// volume mixer does. `false` when it plays nothing (yet).
-#[cfg(windows)]
-pub fn mute_process(pid: u32, mute: bool) -> bool {
-    use windows::core::Interface;
-    use windows::Win32::Media::Audio::*;
-    use windows::Win32::System::Com::*;
-    // SAFETY: COM calls on objects made here, on this thread only.
-    unsafe {
-        let found = (|| -> windows::core::Result<bool> {
-            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
-            let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
-            let sessions = manager.GetSessionEnumerator()?;
-            let mut found = false;
-            for i in 0..sessions.GetCount()? {
-                let control = sessions.GetSession(i)?.cast::<IAudioSessionControl2>()?;
-                if control.GetProcessId().ok() == Some(pid) {
-                    control.cast::<ISimpleAudioVolume>()?.SetMute(mute, std::ptr::null())?;
-                    found = true;
-                }
-            }
-            Ok(found)
-        })();
-        found.unwrap_or(false)
-    }
-}
-
 /// Turns interleaved stereo samples into smoothed band levels.
 struct Analyser {
     history: [Vec<f32>; 2],

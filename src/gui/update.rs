@@ -102,7 +102,7 @@ impl WallkilnApp {
             }
         }
         let Some(release) = self.update.found.clone() else { return };
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        at_right(ui, |ui| {
             let Some(getting) = &self.update.getting else {
                 let (label, hint) = match self.update.ready {
                     Some(_) => (t!("Restart to update"), tf!("WallKiln {version} is ready", version = release.version)),

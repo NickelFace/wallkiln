@@ -50,6 +50,23 @@
     <entry name="LiveOff" type="String">
       <default>0</default>
     </entry>
+    <!-- "1": one wallpaper over all monitors, each showing its part. -->
+    <entry name="Transition" type="String">
+      <default></default>
+    </entry>
+    <entry name="TransitionTime" type="String">
+      <default>1500</default>
+    </entry>
+    <entry name="Flip" type="String">
+      <default>0</default>
+    </entry>
+    <entry name="Span" type="String">
+      <default>0</default>
+    </entry>
+    <!-- A picture over all monitors; on one, Plasma's own plugin shows it. -->
+    <entry name="Image" type="String">
+      <default></default>
+    </entry>
     <entry name="Words" type="String">
       <default></default>
     </entry>

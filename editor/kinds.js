@@ -14,6 +14,22 @@ const ALONG = { way: '', wayAt: 0, waySpeed: 200, wayTurn: true }, CURVE = { cur
 const LETTERS = { size: 90, font: 'Segoe UI', weight: 400, italic: false, color: '#ffffff', align: 'center', spacing: 0, stroke: 0, strokeColor: '#000000' };
 // Of letters and of every layer; only what differs is kept with a layer.
 const PLAIN = { back: false, backColor: '#000000', backOpacity: 60, backPad: 24, backRadius: 16, wrap: 0, maxLines: 0, leading: 100, anchor: 'none', cover: false, coverFade: 600, whenPlaying: false };
+// What a layer drawn by code starts with.
+const DRAWING = `// ${T('g is a canvas as in a web page. It is empty before each picture.', 'g — холст, как на веб-странице. Перед каждым кадром он пустой.')}
+function draw(g, width, height) {
+    g.lineWidth = 6;
+    g.lineCap = 'round';
+    for (let i = 0; i < 24; i++) {
+        const a = i / 24 * Math.PI * 2 + engine.runtime * 0.3;
+        const far = height * (0.3 + 0.15 * Math.sin(engine.runtime * 2 + i * 0.8));
+        g.strokeStyle = 'hsl(' + (i * 15 + engine.runtime * 40) % 360 + ' 80% 65%)';
+        g.beginPath();
+        g.moveTo(width / 2 + Math.cos(a) * height * 0.12, height / 2 + Math.sin(a) * height * 0.12);
+        g.lineTo(width / 2 + Math.cos(a) * far, height / 2 + Math.sin(a) * far);
+        g.stroke();
+    }
+}
+`;
 const TYPES = {
     image: { name: T('Picture', 'Картинка'), sign: '▣', pick: 'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml,.svg', make: { fit: 'cover', radius: 0 } },
     video: { name: T('Video', 'Видео'), sign: '▶', pick: 'video/mp4,video/webm', make: { fit: 'cover', radius: 0, volume: 0, rate: 100 } },
@@ -28,6 +44,7 @@ const TYPES = {
     sound: { name: T('Sound', 'Эквалайзер'), sign: '▥', make: { w: 1100, h: 260, kind: 'bars', count: 64, thickness: 60, gain: 100, color: '#ffc24b', color2: '#d9713c', gradient: 'none', angle: 180 } },
     model: { name: T('3D model', '3D-модель'), sign: '⬢', make: { w: 600, h: 600, form: 'knot', z: 0, rotX: 20, rotY: -30, spinX: 0, spinY: 20, lens: 30, act: 1, actSpeed: 100, material: 'own', color: '#d9713c', metal: 30, rough: 35, emit: 0,
         light: 100, lightColor: '#ffffff', lightDir: -40, lightHigh: 40, ambient: 60, rim: 0, rimColor: '#8ab4ff' } },
+    canvas: { name: T('Drawn by code', 'Рисунок из кода'), sign: '✎', make: { w: 800, h: 600, code: DRAWING } },
     path: { name: T('Path', 'Путь'), sign: '∿', make: { w: 600, h: 600, points: [], closed: true, color: '#ffffff', stroke: 6, dash: 0 } },
     music: { name: T('Music', 'Музыка'), sign: '♪', pick: 'audio/ogg,audio/mpeg,audio/wav,.ogg,.mp3,.wav', make: { files: [], volume: 50, order: 'round', overlap: 3, duck: false } },
     adjust: { name: T('Effects layer', 'Слой эффектов'), sign: '✧', make: { only: false } },
@@ -70,11 +87,13 @@ const FX = [
     [T('Colour', 'Цвет'), [['tint', T('Tint', 'Оттенить')], ['chroma', T('Split colours', 'Сдвиг цветов')], ['grain', T('Film grain', 'Зерно')], ['vhs', T('Old video tape', 'Видеокассета')], ['key', T('Remove a colour', 'Убрать цвет')], ['blend', T('Mix in a picture', 'Примешать картинку')]]],
     [T('Light', 'Свет'), [['light', T('Lit by lamps', 'Освещение лампами')], ['bloom', T('Bloom', 'Сияние')], ['rays', T('Rays of light', 'Лучи света')], ['shine', T('Shine', 'Блик')], ['edges', T('Glowing edges', 'Контуры')], ['reflection', T('Reflection', 'Отражение')]]],
     [T('Form', 'Форма'), [['radial', T('Blur from the middle', 'Размытие от центра')], ['smear', T('Blur along a line', 'Размытие вдоль линии')], ['fisheye', T('Fisheye', 'Рыбий глаз')], ['perspective', T('Perspective', 'Перспектива')], ['bone', T('Bone of a puppet', 'Кость марионетки')]]],
+    [T('My own', 'Свой'), [['shader', T('Shader of my own', 'Свой шейдер')]]],
 ];
 const FX_NAMES = Object.fromEntries(FX.flatMap(g => g[1]));
 const FX_FIELDS = { x: T('Across', 'По горизонтали'), y: T('Down', 'По вертикали'), amount: T('How much', 'Сила'), speed: T('Speed', 'Скорость'), size: T('Size', 'Размер'), dir: T('Direction', 'Направление'), cx: T('Middle, across %', 'Центр по гориз., %'), cy: T('Middle, down %', 'Центр по верт., %'), color: T('Colour', 'Цвет'),
     tiltX: T('Tilt (X)', 'Наклон (X)'), tiltY: T('Turn (Y)', 'Поворот (Y)'), at: T('Water line, %', 'Линия воды, %'), wave: T('Waves', 'Волны'), wait: T('Pause, s', 'Пауза, с'), long: T('Length, %', 'Длина, %'), from: T('Bright from, %', 'Яркость от, %'), near: T('Like it, %', 'Похожесть, %'), soft: T('Soft edge', 'Мягкий край'),
     keep: T('Keep picture, %', 'Сама картинка, %'), how: T('How', 'Как'), ambient: T('From around, %', 'Вокруг, %'), relief: T('Relief, %', 'Рельеф, %'), gloss: T('Gloss, %', 'Глянец, %'),
+    value1: T('Value 1', 'Значение 1'), value2: T('Value 2', 'Значение 2'), value3: T('Value 3', 'Значение 3'), value4: T('Value 4', 'Значение 4'), color2: T('Second colour', 'Второй цвет'),
     jx: T('Joint, across %', 'Сустав по гориз., %'), jy: T('Joint, down %', 'Сустав по верт., %'), tx: T('Tip, across %', 'Конец по гориз., %'), ty: T('Tip, down %', 'Конец по верт., %'), reach: T('Width of the part', 'Ширина части'), angle: T('Turn', 'Поворот'), swing: T('Swings by', 'Качается на'), phase: T('Starts at', 'Начало с') };
 const HOWS = { normal: T('Normal', 'Обычное'), multiply: T('Multiply', 'Умножение'), screen: T('Screen', 'Экран'), add: T('Add light', 'Свечение') };
 const LAMPS = [['point', T('Bulb', 'Лампочка')], ['spot', T('Spotlight', 'Прожектор')], ['sun', T('Sun', 'Солнце')]];
@@ -135,7 +154,8 @@ function moreTracks(l) {
 // sheets of frames, sharp pixels, mirroring, the order by height, the button going down
 // and up and sounds played by code with 0.10.1, 3D models with 0.11.0, settings of one's own (8) and lists of effects (9) with 0.14.0,
 // paths and more about particles (10) with 0.14.0, SVG pictures (11) with 0.15.0,
-// music, code that sets how loud a layer is and bones of puppets (12) with 0.16.0.
+// music, code that sets how loud a layer is and bones of puppets (12) with 0.16.0,
+// layers drawn by code, shaders of one's own and the keyboard (13) with 0.22.0.
 const NAMES_OF = l => [...(l.files || []), l.asset, l.clipAsset, l.mask, l.fromAsset, ...(l.effects || []).flatMap(e => [e.asset, e.mask])];
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
@@ -144,6 +164,7 @@ function formatOf(design) {
     const scripts = WallKilnScripts.of(design);
     const pressesOrSounds = s => /\b(cursorDown|cursorUp|playSound)\b/.test(s.code);
     const eighth = l => Object.keys(PLAIN).some(n => l[n] != null && l[n] !== PLAIN[n]) || Object.entries(l.keys || {}).some(([t, keys]) => moreTracks(l).some(m => m[0] === t) || keys.some(key => key.e === 'step'));
+    if (all.some(l => l.type === 'canvas' || (l.effects || []).some(e => e.kind === 'shader')) || WallKilnScripts.keyed(design)) return 13;
     if (all.some(l => l.type === 'music') || scripts.some(s => /\.\s*volume\b/.test(s.code)) || all.some(l => (l.effects || []).some(e => e.kind === 'bone'))) return 12;
     if (all.some(l => NAMES_OF(l).some(n => /\.svg$/i.test(n || '')))) return 11;
     if (all.some(l => l.type === 'path' || l.way || l.curve || (l.type === 'particles' && l.kind === 'own' && (['ring', 'path', 'picture'].includes(l.from) || l.cols > 1 || l.rows > 1 || OWN_NEW.some(n => l[n] != null && l[n] !== OWN[n]))))) return 10;

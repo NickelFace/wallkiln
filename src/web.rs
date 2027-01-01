@@ -15,10 +15,11 @@ use std::path::{Path, PathBuf};
 const POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" \
     content=\"default-src file: data: blob: 'unsafe-inline' 'unsafe-eval'\">";
 /// On Windows the page is served from a made-up host of its own (`win_web.rs`),
-/// which is `'self'`; every other host stays out of reach.
+/// which is `'self'`, and the files the user chose for it from others made up like it;
+/// every real host stays out of reach.
 #[cfg(windows)]
 const POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" \
-    content=\"default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'\">";
+    content=\"default-src 'self' https://*.wallkiln.example data: blob: 'unsafe-inline' 'unsafe-eval'\">";
 /// For a page the user let use the internet: secure hosts too.
 #[cfg(windows)]
 const ONLINE_POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" \
@@ -70,7 +71,7 @@ pub fn properties(original: &Path) -> anyhow::Result<String> {
     for (name, mut value) in preset {
         if let Some(property) = properties.get_mut(&name).and_then(|p| p.as_object_mut()) {
             // A preset brings its files along; its values name them from its own folder.
-            if cfg!(not(windows)) && property.get("type").and_then(|t| t.as_str()) == Some("file") {
+            if property.get("type").and_then(|t| t.as_str()) == Some("file") {
                 if let Some(own) = value.as_str().and_then(|v| crate::library::inside(original, v)).and_then(|p| p.canonicalize().ok()) {
                     value = own.to_string_lossy().into_owned().into();
                 }
@@ -121,7 +122,7 @@ fn files_of(folder: &Path, video: bool) -> Vec<String> {
             } else if kind.is_file()
                 && path.extension().and_then(|e| e.to_str()).is_some_and(|e| wanted.iter().any(|w| e.eq_ignore_ascii_case(w)))
             {
-                found.push(path.to_string_lossy().into_owned());
+                found.push(with_slashes(&path.to_string_lossy()));
             }
         }
     }
@@ -130,9 +131,29 @@ fn files_of(folder: &Path, video: bool) -> Vec<String> {
     found
 }
 
+/// `C:\\a\\b` as `C:/a/b`; elsewhere a path as it is.
+fn with_slashes(path: &str) -> String {
+    if cfg!(windows) {
+        path.strip_prefix(r"\\?\").unwrap_or(path).replace('\\', "/")
+    } else {
+        path.to_owned()
+    }
+}
+
+/// A whole path without what comes before its first name, or on Windows before its drive.
+fn from_root(path: &str) -> Option<String> {
+    let path = with_slashes(path);
+    if cfg!(windows) {
+        let drive = path.as_bytes();
+        return (drive.len() > 3 && drive[0].is_ascii_alphabetic() && &drive[1..3] == b":/").then_some(path);
+    }
+    path.strip_prefix('/').map(str::to_owned)
+}
+
 /// A file the user chose as pages expect it: they put `file:///` before it.
 fn file_value(path: &str) -> Option<String> {
-    let encoded = path.strip_prefix('/')?.bytes().map(|b| match b {
+    let path = from_root(path)?;
+    let encoded = path.bytes().map(|b| match b {
         b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b'~' => (b as char).to_string(),
         b => format!("%{b:02X}"),
     });
@@ -283,6 +304,14 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_chosen_file_is_part_of_an_address() {
+        assert_eq!(file_value(r"C:\Me\My #1.png").as_deref(), Some("C%3A/Me/My%20%231.png"));
+        assert_eq!(file_value(r"files\a.png"), None);
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn a_chosen_file_is_part_of_an_address() {
         assert_eq!(file_value("/home/me/My #1 é.png").as_deref(), Some("home/me/My%20%231%20%C3%A9.png"));
@@ -331,7 +360,7 @@ mod tests {
 
     #[test]
     fn only_the_online_policy_names_other_hosts() {
-        assert!(!POLICY.contains("https:"));
+        assert!(!POLICY.replace("https://*.wallkiln.example", "").contains("https:"));
         assert!(ONLINE_POLICY.contains("https:") && !ONLINE_POLICY.contains("http: "));
     }
 }

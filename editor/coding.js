@@ -58,6 +58,36 @@ function update() {
     thisLayer.glow = heat * 100;
 }
 `],
+    [T('Steered with the arrow keys', 'Управляется стрелками'), `// ${T('Click the desktop first: then the keys are for the wallpaper.', 'Сначала щёлкните по рабочему столу: тогда клавиши достаются обоям.')}
+function update() {
+    const step = 500 * engine.frametime;
+    if (input.isDown('ArrowLeft')) thisLayer.x -= step;
+    if (input.isDown('ArrowRight')) thisLayer.x += step;
+    if (input.isDown('ArrowUp')) thisLayer.y -= step;
+    if (input.isDown('ArrowDown')) thisLayer.y += step;
+    thisLayer.x = Math.max(0, Math.min(thisScene.width, thisLayer.x));
+    thisLayer.y = Math.max(0, Math.min(thisScene.height, thisLayer.y));
+}
+`],
+    [T('Draws a trail of the mouse', 'Рисует след курсора'), `// ${T('For a layer “Drawn by code” as large as the wallpaper.', 'Для слоя «Рисунок из кода» размером со все обои.')}
+const trail = [];
+
+function draw(g, width, height) {
+    const mouse = input.cursorWorldPosition;
+    trail.push({ x: mouse.x - thisLayer.x + width / 2, y: mouse.y - thisLayer.y + height / 2 });
+    if (trail.length > 40) trail.shift();
+    g.strokeStyle = '#ffc24b';
+    g.lineCap = 'round';
+    for (let i = 1; i < trail.length; i++) {
+        g.globalAlpha = i / trail.length;
+        g.lineWidth = 14 * i / trail.length;
+        g.beginPath();
+        g.moveTo(trail[i - 1].x, trail[i - 1].y);
+        g.lineTo(trail[i].x, trail[i].y);
+        g.stroke();
+    }
+}
+`],
     [T('Remembers clicks', 'Помнит щелчки'), `// ${T('For a text layer. The number is still there after a restart.', 'Для слоя с текстом. Число сохраняется после перезапуска.')}
 let clicks = storage.get('clicks', 0);
 
@@ -90,6 +120,8 @@ const CODE_HELP = () => [
     ['engine.runtime, frametime, timeOfDay', T('seconds since the start and since the last picture; the day from 0 to 1', 'секунды с запуска и с прошлого кадра; сутки от 0 до 1')],
     ['engine.bass, engine.audio[0…63]', T('the sound that is playing, 0 to 1, low tones first', 'звук, который играет, от 0 до 1, сначала низкие')],
     ['input.cursorWorldPosition', T('where the mouse is, in pixels of the design', 'где курсор, в точках проекта')],
+    ['function draw(g, width, height)', T('makes the picture of a layer “Drawn by code”; g is a canvas, empty each time; return false keeps the last one', 'рисует слой «Рисунок из кода»; g — холст, каждый раз пустой; return false оставляет прошлую картинку')],
+    ['keyDown(k), keyUp(k), input.isDown(\'ArrowLeft\')', T('the keyboard, after a click on the desktop; k.code is the key, k.key its letter', 'клавиатура после щелчка по рабочему столу; k.code — клавиша, k.key — её буква')],
     ['settings.s1, function settingsChanged()', T('what people chose under Settings for others', 'что выбрано в «Настройках для других»')],
     ['storage.get(name, other), storage.set(name, value)', T('kept until the next start', 'сохраняется до следующего запуска')],
     ['thisScene.copyLayer(layer), removeLayer(copy)', T('up to 200 copies while the wallpaper runs', 'до 200 копий, пока обои работают')],
@@ -126,6 +158,17 @@ function openCode(o) {
     const s = $('code-examples'); s.replaceChildren(el('option', { value: '', textContent: T('Put in an example…', 'Вставить пример…') }), ...EXAMPLES.map(([name], i) => el('option', { value: i, textContent: name })));
     d.showModal(); t.focus();
 }
+// GLSL of an effect of one's own, under its values.
+function shaderFields(l, e) {
+    const t = el('textarea', { className: 'glsl', rows: 12, spellcheck: false, wrap: 'off', maxLength: WallKilnEffects.LONGEST, value: WallKilnEffects.codeOf(e), ariaLabel: T('Shader', 'Шейдер') }), said = el('p', { className: 'note said' });
+    said.dataset.shader = l.id + ' ' + e.id; showShader(said);
+    t.oninput = () => { if (t.value === WallKilnEffects.KINDS.shader.code) delete e.code; else e.code = t.value; change(); };
+    t.onkeydown = x => { if (x.key !== 'Tab' || x.shiftKey || x.ctrlKey || x.altKey) return; x.preventDefault(); t.setRangeText('    ', t.selectionStart, t.selectionEnd, 'end'); t.oninput(); };
+    return [t, said, note(T('Write vec4 paint(vec2 uv) for a new colour, or vec2 bend(vec2 uv) for how many pixels to look away. at(uv) is the picture, time counts seconds, mouse is where the mouse is, bass is the music. value1 to value4, color and color2 are the fields above.', 'Напишите vec4 paint(vec2 uv), чтобы задать новый цвет, или vec2 bend(vec2 uv), чтобы сдвинуть картинку на столько пикселей. at(uv) — картинка, time — секунды, mouse — где курсор, bass — музыка. value1–value4, color и color2 — поля выше.'))];
+}
+function showShader(p) { const wrong = player.wrong.get(p.dataset.shader) || ''; p.textContent = wrong; p.classList.toggle('bad', !!wrong); }
+function heardShader() { for (const p of document.querySelectorAll('[data-shader]')) showShader(p); }
+
 function codeChanged() {
     const t = $('code-text').value, id = $('code-said').dataset.code;
     if (t.trim()) coding.code = t; else delete coding.code;

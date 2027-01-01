@@ -11,6 +11,7 @@
 //! drawing anything, so it is cheap enough for every card of the library.
 
 use crate::compose::package_path;
+use crate::puppet::Puppet;
 use crate::we::{plain, Files};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -21,6 +22,8 @@ const PARTICLE_STEPS: &[&str] = &[
     // emitters
     "sphererandom",
     "boxrandom",
+    "layerimage",
+    "layerpath",
     // initializers
     "lifetimerandom",
     "sizerandom",
@@ -32,6 +35,11 @@ const PARTICLE_STEPS: &[&str] = &[
     "turbulentvelocityrandom",
     "mapsequencearoundcontrolpoint",
     "mapsequencebetweencontrolpoints",
+    "hsvcolorrandom",
+    "colorlist",
+    "positionoffsetrandom",
+    "remapinitialvalue",
+    "inheritinitialvaluefromevent",
     // operators
     "movement",
     "alphafade",
@@ -45,6 +53,22 @@ const PARTICLE_STEPS: &[&str] = &[
     "controlpointattract",
     "vortex",
     "oscillatesize",
+    "vortex_v2",
+    "remapvalue",
+    "reducemovementnearcontrolpoint",
+    "capvelocity",
+    "maintaindistancetocontrolpoint",
+    "maintaindistancebetweencontrolpoints",
+    "inheritvaluefromevent",
+    "collisionplane",
+    "collisionsphere",
+    "collisionquad",
+    "collisionbounds",
+    "collisionmodel",
+    "collisionmodelstatic",
+    "boids",
+    "movementpath",
+    "forcepath",
     // renderers
     "sprite",
     "spritetrail",
@@ -241,6 +265,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
     let mut children = BTreeSet::new();
     let mut videos = BTreeSet::new();
     let mut skeletons = BTreeSet::new();
+    let mut swinging = BTreeSet::new();
     let mut effects = BTreeSet::new();
 
     if plain(&root["general"]["cameraparallax"]).as_bool() == Some(true) {
@@ -295,8 +320,12 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
                 material_shaders(&files, m, &Value::Null, &mut shaders);
                 video |= material_has_video(&files, m);
             }
-            if model["puppet"].as_str().is_some_and(moves) {
-                skeletons.insert(name.clone());
+            if let Some(data) = model["puppet"].as_str().and_then(|p| files.get(p)) {
+                match Puppet::read(&data) {
+                    Ok(p) if p.chains => drop(swinging.insert(name.clone())),
+                    Err(_) if crate::model::has_animations(&data) => drop(skeletons.insert(name.clone())),
+                    _ => {}
+                }
             }
         }
         for effect in object["effects"].as_array().into_iter().flatten() {
@@ -344,7 +373,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
             }
             for group in ["emitter", "initializer", "operator", "renderer"] {
                 for step in def[group].as_array().into_iter().flatten() {
-                    if let Some(s) = step["name"].as_str().filter(|s| !PARTICLE_STEPS.contains(s)) {
+                    if let Some(s) = step["name"].as_str().filter(|s| !PARTICLE_STEPS.contains(s) || !crate::remap::carried_out(step)) {
                         motions.insert(s.to_owned());
                     }
                 }
@@ -365,7 +394,15 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
         }
     }
 
-    let reacts = !sound.is_empty() || !mouse.is_empty() || !scripts.is_empty();
+    // A camera with several flights takes minutes to come back to the first one.
+    let tours = plain(&root["general"]["orthogonalprojection"]).is_null() && crate::animate::flights(&files, &root["camera"]) > 1;
+    let mut cameras = root["objects"].as_array().into_iter().flatten().filter(|o| crate::script::is_camera(o));
+    let tours = tours
+        || cameras.any(|o| {
+            let paths = crate::animate::camera_paths(&files, o);
+            paths.len() > 1 || paths.iter().any(|p| p.to_string().contains("timeofday"))
+        });
+    let reacts = !sound.is_empty() || !mouse.is_empty() || !scripts.is_empty() || tours;
     let mut gaps = Vec::new();
     let mut line = |what: &str, names: BTreeSet<String>| {
         if !names.is_empty() {
@@ -380,6 +417,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
     line("child particle systems left out", children);
     line("videos inside the scene left out", videos);
     line("movement of a skeleton left out", skeletons);
+    line("ropes and limbs of bones that reach for a point only follow the others", swinging);
     line("effects left out", effects);
     (gaps, reacts)
 }
@@ -609,7 +647,7 @@ mod tests {
         assert_eq!(scene(1, 0, plain, true), ["videos inside the scene left out: Hero"]);
         put("materials/film.tex", &crate::tex::tests::film(b"\0\0\0\x18ftypisom", "", 0));
         assert_eq!(analyse(&dir).0, Vec::<String>::new());
-        assert_eq!(scene(0, 2, plain, true), ["movement of a skeleton left out: Hero"]);
+        assert_eq!(scene(0, 2, plain, true), ["movement of a skeleton left out: Hero"], "one that cannot be read");
         assert_eq!(scene(0, 0, copy, true), Vec::<String>::new());
         assert_eq!(scene(0, 0, unknown, true), ["effects left out: Hero"]);
         assert_eq!(scene(1, 2, unknown, false), Vec::<String>::new(), "a hidden layer is not missed");

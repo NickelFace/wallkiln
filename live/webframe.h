@@ -23,6 +23,11 @@ constexpr int HeldAt = 12;
 constexpr int SeqAt = 16;
 // The last texture finished: number of the frame * 8 + texture.
 constexpr int TextureAt = 24;
+// The same as HeldAt for more screens that show parts of one page; there 0
+// says that nobody is, and File that this one cannot open the textures.
+constexpr int MoreHeldAt = 32;
+constexpr int MoreHeld = 4;
+constexpr quint32 File = 15;
 constexpr int DataAt = 64;
 
 // One shown, one it showed before, one finished and one to draw into.

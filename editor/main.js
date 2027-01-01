@@ -5,9 +5,13 @@
 'use strict';
 
 // ── Keys ── Ctrl+C, Ctrl+X and Ctrl+V are in files.js.
+addEventListener('keyup', e => { if (trying) player.key(false, e.code, e.key); });
+addEventListener('blur', () => player.letGo());
 addEventListener('keydown', e => {
     if (document.querySelector('dialog[open]')) return;
     const ctrl = e.ctrlKey || e.metaKey, arrow = e.code.startsWith('Arrow');
+    // While it is tried, the wallpaper has the keys as on the desktop.
+    if (trying && !ctrl && !e.altKey && e.code !== 'Escape' && e.code !== 'Tab' && !typing() && WallKilnScripts.keyed(design)) { e.preventDefault(); if (!e.repeat) player.key(true, e.code, e.key); return; }
     if (ctrl && e.code === 'KeyS') { e.preventDefault(); save(); return; }
     if (typing()) return;
     const does = act => { e.preventDefault(); act(); };
@@ -60,14 +64,14 @@ function showStart() {
     cards.replaceChildren(...TEMPLATES.map(([name, make]) => el('button', { onclick: () => {
         d.close();
         if (make) { begin(make()); dirty = !!design.layers.length; if (design.layers.some(l => l.keys)) play(true); }
-        else browse(TYPES.image.pick + ',' + TYPES.video.pick, names => { for (const n of names) add(kindOf(n), { asset: n }); });
+        else browse(TYPES.image.pick + ',' + TYPES.video.pick, names => { for (const n of names) add(kindOf(n), { asset: n }); if (names.length === 1 && quickFor()) showQuick(); });
     } }, sample(make), el('span', { textContent: name }))));
     d.showModal();
 }
 
 function begin(d) {
     design = d; picked = []; pickedKey = null; history = [JSON.stringify(design)]; future = [];
-    if (player) { player.at = 0; player.set(design); } else player = new WallKilnPlayer(view, design, { editing: true, contain: true, view: look, sandbox: 'sandbox.html', say: heardCode, drawn: () => { if (player && player.playing) moved(); } });
+    if (player) { player.at = 0; player.set(design); } else player = new WallKilnPlayer(view, design, { editing: true, contain: true, view: look, sandbox: 'sandbox.html', say: heardCode, shader: heardShader, drawn: () => { if (player && player.playing) moved(); } });
     showPart(); fit(); refresh();
 }
 
@@ -102,7 +106,7 @@ function actions() {
     $('title').oninput = () => { title = $('title').value; dirty = true; };
 }
 async function main() {
-    words(); actions(); startView(); startTimeline(); startCoding(); startObjects();
+    words(); actions(); startView(); startTimeline(); startCoding(); startObjects(); startQuick();
     addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
     addEventListener('pagehide', () => navigator.sendBeacon('bye'));
     const ping = () => fetch('ping', { method: 'POST' });

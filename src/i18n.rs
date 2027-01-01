@@ -108,6 +108,11 @@ pub fn setting(name: &str) -> &str {
     setting_in(current(), name)
 }
 
+#[cfg(test)]
+pub fn has_setting(name: &str) -> bool {
+    of_settings().contains_key(name)
+}
+
 fn setting_in<'a>(code: &str, name: &'a str) -> &'a str {
     of_settings().get(name).and_then(|words| words.get(code)).map_or(name, String::as_str)
 }

@@ -314,7 +314,7 @@ pub fn move_library(to: &Path) -> Result<usize> {
     config.save(&path)?;
     crate::library::forget_root();
     let own = dirs::config_dir().context("no config directory")?.join("wallkiln");
-    for file in ["gui.json", "shown.json", "programs.json", "internet.json"] {
+    for file in ["gui.json", "shown.json", "internet.json"] {
         repoint_file(&own.join(file), &moved)?;
     }
     // Settings go by the name of the folder; a namesake got another one.

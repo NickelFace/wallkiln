@@ -15,6 +15,8 @@ Item {
     // Silent until told otherwise: on the desktop it is heard while sound is on
     // in WallKiln, and a game in its own window always.
     property bool muted: true
+    // Whether the page is shown as the screensaver.
+    property bool saver: false
     // Whether this is the screen that plays the music of the page.
     property bool leads: true
     // One store per monitor: two engine profiles must not share one. Set it
@@ -43,6 +45,7 @@ Item {
     property bool wantsMedia: false
     property bool wantsSystem: false
     property bool wantsLed: false
+    property bool wantsKeys: false
 
     // PageGuard, when its module is installed: then, and only then, the page
     // may reach the network (https and wss), and of the disk only its own copy
@@ -232,7 +235,7 @@ Item {
                     (media[event] = media[event] || []).push(listener);
                     if (event in news) listener(news[event]);
                 };
-            // How busy the computer is, every two seconds: WallKiln's own, no other
+            // How busy the computer is, every second: WallKiln's own, no other
             // engine has it. A page looks whether the function is there.
             const systemListeners = [];
             let system = null;
@@ -268,7 +271,7 @@ Item {
             } } };
 
             window.wallpaperGetUtilities = function () {
-                return { isScreensaver: function () { return false; }, isWallpaper: function () { return true; } };
+                return { isScreensaver: function () { return ${saver}; }, isWallpaper: function () { return ${!saver}; } };
             };
 
             // Folders the user chose for settings of the kind "directory". A page
@@ -300,6 +303,13 @@ Item {
                 if (folder.left[at] === folder.last && folder.left.length > 1) at = (at + 1) % folder.left.length;
                 folder.last = folder.left.splice(at, 1)[0];
                 answer(name, address(folder.last));
+            };
+
+            // The keys, while the desktop has the keyboard and the page wants them
+            // (window.wallkilnWantsKeys = true).
+            window.wallkilnKey = function (down, code, key) {
+                const to = document.activeElement || document.body || document;
+                to.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code: code, key: key, bubbles: true, cancelable: true, composed: true, view: window }));
             };
 
             // Desktop icons take the real mouse, so WallKiln replays it here.
@@ -405,6 +415,11 @@ Item {
         pointerNew = true
     }
 
+    function key(down, code, letter) {
+        if (!paused || !down)
+            view.runJavaScript("if (window.wallkilnKey) window.wallkilnKey(" + down + ", " + JSON.stringify(code) + ", " + JSON.stringify(letter) + ")")
+    }
+
     function pointerButton(down, position) {
         if (paused || down === pointerDown)
             return
@@ -457,6 +472,11 @@ Item {
 
         interval: 500
         onTriggered: {
+            // A frozen page would never say its size: see open().
+            if (web.source !== "" && !web.sized) {
+                restart()
+                return
+            }
             view.visible = false
             view.lifecycleState = WebEngineView.LifecycleState.Frozen
         }
@@ -477,6 +497,7 @@ Item {
         view.runJavaScript("!!window.wallkilnWantsAudio", wants => web.wantsAudio = wants === true)
         view.runJavaScript("!!window.wallkilnWantsMedia", wants => web.wantsMedia = wants === true)
         view.runJavaScript("!!window.wallkilnWantsSystem", wants => web.wantsSystem = wants === true)
+        view.runJavaScript("window.wallkilnWantsKeys === true", wants => web.wantsKeys = wants === true)
         view.runJavaScript("!!window.wallpaperPluginListener", wants => web.wantsLed = wants === true)
     }
 
@@ -573,11 +594,12 @@ Item {
         Component.onCompleted: {
             web.guardUp()
             web.prepare()
-            if (web.source !== "")
-                url = web.source
+            web.open()
         }
 
         onNavigationRequested: request => {
+            if (!web.sized && request.url.toString() === "about:blank")
+                return
             // Both as the engine writes them: the page's own address has
             // %20 for a space, the request a plain space.
             const page = Qt.resolvedUrl(web.source).toString()
@@ -613,11 +635,17 @@ Item {
             request.dialogReject()
         }
         onLoadingChanged: info => {
+            if (!web.sized) {
+                if (info.status === WebEngineView.LoadSucceededStatus)
+                    measure.restart()
+                return
+            }
             if (info.status === WebEngineView.LoadSucceededStatus) {
                 web.wantsAudio = false
                 web.wantsMedia = false
                 web.wantsSystem = false
                 web.wantsLed = false
+                web.wantsKeys = false
                 web.configure()
                 web.sayLeads()
                 web.askWishes()
@@ -627,10 +655,38 @@ Item {
         }
     }
 
+    // The engine gives its view a size only after the first page has begun, so
+    // that page would start in a window of 0 x 0: a canvas made then stays one
+    // pixel. An empty page goes first, and the wallpaper once that has a size.
+    property bool sized: false
+    function open() {
+        if (source === "")
+            return
+        if (sized)
+            view.url = source
+        else if (view.url.toString() !== "about:blank")
+            view.url = "about:blank"
+    }
+    onSizedChanged: open()
+
+    Timer {
+        id: measure
+
+        property int tries: 0
+
+        interval: 16
+        onTriggered: view.runJavaScript("innerWidth > 0 && innerHeight > 0", there => {
+            // After two seconds it opens anyway, as without any size.
+            if (there === true || ++tries > 120)
+                web.sized = true
+            else
+                restart()
+        })
+    }
+
     onSourceChanged: {
         allow()
-        if (source !== "")
-            view.url = source
+        open()
     }
     onPropertiesChanged: {
         allow()

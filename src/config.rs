@@ -33,6 +33,10 @@ pub struct Config {
     #[serde(default)]
     pub sound: bool,
 
+    /// Screens that stay silent while sound is on, by number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub muted_screens: Vec<u32>,
+
     /// PipeWire name of the output to play sound on; empty for the default one.
     #[serde(default)]
     pub sound_output: String,
@@ -40,6 +44,9 @@ pub struct Config {
     /// Frames per second of rendered scenes: 30 or 60.
     #[serde(default = "default_fps")]
     pub render_fps: u32,
+    /// Give HDR scenes the wide glow Wallpaper Engine gives them with post-processing on Ultra.
+    #[serde(default)]
+    pub hdr_glow: bool,
 
     /// The longer side of rendered scenes, in pixels.
     #[serde(default = "default_size")]
@@ -64,6 +71,22 @@ pub struct Config {
     /// Pause wallpapers while the screen is locked.
     #[serde(default = "yes")]
     pub pause_on_lock: bool,
+
+    /// How a new wallpaper takes the place of the old one (`transition::KINDS`, or "random"); empty: at once.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub transition: String,
+
+    /// How long that lasts, in milliseconds.
+    #[serde(default = "default_transition_ms")]
+    pub transition_ms: u32,
+
+    /// Minutes without the mouse and the keyboard after which the wallpapers come before all windows; 0: never.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub screensaver_minutes: u32,
+
+    /// Screens that show their wallpaper as in a mirror, by number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flipped_screens: Vec<u32>,
 
     /// Language of the window, the tray and the editor (`i18n::LANGUAGES`).
     #[serde(default = "default_language")]
@@ -111,6 +134,33 @@ pub struct Playlist {
     /// Folders of wallpapers, or videos.
     #[serde(default)]
     pub wallpapers: Vec<PathBuf>,
+
+    /// Those for the night; `wallpapers` are for the day then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub night: Vec<PathBuf>,
+
+    /// How day and night are told apart. After the lists: it is a table.
+    #[serde(default)]
+    pub daynight: crate::daynight::DayNight,
+}
+
+impl Playlist {
+    /// Whether the wallpapers for the night are the ones to take now.
+    pub fn at_night(&self) -> bool {
+        self.daynight.is_night() == Some(true)
+    }
+
+    /// The wallpapers of that part of the day which are still there. A part without any takes those of the other.
+    pub fn of(&self, night: bool) -> Vec<PathBuf> {
+        let there = |list: &[PathBuf]| -> Vec<PathBuf> { list.iter().filter(|p| p.exists()).cloned().collect() };
+        let (first, second) = if night { (&self.night, &self.wallpapers) } else { (&self.wallpapers, &self.night) };
+        let list = there(first);
+        if list.is_empty() && self.daynight.by != crate::daynight::By::Off {
+            there(second)
+        } else {
+            list
+        }
+    }
 }
 
 fn default_language() -> String {
@@ -126,6 +176,12 @@ fn default_size() -> u32 {
 fn default_cache() -> u32 {
     2
 }
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+fn default_transition_ms() -> u32 {
+    1500
+}
 fn yes() -> bool {
     true
 }
@@ -136,14 +192,20 @@ impl Default for Config {
             library: None,
             catalogue: None,
             sound: false,
+            muted_screens: Vec::new(),
             sound_output: String::new(),
             render_fps: default_fps(),
+            hdr_glow: false,
             render_size: default_size(),
             video_cache_gb: default_cache(),
             ai: false,
             ai_folders: Vec::new(),
             pause_on_battery: true,
             pause_on_lock: true,
+            transition: String::new(),
+            transition_ms: default_transition_ms(),
+            screensaver_minutes: 0,
+            flipped_screens: Vec::new(),
             language: default_language(),
             lights: false,
             paused: false,
