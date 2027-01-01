@@ -104,6 +104,10 @@ Animations of places, colours, opacity and the values of effects, once, in a loo
 
 Paths of cameras that are layers can do the same.
 
+Two things came after 0.24.0. Animations of one layer that the editor links (`parent` and `children`) go together: the one they are linked to gives the
+speed, the length and the start, and a script that stops or moves one of them does it to all. And the recorded flights of a 3D scene's
+own camera follow a clock of the whole scene when they name one.
+
 ### Texts
 
 Texts of scripts and clocks, in the font of the scene, with outline, shadow, blur, a background, letter and line spacing, and lines stretched to the
@@ -187,6 +191,8 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Particles in 3D scenes | That those out of a picture or a path fly off to all sides; that an axis is counted in the system's own directions and is its upright one when the file has none; that they turn to where the camera looks, not each to the camera itself |
 | Pictures in 3D scenes | That one point of a picture is one unit of the scene before its scale; that models hide a picture only if its material asks for it, and a text always |
 | Shared animations | Where a scene keeps them: we read `globalanimations` next to its camera and objects, or among its settings. That the speed belongs to the shared one |
+| Linked animations | That a script which stops or moves one of them means all; that points of a path follow the one that leads them when its name is not found; that an animation goes by itself when the other one is missing |
+| Flights of the scene's own camera | That they name a shared clock as the paths of cameras that are layers do; that a flight by a clock which repeats never gives way to the next one |
 | Events of animations | That every script of the layer hears them; that frames skipped by a script are silent |
 | Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles; that particles which only came out of a path stay behind when it moves; that models hide what is bent along a path in a 3D scene |
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
@@ -197,7 +203,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
 We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, with pictures
-standing in a 3D scene, with shared animations, events or a day as the length, or with scripts that reach for bones or change the wind. These parts were seen only on scenes of our own. If a scene looks wrong, please
+standing in a 3D scene, with shared or linked animations, events or a day as the length, with camera flights that follow a shared clock, or with scripts that reach for bones or change the wind. These parts were seen only on scenes of our own. If a scene looks wrong, please
 [open an issue](https://github.com/NickelFace/wallkiln/issues) and name it.
 
 On Windows scenes are drawn by the same code. Its build and tests run there for every change, but most of the newer parts have not been looked

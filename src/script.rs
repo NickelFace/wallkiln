@@ -60,7 +60,7 @@ pub enum Change {
     Store(Value),
 }
 
-/// The view of a camera that is a layer.
+/// The view of a camera that is a layer, or of the scene's own when the prelude keeps its time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shot {
     pub eye: [f32; 3],
@@ -459,6 +459,19 @@ pub fn has_clocks(v: &Value) -> bool {
                 || o.values().any(has_clocks)
         }
         Value::Array(a) => a.iter().any(has_clocks),
+        _ => false,
+    }
+}
+
+/// Whether an animation in `v` goes along with another one: each went by a clock of its own before
+/// `LINKS_VERSION` of the videos.
+pub fn has_links(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => {
+            let options = &v["animation"]["options"];
+            options["parent"].is_object() || options["children"].as_array().is_some_and(|c| !c.is_empty()) || o.values().any(has_links)
+        }
+        Value::Array(a) => a.iter().any(has_links),
         _ => false,
     }
 }
@@ -1307,6 +1320,129 @@ mod tests {
         // The path ends with its clock.
         let (said, _) = heard(&s.frame(&at(2.0)));
         assert!(said.as_ref().unwrap().contains("global;pathcompleted a7;pathstarted b8;"), "{said:?}");
+    }
+
+    /// Two values of a layer: `alpha` goes along with `brightness`, which is twice as fast and starts late.
+    fn linked_scene(child: Value, parent: Value, script: &str) -> Value {
+        let value = |options: &Value, to: f32| {
+            json!({"value": 0, "animation": {"options": options,
+            "c0": [{"frame": 0, "value": 0}, {"frame": 10, "value": to}]}})
+        };
+        host(json!([{"id": 1, "name": "one", "alpha": value(&child, 1.0), "brightness": value(&parent, 10.0),
+            "visible": {"script": script, "value": true}}]))
+    }
+
+    #[test]
+    fn linked_animations_go_together() {
+        let script =
+            "export function update() { const a = thisLayer.getAnimation('alpha'), b = thisLayer.getAnimation('lead'), t = engine.runtime;
+            if (t === 1) a.play(); if (t === 2) a.pause(); if (t === 3) b.setFrame(8); if (t === 4) { b.stop(); a.rate = 1; b.play(); } }";
+        let lead = |more: Value| {
+            let mut o = json!({"fps": 10, "length": 10, "name": "lead", "startpaused": true, "rate": 2});
+            o.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            o
+        };
+        let children = json!({"children": [{"key": "alpha"}]});
+        // Named by the one that follows, by the one it follows, and by both as the editor does.
+        for (child, parent) in [
+            (json!({"fps": 10, "length": 10, "parent": {"key": "brightness"}}), json!({})),
+            (json!({"fps": 10, "length": 10}), children.clone()),
+            (json!({"fps": 10, "length": 10, "parent": {"id": "1", "key": "brightness"}}), children),
+        ] {
+            let h = linked_scene(child, lead(parent), script);
+            assert!(has_links(&h));
+            let (s, _) = Scripts::start(&h).unwrap();
+            // Nobody moves before the first one is told to, and then both do.
+            let mut now = (0.0, 0.0);
+            let mut step = |time: f32| {
+                for c in s.frame(&Input { dt: 0.1, ..at(time) }) {
+                    match c {
+                        Change::Layer(1, n, v) if n == "alpha" => now.0 = v.as_f64().unwrap(),
+                        Change::Layer(1, n, v) if n == "brightness" => now.1 = v.as_f64().unwrap(),
+                        _ => {}
+                    }
+                }
+                [now.0, now.1 / 10.0].map(|v| (v * 1000.0).round() / 1000.0)
+            };
+            let seen = [0.5, 1.0, 1.1, 1.2, 2.0, 2.1, 3.0, 3.1, 4.0, 4.1].map(&mut step);
+            assert_eq!(seen.map(|v| v[0]), [0.0, 0.0, 0.2, 0.4, 0.6, 0.6, 0.8, 0.8, 0.0, 0.1]);
+            assert!(seen.iter().all(|v| v[0] == v[1]), "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn links_that_lead_nowhere_are_left_alone() {
+        let to = |key: &str| json!({"fps": 10, "length": 10, "parent": {"key": key}});
+        let alone = json!({"fps": 10, "length": 10});
+        let after = |child: Value, parent: Value| {
+            let (s, _) = Scripts::start(&linked_scene(child, parent, "")).unwrap();
+            alphas(&s.frame(&Input { dt: 0.3, ..at(0.3) }))
+        };
+        assert!(!has_links(&linked_scene(alone.clone(), alone.clone(), "")));
+        let slow = json!({"fps": 10, "length": 10, "rate": 0.5});
+        assert_eq!(after(to("color"), slow.clone()), [(1, 0.3)]);
+        assert_eq!(after(to("alpha"), slow.clone()), [(1, 0.3)]);
+        assert_eq!(after(json!({"fps": 10, "length": 10, "parent": {"id": 9, "key": "brightness"}}), slow.clone()), [(1, 0.3)]);
+        assert_eq!(after(to("brightness"), slow), [(1, 0.15)]);
+        // Two that follow each other still go.
+        assert_eq!(after(to("brightness"), to("alpha")), [(1, 0.3)]);
+    }
+
+    #[test]
+    fn values_of_an_effect_follow_their_own_effect() {
+        let value = |options: Value| json!({"value": 0, "animation": {"options": options, "c0": [{"frame": 0, "value": 0}, {"frame": 10, "value": 1}]}});
+        let effect = |rate: f32| {
+            let lead = value(json!({"fps": 10, "length": 10, "rate": rate, "children": [{"key": "speed"}]}));
+            let led = value(json!({"fps": 10, "length": 10, "parent": {"key": "strength"}}));
+            json!({"file": "a.json", "passes": [{"constantshadervalues": {"speed": led, "strength": lead}}]})
+        };
+        let script =
+            "export function update() { return [0, 1].map((i) => thisLayer.getEffect(i).getMaterial(0).speed.toFixed(2)).join(); }";
+        let (s, _) =
+            Scripts::start(&host(json!([{"id": 2, "text": {"script": script, "value": ""}, "effects": [effect(1.0), effect(0.5)]}])))
+                .unwrap();
+        assert_eq!(said(&s.frame(&Input { dt: 0.4, ..at(0.4) })), Some("0.40,0.20"));
+    }
+
+    #[test]
+    fn the_scenes_own_camera_goes_by_the_clock_of_the_scene() {
+        let point = |time: f32, x: f32| json!({"timestamp": time, "eye": format!("{x} 0 5"), "center": format!("{x} 0 0"), "up": "0 1 0"});
+        let script = "export function update() { const a = thisScene.getLayer('a').getAnimation('alpha'), t = engine.runtime;
+            if (t === 1) a.pause(); if (t === 2) { a.setFrame(15); a.play(); } if (t === 5) thisScene.setCameraTransforms({eye: new Vec3(7, 0, 0)}); }";
+        let keys = json!([{"frame": 0, "value": 0}, {"frame": 20, "value": 1}]);
+        let mut h = host(json!([{"id": 1, "name": "a", "visible": {"script": script, "value": true},
+            "alpha": {"value": 0, "animation": {"c0": keys, "scope": "global", "globalanimation": 5}}}]));
+        // Its clock counts ten frames a second, the flight is written by seconds.
+        h["globalanimations"] = json!([{"id": 5, "options": {"fps": 10, "length": 20, "mode": "single"}}]);
+        h["general"] = json!({"fov": 35, "camerafade": true});
+        h["fade"] = json!(0.5);
+        h["tour"] = json!([
+            {"duration": 2, "scope": "global", "globalanimation": 5, "transforms": [point(0.0, 0.0), point(2.0, 20.0)]},
+            {"duration": 2, "transforms": [point(0.0, 100.0), point(2.0, 120.0)]}]);
+        let (s, first) = Scripts::start(&h).unwrap();
+        let (_, shot) = heard(&first);
+        let shot = shot.unwrap();
+        assert_eq!((shot.eye, shot.center, shot.fov, shot.covered), ([0.0, 0.0, 5.0], [0.0, 0.0, 0.0], 35.0, 0.0));
+        let mut last = shot;
+        let mut step = |dt: f32, time: f32| {
+            if let Some(shot) = heard(&s.frame(&Input { dt, ..at(time) })).1 {
+                last = shot;
+            }
+            (last.eye[0].round(), (last.covered * 100.0).round())
+        };
+        assert_eq!(step(0.5, 0.5), (5.0, 0.0));
+        // A script stops the clock on a layer, and the camera stands too, also when it is moved on.
+        assert_eq!(step(0.5, 1.0), (10.0, 0.0));
+        assert_eq!(step(0.5, 1.5), (10.0, 0.0));
+        assert_eq!(step(0.5, 2.0), (15.0, 0.0));
+        assert_eq!(step(0.25, 2.25), (18.0, 50.0));
+        // The clock has run out, so the next flight comes, which has its own time.
+        assert_eq!(step(0.25, 2.5), (100.0, 100.0));
+        assert_eq!(step(0.5, 3.0), (105.0, 0.0));
+        // Who moves the camera by hand ends its flights.
+        let out = s.frame(&Input { dt: 0.5, ..at(5.0) });
+        assert!(out.iter().any(|c| matches!(c, Change::Camera(eye, ..) if eye[0] == 7.0)) && out.contains(&Change::Shot(None)), "{out:?}");
+        assert!(heard(&s.frame(&at(5.5))).1.is_none());
     }
 
     #[test]
