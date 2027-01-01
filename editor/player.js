@@ -38,6 +38,8 @@
 //   anchor: the edge or corner of the screen a layer keeps its distance to.
 // Format 11 has SVG pictures. Format 12 adds the type music, which is heard and not seen (music.js): files, volume,
 //   order ('round', 'mixed' or 'once'), overlap (seconds of the change between two files), duck (silent while a media player plays).
+// Format 14 adds `page` to the design: it lies over a web page that was not made in the editor, and is clear where no layer is.
+//   { bright, contrast, saturate, hue, blur }: how that page looks. Nothing in the picture acts on it.
 // Format 13 adds the type canvas, drawn by the function `draw` of its code; the effect 'shader' with GLSL of its own in `code`;
 //   and code that wants the keyboard.
 'use strict';
@@ -354,12 +356,13 @@ class WallKilnPlayer {
         const g = this.g, W = this.canvas.width, H = this.canvas.height, d = this.design;
         g.setTransform(1, 0, 0, 1, 0, 0);
         g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.filter = 'none'; g.shadowBlur = 0; g.shadowColor = 'transparent';
-        g.fillStyle = d.background || '#000'; g.fillRect(0, 0, W, H);
+        if (d.page) g.clearRect(0, 0, W, H); else { g.fillStyle = d.background || '#000'; g.fillRect(0, 0, W, H); }
         // The design fills every screen; what does not fit is cut at its edges.
         const look = this.options.view || { zoom: 1, x: 0, y: 0 }; // the editor may look closer
         const k = (this.options.contain ? Math.min(W / d.width, H / d.height) : Math.max(W / d.width, H / d.height)) * look.zoom;
         this.scale = k; this.left = (W - d.width * k) / 2 + look.x; this.top = (H - d.height * k) / 2 + look.y;
         if (this.layers.some(l => l.onBass)) { const all = this.beats = this.beats || new Map(); all.set(Math.floor(this.time * 10), this.bass); if (all.size > 700) for (const k of [...all.keys()].slice(0, 100)) all.delete(k); }
+        if (d.page && this.options.beneath && this.options.pictured) this.pagePicture(g, this.options.beneath, k);
         this.drops = this.drops.filter(d => now - d.born < 3500);
         const layers = this.order(this.layers), alone = new Set(layers.filter(l => l.type === 'adjust' && l.only && l.group && this.shown(l)).map(l => l.group));
         let to = g, apart = null; this.board = this.canvas; this.lamps = layers.filter(l => l.type === 'lamp');
@@ -741,6 +744,17 @@ class WallKilnPlayer {
     static tones(l) {
         const [b, c, s, h] = WallKilnPlayer.tone(l);
         return (b !== 1 ? `brightness(${b}) ` : '') + (c !== 1 ? `contrast(${c}) ` : '') + (s !== 1 ? `saturate(${s}) ` : '') + (h ? `hue-rotate(${h}rad) ` : '');
+    }
+    // How the page under the layers looks, for a filter in CSS.
+    static looksOfPage(page) {
+        const p = { ...WallKilnPlayer.PAGE, ...page }, blur = Math.max(0, +p.blur || 0);
+        return (WallKilnPlayer.tones(p) + (blur ? `blur(${blur}px)` : '')).trim();
+    }
+    // Its picture in its place: only previews have it, for the page itself cannot be drawn here.
+    pagePicture(g, m, k) {
+        const d = this.design, w = d.width * k, h = d.height * k, s = Math.max(w / m.naturalWidth, h / m.naturalHeight);
+        g.save(); g.beginPath(); g.rect(this.left, this.top, w, h); g.clip(); g.filter = WallKilnPlayer.looksOfPage(d.page) || 'none';
+        g.drawImage(m, this.left + (w - m.naturalWidth * s) / 2, this.top + (h - m.naturalHeight * s) / 2, m.naturalWidth * s, m.naturalHeight * s); g.restore();
     }
     sheet(l, name, w, h) {
         if (!this.sheets.has(l.id)) this.sheets.set(l.id, {});
@@ -1249,10 +1263,12 @@ class WallKilnPlayer {
     }
 }
 
-// On the desktop: the page has its design in WALLKILN_DESIGN.
-if (typeof WALLKILN_DESIGN !== 'undefined') {
-    const canvas = document.getElementById('wallpaper');
-    const player = new WallKilnPlayer(canvas, WALLKILN_DESIGN, { version: new URL(document.currentScript.src).search });
+WallKilnPlayer.PAGE = { bright: 100, contrast: 100, saturate: 100, hue: 0, blur: 0 };
+
+// On the desktop: draw `design` over the whole window, with the mouse, the keys and the sound.
+// `listener` is for the host, as wallpaperPropertyListener.
+function wallKilnShow(canvas, design, options) {
+    const player = new WallKilnPlayer(canvas, design, options);
     const fit = () => player.resize(Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio));
     addEventListener('resize', () => fit());
     // A page that starts in a window without a size is not always told by `resize` when it gets one.
@@ -1269,25 +1285,31 @@ if (typeof WALLKILN_DESIGN !== 'undefined') {
         player.point(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1); player.release();
     });
     // The desktop hands its keys only to a page that says so.
-    if (WallKilnScripts.keyed(WALLKILN_DESIGN)) {
+    if (WallKilnScripts.keyed(design)) {
         window.wallkilnWantsKeys = true;
         for (const kind of ['keydown', 'keyup']) addEventListener(kind, e => { if (!e.repeat) player.key(kind === 'keydown', e.code, e.key); });
         addEventListener('blur', () => player.letGo());
     }
-    window.wallpaperPropertyListener = {
+    const listener = {
         applyUserProperties: p => player.applyProperties(p),
         setPaused: p => player.setPaused(p),
         setLeads: on => player.setLeads(on),
     };
     // Asked for only when it is used: WallKiln then listens to the sound.
-    if (WALLKILN_DESIGN.layers.some(l => l.type === 'sound' || l.bass > 0 || (l.bind && l.bind.bass)) || WallKilnScripts.listens(WALLKILN_DESIGN)) {
+    if (design.layers.some(l => l.type === 'sound' || l.bass > 0 || (l.bind && l.bind.bass)) || WallKilnScripts.listens(design)) {
         const listen = window['wallpaperRegister' + 'AudioListener'];
         if (listen) listen(v => { player.heard = v; });
     }
-    if (WallKilnPlayer.usesMedia(WALLKILN_DESIGN)) for (const kind of ['Properties', 'Thumbnail', 'Playback', 'Timeline']) {
+    if (WallKilnPlayer.usesMedia(design)) for (const kind of ['Properties', 'Thumbnail', 'Playback', 'Timeline']) {
         const listen = window['wallpaperRegister' + 'Media' + kind + 'Listener'];
         if (listen) listen(e => player.hearMedia(kind, e));
     }
     fit();
-    window.player = player;
+    return { player, listener };
+}
+// The page of a wallpaper has its design in WALLKILN_DESIGN.
+if (typeof WALLKILN_DESIGN !== 'undefined') {
+    const shown = wallKilnShow(document.getElementById('wallpaper'), WALLKILN_DESIGN, { version: new URL(document.currentScript.src).search });
+    window.wallpaperPropertyListener = shown.listener;
+    window.player = shown.player;
 }

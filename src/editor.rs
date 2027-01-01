@@ -24,11 +24,13 @@ use std::time::{Duration, Instant};
 
 mod frame;
 mod objects;
+mod page;
 #[cfg(test)]
 mod playing;
 mod scene;
 
 pub use frame::picture;
+pub use page::home;
 
 /// What draws a wallpaper, in the editor and on the desktop.
 pub const PLAYER: &str = concat!(
@@ -53,7 +55,7 @@ const SANDBOX_POLICY: &str =
 /// Letters one script may have (`code.js` says the same).
 const LONGEST_CODE: usize = 20_000;
 /// The scripts of the editor's page, in the order it loads them.
-const SCRIPTS: [(&str, &str); 15] = [
+const SCRIPTS: [(&str, &str); 16] = [
     ("ui.js", include_str!("../editor/ui.js")),
     ("kinds.js", include_str!("../editor/kinds.js")),
     ("state.js", include_str!("../editor/state.js")),
@@ -68,6 +70,7 @@ const SCRIPTS: [(&str, &str); 15] = [
     ("objects.js", include_str!("../editor/objects.js")),
     ("quick.js", include_str!("../editor/quick.js")),
     ("export.js", include_str!("../editor/export.js")),
+    ("under.js", include_str!("../editor/under.js")),
     ("main.js", include_str!("../editor/main.js")),
 ];
 const DESIGN_START: &str = "const WALLKILN_DESIGN = ";
@@ -118,6 +121,8 @@ pub struct Work {
     pub preview: Option<Vec<u8>>,
     /// The same, moving: a GIF, when it is wanted.
     moving: Option<Vec<u8>>,
+    /// The page the layers lie over, when it was not made here.
+    under: Option<Arc<page::Under>>,
 }
 
 struct Server {
@@ -131,6 +136,8 @@ struct Server {
     found: Mutex<Vec<objects::Found>>,
     /// and those Blender has open.
     studio: Mutex<objects::Studio>,
+    /// Where the page under the layers is shown from.
+    site: Option<page::Site>,
 }
 
 /// How long to wait for a page that said it was closing,
@@ -140,16 +147,64 @@ const LOST: Duration = Duration::from_secs(180);
 /// and for the browser to open the page at all.
 const OPENING: Duration = Duration::from_secs(600);
 
-/// Whether `folder` can be opened: made here, or one picture or video.
+/// Whether `folder` can be opened by the user: as layers, with its page under them, or as a video of its scene.
 pub fn can_edit(folder: &Path) -> bool {
+    can_take_apart(folder) || page::page_of(folder).is_some() || is_scene(folder) || to_convert(folder).is_some()
+}
+
+/// Whether all of `folder` becomes layers at once: made here, or one picture or video. An assistant opens only these.
+pub fn can_take_apart(folder: &Path) -> bool {
     let Ok(project) = crate::library::read_project(folder) else { return false };
     match crate::library::project_kind(&project).as_str() {
-        "web" => folder.join("design.js").is_file(),
+        "web" => is_design(folder),
         "image" | "video" => {
             project["file"].as_str().is_some_and(|f| asset_type(f).is_some() && crate::library::inside(folder, f).is_some())
         }
         _ => false,
     }
+}
+
+/// Made here of layers only, so that each object can be moved. Somebody else's page may have a `design.js` of its own.
+pub fn is_design(folder: &Path) -> bool {
+    let mut start = Vec::new();
+    let read = std::fs::File::open(folder.join("design.js")).and_then(|f| f.take(200).read_to_end(&mut start));
+    read.is_ok() && String::from_utf8_lossy(&start).trim_start().starts_with(DESIGN_START)
+}
+
+fn is_scene(folder: &Path) -> bool {
+    let base = crate::library::resolve_preset(folder).0;
+    crate::library::read_project(&base).is_ok_and(|p| crate::library::project_kind(&p) == "scene")
+}
+
+/// A video that WallKiln plays and a browser does not (MKV, MOV, AVI).
+fn to_convert(folder: &Path) -> Option<PathBuf> {
+    let project = crate::library::read_project(folder).ok().filter(|p| crate::library::project_kind(p) == "video")?;
+    let file = project["file"].as_str().filter(|f| asset_type(f).is_none())?;
+    crate::library::inside(folder, file)
+}
+
+/// The scene as a file a layer can show: its video, or a picture when nothing in it moves. This can take minutes.
+fn film(folder: &Path, assets: &Path) -> Result<String> {
+    if let Some(video) = crate::animate::prepare(folder).context("the scene could not be made into a video")? {
+        std::fs::copy(video, assets.join("scene.mp4"))?;
+        return Ok("scene.mp4".into());
+    }
+    crate::animate::save_frame(folder, 0.0, &assets.join("scene.png")).context("the scene could not be drawn")?;
+    Ok("scene.png".into())
+}
+
+fn convert(video: &Path, assets: &Path) -> Result<String> {
+    println!("rendering a video the editor can show…");
+    let done = crate::desktop::tool("ffmpeg")
+        .args(["-loglevel", "error", "-y", "-i"])
+        .arg(video)
+        .args(["-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart"])
+        .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
+        .arg(assets.join("video.mp4"))
+        .stdin(std::process::Stdio::null())
+        .status();
+    anyhow::ensure!(done.is_ok_and(|s| s.success()), "ffmpeg could not convert {}", video.display());
+    Ok("video.mp4".into())
 }
 
 /// Open the editor and stay until its window is closed. `print_url`: open no
@@ -187,6 +242,11 @@ pub fn begin(folder: Option<&Path>, dir: &Path) -> Result<Work> {
         forget_old(data);
     }
     std::fs::create_dir_all(dir.join("assets"))?;
+    anyhow::ensure!(
+        folder.is_none_or(can_take_apart),
+        "only wallpapers made in this editor, pictures and videos (MP4, WebM) can be opened by an assistant; this one is neither. \
+         The user can put layers over it: Edit, in the window of WallKiln"
+    );
     let mut work = open(folder, dir)?;
     if work.folder.take().is_some() {
         work.source = format!("{SOURCE}{}", random_key());
@@ -275,6 +335,7 @@ fn open(folder: Option<&Path>, dir: &Path) -> Result<Work> {
         from_workshop: false,
         preview: None,
         moving: None,
+        under: None,
     };
     let Some(folder) = folder else { return Ok(work) };
     let project = crate::library::read_project(folder)?;
@@ -283,15 +344,20 @@ fn open(folder: Option<&Path>, dir: &Path) -> Result<Work> {
     work.tags = tags_of(&project["tags"]);
     work.license = project["license"].as_str().unwrap_or("").to_owned();
     work.from_workshop = crate::library::rights_note(folder).is_some();
-    anyhow::ensure!(
-        can_edit(folder),
-        "only wallpapers made in this editor, pictures and videos (MP4, WebM) can be edited; this one is neither"
-    );
-    if folder.join("design.js").is_file() {
-        work.design = read_design(folder)?;
-        work.moving = std::fs::read(folder.join(MOVING)).ok();
+    if work.license.is_empty() {
+        work.license = project["catalogue"]["license"].as_str().unwrap_or("").to_owned();
+    }
+    anyhow::ensure!(can_edit(folder), "this wallpaper cannot be edited: its files are missing, or it is a preset without its wallpaper");
+    let over_page = page::is_over_page(folder);
+    if over_page || can_take_apart(folder) && is_design(folder) {
+        let home = home(folder);
+        work.design = read_design(&home)?;
+        if over_page {
+            work.under = Some(Arc::new(page::Under::again(folder)?));
+        }
+        work.moving = std::fs::read(home.join(MOVING)).ok();
         for name in names(&work.design)? {
-            if let Some(from) = crate::library::inside(folder, &format!("assets/{name}")) {
+            if let Some(from) = crate::library::inside(&home, &format!("assets/{name}")) {
                 link(&from, &dir.join("assets").join(&name))?;
             }
         }
@@ -303,10 +369,22 @@ fn open(folder: Option<&Path>, dir: &Path) -> Result<Work> {
             }
             None => work.copy = true,
         }
+    } else if page::page_of(folder).is_some() {
+        work.under = Some(Arc::new(page::Under::new(folder)?));
+        work.design = json!({"format": 14, "width": 1920, "height": 1080, "background": "#000000", "fps": 30, "page": {}, "layers": []});
+        work.copy = true;
     } else {
-        let file = project["file"].as_str().and_then(|f| crate::library::inside(folder, f)).context("its file is missing")?;
-        let name = free_name(&dir.join("assets"), &file.file_name().unwrap_or_default().to_string_lossy())?;
-        std::fs::copy(&file, dir.join("assets").join(&name))?;
+        let assets = dir.join("assets");
+        let name = if is_scene(folder) {
+            film(folder, &assets)?
+        } else if let Some(video) = to_convert(folder) {
+            convert(&video, &assets)?
+        } else {
+            let file = project["file"].as_str().and_then(|f| crate::library::inside(folder, f)).context("its file is missing")?;
+            let name = free_name(&assets, &file.file_name().unwrap_or_default().to_string_lossy())?;
+            std::fs::copy(&file, assets.join(&name))?;
+            name
+        };
         let video = asset_type(&name).is_some_and(|t| t.starts_with("video/"));
         work.design = json!({"format": 1, "width": 1920, "height": 1080, "background": "#000000", "fps": 30, "layers": [{
             "id": "l1", "type": if video { "video" } else { "image" }, "name": work.title, "asset": name,
@@ -332,10 +410,12 @@ fn check_design(design: &Value) -> Result<()> {
     // hours and particles of one's own, since 0.8.0; 5 has code, since 0.9.0; 6 sheets of frames,
     // sharp pixels, mirroring and the order by height, since 0.10.1; 7 has 3D models, since 0.11.0;
     // 8 has settings of its own and 9 lists of effects, since 0.14.0; 10 has paths, since 0.14.0; 11 SVG pictures, since 0.15.0;
-    // 13 has layers drawn by code, shaders of one's own and the keyboard, since 0.22.0.
-    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=13).contains(&f)), "made by a newer WallKiln");
+    // 13 has layers drawn by code, shaders of one's own and the keyboard, since 0.22.0;
+    // 14 has a page under the layers, since 0.26.0.
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=14).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
+    anyhow::ensure!(design["page"].is_null() || design["page"].is_object(), "the page under the layers is damaged");
     let layers = design["layers"].as_array().context("the design has no layers")?;
     anyhow::ensure!(layers.len() <= 500, "too many layers");
     anyhow::ensure!(layers.iter().all(|l| l["id"].is_string() && l["type"].is_string()), "a layer is damaged");
@@ -459,6 +539,7 @@ fn moving(strip: &[u8]) -> Result<Vec<u8>> {
 pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
     let design = &request["design"];
     check_design(design)?;
+    anyhow::ensure!(design["page"].is_object() == work.under.is_some(), "the design and the page under it do not belong together");
     let used = names(design)?;
     let title = request["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("My wallpaper").to_owned();
     let layers = design["layers"].as_array().context("no layers")?;
@@ -510,6 +591,9 @@ pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
     if work.preview.is_some() {
         project["preview"] = "preview.jpg".into();
     }
+    if let Some(under) = &work.under {
+        project = over(under.project(), project);
+    }
     let assets = work.dir.join("assets");
     // The check for what a page needs (support.rs) reads the files for this name.
     let listens = if sound { "<!-- uses wallpaperRegisterAudioListener -->\n" } else { "" };
@@ -527,22 +611,31 @@ pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
         (design.to_string(), project.to_string(), random_key()).hash(&mut h);
         format!("{:08x}", h.finish() as u32)
     };
-    let page_name = format!("wallpaper-{version}.html");
-    project["file"] = page_name.as_str().into();
+    let mut page_name = format!("wallpaper-{version}.html");
     let page = page.replace(".js\"", &format!(".js?{version}\""));
     let folder = crate::library::write_wallpaper(root, work.folder.as_deref(), &folder_name(&title), &work.source, |to| {
-        std::fs::create_dir_all(to.join("assets"))?;
+        let home = match &work.under {
+            Some(under) => {
+                page_name = under.write(to, design, &version, &listens)?;
+                to.join(page::LAYERS)
+            }
+            None => {
+                std::fs::write(to.join("player.js"), PLAYER)?;
+                std::fs::write(to.join(&page_name), &page)?;
+                to.to_path_buf()
+            }
+        };
+        project["file"] = page_name.as_str().into();
+        std::fs::create_dir_all(home.join("assets"))?;
         for name in &used {
-            link(&assets.join(name), &to.join("assets").join(name))?;
+            link(&assets.join(name), &home.join("assets").join(name))?;
         }
-        std::fs::write(to.join("design.js"), format!("{DESIGN_START}{};\n", serde_json::to_string(design)?))?;
-        std::fs::write(to.join("player.js"), PLAYER)?;
-        std::fs::write(to.join(&page_name), &page)?;
+        std::fs::write(home.join("design.js"), format!("{DESIGN_START}{};\n", serde_json::to_string(design)?))?;
         if let Some(picture) = &work.preview {
-            std::fs::write(to.join("preview.jpg"), picture)?;
+            std::fs::write(home.join("preview.jpg"), picture)?;
         }
         if let Some(gif) = &work.moving {
-            std::fs::write(to.join(MOVING), gif)?;
+            std::fs::write(home.join(MOVING), gif)?;
         }
         std::fs::write(to.join("project.json"), serde_json::to_string_pretty(&project)?)?;
         Ok(())
@@ -554,6 +647,30 @@ pub fn save(work: &mut Work, root: &Path, request: &Value) -> Result<PathBuf> {
     work.fresh = false;
     work.copy = false;
     Ok(folder)
+}
+
+/// The project.json of a page with layers over it: what the page needs, and what is said of the layers.
+fn over(mut theirs: Value, mut ours: Value) -> Value {
+    let own = ours["general"]["properties"].take();
+    let hears = theirs["general"]["supportsaudioprocessing"] == true || ours["general"]["supportsaudioprocessing"] == true;
+    for (key, value) in ours.as_object_mut().into_iter().flatten().filter(|(k, _)| *k != "general") {
+        theirs[key] = value.take();
+    }
+    if let Some(preview) = theirs["preview"].as_str() {
+        theirs["preview"] = format!("{}/{preview}", page::LAYERS).into();
+    }
+    theirs["general"]["supportsaudioprocessing"] = hears.into();
+    if !theirs["general"]["properties"].is_object() {
+        theirs["general"]["properties"] = json!({});
+    }
+    let Some(all) = theirs["general"]["properties"].as_object_mut() else { return theirs };
+    // The settings of the layers come after those of the page.
+    let last = all.values().filter_map(|p| p["order"].as_f64()).fold(0.0, f64::max).ceil();
+    for (name, mut property) in own.as_object().cloned().unwrap_or_default() {
+        property["order"] = (last + property["order"].as_f64().unwrap_or(0.0)).into();
+        all.entry(name).or_insert(property);
+    }
+    theirs
 }
 
 /// The title as the name of a folder.
@@ -578,7 +695,9 @@ fn tell(line: &str) {
 fn serve(work: Work, root: PathBuf, studio: PathBuf, print_url: bool) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).context("opening the editor")?;
     let host = listener.local_addr()?.to_string();
+    let site = work.under.clone().map(|under| page::Site::open(under, &host)).transpose()?;
     let server = Arc::new(Server {
+        site,
         work: Mutex::new(work),
         root,
         key: random_key(),
@@ -703,12 +822,17 @@ fn send_sandbox(stream: &mut TcpStream) -> Result<()> {
 }
 
 fn reply(stream: &mut TcpStream, status: &str, kind: &str, extra: &str, length: u64) -> Result<()> {
+    reply_with(stream, status, kind, extra, length, "")
+}
+
+/// `frames`: another address the page may show in a frame, or nothing.
+fn reply_with(stream: &mut TcpStream, status: &str, kind: &str, extra: &str, length: u64, frames: &str) -> Result<()> {
     // The page gets nothing from anywhere else, and tells its address to nobody.
     write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {length}\r\nConnection: close\r\nCache-Control: no-store\r\n\
          X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nCross-Origin-Resource-Policy: same-origin\r\n\
-         Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n{extra}\r\n"
+         Content-Security-Policy: default-src 'self'; frame-src 'self' {frames}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n{extra}\r\n"
     )?;
     Ok(())
 }
@@ -758,7 +882,18 @@ fn get(server: &Server, stream: &mut TcpStream, route: &str, request: &Request) 
         return send(stream, "text/javascript; charset=utf-8", script.as_bytes());
     }
     match route {
-        "" => send(stream, "text/html; charset=utf-8", include_bytes!("../editor/editor.html")),
+        "" => {
+            let html = include_bytes!("../editor/editor.html");
+            let frames = server.site.as_ref().map(page::Site::origin).unwrap_or_default();
+            reply_with(stream, "200 OK", "text/html; charset=utf-8", "", html.len() as u64, &frames)?;
+            stream.write_all(html)?;
+            Ok(())
+        }
+        "under" => {
+            let under = lock(&server.work).under.clone();
+            let Some(under) = under else { return refuse(stream, "404 Not Found", "there is no page under it") };
+            page::send_picture(stream, &under)
+        }
         "editor.css" => send(stream, "text/css; charset=utf-8", include_bytes!("../editor/editor.css")),
         "sandbox.html" => send_sandbox(stream),
         "player.js" => send(stream, "text/javascript; charset=utf-8", PLAYER.as_bytes()),
@@ -777,7 +912,8 @@ fn get(server: &Server, stream: &mut TcpStream, route: &str, request: &Request) 
         "design" => {
             let body = {
                 let w = lock(&server.work);
-                json!({"design": w.design, "title": w.title, "description": w.description, "tags": w.tags, "license": w.license, "moving": w.moving.is_some(), "fresh": w.fresh, "copy": w.copy}).to_string()
+                json!({"design": w.design, "title": w.title, "description": w.description, "tags": w.tags, "license": w.license, "moving": w.moving.is_some(), "fresh": w.fresh, "copy": w.copy,
+                    "under": server.site.as_ref().zip(w.under.as_ref()).map(|(site, under)| json!({"url": site.url(), "names": under.names()}))}).to_string()
             };
             send(stream, "application/json", body.as_bytes())
         }
@@ -1062,9 +1198,9 @@ mod tests {
                 && of(json!(8))
                 && of(json!(9))
                 && of(json!(11))
-                && of(json!(13))
+                && of(json!(14))
                 && !of(json!(0))
-                && !of(json!(14))
+                && !of(json!(15))
                 && !of(Value::Null)
         );
     }
@@ -1274,7 +1410,7 @@ mod tests {
     fn sheets_of_frames_make_format_six_and_code_may_pick_their_frames() {
         let mut design = json!({"format": 6, "width": 640, "height": 360, "layers": [{"id": "l1", "type": "image", "cols": 6, "rows": 8}]});
         check_design(&design).unwrap();
-        design["format"] = 14.into();
+        design["format"] = 15.into();
         assert!(check_design(&design).is_err());
         let picks = code_says(
             json!([{"id": "l1", "code": "function update() { thisLayer.row = 2; thisLayer.fps = 9; thisLayer.flip = true; }"}]),
@@ -1333,6 +1469,7 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let host = listener.local_addr().unwrap().to_string();
         let server = Arc::new(Server {
+            site: None,
             work: Mutex::new(open(None, &tmp.join("work")).unwrap()),
             root: tmp.join("lib"),
             key: "key".into(),

@@ -54,6 +54,7 @@ function scenePlan() {
         if (why) out.push([l.name, why]); else goes.push(l);
         if (what.length) still.push([l.name, what.join(', ')]);
     }
+    if (design.page) out.push([T('The page under the layers', 'Страница под слоями'), '']);
     if (design.code) out.push([T('Code of the wallpaper', 'Код обоев'), '']);
     return { goes, out, still };
 }

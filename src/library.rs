@@ -333,8 +333,7 @@ fn folder(path: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Copy a folder with all in it, for tests.
-#[cfg(test)]
+/// Copy a folder with all in it; links are left out.
 pub fn copy_folder(from: &Path, to: &Path) -> Result<()> {
     copy_tree(from, to, &mut (0, 0), 0)
 }
@@ -565,7 +564,7 @@ pub fn rights_note(folder: &Path) -> Option<&'static str> {
 /// Whether a wallpaper made in the editor plays music files of its own: others
 /// may have rights in them.
 pub fn has_music(folder: &Path) -> bool {
-    let design = std::fs::read_to_string(folder.join("design.js")).unwrap_or_default();
+    let design = std::fs::read_to_string(crate::editor::home(folder).join("design.js")).unwrap_or_default();
     let design =
         design.find('{').and_then(|i| serde_json::Deserializer::from_str(&design[i..]).into_iter::<serde_json::Value>().next()?.ok());
     design.is_some_and(|d| d["layers"].as_array().into_iter().flatten().any(|l| l["type"] == "music"))
