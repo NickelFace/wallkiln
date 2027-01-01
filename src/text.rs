@@ -3,8 +3,17 @@
 
 //! text.rs — draw the text layers of a scene into pictures.
 
-use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
+use std::ops::Range;
+
+use ab_glyph::{Font as _, FontVec, PxScale, ScaleFont};
 use image::RgbaImage;
+use rustybuzz::ttf_parser::GlyphId;
+use unicode_bidi::{BidiClass, BidiInfo, Level};
+use unicode_properties::{EmojiStatus, UnicodeEmoji};
+use unicode_script::{Script, UnicodeScript};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::emoji;
 
 /// Wallpaper Engine renders a font's points at 300 dots per inch.
 pub const PIXELS_PER_POINT: f32 = 300.0 / 72.0;
@@ -69,31 +78,195 @@ impl Looks {
     }
 }
 
-/// The font to use for every letter: the first that has it.
-pub struct Fonts<'a>(pub Vec<&'a FontVec>);
+/// A font file that is read.
+pub struct Font {
+    /// What puts the letters together. Its bytes are those of `shapes`.
+    face: rustybuzz::Face<'static>,
+    shapes: FontVec,
+    coloured: bool,
+}
+
+impl Font {
+    pub fn read(data: Vec<u8>, index: u32) -> Option<Font> {
+        let shapes = FontVec::try_from_vec_and_index(data, index).ok()?;
+        let bytes = shapes.as_slice();
+        // SAFETY: the bytes are on the heap, where they stay when `shapes` moves, and nothing changes them. `face` never
+        // leaves the font, and is dropped before them.
+        let bytes: &'static [u8] = unsafe { std::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
+        let face = rustybuzz::Face::from_slice(bytes, index)?;
+        let coloured = emoji::has_colours(&face);
+        Some(Font { face, shapes, coloured })
+    }
+
+    fn has(&self, c: char) -> bool {
+        self.shapes.glyph_id(c).0 != 0
+    }
+
+    /// Whether it can show one sign, which may be a letter and the marks on it.
+    fn shows(&self, sign: &str) -> bool {
+        // A letter and a mark may be one letter of the font.
+        let together = || {
+            let mut text = rustybuzz::UnicodeBuffer::new();
+            text.push_str(sign);
+            text.guess_segment_properties();
+            rustybuzz::shape(&self.face, &[], text).glyph_infos().iter().all(|g| g.glyph_id != 0)
+        };
+        sign.chars().filter(|c| !is_silent(*c)).all(|c| self.has(c)) || sign.chars().nth(1).is_some() && together()
+    }
+}
+
+/// Signs that only say how others look: fonts need not have them.
+fn is_silent(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}')
+}
+
+/// Whether a sign is shown as a picture with colours: those that usually are, and those that ask for it.
+fn is_picture(sign: &str) -> bool {
+    let usual = |c: char| {
+        use EmojiStatus::*;
+        matches!(c.emoji_status(), EmojiPresentation | EmojiPresentationAndModifierBase | EmojiPresentationAndModifierAndEmojiComponent)
+            || ('\u{1f1e6}'..='\u{1f1ff}').contains(&c)
+    };
+    !sign.contains('\u{fe0e}') && (sign.contains('\u{fe0f}') || sign.chars().next().is_some_and(usual))
+}
+
+/// The signs of a text that none of the fonts has: letters, and whether there are pictures among them.
+pub fn lacks(text: &str, fonts: &Fonts) -> (String, bool) {
+    let (mut letters, mut pictures) = (String::new(), false);
+    for sign in text.graphemes(true).filter(|s| !s.chars().all(|c| c.is_whitespace() || is_silent(c))) {
+        match is_picture(sign) {
+            true if !fonts.0.iter().any(|f| f.coloured && f.shows(sign)) => pictures = true,
+            false if !fonts.0.iter().any(|f| f.shows(sign)) => letters.push_str(sign),
+            _ => {}
+        }
+    }
+    (letters, pictures)
+}
+
+/// The font to use for every letter: the first that has it. Pictures come from one with colours, if there is one.
+pub struct Fonts<'a>(pub Vec<&'a Font>);
+
+/// A letter of a font, where the line has it. Lengths are in scene units.
+struct Glyph {
+    font: usize,
+    id: u16,
+    /// From the pen to where it is drawn: right and up.
+    shift: [f32; 2],
+    advance: f32,
+    /// Where the sign it belongs to begins in the line.
+    sign: usize,
+}
 
 impl Fonts<'_> {
-    fn of(&self, c: char) -> &FontVec {
-        self.0.iter().find(|f| f.glyph_id(c).0 != 0).unwrap_or(&self.0[0])
+    /// Which font shows a sign.
+    fn of(&self, sign: &str) -> usize {
+        let find = |f: &dyn Fn(&Font) -> bool| self.0.iter().position(|font| f(font));
+        let picture = is_picture(sign);
+        // The scene's own font may have drawn its own, unless the text asks for colours.
+        let own = (!sign.contains('\u{fe0f}')).then(|| self.0.first().filter(|f| f.shows(sign)).map(|_| 0)).flatten();
+        own.or_else(|| picture.then(|| find(&|f| f.coloured && f.shows(sign))).flatten())
+            .or_else(|| find(&|f| !f.coloured && f.shows(sign)))
+            .or_else(|| find(&|f| f.shows(sign)))
+            .or_else(|| sign.chars().next().and_then(|c| find(&|f| f.has(c))))
+            .unwrap_or(0)
     }
 
-    fn width(&self, text: &str, px: f32, spacing: f32) -> f32 {
-        let mut width = 0.0;
-        let mut last: Option<char> = None;
-        for c in text.chars() {
-            width += self.advance(last, c, px) + if last.is_some() { spacing } else { 0.0 };
-            last = Some(c);
+    fn width(&self, text: &str, rtl: bool, px: f32, spacing: f32) -> f32 {
+        let glyphs = self.shape(text, rtl, px, spacing != 0.0);
+        glyphs.iter().map(|g| g.advance).sum::<f32>() + gaps(&glyphs) as f32 * spacing
+    }
+
+    /// The letters of a line from left to right, as HarfBuzz puts them together: joined, closer together, or one for
+    /// several. `rtl`: the line as a whole goes from right to left. `apart`: there is room between the letters.
+    fn shape(&self, line: &str, rtl: bool, px: f32, apart: bool) -> Vec<Glyph> {
+        let base = if rtl { Level::rtl() } else { Level::ltr() };
+        // Parts that go one way, from left to right.
+        let mut ways: Vec<(Range<usize>, bool)> = Vec::new();
+        if rtl || line.chars().any(|c| c >= '\u{590}') {
+            let found = BidiInfo::new(line, Some(base));
+            for p in &found.paragraphs {
+                let (levels, runs) = found.visual_runs(p, p.range.clone());
+                ways.extend(runs.into_iter().map(|r| (r.clone(), levels[r.start].is_rtl())));
+            }
+        } else if !line.is_empty() {
+            ways.push((0..line.len(), false));
         }
-        width
+        let mut out = Vec::new();
+        for (way, back) in ways {
+            // Parts with one font and one script.
+            let mut parts: Vec<(Range<usize>, usize, Script)> = Vec::new();
+            for (at, sign) in line[way.clone()].grapheme_indices(true) {
+                let range = way.start + at..way.start + at + sign.len();
+                let script = sign.chars().map(|c| c.script()).find(|s| !matches!(s, Script::Common | Script::Inherited | Script::Unknown));
+                let font = match parts.last() {
+                    // Spaces and signs that no font needs to have do not part a word.
+                    Some(p) if sign.chars().all(is_silent) => p.1,
+                    _ => self.of(sign),
+                };
+                match parts.last_mut() {
+                    Some(p) if p.1 == font && (script.is_none() || p.2 == Script::Common || script == Some(p.2)) => {
+                        p.0.end = range.end;
+                        p.2 = script.unwrap_or(p.2);
+                    }
+                    _ => parts.push((range, font, script.unwrap_or(Script::Common))),
+                }
+            }
+            if back {
+                parts.reverse();
+            }
+            for (range, font, script) in parts {
+                self.shape_part(line, range, font, script, back, px, apart, &mut out);
+            }
+        }
+        out
     }
 
-    fn advance(&self, last: Option<char>, c: char, px: f32) -> f32 {
-        let font = self.of(c);
-        let scaled = font.as_scaled(scale(font, px));
-        // Letters of one font may sit closer together.
-        let kern = last.filter(|&l| std::ptr::eq(self.of(l), font)).map_or(0.0, |l| scaled.kern(font.glyph_id(l), font.glyph_id(c)));
-        kern + scaled.h_advance(font.glyph_id(c))
+    #[allow(clippy::too_many_arguments)]
+    fn shape_part(
+        &self,
+        line: &str,
+        range: Range<usize>,
+        font: usize,
+        script: Script,
+        back: bool,
+        px: f32,
+        apart: bool,
+        out: &mut Vec<Glyph>,
+    ) {
+        use rustybuzz::ttf_parser::Tag;
+        let used = self.0[font];
+        let mut text = rustybuzz::UnicodeBuffer::new();
+        text.set_pre_context(&line[..range.start]);
+        text.push_str(&line[range.clone()]);
+        text.set_post_context(&line[range.end..]);
+        text.set_direction(if back { rustybuzz::Direction::RightToLeft } else { rustybuzz::Direction::LeftToRight });
+        let tag = <[u8; 4]>::try_from(script.short_name().as_bytes())
+            .ok()
+            .and_then(|t| rustybuzz::Script::from_iso15924_tag(Tag::from_bytes(&t)));
+        if let Some(tag) = tag {
+            text.set_script(tag);
+        }
+        // Several letters drawn as one cannot be set apart.
+        let off = [b"liga", b"clig"].map(|t| rustybuzz::Feature::new(Tag::from_bytes(t), 0, ..));
+        let shaped = rustybuzz::shape(&used.face, if apart { &off } else { &[] }, text);
+        let scaled = used.shapes.as_scaled(scale(&used.shapes, px));
+        let unit = scaled.h_scale_factor();
+        for (info, at) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+            out.push(Glyph {
+                font,
+                id: info.glyph_id as u16,
+                shift: [at.x_offset, at.y_offset].map(|v| v as f32 * unit),
+                advance: at.x_advance as f32 * unit,
+                sign: range.start + info.cluster as usize,
+            });
+        }
     }
+}
+
+/// How many gaps there are between the signs of a line.
+fn gaps(glyphs: &[Glyph]) -> usize {
+    glyphs.windows(2).filter(|w| w[0].sign != w[1].sign).count()
 }
 
 /// `px` is the size of the em square; ab_glyph wants the height of a line.
@@ -101,65 +274,97 @@ fn scale(font: &FontVec, px: f32) -> PxScale {
     PxScale::from(px * font.height_unscaled() / font.units_per_em().unwrap_or(1000.0))
 }
 
-/// The lines, and whether each was broken off to go on in the next.
-fn lines(style: &Style, fonts: &Fonts, px: f32) -> Vec<(String, bool)> {
+/// A line of a text.
+#[derive(Debug, PartialEq)]
+struct Line {
+    text: String,
+    /// It goes on in the next one.
+    broken: bool,
+    /// It goes from right to left, as its first letter says.
+    rtl: bool,
+}
+
+fn lines(style: &Style, fonts: &Fonts, px: f32) -> Vec<Line> {
     let mut out = Vec::new();
     for line in style.text.lines() {
+        let way = |c: char| match unicode_bidi::bidi_class(c) {
+            BidiClass::L => Some(false),
+            BidiClass::R | BidiClass::AL => Some(true),
+            _ => None,
+        };
+        let rtl = line.chars().find_map(way).unwrap_or(false);
         let Some(limit) = style.width.filter(|w| *w > 0.0) else {
-            out.push((line.to_owned(), false));
+            out.push(Line { text: line.to_owned(), broken: false, rtl });
             continue;
         };
         let mut now = String::new();
         for word in line.split_inclusive(' ') {
-            if !now.is_empty() && fonts.width(&(now.clone() + word.trim_end()), px, style.spacing[0]) > limit {
-                out.push((std::mem::take(&mut now).trim_end().to_owned(), true));
+            if !now.is_empty() && fonts.width(&(now.clone() + word.trim_end()), rtl, px, style.spacing[0]) > limit {
+                out.push(Line { text: std::mem::take(&mut now).trim_end().to_owned(), broken: true, rtl });
             }
             now.push_str(word);
         }
-        out.push((now, false));
+        out.push(Line { text: now, broken: false, rtl });
     }
     if let Some(rows) = style.rows.filter(|r| *r > 0 && *r < out.len()) {
         out.truncate(rows);
         if style.ellipsis {
             if let Some(last) = out.last_mut() {
-                last.0.push('…');
+                last.text.push('…');
             }
         }
     }
     out
 }
 
-/// The text as a white picture whose alpha is the letters, and its size in
-/// scene units. `zoom` is how many pixels a scene unit should get, `padding`
-/// the empty room around the text in scene units.
 /// Where a letter is in the picture of its text (left, top, right, bottom; 0..1), and whether it is a space.
 pub type Letter = ([f32; 4], bool);
 
-pub fn draw(style: &Style, fonts: &Fonts, zoom: f32, padding: [f32; 2]) -> Option<(RgbaImage, [f32; 2], Vec<Letter>)> {
+/// A text that is drawn.
+pub struct Drawn {
+    /// White, and its alpha is the letters.
+    pub picture: RgbaImage,
+    /// In scene units.
+    pub size: [f32; 2],
+    pub letters: Vec<Letter>,
+    /// The letters with colours of their own, multiplied by their opacity. They are in `picture` too.
+    pub coloured: Option<RgbaImage>,
+}
+
+/// `zoom` is how many pixels a scene unit should get, `padding` the empty room around the text in scene units.
+pub fn draw(style: &Style, fonts: &Fonts, zoom: f32, padding: [f32; 2]) -> Option<Drawn> {
     if fonts.0.is_empty() {
         return None;
     }
     let px = style.points * PIXELS_PER_POINT;
-    let lines = lines(style, fonts, px);
-    let main = fonts.0[0].as_scaled(scale(fonts.0[0], px));
+    let first = &fonts.0[0].shapes;
+    let main = first.as_scaled(scale(first, px));
     let step = main.height() + main.line_gap() + style.spacing[1];
-    // How much wider the spaces of a line get.
-    let stretch = |line: &str, broken: bool| -> f32 {
-        let gaps = line.matches(' ').count();
-        match style.width.filter(|_| style.justify && broken && gaps > 0) {
-            Some(limit) => (limit - fonts.width(line, px, style.spacing[0])).max(0.0) / gaps as f32,
-            None => 0.0,
-        }
-    };
-    let lines: Vec<(String, f32)> = lines.into_iter().map(|(l, broken)| (stretch(&l, broken), l)).map(|(s, l)| (l, s)).collect();
-    let widths: Vec<f32> = lines.iter().map(|(l, s)| fonts.width(l, px, style.spacing[0]) + s * l.matches(' ').count() as f32).collect();
-    let text_w = widths.iter().copied().fold(0.0, f32::max);
-    let (w, h) = (text_w + 2.0 * padding[0], step * lines.len().max(1) as f32 + 2.0 * padding[1]);
+    let apart = style.spacing[0];
+    let is_space = |line: &str, g: &Glyph| line[g.sign..].starts_with(' ');
+    let wide = |glyphs: &[Glyph]| glyphs.iter().map(|g| g.advance).sum::<f32>() + gaps(glyphs) as f32 * apart;
+    // The letters of each line, how wide they are, and how much wider its spaces get.
+    let rows: Vec<(String, Vec<Glyph>, f32, f32)> = lines(style, fonts, px)
+        .into_iter()
+        .map(|l| {
+            let glyphs = fonts.shape(&l.text, l.rtl, px, apart != 0.0);
+            let width = wide(&glyphs);
+            let spaces = glyphs.iter().filter(|g| is_space(&l.text, g)).count();
+            let stretch = match style.width.filter(|_| style.justify && l.broken && spaces > 0) {
+                Some(limit) => (limit - width).max(0.0) / spaces as f32,
+                None => 0.0,
+            };
+            (l.text, glyphs, width + stretch * spaces as f32, stretch)
+        })
+        .collect();
+    let text_w = rows.iter().map(|r| r.2).fold(0.0, f32::max);
+    let (w, h) = (text_w + 2.0 * padding[0], step * rows.len().max(1) as f32 + 2.0 * padding[1]);
     let zoom = zoom.min(LARGEST / w.max(h).max(1.0));
     let (pw, ph) = ((w * zoom).ceil().max(1.0) as u32, (h * zoom).ceil().max(1.0) as u32);
     let mut picture = RgbaImage::from_pixel(pw, ph, image::Rgba([255, 255, 255, 0]));
+    let mut coloured: Option<RgbaImage> = None;
     let mut letters: Vec<Letter> = Vec::new();
-    for (row, ((line, stretch), width)) in lines.iter().zip(&widths).enumerate() {
+    for (row, (line, glyphs, width, stretch)) in rows.iter().enumerate() {
         let free = text_w - width;
         let mut x = padding[0]
             + match style.align.as_str() {
@@ -168,33 +373,58 @@ pub fn draw(style: &Style, fonts: &Fonts, zoom: f32, padding: [f32; 2]) -> Optio
                 _ => free / 2.0,
             };
         let base = padding[1] + step * row as f32 + main.line_gap() / 2.0 + main.ascent();
-        let mut last: Option<char> = None;
-        for c in line.chars() {
-            let font = fonts.of(c);
-            let advance = fonts.advance(last, c, px);
-            let own = font.as_scaled(scale(font, px)).h_advance(font.glyph_id(c));
-            if last.is_some() {
-                x += style.spacing[0];
+        let top = padding[1] + step * row as f32;
+        for (i, sign) in glyphs.chunk_by(|a, b| a.sign == b.sign).enumerate() {
+            if i > 0 {
+                x += apart;
             }
-            let at = ab_glyph::point((x + advance - own) * zoom, base * zoom);
-            let glyph = font.glyph_id(c).with_scale_and_position(scale(font, px * zoom), at);
-            if let Some(shape) = font.outline_glyph(glyph) {
-                let b = shape.px_bounds();
-                shape.draw(|gx, gy, cover| {
-                    let (gx, gy) = (b.min.x as i64 + gx as i64, b.min.y as i64 + gy as i64);
-                    if gx >= 0 && gy >= 0 && gx < pw as i64 && gy < ph as i64 {
-                        let a = &mut picture.get_pixel_mut(gx as u32, gy as u32).0[3];
-                        *a = (*a).max((cover.clamp(0.0, 1.0) * 255.0) as u8);
-                    }
-                });
+            let left = x;
+            for g in sign {
+                let font = fonts.0[g.font];
+                let at = ab_glyph::point((x + g.shift[0]) * zoom, (base - g.shift[1]) * zoom);
+                x += g.advance;
+                if let Some(own) = font.coloured.then(|| emoji::draw(&font.face, GlyphId(g.id), px * zoom)).flatten() {
+                    let onto = coloured.get_or_insert_with(|| RgbaImage::new(pw, ph));
+                    lay(onto, &own.picture, (at.x + own.left).round() as i64, (at.y + own.top).round() as i64);
+                    continue;
+                }
+                let glyph = ab_glyph::GlyphId(g.id).with_scale_and_position(scale(&font.shapes, px * zoom), at);
+                if let Some(shape) = font.shapes.outline_glyph(glyph) {
+                    let b = shape.px_bounds();
+                    shape.draw(|gx, gy, cover| {
+                        let (gx, gy) = (b.min.x as i64 + gx as i64, b.min.y as i64 + gy as i64);
+                        if gx >= 0 && gy >= 0 && gx < pw as i64 && gy < ph as i64 {
+                            let a = &mut picture.get_pixel_mut(gx as u32, gy as u32).0[3];
+                            *a = (*a).max((cover.clamp(0.0, 1.0) * 255.0) as u8);
+                        }
+                    });
+                }
             }
-            let (left, top) = (x, padding[1] + step * row as f32);
-            x += advance + if c == ' ' { *stretch } else { 0.0 };
-            letters.push(([left / w, top / h, x / w, (top + step) / h], c.is_whitespace()));
-            last = Some(c);
+            if is_space(line, &sign[0]) {
+                x += stretch;
+            }
+            let space = line[sign[0].sign..].chars().next().is_some_and(char::is_whitespace);
+            letters.push(([left / w, top / h, x / w, (top + step) / h], space));
         }
     }
-    Some((picture, [w, h], letters))
+    if let Some(own) = &coloured {
+        for (p, c) in picture.pixels_mut().zip(own.pixels()) {
+            p.0[3] = (c.0[3] as u32 + p.0[3] as u32 * (255 - c.0[3] as u32) / 255) as u8;
+        }
+    }
+    Some(Drawn { picture, size: [w, h], letters, coloured })
+}
+
+/// Lay one picture over another, both with colours multiplied by their opacity.
+fn lay(onto: &mut RgbaImage, top: &RgbaImage, x: i64, y: i64) {
+    for (i, j, p) in top.enumerate_pixels() {
+        let (x, y) = (x + i as i64, y + j as i64);
+        if x >= 0 && y >= 0 && x < onto.width() as i64 && y < onto.height() as i64 {
+            let under = onto.get_pixel_mut(x as u32, y as u32);
+            let rest = 255 - p.0[3] as u32;
+            under.0 = std::array::from_fn(|c| (p.0[c] as u32 + under.0[c] as u32 * rest / 255).min(255) as u8);
+        }
+    }
 }
 
 /// The parts of a text that keep their shape along a path: letters, or whole `words`.
@@ -273,8 +503,9 @@ fn nearest(f: &[f32]) -> Vec<f32> {
 }
 
 /// Colour the letters and add what `looks` asks for, the way the `font` shader of Wallpaper Engine does.
-/// `em` is the size of the em square in pixels, `inner` the room at the edges the background leaves free.
-pub fn dress(picture: &mut RgbaImage, looks: &Looks, color: [f32; 3], em: f32, inner: f32) {
+/// `coloured` has the letters with colours of their own. `em` is the size of the em square in pixels, `inner` the room
+/// at the edges the background leaves free.
+pub fn dress(picture: &mut RgbaImage, coloured: Option<&RgbaImage>, looks: &Looks, color: [f32; 3], em: f32, inner: f32) {
     let unit = em / EM;
     let (w, h) = (picture.width() as usize, picture.height() as usize);
     let field = if looks.outline.is_some() || looks.blur.is_some() || looks.shadow.is_some() { distances(picture) } else { Vec::new() };
@@ -306,6 +537,7 @@ pub fn dress(picture: &mut RgbaImage, looks: &Looks, color: [f32; 3], em: f32, i
     for (i, p) in picture.pixels_mut().enumerate() {
         let (x, y) = ((i % w) as f32, (i / w) as f32);
         let plain = p.0[3] as f32 / 255.0;
+        let color = coloured.map_or(color, |own| own_color(own, i % w, i / w, color, plain));
         let fill = if looks.blur.is_some() { cover(field[i], 0.0, blur) } else { plain };
         let mut now = match looks.outline {
             Some((_, line)) => (std::array::from_fn(|c| line[c] + (color[c] - line[c]) * fill), cover(field[i], wider, blur).max(fill)),
@@ -324,15 +556,40 @@ pub fn dress(picture: &mut RgbaImage, looks: &Looks, color: [f32; 3], em: f32, i
     }
 }
 
+/// The colour at a point of a text that has letters with colours of their own, as opaque as `all`.
+fn own_color(own: &RgbaImage, x: usize, y: usize, color: [f32; 3], all: f32) -> [f32; 3] {
+    let at = |x: usize, y: usize| own.get_pixel_checked(x as u32, y as u32).map_or([0.0; 4], |p| p.0.map(|v| v as f32 / 255.0));
+    let [r, g, b, a] = at(x, y);
+    if a > 0.0 {
+        let rest = (all - a).max(0.0);
+        return std::array::from_fn(|i| ([r, g, b][i] + color[i] * rest) / (a + rest));
+    }
+    if all > 0.0 {
+        return color;
+    }
+    // Next to them their colour goes on, or the edge would shine in that of the text when the picture is resized.
+    let near = [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)].map(|(x, y)| at(x, y));
+    near.into_iter().find(|n| n[3] > 0.0).map_or(color, |[r, g, b, a]| [r, g, b].map(|c| (c / a).min(1.0)))
+}
+
+/// The font of this computer with coloured pictures.
+pub fn picture_font() -> Option<Font> {
+    #[cfg(windows)]
+    let found = read_font(&std::path::Path::new(r"C:\Windows\Fonts").join("seguiemj.ttf"), 0);
+    #[cfg(not(windows))]
+    let found = ask_for("emoji:charset=1f600:color=true");
+    found.filter(|f| f.coloured)
+}
+
 /// A font of this computer that has most of `letters`, which the scene's font lacks.
-pub fn system_font(letters: &str) -> Option<FontVec> {
+pub fn system_font(letters: &str) -> Option<Font> {
     #[cfg(windows)]
     let found = {
         // Latin and Chinese, Korean, Japanese, the languages of India, signs, and one that is always there.
         const NAMES: [&str; 7] = ["msyh.ttc", "malgun.ttf", "YuGothM.ttc", "Nirmala.ttc", "seguisym.ttf", "segoeui.ttf", "arial.ttf"];
         let fonts = NAMES.iter().filter_map(|n| read_font(&std::path::Path::new(r"C:\Windows\Fonts").join(n), 0));
-        let lacks = |f: &FontVec| letters.chars().filter(|c| f.glyph_id(*c).0 == 0).count();
-        let mut best: Option<(usize, FontVec)> = None;
+        let lacks = |f: &Font| letters.chars().filter(|c| !f.has(*c)).count();
+        let mut best: Option<(usize, Font)> = None;
         for f in fonts {
             let n = lacks(&f);
             if best.as_ref().is_none_or(|b| n < b.0) {
@@ -350,17 +607,22 @@ pub fn system_font(letters: &str) -> Option<FontVec> {
         let codes: std::collections::BTreeSet<u32> = letters.chars().take(64).map(u32::from).collect();
         let codes: Vec<String> = codes.iter().map(|c| format!("{c:x}")).collect();
         let pattern = if codes.is_empty() { "sans-serif".into() } else { format!("sans-serif:charset={}", codes.join(" ")) };
-        let out = std::process::Command::new("fc-match").args(["-f", "%{file}\n%{index}", &pattern]).output().ok()?;
-        let out = String::from_utf8(out.stdout).ok()?;
-        let (path, index) = out.split_once('\n')?;
-        // Above these bits is which style of a font with many it is.
-        read_font(std::path::Path::new(path), index.trim().parse::<u32>().unwrap_or(0) & 0xffff)
+        ask_for(&pattern)
     };
     found
 }
 
-fn read_font(path: &std::path::Path, index: u32) -> Option<FontVec> {
-    FontVec::try_from_vec_and_index(std::fs::read(path).ok()?, index).ok()
+#[cfg(not(windows))]
+fn ask_for(pattern: &str) -> Option<Font> {
+    let out = std::process::Command::new("fc-match").args(["-f", "%{file}\n%{index}", pattern]).output().ok()?;
+    let out = String::from_utf8(out.stdout).ok()?;
+    let (path, index) = out.split_once('\n')?;
+    // Above these bits is which style of a font with many it is.
+    read_font(std::path::Path::new(path), index.trim().parse::<u32>().unwrap_or(0) & 0xffff)
+}
+
+fn read_font(path: &std::path::Path, index: u32) -> Option<Font> {
+    Font::read(std::fs::read(path).ok()?, index)
 }
 
 #[cfg(test)]
@@ -388,7 +650,7 @@ mod tests {
         // A computer may have none with Chinese, then there is nothing to compare.
         #[cfg(not(windows))]
         if std::process::Command::new("fc-list").arg(":charset=62b9 53bb 6211").output().is_ok_and(|o| !o.stdout.is_empty()) {
-            assert!(letters.chars().all(|c| font.glyph_id(c).0 != 0));
+            assert!(letters.chars().all(|c| font.has(c)));
         }
         let _ = font;
     }
@@ -396,15 +658,17 @@ mod tests {
     #[test]
     fn text_gets_the_size_wallpaper_engine_gives_it() {
         let Some(font) = system_font("12:34") else { return };
-        let em = font.height_unscaled() / font.units_per_em().unwrap() + font.line_gap_unscaled() / font.units_per_em().unwrap();
+        let shapes = &font.shapes;
+        let em = (shapes.height_unscaled() + shapes.line_gap_unscaled()) / shapes.units_per_em().unwrap();
         let fonts = Fonts(vec![&font]);
-        let (one, size, _) = draw(&style("12:34"), &fonts, 0.5, [10.0, 20.0]).unwrap();
+        let Drawn { picture: one, size, coloured, .. } = draw(&style("12:34"), &fonts, 0.5, [10.0, 20.0]).unwrap();
+        assert!(coloured.is_none());
         assert!((size[1] - (100.0 * em + 40.0)).abs() < 0.5, "{size:?}");
         assert_eq!(one.height(), (size[1] * 0.5).ceil() as u32);
         assert!(one.pixels().any(|p| p.0[3] > 200));
         // The room around the text stays empty.
         assert!(one.enumerate_pixels().filter(|(x, _, _)| *x < 4).all(|(_, _, p)| p.0[3] == 0));
-        let (_, two, _) = draw(&style("12:34\n56"), &fonts, 0.5, [10.0, 20.0]).unwrap();
+        let two = draw(&style("12:34\n56"), &fonts, 0.5, [10.0, 20.0]).unwrap().size;
         assert_eq!(two[0], size[0]);
         assert!((two[1] - size[1] - 100.0 * em).abs() < 0.5);
     }
@@ -414,15 +678,77 @@ mod tests {
         let Some(font) = system_font("12:34") else { return };
         let fonts = Fonts(vec![&font]);
         let mut s = style("one two three four five six");
-        s.width = Some(fonts.width("one two three", 100.0, 0.0) + 1.0);
-        assert_eq!(lines(&s, &fonts, 100.0)[0], ("one two three".into(), true));
+        s.width = Some(fonts.width("one two three", false, 100.0, 0.0) + 1.0);
+        let cut = |text: &str| Line { text: text.into(), broken: true, rtl: false };
+        assert_eq!(lines(&s, &fonts, 100.0)[0], cut("one two three"));
         s.rows = Some(1);
         s.ellipsis = true;
-        assert_eq!(lines(&s, &fonts, 100.0), vec![("one two three…".into(), true)]);
+        assert_eq!(lines(&s, &fonts, 100.0), vec![cut("one two three…")]);
         // Stretched, the broken line is as wide as it may be.
         (s.rows, s.justify) = (None, true);
         s.width = s.width.map(|w| w + 30.0);
-        assert!((draw(&s, &fonts, 0.5, [0.0; 2]).unwrap().1[0] - s.width.unwrap()).abs() < 0.1);
+        assert!((draw(&s, &fonts, 0.5, [0.0; 2]).unwrap().size[0] - s.width.unwrap()).abs() < 0.1);
+    }
+
+    /// Latin letters stand where they stood before they were put together by rustybuzz: after one another.
+    #[test]
+    fn latin_letters_follow_one_another() {
+        let Some(font) = system_font("12:34") else { return };
+        let fonts = Fonts(vec![&font]);
+        let scaled = font.shapes.as_scaled(scale(&font.shapes, 100.0));
+        let mut x = 0.0;
+        for (g, c) in fonts.shape("12:34", false, 100.0, false).iter().zip("12:34".chars()) {
+            let id = font.shapes.glyph_id(c);
+            assert_eq!((g.id, g.shift), (id.0, [0.0; 2]));
+            assert!((g.advance - scaled.h_advance(id)).abs() < 1e-3);
+            x += g.advance;
+        }
+        assert!((fonts.width("12:34", false, 100.0, 5.0) - x - 20.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn what_needs_a_picture() {
+        for yes in ["😀", "❤\u{fe0f}", "🇦🇺", "👨\u{200d}👩\u{200d}👧", "1\u{fe0f}\u{20e3}", "👍🏽"] {
+            assert!(is_picture(yes) && yes.graphemes(true).count() == 1, "{yes}");
+        }
+        for no in ["a", "1", "❤", "#", "é", "😀\u{fe0e}", "م", "→"] {
+            assert!(!is_picture(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn joined_letters_go_from_right_to_left() {
+        let text = "سلام 12";
+        let Some(font) = system_font(text).filter(|f| f.shows("س") && f.shows("م")) else { return };
+        let fonts = Fonts(vec![&font]);
+        let glyphs = fonts.shape(text, true, 100.0, false);
+        // The number stays readable, at the left; the first letter is at the right.
+        assert_eq!(&text[glyphs[0].sign..][..1], "1");
+        assert_eq!(glyphs.last().unwrap().sign, 0);
+        // The letters have other shapes than alone.
+        assert_ne!(glyphs.last().unwrap().id, font.shapes.glyph_id('س').0);
+        let all = lines(&style("12 سلام\nabc سلام\n12"), &fonts, 100.0);
+        assert_eq!(all.iter().map(|l| l.rtl).collect::<Vec<_>>(), [true, false, false]);
+    }
+
+    #[test]
+    fn emojis_keep_their_colours() {
+        let (Some(font), Some(own)) = (system_font("A"), picture_font()) else { return };
+        let fonts = Fonts(vec![&font, &own]);
+        assert_eq!(lacks("A😀", &fonts), (String::new(), false));
+        assert_eq!(lacks("A😀", &Fonts(vec![&font])).1, !font.shows("😀"));
+        // A family is one letter.
+        assert_eq!(fonts.shape("👨\u{200d}👩\u{200d}👧", false, 100.0, false).len(), 1);
+        let Drawn { mut picture, letters, coloured, .. } = draw(&style("A😀"), &fonts, 0.5, [10.0; 2]).unwrap();
+        assert_eq!(letters.len(), 2);
+        dress(&mut picture, coloured.as_ref(), &Looks::default(), [0.0, 0.0, 1.0], 50.0, 0.0);
+        let middle = |l: &Letter| ((l.0[0] + l.0[2]) / 2.0 * picture.width() as f32) as u32;
+        let opaque = |from: u32, to: u32| picture.enumerate_pixels().filter(move |(x, _, p)| (from..to).contains(x) && p.0[3] == 255);
+        let edge = (letters[1].0[0] * picture.width() as f32) as u32;
+        assert!(opaque(0, edge - 1).count() > 0 && opaque(0, edge - 1).all(|(_, _, p)| p.0 == [0, 0, 255, 255]));
+        // The face is yellow.
+        let face: Vec<_> = opaque(middle(&letters[1]) - 2, middle(&letters[1]) + 2).collect();
+        assert!(face.iter().filter(|(_, _, p)| p.0[0] > 200 && p.0[1] > 120 && p.0[2] < 120).count() > face.len() / 4);
     }
 
     /// A block of 20×20 in the middle of 60×60.
@@ -446,7 +772,7 @@ mod tests {
         let mut p = block();
         let shadow = Shadow { size: 0.0, opacity: 0.5, color: [0.0, 0.0, 1.0], offset: [10.0, 10.0] };
         let looks = Looks { outline: Some((4.0, [1.0, 0.0, 0.0])), shadow: Some(shadow), ..Looks::default() };
-        dress(&mut p, &looks, [0.0, 1.0, 0.0], EM, 0.0);
+        dress(&mut p, None, &looks, [0.0, 1.0, 0.0], EM, 0.0);
         let at = |x, y| p.get_pixel(x, y).0;
         assert_eq!(at(30, 30), [0, 255, 0, 255]);
         assert_eq!(at(18, 30), [255, 0, 0, 255]);
@@ -454,7 +780,7 @@ mod tests {
         assert_eq!(at(10, 30)[3], 0);
         // An outline grows with the letters.
         let mut twice = block();
-        dress(&mut twice, &looks, [0.0, 1.0, 0.0], 2.0 * EM, 0.0);
+        dress(&mut twice, None, &looks, [0.0, 1.0, 0.0], 2.0 * EM, 0.0);
         assert_eq!(twice.get_pixel(14, 30).0, [255, 0, 0, 255]);
         assert!((looks.room(EM / PIXELS_PER_POINT) - 14.0).abs() < 1e-3);
     }
@@ -462,11 +788,11 @@ mod tests {
     #[test]
     fn blur_and_background() {
         let mut p = block();
-        dress(&mut p, &Looks { blur: Some(5.0), ..Looks::default() }, [1.0; 3], EM, 0.0);
+        dress(&mut p, None, &Looks { blur: Some(5.0), ..Looks::default() }, [1.0; 3], EM, 0.0);
         let edge = p.get_pixel(19, 30).0[3];
         assert!((90..165).contains(&edge) && p.get_pixel(17, 30).0[3] < edge && p.get_pixel(10, 30).0[3] == 0, "{edge}");
         let mut p = block();
-        dress(&mut p, &Looks { background: Some([0.0, 0.0, 1.0]), ..Looks::default() }, [1.0; 3], EM, 5.0);
+        dress(&mut p, None, &Looks { background: Some([0.0, 0.0, 1.0]), ..Looks::default() }, [1.0; 3], EM, 5.0);
         assert_eq!((p.get_pixel(10, 10).0, p.get_pixel(2, 2).0[3], p.get_pixel(30, 30).0), ([0, 0, 255, 255], 0, [255; 4]));
     }
 }

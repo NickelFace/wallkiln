@@ -23,7 +23,6 @@ use crate::swing::{Air, Swinging};
 use crate::tex;
 use crate::text;
 use crate::we::{numbers, plain, vec3, Files};
-use ab_glyph::{Font, FontVec};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -703,6 +702,8 @@ struct Layer {
     ribbon: std::cell::Cell<Option<MeshBuf>>,
     /// The letters of its text.
     letters: Vec<text::Letter>,
+    /// The picture of its text has its colours in it.
+    painted: bool,
     effects: Vec<Effect>,
     /// Made only for layers that need them.
     ping: Option<[Target; 2]>,
@@ -4729,10 +4730,11 @@ struct Stage {
     look: Value,
     /// Bones of models already read, by their files.
     skeletons: HashMap<String, Option<Rc<Skeleton>>>,
-    fonts: HashMap<String, Option<FontVec>>,
+    fonts: HashMap<String, Option<text::Font>>,
     /// Fonts of this computer, for the letters in `asked_for`.
-    spare_fonts: Vec<FontVec>,
+    spare_fonts: Vec<text::Font>,
     asked_for: HashSet<char>,
+    asked_for_pictures: bool,
     skipped: Vec<String>,
     animated: usize,
     /// Length of the longest animated texture, 0 when there is none.
@@ -5042,6 +5044,7 @@ impl Stage {
             puppet: None,
             ribbon: Default::default(),
             letters: Vec::new(),
+            painted: false,
             effects,
             ping,
             center: [0.0; 2],
@@ -5113,7 +5116,7 @@ impl Stage {
             return Ok(None);
         }
         let text = Writing::of(object);
-        let Some((picture, own, letters)) = self.write(&text, &at)? else { return Ok(None) };
+        let Some((picture, own, letters, painted)) = self.write(&text, &at)? else { return Ok(None) };
         let buffer = (picture.w, picture.h);
         let mut effects = Vec::new();
         self.add_effects(object, &at.name, buffer, &mut effects, &|e| plain(&e["visible"]).as_bool().unwrap_or(true));
@@ -5121,6 +5124,7 @@ impl Stage {
         made.anchor = text_alignment(&text, own);
         made.text = Some(text);
         made.letters = letters;
+        made.painted = painted;
         made.deep = self.seen_deep(object);
         made.stands = (self.deep || made.deep).then_some(self.deep);
         made.fog = light::covers(&self.version, is_bent(object), None);
@@ -5132,7 +5136,7 @@ impl Stage {
     fn write(&mut self, w: &Writing, at: &PkgLayer) -> Result<Option<Written>> {
         let name = &w.style.font;
         if !self.fonts.contains_key(name) {
-            let font = self.loader.files.get(name).and_then(|d| FontVec::try_from_vec(d).ok());
+            let font = self.loader.files.get(name).and_then(|d| text::Font::read(d, 0));
             if font.is_none() {
                 log::info!("font {name} is not available, using the system's");
             }
@@ -5140,12 +5144,17 @@ impl Stage {
         }
         let own = self.fonts[name].as_ref();
         // Asking the system takes a moment, so only for letters that no font has yet, and once for each.
-        let has = |c: char| own.iter().copied().chain(&self.spare_fonts).any(|f| f.glyph_id(c).0 != 0);
-        let missing: String = w.style.text.chars().filter(|c| !c.is_whitespace() && !c.is_control() && !has(*c)).collect();
+        let (missing, pictures) = text::lacks(&w.style.text, &text::Fonts(own.into_iter().chain(&self.spare_fonts).collect()));
         let missing: String = missing.chars().filter(|c| !self.asked_for.contains(c)).collect();
         if !missing.is_empty() || own.is_none() && self.spare_fonts.is_empty() {
             self.asked_for.extend(missing.chars());
             self.spare_fonts.extend(text::system_font(&missing));
+        }
+        if pictures && !self.asked_for_pictures {
+            self.asked_for_pictures = true;
+            // Wallpaper Engine brings a font for computers that have none.
+            let theirs = || self.loader.files.get("fonts/TwemojiMozilla.ttf").and_then(|d| text::Font::read(d, 0));
+            self.spare_fonts.extend(text::picture_font().or_else(theirs));
         }
         let fonts = text::Fonts(own.into_iter().chain(&self.spare_fonts).collect());
         if fonts.0.is_empty() {
@@ -5155,10 +5164,11 @@ impl Stage {
         // In a 3D scene its scale does not say how large it is seen.
         let zoom = if self.deep { 1.0 } else { self.k * scale.scale_x.abs().max(scale.scale_y.abs()) };
         let zoom = zoom.clamp(if w.worked { 1.0 } else { 0.01 }, 4.0);
-        let Some((mut picture, size, letters)) = text::draw(&w.style, &fonts, zoom, w.room()) else { return Ok(None) };
-        if !w.looks.is_plain() {
+        let Some(text::Drawn { mut picture, size, letters, coloured }) = text::draw(&w.style, &fonts, zoom, w.room()) else { return Ok(None) };
+        let painted = coloured.is_some() || !w.looks.is_plain();
+        if painted {
             let zoom = picture.width() as f32 / size[0].max(1.0);
-            text::dress(&mut picture, &w.looks, w.color, w.style.points * text::PIXELS_PER_POINT * zoom, w.extra() * zoom);
+            text::dress(&mut picture, coloured.as_ref(), &w.looks, w.color, w.style.points * text::PIXELS_PER_POINT * zoom, w.extra() * zoom);
         }
         if w.worked {
             for p in picture.pixels_mut() {
@@ -5167,7 +5177,7 @@ impl Stage {
             }
         }
         let t = self.gpu.texture(picture.width(), picture.height(), Some(picture.as_raw()), false)?;
-        Ok(Some((t, (size[0], size[1]), letters)))
+        Ok(Some((t, (size[0], size[1]), letters, painted)))
     }
 
     /// Whether an object of a flat scene is drawn with depth.
@@ -5190,8 +5200,8 @@ impl Stage {
             let [x, y] = l.anchor;
             l.world = self.objects.get(&l.id).map(|o| model::mul(&place_of(&self.objects, o), &model::translate(x, y, 0.0)));
         }
-        // The picture of a text with an outline or the like has its colours in it.
-        let rgb = if l.text.as_ref().is_some_and(|t| !t.looks.is_plain()) { [1.0; 3] } else { l.rgb };
+        // The picture of a text with an outline, an emoji or the like has its colours in it.
+        let rgb = if l.painted { [1.0; 3] } else { l.rgb };
         // Wallpaper Engine forgets the brightness where light cannot be brighter than white.
         let bright = if self.gpu.hdr.get() { l.brightness } else { 1.0 };
         let [r, g, b] = rgb.map(|c| c * bright);
@@ -5322,12 +5332,13 @@ impl Stage {
             || new.looks != text.looks
             || new.padding != text.padding
             || (&new.halign, &new.valign) != (&text.halign, &text.valign)
-            || new.color != text.color && !new.looks.is_plain();
+            || new.color != text.color && l.painted;
         text = new;
         if again {
             match self.write(&text, &l.at) {
-                Ok(Some((t, own, letters))) => {
+                Ok(Some((t, own, letters, painted))) => {
                     l.letters = letters;
+                    l.painted = painted;
                     let old = std::mem::replace(&mut l.source, Source::Picture(t));
                     if let Source::Picture(old) = old {
                         self.gpu.forget(old);
@@ -5762,6 +5773,7 @@ void main() {
         fonts: HashMap::new(),
         spare_fonts: Vec::new(),
         asked_for: HashSet::new(),
+        asked_for_pictures: false,
         skipped: Vec::new(),
         animated: 0,
         loop_period: 0.0,
@@ -6115,8 +6127,8 @@ fn shared_animations(root: &Value) -> &Value {
     [&root["globalanimations"], &root["general"]["globalanimations"]].into_iter().find(|l| l.is_array()).unwrap_or(&Value::Null)
 }
 
-/// The picture of a text, its size in units of the scene, and its letters.
-type Written = (Tex, (f32, f32), Vec<text::Letter>);
+/// The picture of a text, its size in units of the scene, its letters, and whether its colours are in it.
+type Written = (Tex, (f32, f32), Vec<text::Letter>, bool);
 
 /// How a layer is drawn that may lie along a path.
 enum Bent {
