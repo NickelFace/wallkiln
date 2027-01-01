@@ -243,6 +243,11 @@ type ByAddress = unsafe extern "C" fn(*const libc::c_char, *mut *mut libc::c_voi
 type Utilization = unsafe extern "C" fn(*mut libc::c_void, *mut [libc::c_uint; 2]) -> libc::c_int;
 /// Fills in three numbers: bytes there are, free and in use.
 type MemoryInfo = unsafe extern "C" fn(*mut libc::c_void, *mut [libc::c_ulonglong; 3]) -> libc::c_int;
+/// The same without what the driver keeps for itself, as `nvidia-smi` shows it. Takes
+/// `MEMORY_V2`, fills in after it: bytes there are, kept, free and in use.
+type MemoryInfo2 = unsafe extern "C" fn(*mut libc::c_void, *mut [libc::c_ulonglong; 5]) -> libc::c_int;
+/// The size of that structure and its version, as nvml.h puts them together.
+const MEMORY_V2: libc::c_ulonglong = 40 | 2 << 24;
 /// Degrees Celsius of a sensor; 0 is the chip.
 type Temperature = unsafe extern "C" fn(*mut libc::c_void, libc::c_int, *mut libc::c_uint) -> libc::c_int;
 
@@ -251,6 +256,8 @@ struct Nvml {
     by_address: ByAddress,
     utilization: Utilization,
     memory: MemoryInfo,
+    /// Drivers before 510 do not have it.
+    memory2: Option<MemoryInfo2>,
     temperature: Temperature,
 }
 
@@ -269,6 +276,7 @@ impl Nvml {
                 by_address: std::mem::transmute::<*mut libc::c_void, ByAddress>(find(c"nvmlDeviceGetHandleByPciBusId_v2")?),
                 utilization: std::mem::transmute::<*mut libc::c_void, Utilization>(find(c"nvmlDeviceGetUtilizationRates")?),
                 memory: std::mem::transmute::<*mut libc::c_void, MemoryInfo>(find(c"nvmlDeviceGetMemoryInfo")?),
+                memory2: find(c"nvmlDeviceGetMemoryInfo_v2").map(|f| std::mem::transmute::<*mut libc::c_void, MemoryInfo2>(f)),
                 temperature: std::mem::transmute::<*mut libc::c_void, Temperature>(find(c"nvmlDeviceGetTemperature")?),
             };
             (init() == 0).then_some(nvml)
@@ -278,7 +286,7 @@ impl Nvml {
     fn now(&self, address: &str) -> Option<Card> {
         let address = std::ffi::CString::new(address).ok()?;
         let mut device = std::ptr::null_mut();
-        let (mut rates, mut memory, mut warm) = ([0; 2], [0; 3], 0);
+        let (mut rates, mut memory, mut memory2, mut warm) = ([0; 2], [0; 3], [MEMORY_V2, 0, 0, 0, 0], 0);
         // SAFETY: every pointer is to a live variable of the type nvml.h asks for,
         // and the device is used only when the library has filled it in.
         unsafe {
@@ -287,7 +295,11 @@ impl Nvml {
             }
             Some(Card {
                 load: ((self.utilization)(device, &mut rates) == 0).then_some(rates[0]).filter(|p| *p <= 100),
-                memory: ((self.memory)(device, &mut memory) == 0).then_some(Share { used: memory[2], total: memory[0] }),
+                memory: if self.memory2.is_some_and(|f| f(device, &mut memory2) == 0) {
+                    Some(Share { used: memory2[4], total: memory2[1] })
+                } else {
+                    ((self.memory)(device, &mut memory) == 0).then_some(Share { used: memory[2], total: memory[0] })
+                },
                 temperature: ((self.temperature)(device, 0, &mut warm) == 0).then_some(warm),
             })
         }
