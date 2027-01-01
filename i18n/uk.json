@@ -1055,7 +1055,6 @@
  "One above the other": "Одна над одною",
  "Three parts": "Три частини",
  "Four parts": "Чотири частини",
- "Split": "Розділити",
  "Divide this display into parts, each with its own wallpaper": "Розділити цей екран на частини, у кожній свої шпалери",
  "How should display {n} be divided?": "Як розділити екран {n}?",
  "Click a display or a part of it to choose its wallpaper": "Клацніть екран або його частину, щоб вибрати шпалери",
@@ -1065,5 +1064,8 @@
  "The display could not be divided: {e}": "Не вдалося розділити екран: {e}",
  "Display {n}, part {part}": "Екран {n}, частина {part}",
  "Nothing here yet": "Тут поки порожньо",
- "Part {part}": "Частина {part}"
+ "Part {part}": "Частина {part}",
+ "Additional:": "Додатково:",
+ "Split display {n}": "Розділити екран {n}",
+ "Split the display": "Розділити екран"
 }

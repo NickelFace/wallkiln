@@ -1055,7 +1055,6 @@
  "One above the other": "Una sobre otra",
  "Three parts": "Tres partes",
  "Four parts": "Cuatro partes",
- "Split": "Dividir",
  "Divide this display into parts, each with its own wallpaper": "Dividir esta pantalla en partes, cada una con su propio fondo",
  "How should display {n} be divided?": "¿Cómo dividir la pantalla {n}?",
  "Click a display or a part of it to choose its wallpaper": "Haz clic en una pantalla o en una de sus partes para elegir su fondo",
@@ -1065,5 +1064,8 @@
  "The display could not be divided: {e}": "No se pudo dividir la pantalla: {e}",
  "Display {n}, part {part}": "Pantalla {n}, parte {part}",
  "Nothing here yet": "Aún no hay nada",
- "Part {part}": "Parte {part}"
+ "Part {part}": "Parte {part}",
+ "Additional:": "Adicional:",
+ "Split display {n}": "Dividir la pantalla {n}",
+ "Split the display": "Dividir la pantalla"
 }

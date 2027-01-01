@@ -86,11 +86,11 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 
 ### Divided display
 
-**Not released yet**
+**0.26.0**
 
 - **Problem:** On a wide monitor much of a usual wallpaper is cut away, and two different ones need two monitors.
 - **How it works:** A display is divided into two, three or four equal parts. Each has its own wallpaper, sound, mirror and mouse.
-- **Use:** **Displays → Split** on the picture of a display, then the picture of how to divide it. One display is enough.
+- **Use:** **Displays → Additional → Split display**, then the picture of how to divide it. One display is enough.
 - **Example:** `wallkiln split 2x1`, then `wallkiln run <folder> --screen 0 --part 2`. See [the guide](guide.md#a-display-in-parts).
 - **Limits:** The parts are equal. Each web page or live scene runs by itself, so four of them take as much memory as on four monitors. A window
   that covers the display pauses all its parts.

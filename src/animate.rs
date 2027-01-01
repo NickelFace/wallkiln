@@ -86,6 +86,9 @@ const LINKS_VERSION: u32 = 29;
 /// without HDR too, `genericimage` took the colour and opacity of the layer, and a layer along a path had its size but
 /// neither its place nor its angle.
 const FLAT_VERSION: u32 = 30;
+/// Before this version spotlights and suns shone another way until they were turned, no lamp threw a picture, older
+/// shaders of models took every lamp for a bulb, and newer ones saw the oldest lamps.
+const THROWS_VERSION: u32 = 30;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -607,8 +610,6 @@ struct Shine {
     out: Target,
     /// It shows what was around it in the last picture.
     reflects: bool,
-    /// How many lamps the older shaders were made for.
-    bulbs: usize,
 }
 
 /// A picture on triangles that bones move.
@@ -1006,6 +1007,8 @@ impl Item {
 struct Loader {
     /// Whether the scene has fog by distance and by height.
     fogs: [bool; 2],
+    /// How many lamps of each kind there may be, as in `light::KINDS`.
+    kinds: [usize; 4],
     gpu: Rc<Gpu>,
     files: Files,
     /// The wallpaper's folder, and the one the user picked (a preset's may differ).
@@ -1149,7 +1152,8 @@ impl Loader {
             let img = img.to_rgba8();
             self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), true).ok()
         });
-        if loaded.is_none() && name != "util/white" {
+        // What lamps throw comes with the lamps.
+        if loaded.is_none() && name != "util/white" && name != "_alias_lightCookie" {
             log::warn!("texture {name} is not available, using white");
         }
         let t = loaded.unwrap_or(self.white);
@@ -1337,7 +1341,7 @@ impl Loader {
 
     /// The pass that lights a picture, and whether it reflects the last picture.
     /// `flat`: it is seen from straight in front, wherever it is.
-    fn shine(&mut self, material: &Value, instance: &Value, bulbs: usize, flat: bool) -> Result<(Pass, bool)> {
+    fn shine(&mut self, material: &Value, instance: &Value, flat: bool) -> Result<(Pass, bool)> {
         let mut instance = instance.clone();
         let named = |i: usize| [&instance, material].into_iter().find_map(|v| v["textures"][i].as_str()).map(str::to_owned);
         let (normal, mask) = (named(1), named(2));
@@ -1350,12 +1354,12 @@ impl Loader {
             "VERSION": 2,
             "SCENE_ORTHO": flat as i64,
             "HDR": self.gpu.hdr.get() as i64,
-            "LIGHTS_POINT": bulbs,
             // Done elsewhere.
             "BLENDMODE": 0,
             "SPRITESHEET": 0,
             "SKINNING": 0,
         });
+        light::KINDS.iter().zip(self.kinds).for_each(|(k, count)| combos[k.1] = count.into());
         // The mask itself says what is in it.
         let channels = mask.and_then(|m| self.files.get(&format!("materials/{m}.tex"))).map_or(0, |d| tex::channels(&d));
         for (i, name) in ["METALLIC_MAP", "ROUGHNESS_MAP", "REFLECTION_MAP", "EMISSIVE_MAP"].into_iter().enumerate() {
@@ -1411,6 +1415,10 @@ impl Loader {
         }
         if def["combos"]["FOG"] != 0 {
             FOGS.iter().zip(self.fogs).filter(|f| f.1).for_each(|f| combos[f.0.define] = 1.into());
+        }
+        let shader = def["shader"].as_str().and_then(|s| self.files.get(&format!("shaders/{s}.frag"))).unwrap_or_default();
+        if String::from_utf8_lossy(&shader).contains("common_pbr_legacy.h") {
+            light::KINDS.iter().zip(self.kinds).for_each(|(k, count)| combos[k.1] = count.into());
         }
         let pass = self.pass(def, &serde_json::json!({"combos": combos}), &[], -1)?;
         // Models draw straight onto the canvas: there is no picture before them,
@@ -1963,6 +1971,8 @@ struct Renderer {
     zoom: f32,
     /// The lights of the scene, for particles.
     lamps: Vec<Lamp>,
+    /// Which of them throw a picture and where it lies, and that picture.
+    cookies: (Vec<(usize, Mat)>, Option<Tex>),
     /// Shadows, light in the air and dark corners, for scenes with models that need them.
     shades: Option<Shades>,
     /// What costs more: softer shadows, dark corners.
@@ -2470,27 +2480,37 @@ impl Renderer {
             gpu.set(program, &format!("u_grain[{i}]"), &[t.grain]);
         }
         gpu.set(program, "u_soft", &[self.ultra as u8 as f32]);
+        let (throwers, picture) = &self.cookies;
+        for i in 0..light::COOKIES {
+            gpu.set(program, &format!("u_cookieLamp[{i}]"), &[throwers.get(i).map_or(-1.0, |t| t.0 as f32)]);
+            if let Some((_, sees)) = throwers.get(i) {
+                gpu.set(program, &format!("u_cookieSees[{i}]"), sees);
+            }
+        }
+        gpu.lend(program, "u_cookie", 12, picture.unwrap_or(self.stage.loader.white));
         gpu.lend(program, "u_shades", 15, self.shades.as_ref().and_then(|s| s.map).map_or(self.stage.loader.white, |m| m.tex));
     }
 
-    /// Tell a shader of the older kinds, which know only bulbs, of the first `count` lamps.
-    fn tell_bulbs(&self, program: glow::Program, count: usize) {
-        // The second kind has room for four: three colours, and the last one spread over what is left of them.
-        let mut spread = [[0.0; 4]; 3];
-        for i in 0..count.max(4) {
-            let (at, [r, g, b], radius) = self.lamps.get(i).map_or(([0.0, 0.0, 1e6], [0.0; 3], 1.0), |l| (l.at, l.color, l.radius));
-            self.gpu.set(program, &format!("g_LightsPosition[{i}]"), &at);
-            self.gpu.set(program, &format!("g_LPoint_Origin[{i}]"), &at);
-            self.gpu.set(program, &format!("g_LPoint_Color[{i}]"), &[r, g, b, radius]);
-            for (k, c) in [r, g, b].into_iter().enumerate() {
-                match i {
-                    0..3 => spread[i][k] = c * radius * radius,
-                    3 => spread[k][3] = c * radius * radius,
-                    _ => {}
+    /// Tell a shader of the third generation of the lamps of each kind it was made for.
+    fn tell_kinds(&self, program: glow::Program, combos: &HashMap<String, i64>) {
+        for (kind, combo, array) in light::KINDS {
+            let mut lamps = self.lamps.iter().filter(|l| l.kind == kind && !l.old);
+            for i in 0..combos.get(combo).copied().unwrap_or(0) {
+                for (part, four) in light::by_kind(kind, lamps.next()) {
+                    self.gpu.set(program, &format!("g_{array}_{part}[{i}]"), &four);
                 }
             }
         }
-        for (i, four) in spread.iter().enumerate() {
+    }
+
+    /// Tell a shader of pictures of the second generation of the lamps of its time: it has room for four, three
+    /// colours and the last one spread over what is left of them.
+    fn tell_bulbs(&self, program: glow::Program) {
+        let old: Vec<&Lamp> = self.lamps.iter().filter(|l| l.old).collect();
+        for i in 0..4 {
+            self.gpu.set(program, &format!("g_LightsPosition[{i}]"), &old.get(i).map_or([0.0, 0.0, 1e6], |l| l.at));
+        }
+        for (i, four) in light::for_older(&old).iter().enumerate() {
             self.gpu.set(program, &format!("g_LightsColorPremultiplied[{i}]"), four);
         }
     }
@@ -2570,7 +2590,8 @@ impl Renderer {
         gpu.set(program, "g_Time", &[time]);
         gpu.set(program, "g_Color4", &[l.tint[0], l.tint[1], l.tint[2], 1.0]);
         gpu.set(program, "g_LightAmbientColor", &vec3(&self.general["ambientcolor"], [0.3; 3]));
-        self.tell_bulbs(program, shine.bulbs);
+        self.tell_bulbs(program);
+        self.tell_kinds(program, &shine.pass.combos);
         self.tell_lamps(program);
         gpu.set(program, "u_cornerSize", &[1.0, 1.0, 0.0]);
         gpu.lend(program, "u_corners", 14, loader.white);
@@ -2807,12 +2828,14 @@ impl Renderer {
             gpu.set(program, "g_ViewUp", &up);
             gpu.set(program, "g_LightAmbientColor", &cam.ambient);
             gpu.set(program, "g_LightSkylightColor", &cam.skylight);
-            // Older shaders know four, and only bulbs.
-            for (i, lamp) in self.lamps.iter().take(4).enumerate() {
-                let [r, g, b] = lamp.color;
-                gpu.set(program, &format!("g_LightsPosition[{i}]"), &lamp.at);
-                gpu.set(program, &format!("g_LightsColorRadius[{i}]"), &[r, g, b, lamp.radius]);
+            // The first shaders know four lamps, all of them bulbs of their time.
+            let mut old = self.lamps.iter().filter(|l| l.old);
+            for i in 0..4 {
+                let (at, [r, g, b], radius) = old.next().map_or(([0.0; 3], [0.0; 3], 1.0), |l| (l.at, l.color, l.radius));
+                gpu.set(program, &format!("g_LightsPosition[{i}]"), &at);
+                gpu.set(program, &format!("g_LightsColorRadius[{i}]"), &[r, g, b, radius]);
             }
+            self.tell_kinds(program, &p.pass.combos);
             if p.pass.combos.contains_key(LIT) {
                 self.tell_lamps(program);
                 let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
@@ -3150,7 +3173,7 @@ impl Renderer {
                     for i in 0..4 {
                         gpu.set(pass.program, &format!("g_LightsPosition[{i}]"), &self.lamps.get(i).map_or([0.0; 3], |l| l.at));
                     }
-                    for (i, four) in light::for_older(&self.lamps).iter().enumerate() {
+                    for (i, four) in light::for_older(&self.lamps.iter().collect::<Vec<_>>()).iter().enumerate() {
                         gpu.set(pass.program, &format!("g_LightsColorPremultiplied[{i}]"), four);
                     }
                 }
@@ -3347,6 +3370,7 @@ impl Renderer {
                 self.stage.arrange(item);
             }
             self.lamps = lights_of(&self.stage.objects);
+            self.cookies = self.stage.cookies_of(&self.lamps);
             self.need_shades();
             self.need_glass();
         }
@@ -3807,11 +3831,8 @@ impl Stage {
         if !is_lit(pass, instance) || !flat && !self.deep {
             return None;
         }
-        let bulbs = self.objects.values().filter(|o| o["light"].is_string()).count().min(light::MOST);
-        let made = self
-            .loader
-            .shine(pass, instance, bulbs, flat)
-            .and_then(|(pass, reflects)| Ok(Shine { pass, out: self.gpu.target(w, h)?, reflects, bulbs }));
+        let made =
+            self.loader.shine(pass, instance, flat).and_then(|(pass, reflects)| Ok(Shine { pass, out: self.gpu.target(w, h)?, reflects }));
         match made {
             Ok(s) => {
                 // Even one that stands still needs the video: the still picture is not lit.
@@ -4182,6 +4203,13 @@ impl Stage {
         pieces
     }
 
+    /// The lamps that throw a picture. As in Wallpaper Engine, all of them throw that of the last one.
+    fn cookies_of(&mut self, lamps: &[Lamp]) -> (Vec<(usize, Mat)>, Option<Tex>) {
+        let throwers = lamps.iter().enumerate().filter(|l| l.1.cookie.is_some()).take(light::COOKIES);
+        let picture = lamps.iter().rev().find_map(|l| l.cookie.as_deref()).map(|name| self.loader.texture(name));
+        (throwers.map(|(i, l)| (i, l.throws())).collect(), picture)
+    }
+
     /// A model of the scene; `None` when nothing of it can be drawn.
     fn solid(&mut self, object: &Value, meshes: &[model::Mesh], made: Option<i64>) -> Option<Model> {
         let name = object["name"].as_str().filter(|n| !n.is_empty()).or(object["model"].as_str()).unwrap_or("a model");
@@ -4447,6 +4475,8 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
         None
     };
     let loader = Loader {
+        kinds: light::KINDS
+            .map(|k| objects.values().filter(|o| o["light"].is_string() && Lamp::kind_of(o) == (k.0, false)).count().min(light::MOST)),
         fogs,
         gpu: gpu.clone(),
         files,
@@ -4582,6 +4612,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
     let shake = Shake::of(&root["general"]);
     let zoom = crate::script::zoom_of(&root["general"]);
     let lamps = lights_of(&stage.objects);
+    let cookies = stage.cookies_of(&lamps);
     let all = root["objects"].as_array().into_iter().flatten().filter(|o| !o["pathfollow"].is_null());
     let followers: Vec<(i64, [f32; 3])> = all.filter_map(|o| Some((o["id"].as_i64()?, vec3(&o["angles"], [0.0; 3])))).collect();
     let (animated, loop_period, skipped) = (
@@ -4637,6 +4668,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
             shot: None,
             zoom,
             lamps,
+            cookies,
             shades: None,
             ultra: false,
             followers,
@@ -5633,17 +5665,35 @@ fn has_own_look(files: &Files, root: &Value, shader: &str) -> bool {
     })
 }
 
+/// Whether lamps shine otherwise since `THROWS_VERSION`: all but the oldest, and these on what has newer shaders.
+fn has_new_light(files: &Files, root: &Value) -> bool {
+    let lamps = || root["objects"].as_array().into_iter().flatten().filter(|o| o["light"].is_string()).map(Lamp::kind_of);
+    let newer = || {
+        files.pkg.iter().filter(|f| f.0.starts_with("materials/") && f.0.ends_with(".json")).any(|f| {
+            let material: Value = serde_json::from_slice(f.1).unwrap_or_default();
+            material["passes"].as_array().into_iter().flatten().any(|p| {
+                let shader = p["shader"].as_str().unwrap_or_default();
+                let lit = crate::pkg::combo(p, &Value::Null, "LIGHTING");
+                // Models are lit unless their material says no.
+                let usual = !shader.starts_with("genericimage") && !shader.contains("particle");
+                !["generic", "generic2", "genericimage2"].contains(&shader) && lit.map_or(usual, |l| l != 0)
+            })
+        })
+    };
+    lamps().any(|l| !l.1) || lamps().any(|l| l.1) && newer()
+}
+
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes,
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
-/// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION` or of `FLAT_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 17] {
+/// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION` or of `THROWS_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 18] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 17] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 18] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 17] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 18] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -5722,6 +5772,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 17] {
                 }),
         crate::script::has_links(&root) || shared_flights(&files, &root).is_some() || has_new_pictures(&files, &root),
         has_flat_pictures(&files, &root),
+        has_new_light(&files, &root),
     ]
 }
 
@@ -5733,7 +5784,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -5783,6 +5834,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if flat {
         version = version.max(FLAT_VERSION);
+    }
+    if throws {
+        version = version.max(THROWS_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);
@@ -6081,12 +6135,12 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
         for (general, object, new) in [
@@ -6101,17 +6155,17 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::create_dir_all(dir.join("materials")).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "car.model"}]}"#).unwrap();
@@ -6301,6 +6355,25 @@ mod tests {
         assert!(of(alpha(serde_json::json!({"parent": {"key": "origin"}}))));
         let camera = |id: i32| serde_json::json!({"globalanimations": [{"id": 5}], "camera": {"paths": [{"scope": "global", "globalanimation": id}]}});
         assert!(of(camera(5)) && !of(camera(6)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lamps_that_shine_otherwise_make_a_new_video() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-lamps-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("materials")).unwrap();
+        std::fs::write(dir.join("project.json"), r#"{"file": "scene.json", "type": "scene"}"#).unwrap();
+        let of = |lamp: &str, pass: &str| {
+            std::fs::write(dir.join("scene.json"), format!(r#"{{"objects": [{{"id": 1, "light": "{lamp}"}}]}}"#)).unwrap();
+            std::fs::write(dir.join("materials/a.json"), format!(r#"{{"passes": [{pass}]}}"#)).unwrap();
+            uses(&dir, &Default::default())[17]
+        };
+        let pass = |shader: &str, lit: i32| format!(r#"{{"shader": "{shader}", "combos": {{"LIGHTING": {lit}}}}}"#);
+        assert!(of("lspot", &pass("generic2", 1)) && of("lpoint", &pass("generic2", 1)));
+        // The oldest lamps are new only to what does not see them any more.
+        assert!(!of("point", &pass("generic", 1)) && !of("point", &pass("genericimage2", 1)));
+        assert!(of("point", &pass("genericimage4", 1)) && !of("point", &pass("genericimage4", 0)));
+        assert!(of("point", r#"{"shader": "generic4"}"#) && !of("point", r#"{"shader": "genericparticle"}"#));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

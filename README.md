@@ -63,11 +63,9 @@ In scenes made for Wallpaper Engine:
 - Bones and animations of 3D models: the model is shown without that movement. Pictures with bones (puppet warp) do move,
   and bones that swing by themselves do so, but ropes and limbs that reach for a point only follow the others, and other
   layers cannot be fixed to a bone.
-- Some particle steps. 51 kinds work. Particles do not hit pictures with bones.
+- Some particle steps. 51 kinds work. Particles do not hit pictures with bones: no wallpaper where they do was at hand.
 - Cameras that are layers of the scene, animations shared by the whole scene and animations of one layer that are linked to
   each other work, but no wallpaper with one was at hand: how they are stored is partly a guess.
-- In 3D scenes pictures that a lamp throws. Models with Wallpaper Engine's older shaders take every
-  lamp for a bulb and have no shadows. Among pictures only those with `genericimage4` throw and get them.
 - Fog on particles in flat scenes. Pictures and texts have it there, and in 3D scenes everything has.
 
 Wallpapers that are programs (`.exe`, Wallpaper Engine's type "application") are not run on either system: a program can do
