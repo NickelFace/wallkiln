@@ -98,6 +98,34 @@ pub struct Config {
     #[serde(default)]
     pub lights: bool,
 
+    // ── Lights from scenes and videos (led.rs) ─────────────────────────────
+    /// The screen whose scene or video colours the lights, by number.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lights_screen: u32,
+    /// How bright the lights are, in percent.
+    #[serde(default = "default_brightness")]
+    pub lights_brightness: u32,
+    /// Stronger, brighter colours on the lights.
+    #[serde(default)]
+    pub lights_boost: bool,
+    /// Wallpapers that leave the lights alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lights_off: Vec<PathBuf>,
+
+    // ── Album covers (media.rs) ────────────────────────────────────────────
+    /// Fetch the cover a player names by an https address.
+    #[serde(default = "yes")]
+    pub covers_online: bool,
+
+    // ── Sound reaction (audio.rs) ──────────────────────────────────────────
+    /// The device wallpapers listen to (a PulseAudio source; on Windows an
+    /// endpoint id). Empty: what goes to the default output.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audio_device: String,
+    /// Bands quieter than this, in percent of the scale, count as silence.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub audio_threshold: u32,
+
     /// The user paused every wallpaper (`wallkiln pause`, the tray).
     #[serde(default)]
     pub paused: bool,
@@ -289,6 +317,9 @@ fn default_language() -> String {
     crate::i18n::DEFAULT.to_owned()
 }
 
+fn default_brightness() -> u32 {
+    100
+}
 fn default_fps() -> u32 {
     30
 }
@@ -334,6 +365,13 @@ impl Default for Config {
             flipped_screens: Vec::new(),
             language: default_language(),
             lights: false,
+            lights_screen: 0,
+            lights_brightness: default_brightness(),
+            lights_boost: false,
+            lights_off: Vec::new(),
+            covers_online: true,
+            audio_device: String::new(),
+            audio_threshold: 0,
             paused: false,
             playlist: Playlist::default(),
             programs: Vec::new(),

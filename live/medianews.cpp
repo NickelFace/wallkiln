@@ -46,10 +46,25 @@ void MediaNews::listen()
 
 void MediaNews::say(const QString &line)
 {
-    // Not kept for a program that does not read: the lights show the newest picture or none.
-    if (!m_process || m_process->state() != QProcess::Running || m_process->bytesToWrite() > 1 << 16)
+    // Not kept for a program that does not read: the lights show the newest picture or none. One that
+    // is still starting gets it once it runs.
+    if (!m_process || m_process->state() == QProcess::NotRunning || m_process->bytesToWrite() > 1 << 16)
         return;
     m_process->write(line.toUtf8() + '\n');
+}
+
+void MediaNews::picture(const QImage &image)
+{
+    if (image.isNull())
+        return;
+    // Every light gets the mean of its part of the picture, not one point of it.
+    const QImage small = image.scaled(32, 18, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
+    QByteArray points;
+    points.reserve(small.width() * small.height() * 3);
+    // Rows are padded to four bytes.
+    for (int row = 0; row < small.height(); ++row)
+        points.append(reinterpret_cast<const char *>(small.constScanLine(row)), small.width() * 3);
+    say(QStringLiteral("%1 %2 %3").arg(small.width()).arg(small.height()).arg(QString::fromLatin1(points.toHex())));
 }
 
 void MediaNews::stop()

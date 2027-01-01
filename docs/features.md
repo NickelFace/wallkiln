@@ -134,9 +134,13 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Problem:** Some wallpapers have sound, and you want it on the right speakers or not at all.
 - **How it works:** Videos, scenes and music of the editor are played through one output.
 - **Use:** **Settings → Play sound** and **Sound output**, and for each display its button in **Displays**. It is off at first.
+- **What wallpapers listen to:** Spectrum bars move to what goes to the default output. **Settings → Wallpapers listen to**
+  chooses another output or a microphone, and **Noise threshold** keeps quiet sound from moving them.
 - **Example:** `wallkiln mute --toggle`
 - **Limits:** The sound of a video inside a scene is not played.
 - **Placed sounds:** Sounds of 3D scenes come from where they are. On Linux this needs `mpv`.
+- **Album covers:** Wallpapers can show what a media player plays. On Linux a player that names the cover by a web address, such
+  as Spotify, gets it fetched over https (at most 5 MB, kept in the cache). **Settings → Album covers from the internet** turns that off.
 - **Linux and Windows:** Sounds that scripts of a scene play are heard on Windows from 0.22.0 on.
 
 ### How a wallpaper is shown
@@ -154,12 +158,16 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 
 ### Lights of the keyboard
 
-- **Problem:** Some wallpapers can colour the keyboard and the case, but only through the programs of certain makers.
-- **How it works:** WallKiln spreads the small picture such a wallpaper sends over all lights that [OpenRGB](https://openrgb.org) knows.
-- **Use:** Start the SDK server in OpenRGB, then turn on **Settings → Lights follow the wallpaper**.
-- **Example:** A web wallpaper that says it supports the LED plugin of Wallpaper Engine.
-- **Limits:** Only web wallpapers that were made for it. We tried it with a stand-in for OpenRGB, not with real devices.
-- **Linux and Windows:** On Windows from 0.22.0 on.
+- **Problem:** The keyboard and the case do not match the wallpaper, and the programs that make them do serve certain makers only.
+- **How it works:** WallKiln takes a small picture of a video or a scene ten times a second and spreads it over all lights that
+  [OpenRGB](https://openrgb.org) knows. A web wallpaper made for it sends its own pictures.
+- **Use:** Start the SDK server in OpenRGB, then turn on **Settings → Lights follow the wallpaper**. There you also choose the
+  screen the colours come from, the brightness and stronger colours. A right click on a wallpaper keeps it from the lights.
+- **Example:** Any video wallpaper: a red sunset turns the keyboard red.
+- **Limits:** We tried it with a stand-in for OpenRGB, not with real devices. A web page made for the lights colours them
+  whichever screen it is on. Of a divided display the first part counts. On Linux the `org.wallkiln.live` module of this version
+  is needed (`live/install.sh`), and wallpapers applied with an older version have to be applied again or the setting saved anew.
+- **Linux and Windows:** On Windows web wallpapers from 0.22.0 on. Videos and scenes on Windows were not tried on a real Windows.
 
 ### Games on the desktop
 

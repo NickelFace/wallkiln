@@ -175,6 +175,8 @@ signature fits the key built into WallKiln.
 | Language | Of the window, the tray and the editor: English (Australia, United Kingdom, United States), Spanish, Italian, Chinese, Ukrainian or Russian. The tray and an open editor change after they are opened again |
 | Play sound | Sound of videos and scenes. Off at first |
 | Sound output | Where it plays |
+| Wallpapers listen to, Noise threshold | The output or microphone that moves spectrum wallpapers, and how loud sound has to be |
+| Album covers from the internet | On Linux: fetch covers that a player such as Spotify names by an https address |
 | Pause on battery, Pause when locked | Save power. A paused wallpaper keeps its last picture; on Windows a notification says when the battery is why |
 | Scene smoothness, Scene size | How scenes are rendered: 30 or 60 fps, and the longer side in pixels |
 | Scenes in Ultra quality | Wide glow in HDR scenes, softer shadows and darker corners in 3D scenes. Needs more from the graphics card. Off at first. See [Scenes](scenes.md) |
@@ -184,7 +186,7 @@ signature fits the key built into WallKiln.
 | Transition | See [Transitions](#transitions) |
 | Change the wallpaper | How often the wallpapers of the [playlist](#playlist) take turns, and whether shuffled |
 | Day and night | One [playlist](#playlist), or one for the day and one for the night |
-| Lights follow the wallpaper | Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs [OpenRGB](https://openrgb.org) running with its SDK server on (in OpenRGB: **SDK Server → Start Server**). Off unless you turn it on |
+| Lights follow the wallpaper | Videos, scenes and web wallpapers made for it colour the lights of the keyboard, the mouse and the case, with their screen, brightness and stronger colours below it. Needs [OpenRGB](https://openrgb.org) running with its SDK server on (in OpenRGB: **SDK Server → Start Server**). Off unless you turn it on |
 | Look for updates | Looks at WallKiln's releases on GitHub once an hour, from the tray and from the window. A newer one that is signed brings the **Update** button and, once for each version, a notification. See [Updates](#updates) |
 | Library folder | Move the library to another disk. Copies are checked before the old ones go to the trash |
 | Duplicates | Find wallpapers that are in the library twice, or in Steam too. After each download and import WallKiln itself puts second copies inside the library into the trash; copies of what Steam has are only listed here |

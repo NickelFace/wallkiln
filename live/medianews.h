@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <QImage>
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
@@ -29,6 +30,8 @@ public:
 
     // A line for the program to read, for those that listen (`wallkiln led`).
     Q_INVOKABLE void say(const QString &line);
+    // A picture for `wallkiln led`, made small and said as `width height hex`.
+    Q_INVOKABLE void picture(const QImage &image);
 
 Q_SIGNALS:
     void programChanged();

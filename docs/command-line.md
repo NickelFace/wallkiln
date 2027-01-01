@@ -52,7 +52,14 @@ ai_folders = []                     # folders they may use
 pause_on_battery = true
 pause_on_lock = true
 language = "en-AU"                 # en-AU, en-GB, en-US, es, it, zh, uk or ru
-lights = false                      # web wallpapers may colour the lights of devices, through OpenRGB
+lights = false                      # the lights of devices follow the wallpaper, through OpenRGB
+lights_screen = 0                   # the screen whose video or scene colours them, from 0
+lights_brightness = 100             # percent
+lights_boost = false                # stronger, brighter colours
+lights_off = []                     # folders of wallpapers that leave the lights alone
+covers_online = true                # fetch album covers a player names by an https address (Linux)
+audio_device = ""                   # what spectrum wallpapers listen to; empty: the default output
+audio_threshold = 0                 # percent; quieter sound is silence
 paused = false                      # what `wallkiln pause` and the tray set
 
 [playlist]

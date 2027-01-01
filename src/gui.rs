@@ -23,6 +23,7 @@ mod assistants;
 mod daynight;
 mod discover;
 mod displays;
+mod lights;
 mod playlists;
 mod programs;
 mod progress;
@@ -108,8 +109,10 @@ struct GuiSettings {
     /// How the playlist tells day from night; kept in the settings file alone.
     #[serde(skip)]
     daynight: crate::daynight::DayNight,
-    /// Web wallpapers may colour the lights of the keyboard and the case, through OpenRGB.
+    /// The lights of the keyboard and the case follow the wallpaper, through OpenRGB.
     lights: bool,
+    #[serde(skip)]
+    extras: lights::Extras,
     /// What happens while a program runs; kept in the settings file alone.
     #[serde(skip)]
     programs: Vec<crate::config::ProgramRule>,
@@ -137,6 +140,7 @@ impl Default for GuiSettings {
             screensaver_minutes: 0,
             daynight: Default::default(),
             lights: false,
+            extras: Default::default(),
             programs: Vec::new(),
         }
     }
@@ -236,6 +240,7 @@ pub struct WallkilnApp {
     selected: Option<usize>,
     settings_open: bool,
     sound_outputs: Vec<(String, String)>, // read when Settings opens
+    found: lights::Found,                 // the same
     running: Vec<String>,                 // so are the programs that run
     /// The wallpapers of the playlist, as the settings file has them.
     playlist: Vec<PathBuf>,
@@ -340,6 +345,7 @@ impl WallkilnApp {
             selected: None,
             settings_open: false,
             sound_outputs: Vec::new(),
+            found: Default::default(),
             running: Vec::new(),
             playlist: Vec::new(),
             night_playlist: Vec::new(),
@@ -937,6 +943,7 @@ impl WallkilnApp {
                 Err(e) => self.status_msg = tf!("Failed: {e}", e = format!("{e:#}")),
             },
             Picked::Named(n) => self.toggle_named(n, &path),
+            Picked::Lights => self.toggle_lights(&path),
             Picked::Remove => self.remove_selected(),
         }
     }
@@ -1307,6 +1314,7 @@ impl WallkilnApp {
                 self.settings_open = !self.settings_open;
                 if self.settings_open {
                     self.sound_outputs = crate::plasma::sound_outputs();
+                    self.found = lights::Found::now();
                     self.running = crate::programs::running();
                 }
             }
@@ -1409,9 +1417,14 @@ impl WallkilnApp {
                 if response.secondary_clicked() {
                     self.selected = Some(idx);
                 }
-                if let Some(picked) =
-                    entry_menu(&response, self.library[idx].editable, self.lists_of(idx), self.has_night(), &self.named_of(idx))
-                {
+                if let Some(picked) = entry_menu(
+                    &response,
+                    self.library[idx].editable,
+                    self.lists_of(idx),
+                    self.has_night(),
+                    self.lights_of(idx, ui),
+                    &self.named_of(idx),
+                ) {
                     picked_in_menu = Some((idx, picked));
                 }
                 if response.double_clicked() {
@@ -1645,6 +1658,7 @@ impl WallkilnApp {
                             self.library[idx].editable,
                             self.lists_of(idx),
                             self.has_night(),
+                            self.lights_of(idx, ui),
                             &self.named_of(idx),
                         ) {
                             picked_in_menu = Some((idx, picked));
@@ -1853,11 +1867,7 @@ impl WallkilnApp {
 
                     self.draw_programs_row(ui);
 
-                    ui.label(t!("Lights follow the wallpaper:")).on_hover_text(t!(
-                        "Web wallpapers made for it colour the lights of the keyboard, the mouse and the case. Needs the OpenRGB program running with its SDK server on. Takes effect when a wallpaper is applied again"
-                    ));
-                    ui.checkbox(&mut self.state.settings.lights, "");
-                    ui.end_row();
+                    self.draw_lights_rows(ui);
 
                     ui.label(t!("Scene smoothness:"));
                     ui.horizontal(|ui| {
@@ -2636,6 +2646,7 @@ fn load_gui_state() -> GuiState {
         if crate::config::Config::system_path().exists() {
             state.settings.sound = cfg.sound;
         }
+        state.settings.extras = lights::Extras::of(&cfg);
         state.settings.playlist_minutes = cfg.playlist.minutes;
         state.settings.playlist_shuffle = cfg.playlist.shuffle;
         state.settings.daynight = cfg.playlist.daynight;
@@ -2704,7 +2715,9 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.playlist.minutes = settings.playlist_minutes;
         cfg.playlist.shuffle = settings.playlist_shuffle;
         cfg.playlist.daynight = settings.daynight.clone();
+        let lit = cfg.lights != settings.lights;
         cfg.lights = settings.lights;
+        settings.extras.put(&mut cfg);
         let looks = cfg.transition != settings.transition || cfg.transition_ms != settings.transition_ms;
         cfg.transition = settings.transition.clone();
         cfg.transition_ms = settings.transition_ms;
@@ -2732,6 +2745,11 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         if looks {
             if let Err(e) = crate::plasma::set_looks() {
                 log::warn!("the transition cannot be changed: {e:#}");
+            }
+        }
+        if lit {
+            if let Err(e) = crate::plasma::set_lights() {
+                log::warn!("the lights cannot be changed: {e:#}");
             }
         }
         // Wallpapers already shown change without another Apply.
@@ -2918,15 +2936,24 @@ enum Picked {
     Playlist,
     /// The same with the one for the night.
     NightPlaylist,
+    /// Whether it colours the lights.
+    Lights,
     /// The same with a named one, by its number.
     Named(usize),
     Remove,
 }
 
 /// The menu the right button opens on a wallpaper, and what was picked in it.
-/// `lists` says whether it is in the playlist and in the one for the night, `night` whether there is one, `named`
-/// the further playlists.
-fn entry_menu(response: &egui::Response, editable: bool, lists: [bool; 2], night: bool, named: &[(String, bool)]) -> Option<Picked> {
+/// `lists` says whether it is in the playlist and in the one for the night, `night` whether there is one,
+/// `lights` whether it colours the lights while those follow wallpapers, `named` the further playlists.
+fn entry_menu(
+    response: &egui::Response,
+    editable: bool,
+    lists: [bool; 2],
+    night: bool,
+    lights: Option<bool>,
+    named: &[(String, bool)],
+) -> Option<Picked> {
     let mut picked = None;
     response.context_menu(|ui| {
         let playlist = match (night, lists[0]) {
@@ -2942,6 +2969,7 @@ fn entry_menu(response: &egui::Response, editable: bool, lists: [bool; 2], night
             (Picked::Rename, t!("Rename"), true),
             (Picked::Playlist, playlist, true),
             (Picked::NightPlaylist, nightly, night),
+            (Picked::Lights, if lights == Some(true) { t!("Keep from the lights") } else { t!("Colour the lights") }, lights.is_some()),
         ];
         for (line, text, shown) in lines {
             if shown && ui.button(text).clicked() {

@@ -115,6 +115,11 @@ pub fn set_looks() -> Result<()> {
     Ok(())
 }
 
+/// The tray reads the lights from the settings file itself.
+pub fn set_lights() -> Result<()> {
+    Ok(())
+}
+
 /// The tray process reads the user's pause from the settings itself.
 pub fn set_paused(_paused: bool) -> Result<()> {
     Ok(())

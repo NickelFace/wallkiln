@@ -32,6 +32,7 @@ use std::time::{Duration, Instant, SystemTime};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -175,6 +176,17 @@ pub enum Show {
 }
 
 impl Show {
+    /// Whether it is a wallpaper that leaves the lights alone.
+    fn leaves_lights(&self, off: &[PathBuf]) -> bool {
+        let paths: Vec<&PathBuf> = match self {
+            Show::File(file) => vec![file],
+            Show::Page { folders, scene, .. } => folders.iter().take(1).chain(scene).collect(),
+            Show::Live { live, .. } => vec![live],
+            Show::Scene { scene, file } => vec![scene, file],
+        };
+        paths.into_iter().any(|p| crate::led::left_alone(off, p))
+    }
+
     /// Whether what it shows is still there.
     fn there(&self) -> bool {
         match self {
@@ -1317,6 +1329,8 @@ struct Host {
     /// When no page has listened since then, the capture ends.
     heard: Instant,
     fed: Instant,
+    /// When the lights last got a picture of a scene or a video.
+    lit: Instant,
     /// What the media controls show, while a page listens to it.
     media: Option<crate::media::Media>,
     media_heard: Instant,
@@ -1584,6 +1598,7 @@ impl Host {
             }
         }
         self.feed_audio(now);
+        self.feed_lights(now);
         self.feed_media(now);
         self.feed_system(now);
     }
@@ -1644,6 +1659,31 @@ impl Host {
         }
     }
 
+    /// Colour the lights from the scene or video of the screen chosen for that, ten times a second. A
+    /// page that colours them itself is left to do it.
+    fn feed_lights(&mut self, now: Instant) {
+        let config = &self.settings.config;
+        if !config.lights || now < self.lit + Duration::from_millis(100) {
+            return;
+        }
+        self.lit = now;
+        for slot in self.slots.iter().flatten() {
+            if let View::Web(web) = &slot.view {
+                web.leave_lights(slot.show.leaves_lights(&config.lights_off));
+            }
+        }
+        // One wallpaper over all monitors has one window.
+        let screen = if self.slots.len() == 1 { 0 } else { config.lights_screen as usize };
+        let Some(Some(slot)) = self.slots.get(screen) else { return };
+        let own = matches!(&slot.view, View::Web(web) if web.drives_lights());
+        if own || slot.paused || slot.show.leaves_lights(&config.lights_off) {
+            return;
+        }
+        if let Some(picture) = small_picture(slot.window.0, slot.rect.right - slot.rect.left, slot.rect.bottom - slot.rect.top) {
+            crate::win_web::light(picture);
+        }
+    }
+
     /// Give pages with an audio listener what the speakers play, 30 times a second.
     fn feed_audio(&mut self, now: Instant) {
         if now < self.fed + Duration::from_millis(33) {
@@ -1688,6 +1728,48 @@ impl Host {
             web.feed_audio(&text);
         }
     }
+}
+
+/// What the window of a wallpaper shows, as a picture for the lights. Windows draws the window,
+/// with what mpv or WebView2 has in it, into memory, and it is made small there.
+fn small_picture(window: HWND, width: i32, height: i32) -> Option<String> {
+    const WIDE: i32 = 32;
+    const HIGH: i32 = 18;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let mut pixels = vec![0u8; (WIDE * HIGH * 4) as usize];
+    // SAFETY: a window of this thread; every object made here is released here, and the buffer holds
+    // the 32-bit picture GetDIBits is asked for.
+    let read = unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let (whole, small) = (CreateCompatibleDC(screen), CreateCompatibleDC(screen));
+        let (all, little) = (CreateCompatibleBitmap(screen, width, height), CreateCompatibleBitmap(screen, WIDE, HIGH));
+        let before = (SelectObject(whole, all), SelectObject(small, little));
+        let mut read = 0;
+        if PrintWindow(window, whole, PW_RENDERFULLCONTENT) != 0 {
+            SetStretchBltMode(small, HALFTONE);
+            StretchBlt(small, 0, 0, WIDE, HIGH, whole, 0, 0, width, height, SRCCOPY);
+            SelectObject(small, before.1);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = WIDE;
+            // Rows from the top.
+            info.bmiHeader.biHeight = -HIGH;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            read = GetDIBits(screen, little, 0, HIGH as u32, pixels.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
+        }
+        SelectObject(whole, before.0);
+        SelectObject(small, before.1);
+        DeleteObject(all);
+        DeleteObject(little);
+        DeleteDC(whole);
+        DeleteDC(small);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        read
+    };
+    (read == HIGH).then(|| crate::led::line_of(WIDE as usize, HIGH as usize, &pixels))
 }
 
 // ── Tray icon ─────────────────────────────────────────────────────────────────
@@ -1752,6 +1834,7 @@ pub fn run_host() -> Result<()> {
         heard: Instant::now(),
         fed: Instant::now(),
         media: None,
+        lit: Instant::now(),
         media_heard: Instant::now(),
         media_fed: Instant::now(),
         load: None,
