@@ -243,6 +243,68 @@ vec4 we_pow(float a, vec4 b) { return pow(vec4(a), b); }
 #define inverse we_inverse
 ";
 
+/// Wallpaper Engine gives both shaders what the vertex shader says of a varying. So the fragment shader may say less and
+/// still read `.zw`, or write a part after the name (`varying vec4 v_Size.xy;`), which means nothing. Long lists of
+/// pairs need more room than some drivers have: two pairs share one place.
+fn varyings_agreed(vert: &str, frag: &str) -> (String, String) {
+    let declared = |line: &str| {
+        let (kind, name) = line.trim_start().strip_prefix("varying ")?.split(';').next()?.trim().split_once(' ')?;
+        Some((kind.to_owned(), name.trim().to_owned()))
+    };
+    let size = |kind: &str| ["float", "vec2", "vec3", "vec4"].iter().position(|k| *k == kind);
+    let given: HashMap<String, String> = vert.lines().filter_map(declared).map(|(kind, name)| (name, kind)).collect();
+    // Whether the shader reads a part that a vector of `n + 1` numbers does not have.
+    let reads_beyond = |name: &str, n: usize| {
+        frag.match_indices(name).any(|(at, _)| {
+            let own = frag[..at].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            let Some(parts) = frag[at + name.len()..].strip_prefix('.').filter(|_| own) else { return false };
+            let parts = parts.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
+            parts.chars().any(|c| "xyzw".find(c).or_else(|| "rgba".find(c)).is_some_and(|i| i > n))
+        })
+    };
+    let frag: String = frag
+        .lines()
+        .map(|line| {
+            let Some((kind, name)) = declared(line) else { return format!("{line}\n") };
+            let bare = name.split('.').next().unwrap_or("").trim();
+            let wider = given.get(bare).filter(|g| size(g) > size(&kind) && size(&kind).is_some_and(|n| reads_beyond(bare, n)));
+            match wider {
+                Some(wider) => format!("varying {wider} {bare};\n"),
+                None if bare != name => format!("varying {kind} {bare};\n"),
+                None => format!("{line}\n"),
+            }
+        })
+        .collect();
+    // So many places of four numbers there are at least in OpenGL 3, with some left for the rest.
+    const ROOM: usize = 12;
+    let (mut vert, mut frag) = (vert.to_owned(), frag);
+    let lists = given.iter().filter(|(_, kind)| *kind == "vec2").filter_map(|(name, _)| {
+        let (bare, count) = name.strip_suffix(']')?.split_once('[')?;
+        Some((name, bare.trim(), count.trim().parse::<usize>().ok().filter(|n| *n > ROOM && *n < 1000)?))
+    });
+    for (name, bare, count) in lists {
+        let (line, places, last) = (format!("varying vec2 {name};"), count.div_ceil(2), count - 1);
+        let (Some(end), Some(start)) = (vert.rfind('}'), frag.find("void main(").and_then(|m| Some(m + frag[m..].find('{')? + 1))) else {
+            continue;
+        };
+        if !vert.contains(&line) || !frag.contains(&line) {
+            continue;
+        }
+        let pack = format!(
+            "for (int we_i = 0; we_i < {places}; we_i++) {{ we_{bare}[we_i] = vec4({bare}[we_i * 2], {bare}[min(we_i * 2 + 1, {last})]); }}\n"
+        );
+        let unpack = format!(
+            "\nfor (int we_i = 0; we_i < {count}; we_i++) {{ {bare}[we_i] = we_i % 2 == 0 ? we_{bare}[we_i / 2].xy : we_{bare}[we_i / 2].zw; }}\n"
+        );
+        vert.insert_str(end, &pack);
+        frag.insert_str(start, &unpack);
+        let both = format!("varying vec4 we_{bare}[{places}];\nvec2 {bare}[{count}];");
+        vert = vert.replacen(&line, &both, 1);
+        frag = frag.replacen(&line, &both, 1);
+    }
+    (vert, frag)
+}
+
 /// A fragment shader may take fewer numbers of a varying than the vertex shader gives.
 fn narrow_varyings(vert: &str, frag: &str) -> (String, String) {
     let varying = |line: &str| {
@@ -1710,6 +1772,7 @@ impl Loader {
         let program = self.gpu.program(&format!("{head}{vert}"), &format!("{head}{lamps}{frag}")).or_else(|strict| {
             let lamps = |src: &str| if src.contains("gl_FragColor") { lamps.clone() } else { String::new() };
             let lenient = |src: &str| format!("{head}{}{LENIENT}{}", lamps(src), arguments_converted(&samplers_first(&converted(src))));
+            let (vert, frag) = varyings_agreed(&vert, &frag);
             let (vert, frag) = narrow_varyings(&vert, &frag);
             let frag = varyings_owned(&frag);
             self.gpu.program(&lenient(&vert), &lenient(&frag)).or_else(|e| {
@@ -7806,6 +7869,26 @@ mod tests {
     }
 
     #[test]
+    fn both_shaders_agree_on_varyings() {
+        let vert = "varying vec4 v_A;\nvarying vec4 v_B;\nvarying vec4 v_C;\nvoid main() {}";
+        let frag = "varying vec2 v_A;\nvarying vec4 v_B.xy; // size\nvarying vec2 v_C;\nvoid main() { v_A.zw; v_B.xy; v_C.xy; xv_C.zw; }";
+        let (same, got) = varyings_agreed(vert, frag);
+        assert_eq!(same, vert);
+        assert!(got.starts_with("varying vec4 v_A;\nvarying vec4 v_B;\nvarying vec2 v_C;\n"), "{got}");
+        // 49 pairs in 25 places.
+        let list = "varying vec2 v_K[49];\nvoid main() { v_K[3]; }\n";
+        let (vert, frag) = varyings_agreed(list, list);
+        for s in [&vert, &frag] {
+            assert!(s.starts_with("varying vec4 we_v_K[25];\nvec2 v_K[49];\n"), "{s}");
+            crate::cast::strict(&format!("#version 130\n{s}")).unwrap();
+        }
+        assert!(vert.find("we_v_K[we_i] =").unwrap() > vert.find("v_K[3]").unwrap());
+        assert!(frag.find("= we_i % 2").unwrap() < frag.find("v_K[3]").unwrap());
+        let few = "varying vec2 v_K[9];\nvoid main() {}\n";
+        assert_eq!(varyings_agreed(few, few).1, few);
+    }
+
+    #[test]
     fn a_fragment_shader_may_take_part_of_a_varying() {
         let (vert, frag) = narrow_varyings("varying vec4 v_A;\nvarying vec2 v_B;\n", "varying vec2 v_A; // two\nvarying vec2 v_B;\n");
         assert_eq!(vert, "#define v_A we_v_A\nvarying vec4 v_A;\nvarying vec2 v_B;\n");
@@ -7861,6 +7944,7 @@ mod tests {
         assert_eq!(uses(&dir, &Default::default()), only(&[0, 22, 24]));
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
         for (general, object, new) in [
+        use super::varyings_agreed;
             ("{}", r#"{"path": {"points": [{"position": "0 0"}]}}"#, false),
             ("{}", r#"{"path": {"points": [{"position": {"animation": {}, "value": "0 0"}}]}}"#, true),
             ("{}", r#"{"pathdeform": true}"#, true),
