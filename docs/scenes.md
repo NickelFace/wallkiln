@@ -10,7 +10,7 @@ Engine and without Steam. This page says what a scene can use, and how sure we a
 - [How a scene gets on the screen](#how-a-scene-gets-on-the-screen)
 - [Looking at a scene first](#looking-at-a-scene-first)
 - [What works](#what-works): [pictures and effects](#pictures-and-effects), [glow](#glow-bloom), [camera](#camera),
-  [puppets](#puppets), [particles](#particles), [paths](#paths), [animations](#animations), [texts](#texts), [videos and GIFs](#videos-and-gifs),
+  [variants of a texture](#variants-of-a-texture), [puppets](#puppets), [particles](#particles), [paths](#paths), [animations](#animations), [texts](#texts), [videos and GIFs](#videos-and-gifs),
   [3D models](#3d-models), [light](#light-shadows-and-fog), [scripts](#scripts), [colours](#colours-of-your-own), [sound](#sound)
 - [What was compared and what is a guess](#what-was-compared-and-what-is-a-guess)
 - [What is missing](#what-is-missing)
@@ -73,6 +73,12 @@ costs more.
 - Recorded flights of the camera in 3D scenes, one after the other, and the fade between them.
 - Cameras that are layers, in flat and 3D scenes: their place, turn, zoom, field of view and paths, played in order or at random.
 - The zoom of a flat scene.
+
+### Variants of a texture
+
+A texture can hold several versions of its picture, one for each value of a setting of the wallpaper, such as the colour of a
+character's clothes. WallKiln shows the one your settings ask for, and the usual picture when none does. A video inside a scene
+can have variants too. Change the setting and apply the wallpaper. `wallkiln check` names the settings that pick variants.
 
 ### Puppets
 
@@ -186,6 +192,8 @@ Scripts run in a sandbox without files and network, with limits on time and memo
 - change the settings of the scene: glow, colours, field of view, camera shake, parallax, fog, wind and gravity,
 - find an animation by its name, run it, and hear of its events (`getAnimation`, `animationEvent`),
 - follow the mouse and clicks, the sound, the time and the track that is playing,
+- hear of the end of an animation of bones, learn the program's language (`applyGeneralSettings`) and whether they run as the screensaver, and run the
+  functions of an effect (`executeMaterialFunction`),
 - keep values in `localStorage`.
 
 A script opens a program or a file only when you chose it in the settings of the wallpaper.
@@ -198,6 +206,10 @@ do not copy those of Wallpaper Engine. See [Colours of a scene](guide.md#colours
 ### Sound
 
 The sounds of a scene play when **Play sound** is on, also those that a script starts. Scenes that react to music follow what goes to the speakers.
+
+A sound of a 3D scene may be placed (**Spatialization**): it gets quieter with the distance from the camera and comes more from one side than the
+other. Such a scene is drawn live. On Linux this needs `mpv`, as the part that draws the scene plays these sounds itself; without it, or while the
+scene plays as a video, they sound as all others do.
 
 ## What was compared and what is a guess
 
@@ -212,6 +224,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Camera shake | How far one step of the setting moves the picture |
 | Wide glow on Ultra | Its strength, matched on frames of one scene |
 | Swinging bones | How strong gravity, wind and a push from a script are |
+| Placed sounds | How loud they are at a distance and on each side. Wallpaper Engine does not publish it; we do what the sound library it uses, miniaudio, does by default, and take a missing `attenuation` and `mindistance` as 1. In flat scenes sounds are not placed |
 | Particles | Values that a file leaves out, such as how close a flock keeps. Which setting in the file gives them the colours of a picture, and that these tint the particle's own colour |
 | Particles and pictures with bones | They pass through them. Wallpaper Engine says that they can hit boxes around the bones, but with the one picture with bones that we tried they passed through there too, in a flat scene. A wallpaper where they do not is needed |
 | Particles in 3D scenes | That those out of a picture or a path fly off to all sides; that an axis is counted in the system's own directions and is its upright one when the file has none; that they turn to where the camera looks, not each to the camera itself |
@@ -230,7 +243,8 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
 We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, with pictures
-standing in a 3D scene, with shared or linked animations, events or a day as the length, with camera flights that follow a shared clock, or with scripts that reach for bones or change the wind. These parts were seen only on scenes of our own. If a scene looks wrong, please
+standing in a 3D scene, with shared or linked animations, events or a day as the length, with camera flights that follow a shared clock, or with scripts that reach for bones or change the wind. These parts were seen only on scenes of our own.
+Variants of textures were seen in four wallpapers, but not compared with frames of Wallpaper Engine. If a scene looks wrong, please
 [open an issue](https://github.com/NickelFace/wallkiln/issues) and name it.
 
 On Windows scenes are drawn by the same code. Its build and tests run there for every change, but most of the newer parts have not been looked

@@ -160,7 +160,8 @@ pub fn use_live_module() -> Result<bool> {
 /// Draw a scene live. `false` when its video is the better choice: with
 /// sounds of its own that no script plays, those go on over the video.
 pub fn apply_live(folder: &Path, video: &Path, has_sound: bool) -> Result<bool> {
-    if has_sound && !crate::support::scripts_need_live(&crate::we::Settings::of(folder).0) {
+    let original = crate::we::Settings::of(folder).0;
+    if has_sound && !crate::support::scripts_need_live(&original) && !crate::support::places_sounds(&original) {
         return Ok(false);
     }
     show(Show::Live { live: real(folder)?, video: video.to_path_buf(), revision: 0, trying: false })?;
@@ -175,7 +176,10 @@ pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, liv
     let video = real(video)?;
     // Drawn live, a scene shows its clock itself, by its own scripts. One with
     // sounds stays a video, unless that would miss what its scripts do.
-    let scripted = live.is_some_and(|f| crate::support::scripts_need_live(&crate::we::Settings::of(f).0));
+    let scripted = live.is_some_and(|f| {
+        let original = crate::we::Settings::of(f).0;
+        crate::support::scripts_need_live(&original) || crate::support::places_sounds(&original)
+    });
     if (live.is_some() && (sound.is_none() || scripted)) || (overlay.is_none() && sound.is_none()) {
         let show_it = match live {
             Some(folder) => Show::Live { live: real(folder)?, video, revision: 0, trying: false },

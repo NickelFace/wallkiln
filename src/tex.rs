@@ -104,6 +104,8 @@ fn records(r: &mut Reader, count: u32) -> Result<Records> {
             out.conditions.push(Condition { name: name.to_owned(), value: c["condition"].clone(), record });
         }
     }
+    // Records without any condition say nothing about variants: such a texture is a video.
+    out.video |= count > 0 && out.conditions.is_empty();
     Ok(out)
 }
 

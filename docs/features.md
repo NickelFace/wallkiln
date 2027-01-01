@@ -135,6 +135,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Use:** **Settings → Play sound** and **Sound output**, and for each display its button in **Displays**. It is off at first.
 - **Example:** `wallkiln mute --toggle`
 - **Limits:** The sound of a video inside a scene is not played.
+- **Placed sounds:** Sounds of 3D scenes come from where they are. On Linux this needs `mpv`.
 - **Linux and Windows:** Sounds that scripts of a scene play are heard on Windows from 0.22.0 on.
 
 ### Lights of the keyboard

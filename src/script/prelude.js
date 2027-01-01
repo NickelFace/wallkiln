@@ -51,6 +51,14 @@
                 ceil() { return this.map(Math.ceil); }
                 negate() { return this.map((x) => -x); }
                 reflect(normal) { return this.subtract(new C(normal).multiply(2 * this.dot(normal))); }
+                // As Wallpaper Engine's `baseclasses.js` does them.
+                clamp(lo, hi) { return this.map((x, i) => Math.max(read(lo, i), Math.min(read(hi, i), x))); }
+                fract() { return this.map((x) => x - Math.floor(x)); }
+                mod(v) { return this.map((x, i) => x - read(v, i) * Math.floor(x / read(v, i))); }
+                project(v) {
+                    const onto = new C(v), d = onto.lengthSqr();
+                    return d === 0 ? new C(0) : onto.multiply(this.dot(onto) / d);
+                }
                 toArray() { return axes.map((k) => this[k]); }
                 toString() { return axes.map((k) => this[k]).join(" "); }
             },
@@ -64,6 +72,25 @@
     const Vec3 = vector("Vec3", ["x", "y", "z"]);
     const Vec4 = vector("Vec4", ["x", "y", "z", "w"]);
     Vec2.prototype.perpendicular = function () { return new Vec2(-this.y, this.x); };
+    // Between two flat vectors the angle has a sign, between others it has not.
+    Vec2.prototype.angleBetween = function (v) { return Math.atan2(this.x * v.y - this.y * v.x, this.x * v.x + this.y * v.y) * DEG; };
+    Vec3.prototype.angleBetween = function (v) {
+        const d = Math.sqrt(this.lengthSqr() * new Vec3(v).lengthSqr());
+        return d === 0 ? 0 : Math.acos(Math.max(-1, Math.min(1, this.dot(v) / d))) * DEG;
+    };
+    Vec3.prototype.refract = function (normal, eta) {
+        const n = new Vec3(normal), along = n.dot(this), k = 1 - eta * eta * (1 - along * along);
+        return k < 0 ? new Vec3(0) : this.multiply(eta).subtract(n.multiply(eta * along + Math.sqrt(k)));
+    };
+    // `theta` is the angle from +Y, `phi` the one around it, both in degrees.
+    Vec3.prototype.toSpherical = function () {
+        const r = this.length();
+        return r === 0 ? new Vec3(0) : new Vec3(r, Math.acos(this.y / r) * DEG, Math.atan2(this.z, this.x) * DEG);
+    };
+    Vec3.fromSpherical = (r, theta, phi) => {
+        const t = theta / DEG, p = phi / DEG, side = r * Math.sin(t);
+        return new Vec3(side * Math.cos(p), r * Math.cos(t), side * Math.sin(p));
+    };
     Vec3.prototype.cross = function (v) {
         return new Vec3(this.y * v.z - this.z * v.y, this.z * v.x - this.x * v.z, this.x * v.y - this.y * v.x);
     };
@@ -575,12 +602,13 @@
             Object.defineProperties(this, {
                 _animation: { value: animation }, _additive: { value: value("additive", false) === true }, _once: { value: once },
                 _fade: { value: [value("blendin", false), value("blendout", false)].map((on) => (on === true ? +value("blendtime", 0.5) : 0)) },
-                _now: { value: { at: 0, playing: true, end: null } },
+                _now: { value: { at: 0, playing: true, end: null, ended: [] } },
                 fps: { value: animation.fps, enumerable: true }, frameCount: { value: animation.frames, enumerable: true },
                 duration: { value: animation.frames / animation.fps, enumerable: true },
             });
         }
         get _ends() { return this._once || this._animation.mode === "single"; }
+        addEndedCallback(f) { if (typeof f === "function") this._now.ended.push(f); }
         play() {
             if (this._ends && this._now.at >= this.duration) this._now.at = 0;
             this._now.playing = true;
@@ -606,8 +634,16 @@
         _step(dt) {
             const now = this._now;
             if (!now.playing) return;
+            const before = now.at;
             now.at += dt * this.rate;
-            if (this._ends && now.at >= this.duration) [now.at, now.playing] = [this.duration, false];
+            let ended = false;
+            if (this._ends && now.at >= this.duration) [now.at, now.playing, ended] = [this.duration, false, true];
+            // One that goes round ends each time it comes to an end of its frames, whichever way it goes.
+            else if (!this._ends) ended = Math.floor(now.at / this.duration) !== Math.floor(before / this.duration);
+            if (!ended) return;
+            for (const f of now.ended.slice()) {
+                try { f(); } catch (e) { emit("log", `end of an animation: ${e}`); }
+            }
         }
         _said() {
             const now = this._now, [into, out] = this._fade;
@@ -652,7 +688,9 @@
             const animation = this.animation(o.animation);
             if (!animation) return null;
             const made = new AnimationLayer(this, animation, o, once);
-            this.plays.push(made);
+            // Behind the opaque layers and in front of the first one that only adds.
+            const first = plain(o.autosort) === true ? this.plays.findIndex((p) => p._additive) : -1;
+            this.plays.splice(first < 0 ? this.plays.length : first, 0, made);
             return made;
         }
         step(dt, pose) {
@@ -696,6 +734,9 @@
         horizontalalign: (v) => (typeof v === "string" ? v : undefined),
         verticalalign: (v) => (typeof v === "string" ? v : undefined),
         volume: (v) => (Number.isFinite(v) ? +v : undefined),
+        // How a sound of a 3D scene fades with the distance.
+        attenuation: (v) => (Number.isFinite(v) && v >= 0 ? +v : undefined),
+        mindistance: (v) => (Number.isFinite(v) && v >= 0 ? +v : undefined),
         solid: (v) => (typeof v === "boolean" ? v : undefined),
         // Curves it follows or lies along.
         pathfollow: (v) => (typeof v === "boolean" ? v : undefined),
@@ -708,7 +749,7 @@
     const DEFAULTS = { pathfollow: false, pathalign: false, pathprogress: 0, pathdeform: false, pathdeformmode: 0, pathdeformorientation: 0,
         pathdeformprogress: 0, pathdeformwidth: 0, pathdeformlength: 0, pathdeformfeather: 0,
         visible: true, alpha: 1, brightness: 1, pointsize: 32, colorBlendMode: 0, text: "", font: "",
-        alignment: "center", horizontalalign: "center", verticalalign: "center", volume: 1, solid: true };
+        alignment: "center", horizontalalign: "center", verticalalign: "center", volume: 1, attenuation: 1, mindistance: 1, solid: true };
 
     // What only texts have. The usual values are those of `text::Looks`.
     const flag = (v) => (typeof v === "boolean" ? v : undefined);
@@ -1226,6 +1267,8 @@
             emit("effect", this._layer.id, this._index, v);
         }
         getMaterialCount() { return (this._object.passes || []).length; }
+        // One of the `functions` of the effect's file.
+        executeMaterialFunction(name) { emit("function", this._layer.id, this._index, String(name)); }
         // In every pass that has it.
         setMaterialProperty(name, value) {
             for (let i = 0; i < this.getMaterialCount(); i++) {
@@ -1312,6 +1355,8 @@
         return at < 0 ? undefined : at + (index === IScene.AFTER ? 1 : 0);
     }
     let making = 0; // layers whose scripts make layers whose scripts...
+    // The settings of the program that scripts hear of: its language.
+    const generalSettings = () => ({ language: host.language || "en-us" });
     function addLayers(objects, at) {
         if (making >= 16) throw new Error("layers make each other without end");
         const made = objects.map(layerOf), last = at >= layers.length;
@@ -1329,6 +1374,7 @@
             for (const s of scripts.filter((s) => !known.has(s))) {
                 give(s, "init");
                 call(s, "applyUserProperties", engine.userProperties);
+                call(s, "applyGeneralSettings", generalSettings());
             }
         } finally {
             making--;
@@ -1607,6 +1653,8 @@
     }
 
     const buffers = [];
+    // Whether the picture is shown as the screensaver.
+    let screensaver = false;
     const engine = {
         frametime: 0,
         runtime: 0,
@@ -1636,7 +1684,7 @@
         isDesktopDevice: () => true,
         isMobileDevice: () => false,
         isWallpaper: () => true,
-        isScreensaver: () => false,
+        isScreensaver: () => screensaver,
         isRunningInEditor: () => false,
         isPortrait: () => host.canvas[1] > host.canvas[0],
         isLandscape: () => host.canvas[0] >= host.canvas[1],
@@ -1910,6 +1958,7 @@
             engine.userProperties[k] = typeof v === "string" && color.test(v) ? new Vec3(v) : v;
         }
         if (typeof host.clock === "number") fakeClock(host.clock);
+        screensaver = host.screensaver === true;
         lookAtTheClock();
         Object.assign(global, { Vec2, Vec3, Vec4, Mat3, Mat4, MediaPlaybackEvent, engine, input, shared, localStorage, console, thisScene: scene,
             IScene, IModelData, IEngineAnimationOptions, ICamera, CameraEvent, AnimationEvent });
@@ -1940,6 +1989,7 @@
         // script has been loaded before the first `init`.
         for (const s of scripts.slice()) give(s, "init");
         for (const s of scripts.slice()) call(s, "applyUserProperties", engine.userProperties);
+        for (const s of scripts.slice()) call(s, "applyGeneralSettings", generalSettings());
         stepCameras(0);
         puppets.forEach((p) => p.tell());
         tellPaths();
@@ -1951,6 +2001,7 @@
         picture++;
         engine.frametime = now.dt;
         engine.runtime = now.time;
+        screensaver = now.screensaver === true;
         lookAtTheClock();
         if (now.audio) {
             for (const b of buffers) {

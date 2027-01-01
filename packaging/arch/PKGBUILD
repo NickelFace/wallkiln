@@ -14,6 +14,7 @@ depends=('gcc-libs' 'glibc' 'libglvnd' 'qt6-base' 'qt6-declarative' 'qt6-multime
          'ffmpeg' 'plasma-workspace' 'plasma5support')
 optdepends=('qt6-webengine: web wallpapers'
             'libpulse: sound outputs and scenes that react to sound'
+            'mpv: placed sounds of 3D scenes'
             'zip: export'
             'unzip: import of ZIP archives'
             'kdialog: file dialogs'
