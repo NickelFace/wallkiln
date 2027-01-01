@@ -121,6 +121,15 @@ impl Reader<'_> {
         Ok(u32::from_le_bytes(self.bytes(4)?.try_into()?))
     }
 
+    pub fn u16(&mut self) -> Result<u16> {
+        Ok(u16::from_le_bytes(self.bytes(2)?.try_into()?))
+    }
+
+    /// One byte that says whether something follows.
+    pub fn flag(&mut self) -> Result<bool> {
+        Ok(self.bytes(1)?[0] != 0)
+    }
+
     pub fn text(&mut self) -> Result<String> {
         let rest = &self.data[self.at..];
         let end = rest.iter().position(|&b| b == 0).context("unterminated name in the model file")?;

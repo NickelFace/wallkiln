@@ -54,7 +54,7 @@ struct Animation {
     frames: u32,
     /// For each bone, its pose in every frame, and mostly in the one after the last.
     tracks: Vec<Vec<Pose>>,
-    /// For each limb, the point it reaches for, seen from the whole.
+    /// The same for each point of `Skeleton::goals`, seen from the whole.
     goals: Vec<Vec<Pose>>,
     /// Frames at which scripts hear a name.
     events: Vec<(f32, String)>,
@@ -76,10 +76,21 @@ pub struct Skeleton {
     /// How bones swing by themselves, in a picture and in space.
     pub swings: Vec<Option<Swing>>,
     pub sways: Vec<Option<Sway>>,
-    /// The last bones of limbs that reach for a point, and how many bones above take part.
-    limbs: Vec<(usize, usize)>,
+    /// The points that limbs reach for or bend to, where they are while nothing moves them.
+    goals: Vec<Pose>,
+    limbs: Vec<Limb>,
     /// Some limbs have no point to reach for: they only follow the others here.
     pub chains: bool,
+}
+
+/// Bones in a row that bend so that the last one gets to a point.
+struct Limb {
+    bones: Vec<usize>,
+    /// The places of that point and of the one that says which way it bends among `Skeleton::goals`.
+    goal: usize,
+    hint: Option<usize>,
+    /// Turns the last bone to the point once it is out of reach, all the way from this far on.
+    turns: Option<f32>,
 }
 
 /// What a script does with the bones of a layer.
@@ -278,7 +289,7 @@ fn track(r: &mut Reader) -> Result<Vec<Pose>> {
 
 /// One animation, if a whole one for `bones` bones begins here. `before` are those already read: an animation cut out of one
 /// of them may have no poses of its own.
-fn animation(r: &mut Reader, version: u32, bones: usize, limbs: &[(usize, usize)], before: &[Animation]) -> Result<Animation> {
+fn animation(r: &mut Reader, version: u32, bones: usize, goals: usize, before: &[Animation]) -> Result<Animation> {
     let id = r.u32()?;
     r.u32()?;
     let name = r.text()?;
@@ -304,7 +315,7 @@ fn animation(r: &mut Reader, version: u32, bones: usize, limbs: &[(usize, usize)
         return Ok(made);
     }
     let from = r.at;
-    if let Err(err) = tail(r, &mut made, version, cut, limbs, before) {
+    if let Err(err) = tail(r, &mut made, version, cut, goals, before) {
         // What it says of the bones is still good, and the next one is looked for.
         if made.tracks.is_empty() {
             return Err(err);
@@ -317,14 +328,11 @@ fn animation(r: &mut Reader, version: u32, bones: usize, limbs: &[(usize, usize)
 }
 
 /// What follows the poses of the bones in an animation of a newer file.
-fn tail(r: &mut Reader, made: &mut Animation, version: u32, cut: bool, limbs: &[(usize, usize)], before: &[Animation]) -> Result<()> {
+fn tail(r: &mut Reader, made: &mut Animation, version: u32, cut: bool, goals: usize, before: &[Animation]) -> Result<()> {
     let bones = made.tracks.len();
-    // For limbs that bend in one place where the bend points, then for each where it ends.
+    // For the points that limbs go by.
     if bones > 0 {
-        for _ in limbs.iter().filter(|l| l.1 == 2) {
-            track(r)?;
-        }
-        made.goals = limbs.iter().map(|_| track(r)).collect::<Result<_>>()?;
+        made.goals = (0..goals).map(|_| track(r)).collect::<Result<_>>()?;
     }
     r.u32()?;
     let skip = |r: &mut Reader, count: usize, before: usize| -> Result<()> {
@@ -427,7 +435,7 @@ impl Skeleton {
         }
         let (mut names, mut parents) = (Vec::new(), Vec::new());
         let mut bound = Vec::new();
-        let (mut swings, mut sways, mut limbs) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut swings, mut sways, mut turns) = (Vec::new(), Vec::new(), Vec::new());
         for i in 0..count {
             names.push(r.text()?);
             r.u32()?;
@@ -439,19 +447,27 @@ impl Skeleton {
             let settings: Value = serde_json::from_str(&r.text()?).unwrap_or_default();
             swings.push(Swing::of(&settings));
             sways.push(Sway::of(&settings));
-            if settings["ik"] == true {
-                limbs.push((i, settings["ikd"].as_u64().unwrap_or(2).clamp(1, 64) as usize));
-            }
+            turns.push((settings["ikr"] == true).then(|| settings["ikrd"].as_f64().unwrap_or(25.0) as f32));
             parents.push(match parent {
                 p if p < i => Some(p),
                 0xffff_ffff => None,
                 _ => bail!("a bone comes before its parent"),
             });
         }
+        // Older files end here.
+        let goals = goals(&mut r, count).unwrap_or_else(|_| {
+            r.at = end;
+            Vec::new()
+        });
         // Newer files may say where the bones rest, if not where the picture was bound to them.
-        let has_rest = r.bytes(3).is_ok_and(|b| b[2] == 1);
+        let has_rest = r.flag().unwrap_or(false);
         let rest = if has_rest { (0..count).map(|_| floats::<16>(&mut r)).collect::<Result<_>>()? } else { bound.clone() };
         let bound = whole(&parents, &bound);
+        let limbs = if r.at < end { limbs(&mut r, &parents, &turns, &goals) } else { Ok(Vec::new()) };
+        let limbs = limbs.unwrap_or_else(|err| {
+            log::warn!("limbs: {err:#}");
+            Vec::new()
+        });
         let bones: Vec<Bone> = (names.into_iter().enumerate())
             .map(|(i, name)| Bone { name, parent: parents[i], unbind: model::inverse(&bound[i]), rest: pose(&rest[i]) })
             .collect();
@@ -464,7 +480,7 @@ impl Skeleton {
             while animations.len() < wanted && r.at < end {
                 // Events and more follow each one, as many bytes as its version likes.
                 let from = r.at;
-                match animation(&mut r, version, count, &limbs, &animations) {
+                match animation(&mut r, version, count, goals.len(), &animations) {
                     Ok(a) => animations.push(a),
                     Err(_) => r.at = from + 1,
                 }
@@ -478,7 +494,7 @@ impl Skeleton {
             None => Vec::new(),
         };
         let chains = !limbs.is_empty() && animations.iter().any(|a| a.goals.is_empty());
-        Ok(Some(Skeleton { bones, animations, hooks, swings, sways, limbs, chains }))
+        Ok(Some(Skeleton { bones, animations, hooks, swings, sways, goals: goals.into_iter().map(|g| g.2).collect(), limbs, chains }))
     }
 
     pub fn parents(&self) -> Vec<Option<usize>> {
@@ -556,25 +572,25 @@ impl Skeleton {
             matrix(&now)
         });
         let mut own: Vec<Mat> = poses.collect();
-        for (n, limb) in self.limbs.iter().enumerate() {
-            let goals = plays.iter().filter_map(|(p, a)| Some((p, a.at(a.goals.get(n)?, p.time(time)))));
-            let goals: Vec<_> = goals.collect();
-            if goals.is_empty() {
-                continue;
-            }
-            let rest = self.placed(limb.0, |i| matrix(&self.bones[i].rest));
-            let rest: Pose = std::array::from_fn(|i| if i < 3 { rest[12 + i] } else { 0.0 });
-            let goal = goals.iter().fold(
-                rest,
-                |now, (p, there)| {
-                    if p.additive {
-                        added(&now, &rest, there, p.blend)
-                    } else {
-                        between(&now, there, p.blend)
-                    }
-                },
-            );
-            self.reach(&mut own, *limb, [goal[0], goal[1], goal[2]]);
+        for limb in &self.limbs {
+            let point = |n: usize| {
+                let rest = self.goals[n];
+                let mut there = plays.iter().filter_map(|(p, a)| Some((p, a.at(a.goals.get(n)?, p.time(time))))).peekable();
+                there.peek()?;
+                Some(there.fold(
+                    rest,
+                    |now, (p, there)| {
+                        if p.additive {
+                            added(&now, &rest, &there, p.blend)
+                        } else {
+                            between(&now, &there, p.blend)
+                        }
+                    },
+                ))
+            };
+            let Some(goal) = point(limb.goal) else { continue };
+            let hint = limb.hint.and_then(point).map(|h| [h[0], h[1], h[2]]);
+            self.reach(&mut own, limb, &goal, hint);
         }
         own
     }
@@ -585,14 +601,11 @@ impl Skeleton {
         above.fold(own(bone), |m, p| model::mul(&own(p), &m))
     }
 
-    /// Turn the bones above `end` so that it gets to `goal`, as far as they are long enough. They bend to the side they are
-    /// bent to already; the point that says which side is not asked.
-    fn reach(&self, own: &mut [Mat], (end, deep): (usize, usize), goal: [f32; 3]) {
-        let mut chain: Vec<usize> = std::iter::successors(Some(end), |b| self.bones[*b].parent).take(deep + 1).collect();
-        chain.reverse();
-        if chain.len() < 2 {
-            return;
-        }
+    /// Turn the bones of a limb so that the last one gets to `goal`, as far as they are long enough, and is turned as `goal` is.
+    /// They bend to the side where `hint` is, or else to the one they are bent to already.
+    fn reach(&self, own: &mut [Mat], limb: &Limb, goal: &Pose, hint: Option<[f32; 3]>) {
+        let chain = &limb.bones;
+        let (mut end, goal) = (*goal, [goal[0], goal[1], goal[2]]);
         let place = |own: &[Mat], b: usize| {
             let m = self.placed(b, |i| own[i]);
             [m[12], m[13], m[14]]
@@ -605,11 +618,13 @@ impl Skeleton {
         let joints: Vec<[f32; 3]> = chain.iter().map(|b| place(own, *b)).collect();
         let long: Vec<f32> = joints.windows(2).map(|j| far(j[0], j[1])).collect();
         let (all, root) = (long.iter().sum::<f32>(), joints[0]);
-        if far(joints[joints.len() - 1], goal) < all * 1e-5 {
-            return;
+        // A limb that is straight has no side yet.
+        let mut to = joints;
+        if let Some(hint) = hint {
+            let count = to.len();
+            to[1..count - 1].iter_mut().for_each(|j| *j = std::array::from_fn(|i| j[i] + (hint[i] - j[i]) * 1e-3));
         }
         // From the end to the root and back, pulling every joint to the next one.
-        let mut to = joints;
         let pulled = |from: [f32; 3], joint: [f32; 3], long: f32| {
             let way = less(joint, from);
             let k = long / model::dot(way, way).sqrt().max(1e-9);
@@ -622,6 +637,20 @@ impl Skeleton {
             (0..long.len()).for_each(|i| to[i + 1] = pulled(to[i], to[i + 1], long[i]));
             if far(to[long.len()], goal) < all * 1e-4 {
                 break;
+            }
+        }
+        // Turned over when they bend away from the point that says where to. With more than two bones Wallpaper Engine gets there in
+        // another way: on the same side, but not as round.
+        let line = less(goal, root);
+        let straight = model::dot(line, line).max(1e-12);
+        let along = |v: [f32; 3]| model::dot(v, line) / straight;
+        if let Some(hint) = hint.map(|h| less(h, root)) {
+            let aside: [f32; 3] = std::array::from_fn(|i| hint[i] - along(hint) * line[i]);
+            if to[1..long.len()].iter().map(|j| model::dot(less(*j, root), aside)).sum::<f32>() < 0.0 {
+                for j in &mut to[1..long.len()] {
+                    let v = less(*j, root);
+                    *j = std::array::from_fn(|i| root[i] + 2.0 * along(v) * line[i] - v[i]);
+                }
             }
         }
         for (i, bone) in chain[..chain.len() - 1].iter().enumerate() {
@@ -640,7 +669,67 @@ impl Skeleton {
             let [x, y, z] = angles_of(q.map(|v| v / size));
             own[*bone] = model::mul(&own[*bone], &model::rotate(x, y, z));
         }
+        let [.., above, last] = chain[..] else { return };
+        // The first unit does not count.
+        let beyond = straight.sqrt() - all - 1.0;
+        if let Some(over) = limb.turns.filter(|_| lies(&end) && beyond > 0.0) {
+            end[5] += turn(end[5], line[1].atan2(line[0])) * (beyond / over.max(1e-6)).min(1.0);
+        }
+        // It keeps its place and its size.
+        let over = self.placed(above, |i| own[i]);
+        let now = pose(&model::mul(&over, &own[last]));
+        let then = [now[0], now[1], now[2], end[3], end[4], end[5], now[6], now[7], now[8]];
+        own[last] = model::mul(&model::inverse(&over), &matrix(&then));
     }
+}
+
+/// The points that limbs go by: how many, then for each a name, the bone it is for, whether it says where that bone goes (0) or
+/// which way the bones above it bend (1), and where it is.
+fn goals(r: &mut Reader, bones: usize) -> Result<Vec<(usize, u32, Pose)>> {
+    let count = r.u16()?;
+    let goal = |_| {
+        r.text()?;
+        let (bone, kind) = (r.u32()? as usize, r.u32()?);
+        if bone >= bones {
+            bail!("a limb ends in a bone that is not there");
+        }
+        Ok((bone, kind, pose(&floats::<16>(r)?)))
+    };
+    (0..count).map(goal).collect()
+}
+
+/// The limbs. First come a zero, how long every bone is and where its children are from it, which their places say already.
+/// Then how many limbs, and for each its first bone, the numbers of its points, its first and its last bones, its settings, how
+/// long it is, a zero and all its bones.
+fn limbs(r: &mut Reader, parents: &[Option<usize>], turns: &[Option<f32>], goals: &[(usize, u32, Pose)]) -> Result<Vec<Limb>> {
+    r.u32()?;
+    let long = r.u16()? as usize;
+    r.bytes(long * 4)?;
+    for _ in 0..long {
+        let children = r.u16()? as usize;
+        r.bytes(children * 16)?;
+    }
+    let count = r.u16()?;
+    let mut limb = |_: u16| {
+        r.u32()?;
+        let points: Vec<u32> = (0..r.u32()?).map(|_| r.u32()).collect::<Result<_>>()?;
+        for _ in 0..2 {
+            let ends = r.u16()? as usize;
+            r.bytes(ends * 4)?;
+        }
+        let on = r.u32()? & 1 != 0;
+        r.bytes(8)?;
+        let bones: Vec<usize> = (0..r.u16()?).map(|_| Ok(r.u32()? as usize)).collect::<Result<_>>()?;
+        let goal = *points.first().context("a limb reaches for nothing")? as usize;
+        let row = bones.windows(2).all(|b| parents.get(b[1]) == Some(&Some(b[0])));
+        let (Some(end), true, true) = (bones.last(), row && bones.len() > 1, goal < goals.len()) else {
+            bail!("the bones of a limb are not in a row");
+        };
+        let hint = goals.iter().position(|g| (g.0, g.1) == (*end, 1));
+        let turns = turns[*end];
+        Ok(on.then_some(Limb { bones, goal, hint, turns }))
+    };
+    (0..count).filter_map(|n| limb(n).transpose()).collect()
 }
 
 /// The places other layers may be fixed to.
@@ -704,9 +793,29 @@ mod tests {
             b.extend(format!("bone{i}\0").as_bytes());
             put(&mut b, &[0, i.wrapping_sub(1), 64]);
             put_all(&mut b, &model::translate(0.0, if i == 0 { 0.0 } else { 10.0 }, 0.0));
-            b.extend(if limb && i == 2 { &b"{\"ik\":true,\"ikd\":2}\0"[..] } else { &b"\0"[..] });
+            b.extend(if limb && i == 2 { &b"{\"ikr\":true,\"ikrd\":10}\0"[..] } else { &b"\0"[..] });
         }
-        b.extend([0; 20]);
+        if limb {
+            // Where the limb bends to, and where it reaches.
+            b.extend([2, 0]);
+            for (kind, at) in [(1, 5.0), (0, 0.0)] {
+                b.push(0);
+                put(&mut b, &[2, kind]);
+                put_all(&mut b, &model::translate(at, 20.0 - at, 0.0));
+            }
+            b.extend([0, 0, 0, 0, 0, 0, 0, 1, 0]);
+            put(&mut b, &[0, 1, 1]);
+            for end in [0, 2] {
+                b.extend([1, 0]);
+                put(&mut b, &[end]);
+            }
+            put(&mut b, &[1, 20f32.to_bits(), 0]);
+            b.extend([3, 0]);
+            put(&mut b, &[0, 1, 2]);
+            b.extend([0; 3]);
+        } else {
+            b.extend([0; 20]);
+        }
         closed(&mut d, "MDLS0004", &b);
         let mut b = vec![1, 0, 2, 0];
         b.extend(b"hand\0");
@@ -821,6 +930,31 @@ mod tests {
         // Bones keep their length when it is too far.
         let far = end(&s, &[play(8)], 0.0);
         assert!(far[1] > 19.9 && far[1] < 20.01, "{far:?}");
+    }
+
+    #[test]
+    fn limbs_bend_to_their_side() {
+        let turned = |angle: f32, mut p: Pose| {
+            p[5] = angle;
+            p
+        };
+        let to = |side: f32, goal: Pose| {
+            let bones = [0.0, 10.0, 10.0].map(|y| still(moved(0.0, y, 0.0)));
+            bones.into_iter().chain([still(moved(side, 5.0, 0.0)), still(goal)]).collect::<Vec<_>>()
+        };
+        let clips = [
+            Clip(7, "loop", 4, to(5.0, turned(0.5, moved(0.0, 12.0, 0.0))), &[]),
+            Clip(8, "loop", 4, to(-5.0, moved(0.0, 12.0, 0.0)), &[]),
+            // Half the way from where the last bone is turned to the point.
+            Clip(9, "loop", 4, to(5.0, moved(0.0, 26.0, 0.0)), &[]),
+        ];
+        let s = Skeleton::read(&file(true, &clips)).unwrap().unwrap();
+        let whole = |id| whole(&s.parents(), &s.posed(&[play(id)], 0.0));
+        let (right, left, far) = (whole(7), whole(8), whole(9));
+        assert!((right[1][12] - 8.0).abs() < 0.01 && (left[1][12] + 8.0).abs() < 0.01, "{:?} {:?}", right[1], left[1]);
+        let angle = |m: &Mat| m[1].atan2(m[0]);
+        assert!((angle(&right[2]) - 0.5).abs() < 1e-4 && angle(&left[2]).abs() < 1e-4);
+        assert!((angle(&far[2]) - FRAC_PI_2 / 2.0).abs() < 1e-4 && (far[2][13] - 20.0).abs() < 1e-3);
     }
 
     #[test]
