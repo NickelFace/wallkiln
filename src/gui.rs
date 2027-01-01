@@ -422,6 +422,32 @@ impl WallkilnApp {
         self.status_msg.clear();
     }
 
+    /// What was put into the library, or downloaded by Steam, while another window was in front.
+    fn list_new_folders(&mut self) {
+        if self.importing.is_some() || self.library_moves() {
+            return;
+        }
+        let known: std::collections::HashSet<&PathBuf> =
+            self.library.iter().map(|e| &e.path).chain(&self.twins).chain(&self.state.hidden).collect();
+        let found = unlisted(crate::library::folders().into_iter().chain(workshop_folders()), &known);
+        let before = self.library.len();
+        for path in found {
+            self.add_path(path);
+        }
+        if self.library.len() == before {
+            return;
+        }
+        // The list may become shorter before the selected one.
+        let selected = self.selected.and_then(|i| self.library.get(i)).map(|e| e.path.clone());
+        self.drop_superseded();
+        // Settings being changed stay open.
+        let props = self.props.take();
+        self.recheck_presets();
+        self.props = props;
+        self.selected = selected.and_then(|path| self.library.iter().position(|e| e.path == path));
+        self.sync_state();
+    }
+
     fn add_path(&mut self, path: PathBuf) {
         if !path.exists() {
             self.status_msg = tf!("Path not found: {path}", path = path.display());
@@ -1910,6 +1936,9 @@ impl eframe::App for WallkilnApp {
         }
         self.follow_cleaning(ctx);
         self.read_edited();
+        if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+            self.list_new_folders();
+        }
         if self.importing.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
@@ -2242,6 +2271,11 @@ fn second_copies(copies: &[Copy]) -> std::collections::HashSet<usize> {
         }
     }
     drop
+}
+
+/// Those of `found` that the window does not know.
+fn unlisted(found: impl Iterator<Item = PathBuf>, known: &std::collections::HashSet<&PathBuf>) -> Vec<PathBuf> {
+    found.filter(|p| !known.contains(p)).collect()
 }
 
 /// Folders downloaded by Wallpaper Engine; empty without Steam.
@@ -2964,6 +2998,14 @@ fn said(msgs: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_folders_the_window_does_not_know_are_new() {
+        let [listed, twin, hidden, new] = ["a", "b", "c", "d"].map(std::path::PathBuf::from);
+        let known = [&listed, &twin, &hidden].into_iter().collect();
+        let found = [&listed, &new, &twin, &hidden].map(Clone::clone);
+        assert_eq!(super::unlisted(found.into_iter(), &known), [new]);
+    }
 
     // Uses Unix sockets, symlinks or the zip and unzip programs.
     #[cfg(target_os = "linux")]
