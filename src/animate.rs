@@ -79,7 +79,8 @@ const LATER_VERSION: u32 = 27;
 /// and told scripts of no events.
 const DEPTH_VERSION: u32 = 28;
 /// Before this version linked animations of a layer went each by a clock of its own, and so did the flights of the
-/// scene's own camera that have one in common with the scene.
+/// scene's own camera that have one in common with the scene. There was no fog on pictures and texts in 3D scenes, and
+/// pictures with an older material took the colour and opacity of the layer.
 const LINKS_VERSION: u32 = 29;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
@@ -592,6 +593,8 @@ struct Layer {
     world: Option<Mat>,
     /// It throws shadows.
     casts: bool,
+    /// The fog of a 3D scene covers it.
+    fog: bool,
 }
 
 /// What the lamps do to a picture before its effects.
@@ -693,7 +696,8 @@ void main() {
     v_at = u_at + u_right * (a_TexCoord.x - 0.5) + u_up * (0.5 - a_TexCoord.y);
     gl_Position = u_see * vec4(v_at, 1.0);
 }";
-        let program = gpu.program(vert, &["#version 130\n#define WALLKILN_BOTH\n", light::SHADOWS, light::LIGHTING, STANDING].concat())?;
+        let program =
+            gpu.program(vert, &["#version 130\n#define WALLKILN_BOTH\n", light::SHADOWS, light::LIGHTING, light::FOG, STANDING].concat())?;
         let corners = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let quad = gpu.mesh(
             &corners.as_chunks::<2>().0.iter().flat_map(|c| [0.0, 0.0, 0.0, c[0], c[1]]).collect::<Vec<_>>(),
@@ -708,18 +712,14 @@ void main() {
 /// A particle in a 3D scene: its picture, what it bends, the lamps, then the fog.
 const STANDING: &str = "
 uniform sampler2D g_Texture0, g_Texture1, g_Texture2;
-uniform vec4 u_tint, u_turn, g_FogDistanceParams, g_FogHeightParams;
-uniform vec3 u_eye, u_bend, g_LightAmbientColor, g_FogDistanceColor, g_FogHeightColor;
+uniform vec4 u_tint, u_turn;
+uniform vec3 u_bend, g_LightAmbientColor;
 uniform vec2 u_canvas; uniform float u_lit;
 in vec2 v_uv; in vec3 v_at;
 // Without a picture of its bumps a particle is lit from both sides.
 vec3 ComputePBRLightShadow(vec3 N, vec3 L, vec3 V, vec3 albedo, vec3 color, float radius, float exponent, vec3 tint, vec3 f0, float roughness, float metallic, float seen) {
     float far = max(length(L), 1e-4);
     return albedo / 3.14159 * color * abs(dot(L / far, N)) * pow(clamp(1.0 - far / radius, 1e-5, 1.0), exponent) * seen;
-}
-float thick(vec4 fog, float at) {
-    float part = clamp((at - fog.x) / fog.y, 0.0, 1.0);
-    return fog.z + fog.w * part * part;
 }
 void main() {
     vec4 c = texture2D(g_Texture0, v_uv) * u_tint;
@@ -734,10 +734,9 @@ void main() {
         vec2 offset = vec2(dot(u_turn.xy, n), dot(u_turn.zw, n)) * u_bend.y * mix(t.r, 1.0, u_bend.z) * u_tint.a;
         c.rgb *= texture2D(g_Texture2, gl_FragCoord.xy / u_canvas + offset).rgb;
     }
-    float high = thick(g_FogHeightParams, v_at.y), far = thick(g_FogDistanceParams, length(to));
-    c.rgb = mix(mix(c.rgb, g_FogHeightColor, high), g_FogDistanceColor, far);
-    float fog = clamp(max(high, far), 0.0, 1.0);
-    gl_FragColor = vec4(c.rgb, clamp(c.a, 0.0, 1.0) * (1.0 - fog * fog));
+    vec2 thick = wk_thick_at(v_at);
+    float fog = clamp(max(thick.x, thick.y), 0.0, 1.0);
+    gl_FragColor = vec4(wk_fogged(c.rgb, thick), clamp(c.a, 0.0, 1.0) * (1.0 - fog * fog));
 }
 ";
 
@@ -1864,6 +1863,19 @@ void main() {
     gl_FragColor = vec4(u_mode == 31 ? under.rgb + top * a : mix(under.rgb, mixed(clamp(under.rgb, 0.0, 1.0), top), a), under.a);
 }";
 
+/// `PUT` or `MIX` with the fog, which comes last, also over what was mixed with what is behind. Light that is only
+/// added gets it before.
+fn foggy(shader: &str) -> String {
+    shader
+        .replacen("void main() {", &format!("in vec3 v_at;{}void main() {{ vec2 thick = wk_thick_at(v_at);", light::FOG), 1)
+        .replacen("gl_FragColor = vec4(c.rgb,", "gl_FragColor = vec4(wk_fogged(c.rgb, thick),", 1)
+        .replacen(
+            "u_mode == 31 ? under.rgb + top * a : mix(under.rgb, mixed(clamp(under.rgb, 0.0, 1.0), top), a),",
+            "u_mode == 31 ? under.rgb + wk_fogged(top, thick) * a : wk_fogged(mix(under.rgb, mixed(clamp(under.rgb, 0.0, 1.0), top), a), thick),",
+            1,
+        )
+}
+
 struct Renderer {
     gpu: Rc<Gpu>,
     stage: Stage,
@@ -2814,7 +2826,16 @@ impl Renderer {
                     if let Some(cam) = space {
                         let sight = self.sight(cam, false, time);
                         let see = model::mul(&sight.proj, &sight.view);
-                        gpu.set(program, "u_see", &stands.map_or(see, |w| model::mul(&see, &by_parts(&w, l.own))));
+                        // A path is in the places of the scene already.
+                        let world = stands.map_or(model::translate(0.0, 0.0, 0.0), |w| by_parts(&w, l.own));
+                        gpu.set(program, "u_see", &model::mul(&see, &world));
+                        gpu.set(program, "u_world", &world);
+                        gpu.set(program, "u_eye", &sight.eye);
+                        for (fog, name) in FOGS.iter().zip(["Distance", "Height"]) {
+                            let (color, numbers) = fog.numbers(&self.general);
+                            gpu.set(program, &format!("g_Fog{name}Color"), &color);
+                            gpu.set(program, &format!("g_Fog{name}Params"), if l.fog { &numbers } else { &[0.0, 1.0, 0.0, 0.0] });
+                        }
                     }
                     // The light has its colour already.
                     let tint = if l.shine.is_some() { [1.0, 1.0, 1.0, l.tint[3]] } else { l.tint };
@@ -3325,7 +3346,7 @@ impl Renderer {
     /// The triangles of a layer that lies along a path.
     fn bent(&self, l: &Layer, time: f32) -> Bent {
         let objects = &self.stage.objects;
-        let Some(o) = objects.get(&l.id).filter(|o| plain(&o["pathdeform"]).as_bool() == Some(true)) else { return Bent::No };
+        let Some(o) = objects.get(&l.id).filter(|o| is_bent(o)) else { return Bent::No };
         let source = numbers(&o["pathdeformsource"]).first().map(|n| *n as i64).filter(|n| *n != 0).or(o["parent"].as_i64());
         let (k, ch) = (self.stage.k, self.stage.ch);
         let Some((id, curve)) = source.and_then(|s| Some((s, curve_of(objects, s)?))) else { return Bent::No };
@@ -3510,6 +3531,8 @@ struct Stage {
     scripted: bool,
     /// A 3D scene, seen by a camera with perspective.
     deep: bool,
+    /// The scene's `version`.
+    version: Value,
     /// Frames of pictures already read, with the moment each one ends.
     pictures: HashMap<String, Vec<(Tex, f32)>>,
     /// Layers whose picture is a video, and its name.
@@ -3683,7 +3706,13 @@ impl Stage {
         made.full = fullscreen || layer.model.contains("fullscreenlayer");
         if self.deep && !on_canvas {
             let material = model["material"].as_str().and_then(|m| self.loader.files.json(m)).unwrap_or(Value::Null);
-            made.stands = Some(material["passes"][0]["depthtest"] == "enabled");
+            let pass = &material["passes"][0];
+            made.stands = Some(pass["depthtest"] == "enabled");
+            // A shader of the wallpaper's own may say itself whether it is usual.
+            let own = made.effects.iter().find(|e| e.index.is_none()).and_then(|e| e.passes[0].combos.get("FOG").copied());
+            let usual = own.unwrap_or((layer.shader.as_deref() == Some("genericimage4")) as i64);
+            // One colour alone is drawn with a shader that knows none.
+            made.fog = !solid && light::covers(&self.version, is_bent(object), Some((pass, instance, usual)));
         }
         // Only the newest of their shaders has a shadow.
         made.casts =
@@ -3783,8 +3812,8 @@ impl Stage {
             own,
             anchor: [0.0; 2],
             full: false,
-            rgb: vec3(&object["color"], [1.0; 3]),
-            brightness: numbers(&object["brightness"]).first().copied().unwrap_or(1.0),
+            rgb: if at.own_look { at.color } else { vec3(&object["color"], [1.0; 3]) },
+            brightness: if at.own_look { 1.0 } else { numbers(&object["brightness"]).first().copied().unwrap_or(1.0) },
             mode: numbers(&object["colorBlendMode"]).first().map_or(0, |m| *m as u32),
             hidden: false,
             text: None,
@@ -3804,13 +3833,14 @@ impl Stage {
             stands: None,
             world: None,
             casts: false,
+            fog: false,
             at,
         })
     }
 
     /// Where an object without a picture of its own is, as a layer.
     fn spot(&self, id: i64, object: &Value) -> PkgLayer {
-        let (n, _) = crate::pkg::read_object(object, &|_| None);
+        let (n, _) = crate::pkg::read_object(object, &|_| None, &self.loader.files.settings);
         let depth = numbers(&object["parallaxDepth"]);
         PkgLayer {
             id,
@@ -3867,6 +3897,7 @@ impl Stage {
         made.text = Some(text);
         made.letters = letters;
         made.stands = self.deep.then_some(true);
+        made.fog = light::covers(&self.version, is_bent(object), None);
         self.place(&mut made);
         Ok(Some(made))
     }
@@ -3971,6 +4002,7 @@ impl Stage {
     fn restyle(&mut self, l: &mut Layer, name: &str, value: &Value) {
         let number = value.as_f64().map(|n| n as f32);
         match name {
+            "alpha" | "brightness" | "color" if l.at.own_look => {}
             "alpha" => l.at.opacity = number.unwrap_or(1.0).clamp(0.0, 1.0),
             "brightness" => l.brightness = number.unwrap_or(1.0),
             "colorBlendMode" => l.mode = number.unwrap_or(0.0) as u32,
@@ -4031,7 +4063,7 @@ impl Stage {
         self.loader.files.settings.bind(&mut object);
         let id = object["id"].as_i64().context("a layer without an id")?;
         let files = &self.loader.files;
-        let (node, layer) = crate::pkg::read_object(&object, &|n| files.json(n));
+        let (node, layer) = crate::pkg::read_object(&object, &|n| files.json(n), &files.settings);
         self.scene.nodes.insert(id, node);
         self.objects.insert(id, object.clone());
         let item = if let Some(layer) = layer {
@@ -4314,9 +4346,9 @@ void main() {
             1,
         )
     };
-    let space = "#version 130\nin vec3 a_Position, a_TexCoord; out vec2 v_uv; out float v_gone; uniform mat4 u_see;
-void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; gl_Position = u_see * vec4(a_Position, 1.0); }";
-    let spaced = [gpu.program(space, &fading(PUT))?, gpu.program(space, &fading(MIX))?];
+    let space = "#version 130\nin vec3 a_Position, a_TexCoord; out vec2 v_uv; out float v_gone; out vec3 v_at; uniform mat4 u_see, u_world;
+void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec4(a_Position, 1.0)).xyz; gl_Position = u_see * vec4(a_Position, 1.0); }";
+    let spaced = [gpu.program(space, &foggy(&fading(PUT)))?, gpu.program(space, &foggy(&fading(MIX)))?];
     let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(|[u, v]| [u, v, 0.0, u, v]);
     let square = gpu.mesh(corners.as_flattened(), 5, &[(0, 3, 0), (1, 2, 3)], &[0, 1, 2, 2, 1, 3])?;
     let warped = [gpu.program(&warp, &fading(PUT))?, gpu.program(&warp, &fading(MIX))?];
@@ -4356,6 +4388,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; gl_Position = u_see *
         live,
         scripted,
         deep: is_deep(&root["general"]),
+        version: root["version"].clone(),
         pictures: HashMap::new(),
         film_of: HashMap::new(),
         fonts: HashMap::new(),
@@ -4765,6 +4798,11 @@ fn camera_path(files: &Files, camera: &Value) -> Vec<Flight> {
 /// Pictures are stored top row first, so the world is drawn upside down.
 fn upside_down(proj: &Mat) -> Mat {
     model::mul(&model::scale(1.0, -1.0, 1.0), proj)
+}
+
+/// Whether an object lies along a path.
+fn is_bent(object: &Value) -> bool {
+    plain(&object["pathdeform"]).as_bool() == Some(true)
 }
 
 /// Whether a scene is not drawn in pixels but in 3D, with perspective.
@@ -5454,6 +5492,25 @@ fn goes_deeper(files: &Files, file: &Value, depth: u32) -> bool {
         || def["children"].as_array().into_iter().flatten().any(|c| goes_deeper(files, &c["name"], depth + 1))
 }
 
+/// Whether fog covers a picture or text of a 3D scene, or a picture has a look of its own that is not that of its
+/// layer, before `LINKS_VERSION` not done.
+fn has_new_pictures(files: &Files, root: &Value) -> bool {
+    let objects = || root["objects"].as_array().into_iter().flatten();
+    let all = root["objects"].to_string();
+    let fog = is_deep(&root["general"]) && FOGS.iter().any(|f| f.is_on(&root["general"]) || all.contains(f.name));
+    let shown = |o: &Value| o["image"].is_string() || !o["text"].is_null();
+    let scripted = crate::script::has_scripts(&root["objects"]) && [".alpha", ".brightness", ".color"].iter().any(|n| all.contains(n));
+    fog && objects().any(|o| shown(o) && (is_bent(o) || light::covers(&root["version"], false, None)))
+        || objects().filter(|o| o["image"].is_string()).any(|o| {
+            let (_, layer) = crate::pkg::read_object(o, &|n| files.json(n), &files.settings);
+            layer.filter(|l| l.own_look).is_some_and(|l| {
+                let given = |name: &str| numbers(&o[name]).first().copied().unwrap_or(1.0);
+                let color = vec3(&o["color"], [1.0; 3]).map(|c| c * given("brightness"));
+                scripted || ["alpha", "brightness", "color"].iter().any(|n| moves(&o[n])) || (l.opacity, l.color) != (given("alpha"), color)
+            })
+        })
+}
+
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes,
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
@@ -5541,7 +5598,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 16] {
                         || o["shape"] == "quad"
                         || goes_deeper(&files, &o["particle"], 0)
                 }),
-        crate::script::has_links(&root) || shared_flights(&files, &root).is_some(),
+        crate::script::has_links(&root) || shared_flights(&files, &root).is_some() || has_new_pictures(&files, &root),
     ]
 }
 
@@ -5878,6 +5935,12 @@ mod tests {
     }
 
     #[test]
+    fn fog_gets_into_both_ways_of_drawing() {
+        let times = |s: &str| super::foggy(s).split("void main()").nth(1).map_or(0, |m| m.matches("wk_fogged(").count());
+        assert_eq!((times(super::PUT), times(super::MIX)), (1, 2));
+    }
+
+    #[test]
     fn finds_models_in_an_unpacked_scene() {
         let dir = std::env::temp_dir().join(format!("wallkiln-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -5937,6 +6000,33 @@ mod tests {
                 std::fs::write(dir.join("car.json"), scene).unwrap();
                 assert_eq!(uses(&dir, &Default::default())[14], later, "{object}");
             }
+        }
+        // Fog on pictures and texts, and the older material, since `LINKS_VERSION`.
+        let new = |scene: String, pass: &str| {
+            std::fs::write(dir.join("car.json"), scene).unwrap();
+            std::fs::write(dir.join("materials/car.json"), format!(r#"{{"passes": [{pass}]}}"#)).unwrap();
+            uses(&dir, &Default::default())[15]
+        };
+        let old = r#"{"shader": "genericimage2"}"#;
+        for (version, flat, object, expected) in [
+            (3, "", r#""text": "a""#, true),
+            (2, "", r#""text": "a""#, false),
+            (2, "", r#""text": "a", "pathdeform": true"#, true),
+            (3, r#", "orthogonalprojection": {"width": 9, "height": 9}"#, r#""text": "a""#, false),
+            (3, "", r#""model": "a.mdl""#, false),
+        ] {
+            let scene = format!(r#"{{"version": {version}, "general": {{"fogheight": true{flat}}}, "objects": [{{"id": 1, {object}}}]}}"#);
+            assert_eq!(new(scene, old), expected, "{version} {flat} {object}");
+        }
+        for (object, pass, expected) in [
+            ("", old, false),
+            (r#", "alpha": 1, "brightness": 1, "color": "1 1 1""#, old, false),
+            (r#", "alpha": 0.5"#, old, true),
+            (r#", "alpha": 0.5"#, r#"{"shader": "genericimage2", "combos": {"version": 2}}"#, false),
+            ("", r#"{"shader": "genericimage2", "constantshadervalues": {"Alpha": 0.5}}"#, true),
+        ] {
+            let scene = format!(r#"{{"objects": [{{"id": 1, "image": "car.model"{object}}}]}}"#);
+            assert_eq!(new(scene, pass), expected, "{object} {pass}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

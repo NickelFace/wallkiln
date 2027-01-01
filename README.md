@@ -68,6 +68,7 @@ In scenes made for Wallpaper Engine:
   each other work, but no wallpaper with one was at hand: how they are stored is partly a guess.
 - In 3D scenes pictures that a lamp throws. Models with Wallpaper Engine's older shaders take every
   lamp for a bulb and have no shadows. Among pictures only those with `genericimage4` throw and get them.
+- Fog on pictures, texts and particles in flat scenes. In 3D scenes they have it.
 
 Wallpapers that are programs (`.exe`, Wallpaper Engine's type "application") are not run on either system: a program can do
 anything on the computer. The library shows them as not supported.

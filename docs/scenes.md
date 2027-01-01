@@ -53,7 +53,8 @@ wallkiln screenshot --wallpaper ~/Downloads/some-scene --time 5 picture.png
 
 Layers with their places, groups, blending and opacity, and the effects that come with Wallpaper Engine, such as waves, blur, shimmer,
 water caustics and cloud motion. Effects that remember the last picture work too: motion blur and the fluid simulation, which the
-mouse stirs in a live scene. Shaders that an author wrote are compiled as they are. A layer whose shader cannot be compiled is shown without
+mouse stirs in a live scene. Pictures with the shader `genericimage2` take colour, brightness and opacity from the layer only if their material has the
+combo `VERSION`. Without it the `Alpha` and `Brightness` of the material count, as in Wallpaper Engine (after 0.24.0). Shaders that an author wrote are compiled as they are. A layer whose shader cannot be compiled is shown without
 that effect.
 
 ### Glow (bloom)
@@ -142,7 +143,12 @@ bulb, and `genericimage2` knows four. A picture bent along a path is lit as if i
 
 Since 0.24.0 pictures are lit in 3D scenes as well, where they stand among the models. Pictures with `genericimage4` throw shadows and get them, from
 each other and from models, in both kinds of scenes. The shadow has the outline of the picture, cut where it is half transparent. Pictures with the
-older shaders do neither. There is no fog on pictures in 3D scenes.
+older shaders do neither.
+
+After 0.24.0 the fog of a 3D scene also covers pictures and texts, as Wallpaper Engine does it: only in scenes of its format 3 or newer
+(`version` in `scene.json`), and in older ones only on what lies along a path. Pictures with `genericimage4` have it unless their material says `FOG: 0`,
+those with other shaders when it says `FOG: 1`. It changes the colour and not the opacity, so a picture whose light is added glows in the colour of the
+fog. Layers of one plain colour have none.
 
 Since 0.23.0 the lamps also shine on the fluid simulation when its "Lighting" is switched on. Before, such a fluid was drawn without light.
 In older scenes the fluid takes every lamp for a bulb, knows four of them and gets no shadows.
@@ -200,6 +206,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Cameras that are layers | How a scene stores them and their paths; that they look along -z; that the front one is used when several are shown; that in a flat scene the place 0 0 shows the whole scene |
 | Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes |
 | Lit pictures | How much roughness blurs a reflection, matched on frames of one scene with `genericimage2`. `genericimage3` and `genericimage4` were seen only on copies of it that we changed, without frames to compare. That pictures throw shadows unless the file says no, and that a shadow is cut at half opacity |
+| Fog on pictures and texts | Compared with frames of Wallpaper Engine under Proton on scenes of our own, not with a wallpaper. Not compared: pictures with bones, which have it, and shapes of four corners (`quad`), which have none here |
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
 We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, with pictures

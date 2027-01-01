@@ -429,6 +429,29 @@ pub struct Fog {
     pub define: &'static str,
 }
 
+/// What shaders know of the fog, and how to put it over a colour. It does not change the opacity.
+pub const FOG: &str = "
+uniform vec4 g_FogDistanceParams, g_FogHeightParams;
+uniform vec3 u_eye, g_FogDistanceColor, g_FogHeightColor;
+float wk_thick(vec4 fog, float at) {
+    float part = clamp((at - fog.x) / fog.y, 0.0, 1.0);
+    return fog.z + fog.w * part * part;
+}
+// How thick it is at a place: by distance, then by height.
+vec2 wk_thick_at(vec3 at) { return vec2(wk_thick(g_FogDistanceParams, length(u_eye - at)), wk_thick(g_FogHeightParams, at.y)); }
+vec3 wk_fogged(vec3 c, vec2 thick) { return mix(mix(c, g_FogHeightColor, thick.y), g_FogDistanceColor, thick.x); }
+";
+
+/// Scenes of an older version have no fog on pictures and texts, only on those that lie along a path.
+const FOGGED_PICTURES: i64 = 3;
+
+/// Whether the fog of a scene covers a picture (`material`: its first pass, the layer's own values, and what its
+/// shader says of the combo `FOG`) or a text (`None`).
+pub fn covers(version: &Value, bent: bool, material: Option<(&Value, &Value, i64)>) -> bool {
+    (bent || version.as_i64().unwrap_or(0) >= FOGGED_PICTURES)
+        && material.is_none_or(|(pass, instance, usual)| crate::pkg::combo(pass, instance, "FOG").unwrap_or(usual) != 0)
+}
+
 pub const FOGS: [Fog; 2] = [Fog { name: "fogdistance", define: "FOG_DIST" }, Fog { name: "fogheight", define: "FOG_HEIGHT" }];
 
 impl Fog {
@@ -503,6 +526,19 @@ mod tests {
         // Below the lamp, which hangs at 10: the last side of a bulb, the spotlight and the sun.
         assert!([5, 6, 7].iter().all(|i| see(&tiles[*i], [0.0, 0.0, 1.0])));
         assert!(!see(&tiles[4], [0.0, 0.0, 1.0]) && see(&tiles[0], [5.0, 0.0, 10.0]));
+    }
+
+    #[test]
+    fn fog_covers_pictures_of_newer_scenes() {
+        let (none, pass) = (Value::Null, json!({"combos": {"fog": 0}}));
+        let on = |version: Value, bent: bool, pass: &Value, usual: i64| covers(&version, bent, Some((pass, &Value::Null, usual)));
+        assert!(on(json!(3), false, &none, 1) && on(json!(5), false, &none, 1));
+        // Older scenes have none, but for what lies along a path.
+        assert!(!on(json!(2), false, &none, 1) && !on(Value::Null, false, &none, 1) && on(Value::Null, true, &none, 1));
+        // Older shaders have it only when the material asks for it, and any may refuse.
+        assert!(!on(json!(3), false, &none, 0) && on(json!(3), false, &json!({"combos": {"FOG": 1}}), 0));
+        assert!(!on(json!(3), false, &pass, 1) && !on(json!(3), true, &pass, 1));
+        assert!(covers(&json!(3), false, None) && !covers(&json!(0), false, None));
     }
 
     #[test]
