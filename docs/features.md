@@ -51,8 +51,8 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Use:** Import an HTML file or its folder.
 - **Example:** What a page can ask WallKiln for is in [A wallpaper's folder](command-line.md#a-wallpapers-folder).
 - **Limits:** No windows, no permissions, and no internet unless it is allowed.
-- **Linux and Windows:** On Windows you allow the internet for each page in its settings. On Linux pages reach it only through a guard that comes with the package,
-  see [Web pages](plugins.md#web-pages). The load of the computer (`wallkilnRegisterSystemListener`) and games in a window of their own are on Linux only.
+- **Linux and Windows:** On Windows you allow the internet for each page in its settings. On Linux pages reach it only through a guard that
+  `live/install.sh` builds. The `.deb` package does not bring it, so there pages stay offline, see [Web pages](plugins.md#web-pages). The load of the computer (`wallkilnRegisterSystemListener`) and games in a window of their own are on Linux only.
 
 ### Several displays
 

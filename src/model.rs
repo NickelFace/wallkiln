@@ -226,6 +226,11 @@ pub fn scale(x: f32, y: f32, z: f32) -> Mat {
     m
 }
 
+/// Where a matrix that only moves, turns and scales puts a point.
+pub fn put(m: &Mat, p: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r])
+}
+
 /// Rotation about the x, y and z axes, applied in that order.
 pub fn rotate(x: f32, y: f32, z: f32) -> Mat {
     let (sx, cx) = x.sin_cos();

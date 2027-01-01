@@ -67,6 +67,8 @@ costs more.
 - Parallax: layers move by their depth when the mouse moves.
 - Camera shake, with the speed, strength and roughness of the scene.
 - Recorded flights of the camera in 3D scenes, one after the other, and the fade between them.
+- Cameras that are layers, in flat and 3D scenes: their place, turn, zoom, field of view and paths, played in order or at random.
+- The zoom of a flat scene.
 
 ### Puppets
 
@@ -77,12 +79,18 @@ themselves do so, with the gravity and wind of the scene, and lag behind when th
 
 All the usual emitters, and 51 kinds of steps: movement, turning, colours and sizes over the life of a particle, vortices, turbulence,
 points that attract, collisions with planes, balls, boxes, the edges of the scene and 3D models, flocks, values that follow other values. Particles
-can come out of a picture or a text, leave trails and ropes, start other particles, and be lit by the lamps of the scene.
+can come out of a picture or a text, also in its colours, leave trails and ropes, start other particles, and be lit by the lamps of the scene.
+
+In 3D scenes particles stand in the scene among the models: they get smaller with distance, go behind things, collide with models, are lit by lamps
+and lie in their shadows, and fade in the fog. They face the viewer there; those that Wallpaper Engine ties to an axis do so too. Particles do not come
+out of pictures or paths in 3D scenes, and flocks keep to one plane. In flat scenes lamps throw no shadows on particles, and there is no fog on them.
 
 ### Paths
 
 A layer can go along a curve at an even speed and turn with it. A picture or a text can lie along a curve, a text also letter by
 letter or word by word. Particles can come out of a curve, travel along it or be drawn to it.
+The points of a curve and their handles can move by an animation or a script, and everything on the curve follows. In 3D scenes a picture or
+a text bends along the curve among the models, in the plane of the curve or turned to the camera; particles do not use curves there.
 
 ### Texts
 
@@ -103,13 +111,21 @@ Models with their materials, normal maps, metal and roughness, reflections in th
 Since 0.22.0, for models with Wallpaper Engine's newer shaders (`generic4` and its kin):
 
 - Up to 32 lamps: bulbs, spotlights with a soft edge, tubes and suns.
-- Shadows of bulbs, spotlights and suns. There is room for 16 shadow pictures: a bulb takes six, a sun three, a spotlight one. Lamps that
-  find no room shine without shadows.
+- Shadows of bulbs, spotlights and suns. Tubes cast none, in Wallpaper Engine neither. There is room for 16 shadow pictures: a bulb takes six, a
+  sun three, a spotlight one. Lamps that find no room shine without shadows.
 - Fog by distance and by height.
 - Light in the air: the beam of a spotlight, the shine around a bulb, rays of a sun, cut by shadows.
 - With **Scenes in Ultra quality**: softer shadows the further they fall, and darker corners where little light gets in.
 
 Models with the older shaders take every lamp for a bulb, know four of them and get no shadows.
+
+Since 0.23.0 pictures in flat scenes are lit too, if their material asks for it: by normal maps, maps of metal, roughness, reflection and
+glow, and the light that is everywhere. Parts turned by bones catch the light the way they are turned. Shiny pictures reflect the picture as it was a frame
+before. Light comes before the effects of the layer. Pictures throw and get no shadows. With `genericimage2` and `genericimage3` every lamp is a
+bulb, and `genericimage2` knows four. A picture bent along a path is lit as if it were flat.
+
+Since 0.23.0 the lamps also shine on the fluid simulation when its "Lighting" is switched on. Before, such a fluid was drawn without light.
+In older scenes the fluid takes every lamp for a bulb, knows four of them and gets no shadows.
 
 A scene with many shadows is heavy. With a sun and six spotlights that all had shadows and beams, 20 seconds of video at 1920 × 1080 took 28 seconds
 to render on our machine. With one plain bulb it took 7.
@@ -121,6 +137,7 @@ Scripts run in a sandbox without files and network, with limits on time and memo
 - read and change layers, their effects, texts, sounds, particles, lamps and bones,
 - make, copy and remove layers, and build shapes of their own (`createModelData`),
 - change values over time (`engine.animate`),
+- choose the camera, run its paths and hear of them (`cameraEvent`),
 - change the settings of the scene: glow, colours, field of view, camera shake, parallax, fog,
 - follow the mouse and clicks, the sound, the time and the track that is playing,
 - keep values in `localStorage`.
@@ -149,15 +166,17 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Camera shake | How far one step of the setting moves the picture |
 | Wide glow on Ultra | Its strength, matched on frames of one scene |
 | Swinging bones | How strong gravity, wind and a push from a script are |
-| Particles | Values that a file leaves out, such as how close a flock keeps |
-| Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles |
+| Particles | Values that a file leaves out, such as how close a flock keeps. Which setting in the file gives them the colours of a picture, and that these tint the particle's own colour |
+| Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles; that particles which only came out of a path stay behind when it moves; that models hide what is bent along a path in a 3D scene |
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
 | Camera fade | One second each way |
-| Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach |
+| Cameras that are layers | How a scene stores them and their paths; that they look along -z; that the front one is used when several are shown; that in a flat scene the place 0 0 shows the whole scene |
+| Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes |
+| Lit pictures | How much roughness blurs a reflection, matched on frames of one scene with `genericimage2`. `genericimage3` and `genericimage4` were seen only on copies of it that we changed, without frames to compare |
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
-We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, or with scripts that reach for
-bones. These parts were seen only on scenes of our own. If a scene looks wrong, please
+We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, or with scripts
+that reach for bones. These parts were seen only on scenes of our own. If a scene looks wrong, please
 [open an issue](https://github.com/NickelFace/wallkiln/issues) and name it.
 
 On Windows scenes are drawn by the same code. Its build and tests run there for every change, but most of the newer parts have not been looked
@@ -166,5 +185,4 @@ at on a Windows desktop.
 ## What is missing
 
 The list is in the [README](../README.md#not-done-yet), so that it is kept in one place. The parts you are most likely to meet: bones of 3D models
-do not move, ropes and limbs of puppets that reach for a point only follow the other bones, and pictures are not lit by normal and metal
-maps, so armour shines less than in the original.
+do not move, and ropes and limbs of puppets that reach for a point only follow the other bones.
