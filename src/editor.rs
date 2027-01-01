@@ -66,8 +66,8 @@ const SCRIPTS: [(&str, &str); 15] = [
     ("timeline.js", include_str!("../editor/timeline.js")),
     ("files.js", include_str!("../editor/files.js")),
     ("objects.js", include_str!("../editor/objects.js")),
-    ("export.js", include_str!("../editor/export.js")),
     ("quick.js", include_str!("../editor/quick.js")),
+    ("export.js", include_str!("../editor/export.js")),
     ("main.js", include_str!("../editor/main.js")),
 ];
 const DESIGN_START: &str = "const WALLKILN_DESIGN = ";
