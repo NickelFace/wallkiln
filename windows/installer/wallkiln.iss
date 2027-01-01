@@ -127,6 +127,7 @@ type
 
 var
   Tools: array of TTool;
+  Looked: Boolean;
   DownloadPage: TDownloadWizardPage;
   UnpackPage: TExtractionWizardPage;
 
@@ -236,6 +237,7 @@ begin
     Tools[I].Needed := Missing(Tools[I]);
     Tools[I].Got := False;
   end;
+  Looked := True;
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
@@ -309,8 +311,8 @@ begin
   Result := True;
   if CurPageID <> wpReady then
     Exit;
-  // A silent Setup does not write the memo.
-  if WizardSilent then
+  // The memo has looked already, in a silent Setup too.
+  if not Looked then
     LookForTools;
   for I := 0 to GetArrayLength(Tools) - 1 do
     while Result and Tools[I].Needed and not Tools[I].Got do begin
