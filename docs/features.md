@@ -15,7 +15,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 | [Web pages](#web-pages) | [Duplicates](#duplicates) | [Puppets](#puppets-in-the-editor) | [AI assistants](#ai-assistants) |
 | [Several displays](#several-displays) | [Discover](#discover) | [3D and Blender](#3d-models-and-blender) | [Updates](#updates) |
 | [One across all](#one-wallpaper-across-all-displays) | [Settings of a wallpaper](#settings-of-a-wallpaper) | [Code](#code-in-a-wallpaper) | [Finding faults](#finding-faults) |
-| [Mirrored display](#mirrored-display) | [Colours of a scene](#colours-of-a-scene) | [Own shaders](#drawing-and-shaders-of-your-own) | [Languages](#languages) |
+| [Mirrored](#mirrored-display) and [divided display](#divided-display) | [Colours of a scene](#colours-of-a-scene) | [Own shaders](#drawing-and-shaders-of-your-own) | [Languages](#languages) |
 | [Transitions](#transitions) | [Playlist](#playlist) | [Settings for others](#settings-for-others) | [Desktop widget](#desktop-widget) |
 | [Screensaver](#screensaver) | [Day and night](#day-and-night) | [Export](#export) | [Presets](#presets) |
 | [Pausing](#pausing-by-itself) | [Rules for programs](#rules-for-programs) | [Catalogue of your own](#a-catalogue-of-your-own) | [Export as a scene](#export-as-a-scene) |
@@ -61,7 +61,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
   name.
 - **Use:** It opens by itself with two displays or more, or with **Displays** at the bottom of the window.
 - **Example:** Save one profile for work and one for the evening, and change between them with a click. See [the guide](guide.md#several-monitors).
-- **Limits:** One monitor cannot be split into parts.
+- **Limits:** A profile goes by the number of a display, so it does not follow a monitor plugged in elsewhere.
 - **Linux and Windows:** The same. Not tried by hand on Windows.
 
 ### One wallpaper across all displays
@@ -82,6 +82,18 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Use:** **Displays**, the button with the two arrows.
 - **Example:** With a lake on both displays the shore goes on across the gap.
 - **Limits:** Not for one wallpaper across all displays. Letters are mirrored too.
+- **Linux and Windows:** Linux only.
+
+### Divided display
+
+**Not released yet**
+
+- **Problem:** On a wide monitor much of a usual wallpaper is cut away, and two different ones need two monitors.
+- **How it works:** A display is divided into two, three or four equal parts. Each has its own wallpaper, sound, mirror and mouse.
+- **Use:** **Displays → Split** on the picture of a display, then the picture of how to divide it. One display is enough.
+- **Example:** `wallkiln split 2x1`, then `wallkiln run <folder> --screen 0 --part 2`. See [the guide](guide.md#a-display-in-parts).
+- **Limits:** The parts are equal. Each web page or live scene runs by itself, so four of them take as much memory as on four monitors. A window
+  that covers the display pauses all its parts.
 - **Linux and Windows:** Linux only.
 
 ### Transitions

@@ -6,6 +6,7 @@
 //! A layer-shell surface covers the desktop icons. A Plasma wallpaper plugin
 //! is drawn underneath them, and Plasma keeps it running after we exit.
 
+use crate::place::{self, Grid};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -13,7 +14,29 @@ use std::sync::OnceLock;
 
 const PLUGIN: &str = "org.wallkiln.video";
 
-const FILES: [(&str, &str); 26] = [
+/// The settings that every part of a divided monitor has for itself. The first part has them under these names, as an
+/// undivided monitor does, the others with their number: `VideoUrl2`.
+const OWN: [&str; 15] = [
+    "VideoUrl",
+    "WebUrl",
+    "LiveScene",
+    "Image",
+    "Chosen",
+    "LiveProgram",
+    "WebProperties",
+    "WebStamp",
+    "Overlay",
+    "Sound",
+    "Volume",
+    "Rules",
+    "Game",
+    "LiveOff",
+    "Flip",
+];
+
+const FILES: [(&str, &str); 28] = [
+    ("contents/ui/Part.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Part.qml")),
+    ("contents/ui/Parts.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Parts.js")),
     ("contents/ui/Saver.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Saver.qml")),
     ("contents/ui/SaverLayer.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SaverLayer.qml")),
     ("contents/ui/SaverWindow.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SaverWindow.qml")),
@@ -129,7 +152,7 @@ pub(crate) fn file_url(path: &Path) -> String {
     url
 }
 
-/// Which Plasma screen to change; unset means all of them.
+/// Which Plasma screen, or part of one (`place`), to change; unset means all screens.
 static SCREEN: OnceLock<u32> = OnceLock::new();
 
 pub fn set_target_screen(screen: u32) {
@@ -143,15 +166,41 @@ pub fn set_chosen(wallpaper: &Path) {
     let _ = CHOSEN.set(wallpaper.canonicalize().unwrap_or_else(|_| wallpaper.to_path_buf()));
 }
 
-/// The volume in a script: screens the user silenced stay silent, but one wallpaper over all of them has one sound.
-fn volume_of(volume: &str) -> String {
+/// The volume in a script of what is at the place `at` (JavaScript): screens the user silenced stay silent, but one
+/// wallpaper over all of them has one sound.
+fn volume_of(volume: &str, at: &str) -> String {
     let muted = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().muted_screens;
-    format!("(d.readConfig('Span') != '1' && {muted:?}.includes(d.screen) ? '0' : '{volume}')")
+    format!("(d.readConfig('Span') != '1' && {muted:?}.includes({at}) ? '0' : '{volume}')")
 }
 
-/// Whether a screen shows its wallpaper as in a mirror, in a script. One over all of them is never turned.
-fn flip_of(flipped: &[u32]) -> String {
-    format!("(d.readConfig('Span') != '1' && {flipped:?}.includes(d.screen) ? '1' : '0')")
+/// Whether the place `at` shows its wallpaper as in a mirror, in a script. One over all screens is never turned.
+fn flip_of(flipped: &[u32], at: &str) -> String {
+    format!("(d.readConfig('Span') != '1' && {flipped:?}.includes({at}) ? '1' : '0')")
+}
+
+/// For scripts: the parts of a desktop, each as the end of the names of its settings and its `place`. An undivided
+/// one is one. It selects the settings of our plugin.
+fn with_parts(script: &str) -> String {
+    if !script.contains("partsOf(") {
+        return script.to_owned();
+    }
+    format!(
+        "function partsOf(d) {{ const whole = [['', d.screen]]; if (d.wallpaperPlugin != '{PLUGIN}') return whole; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           const [c, r] = String(d.readConfig('Split')).split('x').map(Number), n = c * r; \
+           return n > 1 && n <= {most} ? Array.from({{length: n}}, (_, i) => [i ? String(i + 1) : '', d.screen + {step} * (i + 1)]) : whole; }} \
+         {script}",
+        most = place::MOST,
+        step = place::of(0, 1),
+    )
+}
+
+/// For scripts: the monitor of `d` is not divided any more, and nothing of the parts but the first is left.
+fn undivide() -> String {
+    format!(
+        "for (const [end] of partsOf(d).slice(1)) for (const k of {OWN:?}) d.writeConfig(k + end, ''); \
+         if (d.wallpaperPlugin == '{PLUGIN}') d.writeConfig('Split', '');"
+    )
 }
 
 /// Give the desktops that show our plugin the transition and the mirrors of the settings file, at once.
@@ -166,10 +215,11 @@ pub fn set_looks() -> Result<()> {
     evaluate(&format!(
         "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
            d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
-           d.writeConfig('TransitionTime', '{ms}'); d.writeConfig('Transition', {kind}); d.writeConfig('Flip', {flip}); }}",
+           d.writeConfig('TransitionTime', '{ms}'); d.writeConfig('Transition', {kind}); \
+           for (const [end, at] of partsOf(d)) d.writeConfig('Flip' + end, {flip}); }}",
         ms = config.transition_ms,
         kind = serde_json::to_string(&config.transition)?,
-        flip = flip_of(&config.flipped_screens),
+        flip = flip_of(&config.flipped_screens, "at"),
     ))?;
     Ok(())
 }
@@ -214,7 +264,7 @@ fn with_screen_lookup(script: &str) -> String {
 }
 
 fn evaluate(script: &str) -> Result<String> {
-    let script = with_screen_lookup(script);
+    let script = with_screen_lookup(&with_parts(script));
     let out = Command::new("qdbus6")
         .args(["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", &script])
         .output()
@@ -233,15 +283,16 @@ fn wallpaper_script(plugin: &str, key: &str, url: &str, screen: Option<u32>) -> 
         None => "d.screen >= 0".into(),
     };
     format!(
-        "for (const d of desktops()) {{ if (!({wanted})) continue; \
+        "for (const d of desktops()) {{ if (!({wanted})) continue; {undivide} \
            d.wallpaperPlugin = '{plugin}'; \
            d.currentConfigGroup = ['Wallpaper', '{plugin}', 'General']; \
-           d.writeConfig('{key}', '{url}'); }}"
+           d.writeConfig('{key}', '{url}'); }}",
+        undivide = undivide()
     )
 }
 
 fn set_wallpaper(plugin: &str, key: &str, file: &Path) -> Result<()> {
-    remember_previous();
+    remember_previous(SCREEN.get().copied());
     evaluate(&wallpaper_script(plugin, key, &file_url(file), SCREEN.get().copied()))?;
     Ok(())
 }
@@ -268,13 +319,13 @@ fn is_ours(wallpaper: &serde_json::Value, data: &str) -> bool {
 
 /// Before WallKiln changes a desktop, write down what it shows, so Stop can
 /// bring it back. A desktop already showing WallKiln keeps what was written.
-fn remember_previous() {
+fn remember_previous(target: Option<u32>) {
     let Some(path) = previous_path() else { return };
     let Ok(now) = current_wallpapers() else { return };
     let data = dirs::data_dir().map(|d| d.join("wallkiln").to_string_lossy().into_owned()).unwrap_or_default();
     let mut saved: serde_json::Map<String, serde_json::Value> =
         std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let target = SCREEN.get().copied();
+    let target = target.map(place::screen);
     for w in now {
         let Some(screen) = w["screen"].as_u64() else { continue };
         if target.is_some_and(|t| t as u64 != screen) || is_ours(&w, &data) {
@@ -286,9 +337,16 @@ fn remember_previous() {
     let _ = std::fs::write(&path, serde_json::Value::Object(saved).to_string());
 }
 
-/// Put back what the desktops (or one screen) showed before WallKiln.
-/// `false` when nothing was written down for them.
+/// Put back what the desktops (or one screen) showed before WallKiln. A part of a divided screen is emptied, and with
+/// its last wallpaper the whole screen is put back. `false` when nothing was written down for them.
 pub fn restore_previous(screen: Option<u32>) -> Result<bool> {
+    let mut screen = screen;
+    if let Some(at) = screen.filter(|at| place::part(*at).is_some()) {
+        if empty_part(at)? {
+            return Ok(true);
+        }
+        screen = Some(place::screen(at));
+    }
     let path = previous_path().context("no data directory")?;
     let Ok(text) = std::fs::read_to_string(&path) else { return Ok(false) };
     let mut saved: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
@@ -304,8 +362,9 @@ pub fn restore_previous(screen: Option<u32>) -> Result<bool> {
         let plugin = serde_json::to_string(plugin)?;
         let image = serde_json::to_string(w["image"].as_str().unwrap_or(""))?;
         script.push_str(&format!(
-            "for (const d of desktops()) {{ if (d.screen != {n}) continue; d.wallpaperPlugin = {plugin}; \
-               if ({image} != '') {{ d.currentConfigGroup = ['Wallpaper', {plugin}, 'General']; d.writeConfig('Image', {image}); }} }}"
+            "for (const d of desktops()) {{ if (d.screen != {n}) continue; {undivide} d.wallpaperPlugin = {plugin}; \
+               if ({image} != '') {{ d.currentConfigGroup = ['Wallpaper', {plugin}, 'General']; d.writeConfig('Image', {image}); }} }}",
+            undivide = undivide()
         ));
     }
     evaluate(&script)?;
@@ -336,8 +395,10 @@ const SETTINGS: [&str; 6] = ["Volume", "SoundOutput", "PauseOnBattery", "PauseOn
 fn to_bring_back<'a>(before: &'a serde_json::Value, after: &serde_json::Value, now: &serde_json::Value) -> Vec<&'a serde_json::Value> {
     let of = |all: &serde_json::Value, id: &serde_json::Value| -> Option<Vec<serde_json::Value>> {
         let d = all.as_array()?.iter().find(|d| d["id"] == *id)?;
-        let shows = ["WebUrl", "LiveScene", "VideoUrl", "Image"].map(|k| d["values"][k].clone());
-        Some(std::iter::once(d["plugin"].clone()).chain(shows).collect())
+        // What was never written is empty, as what a wallpaper over the whole screen clears.
+        let value = |k: String| d["values"][k].as_str().unwrap_or_default().into();
+        let of_parts = ["", "2", "3", "4"].into_iter().flat_map(|end| OWN[..4].iter().map(move |k| format!("{k}{end}")));
+        Some(std::iter::once(d["plugin"].clone()).chain(std::iter::once("Split".to_owned()).chain(of_parts).map(value)).collect())
     };
     let changed = |id| {
         let was = of(before, id);
@@ -356,10 +417,12 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
     }
     let (volume, output) = sound_settings();
     let (battery, lock, paused) = pause_settings();
+    let flipped = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().flipped_screens;
     let mut script = String::new();
     for d in back {
         let mut values = d["values"].as_object().cloned().unwrap_or_default();
-        values.retain(|k, _| !SETTINGS.contains(&k.as_str()) && !["Transition", "TransitionTime", "Flip"].contains(&k.as_str()));
+        let of_now = |k: &str| k.starts_with("Volume") || k.starts_with("Flip") || ["Transition", "TransitionTime"].contains(&k);
+        values.retain(|k, _| !SETTINGS.contains(&k.as_str()) && !of_now(k));
         if d["plugin"] == PLUGIN {
             let settings = [volume, &output, battery, lock, paused, &words()].map(serde_json::Value::from);
             values.extend(SETTINGS.map(str::to_owned).into_iter().zip(settings));
@@ -367,8 +430,10 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
         // JSON is safe JavaScript.
         script.push_str(&format!(
             "for (const d of desktops()) {{ if (d.id != {id}) continue; const values = {values}; d.wallpaperPlugin = {plugin}; \
-               d.currentConfigGroup = ['Wallpaper', {plugin}, 'General']; for (const k in values) d.writeConfig(k, k == 'Volume' ? {volume} : values[k]); }}",
-            volume = volume_of(volume),
+               d.currentConfigGroup = ['Wallpaper', {plugin}, 'General']; for (const k in values) d.writeConfig(k, values[k]); \
+               if ({plugin} == '{PLUGIN}') for (const [end, at] of partsOf(d)) {{ d.writeConfig('Volume' + end, {volume}); d.writeConfig('Flip' + end, {flip}); }} }}",
+            volume = volume_of(volume, "at"),
+            flip = flip_of(&flipped, "at"),
             id = d["id"],
             plugin = d["plugin"],
             values = serde_json::Value::Object(values),
@@ -381,8 +446,9 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
 /// Show a still picture.
 pub fn apply_image(image: &Path) -> Result<()> {
     let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
-    if spans() || !config.transition.is_empty() || !config.flipped_screens.is_empty() {
-        // Plasma's own plugin knows only its monitor, and neither transitions nor mirrors.
+    let on_a_part = SCREEN.get().is_some_and(|at| place::part(*at).is_some());
+    if spans() || on_a_part || !config.transition.is_empty() || !config.flipped_screens.is_empty() {
+        // Plasma's own plugin knows only its monitor, no parts, and neither transitions nor mirrors.
         install()?;
         let (battery, lock, paused) = pause_settings();
         return show(&[
@@ -656,6 +722,23 @@ pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, liv
     Ok(true)
 }
 
+/// What a script said of every part, a line of JSON each: the place of its screen becomes the place of the part, and
+/// that of the screen stays in `screenX` and `screenY`.
+fn parts_read(said: &str) -> Vec<serde_json::Value> {
+    let read = |line: &str| {
+        let mut d: serde_json::Value = serde_json::from_str(line).ok()?;
+        let whole = ["x", "y", "w", "h"].map(|k| d[k].as_f64().unwrap_or(0.0) as i32);
+        let grid = Grid::read(d["split"].as_str().unwrap_or_default());
+        (d["screenX"], d["screenY"], d["part"]) = (whole[0].into(), whole[1].into(), (grid != Grid::WHOLE).into());
+        let part = *grid.cut(whole).get(d["index"].as_u64()? as usize)?;
+        for (k, v) in ["x", "y", "w", "h"].into_iter().zip(part) {
+            d[k] = v.into();
+        }
+        Some(d)
+    };
+    said.lines().filter_map(read).collect()
+}
+
 /// The path a `file://` URL names.
 fn path_of_url(url: &str) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
@@ -683,12 +766,13 @@ fn path_of_url(url: &str) -> Option<PathBuf> {
 pub fn play(at: Option<(i32, i32)>, open: Option<&str>, data: Option<&str>) -> Result<()> {
     let script = format!(
         "const out = []; for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
-           const g = screenGeometry(d.screen); d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
-           out.push(JSON.stringify({{x: g.x, y: g.y, w: g.width, h: g.height, web: d.readConfig('WebUrl'), \
-             live: d.readConfig('LiveScene'), program: d.readConfig('LiveProgram'), properties: d.readConfig('WebProperties')}})); }} \
+           const g = screenGeometry(d.screen); \
+           partsOf(d).forEach(([end], i) => out.push(JSON.stringify({{x: g.x, y: g.y, w: g.width, h: g.height, split: d.readConfig('Split'), index: i, \
+             web: d.readConfig('WebUrl' + end), live: d.readConfig('LiveScene' + end), program: d.readConfig('LiveProgram' + end), \
+             properties: d.readConfig('WebProperties' + end)}}))); }} \
          print(out.join('\\n'));"
     );
-    let desktops: Vec<serde_json::Value> = evaluate(&script)?.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let desktops = parts_read(&evaluate(&script)?);
     let text = |d: &serde_json::Value, k: &str| d[k].as_str().unwrap_or_default().to_owned();
     let number = |d: &serde_json::Value, k: &str| d[k].as_i64().unwrap_or(0) as i32;
     let has_game = |d: &&serde_json::Value| !text(d, "web").is_empty() || !text(d, "live").is_empty();
@@ -739,8 +823,8 @@ pub fn play(at: Option<(i32, i32)>, open: Option<&str>, data: Option<&str>) -> R
         .env("WALLKILN_PLAY_WORDS", words())
         .env("WALLKILN_PLAY_OPEN", open.unwrap_or_default())
         .env("WALLKILN_PLAY_DATA", data.unwrap_or_default())
-        .env("WALLKILN_PLAY_X", number(desktop, "x").to_string())
-        .env("WALLKILN_PLAY_Y", number(desktop, "y").to_string())
+        .env("WALLKILN_PLAY_X", number(desktop, "screenX").to_string())
+        .env("WALLKILN_PLAY_Y", number(desktop, "screenY").to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null());
     let starting = || format!("starting {}", launcher.display());
@@ -768,14 +852,15 @@ pub fn saver() -> Result<Option<std::process::Child>> {
         ("flip", "Flip"),
         ("span", "Span"),
     ];
-    let read: String = keys.iter().map(|(k, key)| format!(", {k}: d.readConfig('{key}')")).collect();
+    let read: String =
+        keys.iter().map(|(k, key)| format!(", {k}: d.readConfig('{key}'{})", if OWN.contains(key) { " + end" } else { "" })).collect();
     let script = format!(
         "const out = []; for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}' || d.screen < 0) continue; \
-           const g = screenGeometry(d.screen); d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
-           out.push(JSON.stringify({{x: g.x, y: g.y{read}}})); }} \
+           const g = screenGeometry(d.screen); \
+           partsOf(d).forEach(([end], i) => out.push(JSON.stringify({{x: g.x, y: g.y, w: g.width, h: g.height, split: d.readConfig('Split'), index: i{read}}}))); }} \
          print(out.join('\\n'));"
     );
-    let mut desktops: Vec<serde_json::Value> = evaluate(&script)?.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let mut desktops = parts_read(&evaluate(&script)?);
     desktops.iter_mut().for_each(|d| d["language"] = crate::i18n::current().into());
     if desktops.is_empty() || Command::new("pgrep").args(["-x", "wallkiln-play"]).output().is_ok_and(|o| o.status.success()) {
         return Ok(None);
@@ -850,8 +935,8 @@ pub fn set_web_properties(folder: &Path, properties: &str) -> Result<()> {
     evaluate(&format!(
         "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
            d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
-           const at = String(d.readConfig('WebUrl')).split({copy}); \
-           if (at.length > 1 && /^(~\\d+)?\\//.test(at[1])) d.writeConfig('WebProperties', {value}); }}"
+           for (const [end] of partsOf(d)) {{ const at = String(d.readConfig('WebUrl' + end)).split({copy}); \
+             if (at.length > 1 && /^(~\\d+)?\\//.test(at[1])) d.writeConfig('WebProperties' + end, {value}); }} }}"
     ))?;
     Ok(())
 }
@@ -885,23 +970,22 @@ pub fn set_sound(on: bool, output: &str) -> Result<()> {
     if !is_plasma() {
         return Ok(());
     }
-    let volume = volume_of(if on { "1" } else { "0" });
+    let volume = volume_of(if on { "1" } else { "0" }, "at");
     // A JSON string is also a safe JavaScript string literal.
     let output = serde_json::to_string(&output_description(output))?;
     evaluate(&format!(
         "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
            d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
            d.writeConfig('SoundOutput', {output}); \
-           d.writeConfig('Volume', {volume}); }}"
+           for (const [end, at] of partsOf(d)) d.writeConfig('Volume' + end, {volume}); }}"
     ))?;
     Ok(())
 }
 
 /// Switch to our plugin and write its settings.
 fn show(values: &[(&str, &str)]) -> Result<()> {
-    let (first, rest) = values.split_first().context("nothing to show")?;
-    remember_previous();
-    let screen = SCREEN.get().copied();
+    let target = SCREEN.get().copied();
+    remember_previous(target);
     // What the last wallpaper left there.
     let picture = values.iter().any(|(k, _)| *k == "Image");
     let chosen = CHOSEN.get().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -917,19 +1001,117 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
         ("Image", ""),
     ];
     let shared = &shared[..shared.len() - picture as usize];
-    let mut script = wallpaper_script(PLUGIN, first.0, "", screen);
-    script.truncate(script.len() - " }".len());
-    for (key, value) in shared.iter().chain(std::iter::once(first)).chain(rest) {
+    let script = show_script(target, &[shared, values].concat(), &config.flipped_screens)?;
+    let done = evaluate(&script)?;
+    anyhow::ensure!(!done.contains("no such part"), "that screen is not divided into so many parts");
+    Ok(())
+}
+
+/// Write `values` for a place, or for every screen. A wallpaper for a whole screen ends its parts.
+fn show_script(target: Option<u32>, values: &[(&str, &str)], flipped: &[u32]) -> Result<String> {
+    let part = target.filter(|at| place::part(*at).is_some());
+    let wanted = target.map_or("d.screen >= 0".to_owned(), |at| format!("d.screen == {}", place::screen(at)));
+    let (begin, at) = match part {
+        Some(at) => (
+            format!("const own = partsOf(d).find(p => p[1] == {at}); if (!own) {{ print('no such part'); continue; }} const end = own[0];"),
+            at.to_string(),
+        ),
+        None => (format!("const end = ''; {}", undivide()), "d.screen".to_owned()),
+    };
+    let mut script = format!(
+        "for (const d of desktops()) {{ if (!({wanted})) continue; {begin} d.wallpaperPlugin = '{PLUGIN}'; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General'];"
+    );
+    for (key, value) in values {
         // A JSON string is also a safe JavaScript string literal.
         let value = match *key {
-            "Volume" => volume_of(value),
-            "Flip" => flip_of(&config.flipped_screens),
+            "Volume" => volume_of(value, &at),
+            "Flip" => flip_of(flipped, &at),
             _ => serde_json::to_string(value)?,
         };
-        script.push_str(&format!(" d.writeConfig('{key}', {value});"));
+        let end = if OWN.contains(key) { " + end" } else { "" };
+        script.push_str(&format!(" d.writeConfig('{key}'{end}, {value});"));
     }
     script.push_str(" }");
-    evaluate(&script)?;
+    Ok(script)
+}
+
+/// Take the wallpaper off a part of a divided screen. `false`: no other part shows anything either.
+pub fn empty_part(at: u32) -> Result<bool> {
+    let left = evaluate(&format!(
+        "for (const d of desktops()) {{ if (d.screen != {screen}) continue; const all = partsOf(d); \
+           for (const [end, at] of all) if (at == {at}) for (const k of {OWN:?}) d.writeConfig(k + end, ''); \
+           print(all.some(([end]) => {shows:?}.some(k => String(d.readConfig(k + end)) != ''))); }}",
+        screen = place::screen(at),
+        shows = &OWN[..4],
+    ))?;
+    Ok(left.contains("true"))
+}
+
+/// Whether a monitor can be divided here.
+pub fn can_split() -> bool {
+    is_plasma()
+}
+
+/// Divide a screen into parts, each with a wallpaper of its own, or make it whole again. What it shows stays in the
+/// first part; the others are empty. When there are fewer parts than before, those that stay keep their wallpapers.
+pub fn split(screen: u32, grid: Grid) -> Result<()> {
+    anyhow::ensure!(is_plasma(), "only Plasma shows several wallpapers on one screen");
+    let read = format!(
+        "for (const d of desktops()) {{ if (d.screen != {screen}) continue; const all = partsOf(d); \
+           const group = d.wallpaperPlugin; d.currentConfigGroup = ['Wallpaper', group, 'General']; \
+           print(JSON.stringify({{plugin: group, image: d.readConfig('Image'), \
+             parts: all.map(([end]) => {OWN:?}.reduce((p, k) => {{ p[k] = String(d.readConfig(k + end)); return p; }}, {{}}))}})); break; }}"
+    );
+    let said = evaluate(&read)?;
+    anyhow::ensure!(!said.trim().is_empty(), "there is no such screen");
+    let now: serde_json::Value = serde_json::from_str(said.trim())?;
+    let data = dirs::data_dir().map(|d| d.join("wallkiln").to_string_lossy().into_owned()).unwrap_or_default();
+    let mut parts: Vec<serde_json::Value> = now["parts"].as_array().cloned().unwrap_or_default();
+    if now["plugin"] != PLUGIN {
+        if grid == Grid::WHOLE {
+            return Ok(());
+        }
+        // A picture WallKiln gave to Plasma's own plugin stays; what is not WallKiln's comes back when the parts are emptied.
+        let image = if is_ours(&now, &data) { now["image"].as_str().unwrap_or_default() } else { "" };
+        parts = vec![serde_json::json!({ "Image": image })];
+    }
+    install()?;
+    remember_previous(Some(screen));
+    let full: Vec<bool> = parts.iter().map(|p| OWN[..4].iter().any(|k| p[*k].as_str().is_some_and(|v| !v.is_empty()))).collect();
+    let moved = place::moved(&full, grid.parts() as usize);
+    let path = crate::config::Config::system_path();
+    let mut config = crate::config::Config::load(&path)?;
+    config.muted_screens = place::follow(&config.muted_screens, screen, parts.len(), &moved);
+    config.flipped_screens = place::follow(&config.flipped_screens, screen, parts.len(), &moved);
+    config.save(&path)?;
+    if grid == Grid::WHOLE && moved == [None] {
+        evaluate(&format!("for (const d of desktops()) {{ if (d.screen != {screen}) continue; {} }}", undivide()))?;
+        restore_previous(Some(screen))?;
+        return Ok(());
+    }
+    let new: Vec<serde_json::Value> = (0..place::MOST as usize)
+        .map(|i| moved.get(i).copied().flatten().map_or_else(|| serde_json::json!({}), |from| parts[from].clone()))
+        .collect();
+    let (volume, output) = sound_settings();
+    let (battery, lock, paused) = pause_settings();
+    evaluate(&format!(
+        "for (const d of desktops()) {{ if (d.screen != {screen}) continue; d.wallpaperPlugin = '{PLUGIN}'; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; const shared = {shared}; \
+           for (const k in shared) d.writeConfig(k, shared[k]); \
+           const all = {new}; all.forEach((p, i) => {{ for (const k of {OWN:?}) {{ const name = k + (i ? i + 1 : ''), v = p[k] || ''; \
+             if (String(d.readConfig(name)) != v) d.writeConfig(name, v); }} }}); \
+           d.writeConfig('Split', '{key}'); \
+           for (const [end, at] of partsOf(d)) {{ d.writeConfig('Volume' + end, {volume}); d.writeConfig('Flip' + end, {flip}); }} }}",
+        shared = serde_json::json!({
+            "Span": "0", "SoundOutput": output, "PauseOnBattery": battery, "PauseOnLock": lock, "Paused": paused, "Words": words(),
+            "Transition": config.transition, "TransitionTime": config.transition_ms.to_string(),
+        }),
+        new = serde_json::Value::Array(new),
+        key = grid.key(),
+        volume = volume_of(volume, "at"),
+        flip = flip_of(&config.flipped_screens, "at"),
+    ))?;
     Ok(())
 }
 
@@ -968,34 +1150,59 @@ pub fn screens() -> Vec<Screen> {
     evaluate(script).map(|o| parse_screens(&o)).unwrap_or_default()
 }
 
+/// The screens, and instead of a divided one its parts, numbered as in `place`.
+pub fn places() -> Vec<Screen> {
+    shown().into_iter().map(|(s, _)| s).collect()
+}
+
 /// What all desktops show, also those of other activities; `None` when Plasma does not say.
 pub fn shown_anywhere() -> Option<Vec<String>> {
     if !is_plasma() {
         return None;
     }
-    let script = "print(JSON.stringify(desktops().map(d => { \
+    let script = "print(JSON.stringify([].concat(...desktops().map(d => { const all = partsOf(d); \
         d.currentConfigGroup = ['Wallpaper', d.wallpaperPlugin, 'General']; \
-        return ['WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k))); })))";
+        return all.map(([end]) => ['WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k + end)))); }))))";
     let all: Vec<Vec<String>> = serde_json::from_str(evaluate(script).ok()?.trim()).ok()?;
     let all: Vec<String> = all.iter().map(|d| d.iter().map(|w| crate::editor::decode(w)).collect::<Vec<_>>().join("\n")).collect();
     (!all.is_empty()).then_some(all)
 }
 
-/// The screens, and for each the paths of what WallKiln shows there.
+/// The screens, or the parts of divided ones, and for each the paths of what WallKiln shows there.
 pub fn shown() -> Vec<(Screen, Option<String>)> {
-    let script = "print(JSON.stringify(desktops().filter(d => d.screen >= 0).map(d => { \
+    let script = "print(JSON.stringify(desktops().filter(d => d.screen >= 0).map(d => { const all = partsOf(d); \
         d.currentConfigGroup = ['Wallpaper', d.wallpaperPlugin, 'General']; \
-        return {screen: d.screen, plugin: d.wallpaperPlugin, what: ['Chosen', 'WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k)))}; })))";
+        return {screen: d.screen, plugin: d.wallpaperPlugin, split: all.length > 1 ? String(d.readConfig('Split')) : '', \
+          parts: all.map(([end]) => ['Chosen', 'WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k + end))))}; })))";
     let now: Vec<serde_json::Value> =
         if is_plasma() { evaluate(script).ok().and_then(|o| serde_json::from_str(o.trim()).ok()).unwrap_or_default() } else { Vec::new() };
     let data = dirs::data_dir().map(|d| d.join("wallkiln").to_string_lossy().into_owned()).unwrap_or_default();
-    let on = |n: u32| {
-        let d = now.iter().find(|d| d["screen"] == n)?;
-        let all: Vec<String> = d["what"].as_array()?.iter().filter_map(|w| Some(crate::editor::decode(w.as_str()?))).collect();
+    shown_of(screens(), &now, &data)
+}
+
+fn shown_of(screens: Vec<Screen>, now: &[serde_json::Value], data: &str) -> Vec<(Screen, Option<String>)> {
+    let on = |d: &serde_json::Value, part: usize| {
+        let all: Vec<String> = d["parts"][part].as_array()?.iter().filter_map(|w| Some(crate::editor::decode(w.as_str()?))).collect();
+        let empty = all.iter().all(String::is_empty);
         let all = all.join("\n");
-        (d["plugin"] == PLUGIN || all.contains(&data)).then_some(all)
+        let divided = d["split"].as_str().is_some_and(|s| !s.is_empty());
+        ((d["plugin"] == PLUGIN && !(divided && empty)) || all.contains(data)).then_some(all)
     };
-    screens().into_iter().map(|s| (s.clone(), on(s.index))).collect()
+    let mut found = Vec::new();
+    for s in screens {
+        let d = now.iter().find(|d| d["screen"] == s.index).unwrap_or(&serde_json::Value::Null);
+        let grid = Grid::read(d["split"].as_str().unwrap_or_default());
+        if grid == Grid::WHOLE {
+            found.push((s, on(d, 0)));
+            continue;
+        }
+        for (i, rect) in grid.cut(s.rect).into_iter().enumerate() {
+            let part = i as u32 + 1;
+            let label = format!("Screen {}, part {part} ({}x{} at {},{})", s.index + 1, rect[2], rect[3], rect[0], rect[1]);
+            found.push((Screen { index: place::of(s.index, part), label, rect }, on(d, i)));
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -1039,6 +1246,64 @@ mod tests {
         let s = wallpaper_script("org.kde.image", "Image", "file:///a.png", Some(1));
         assert!(s.contains("d.wallpaperPlugin = 'org.kde.image'"));
         assert!(s.contains("d.screen == 1"));
+    }
+
+    #[test]
+    fn a_wallpaper_for_a_part_leaves_the_others() {
+        let values = [("VideoUrl", "file:///a.mp4"), ("Volume", "1"), ("Paused", "0")];
+        let part = show_script(Some(place::of(1, 2)), &values, &[]).unwrap();
+        assert!(part.contains("d.screen == 1") && part.contains("p[1] == 201"), "{part}");
+        assert!(part.contains("d.writeConfig('VideoUrl' + end, \"file:///a.mp4\")") && part.contains(".includes(201)"));
+        // The pause is for the whole monitor, and it stays divided.
+        assert!(part.contains("d.writeConfig('Paused', \"0\")") && !part.contains("'Split', ''"));
+        let whole = show_script(Some(1), &values, &[]).unwrap();
+        assert!(whole.contains("const end = ''") && whole.contains("d.writeConfig('Split', '')") && whole.contains(".includes(d.screen)"));
+        assert!(with_parts(&whole).starts_with("function partsOf(d)"));
+        assert_eq!(with_parts("print(1)"), "print(1)");
+    }
+
+    #[test]
+    fn a_divided_screen_is_told_by_its_parts() {
+        let screens = || parse_screens("0 0 0 1920 1080\n1 1920 0 1920 1080\n");
+        let now = serde_json::json!([
+            {"screen": 0, "plugin": PLUGIN, "split": "2x1", "parts": [["/library/a", "", "", "", ""], ["", "", "", "", ""]]},
+            {"screen": 1, "plugin": "org.kde.image", "split": "", "parts": [["", "", "", "", "/usr/share/b.png"]]},
+        ]);
+        let all = shown_of(screens(), now.as_array().unwrap(), "/data/wallkiln");
+        assert_eq!(all.iter().map(|(s, _)| s.index).collect::<Vec<_>>(), [100, 200, 1]);
+        assert_eq!(all[1].0.rect, [960, 0, 960, 1080]);
+        assert!(all[0].1.as_ref().is_some_and(|w| w.contains("/library/a")) && all[1].1.is_none() && all[2].1.is_none());
+    }
+
+    #[test]
+    fn a_divided_screen_comes_back_after_a_rule() {
+        let whole = |url: &str| serde_json::json!([{"id": 1, "plugin": PLUGIN, "values": {"WebUrl": url, "Split": ""}}]);
+        // The rule shows what the first part had: only the division tells them apart.
+        let before = serde_json::json!([{"id": 1, "plugin": PLUGIN, "values": {"WebUrl": "a", "Split": "2x1", "WebUrl2": "b"}}]);
+        assert_eq!(to_bring_back(&before, &whole("a"), &whole("a")).len(), 1);
+        assert!(to_bring_back(&before, &whole("a"), &whole("mine")).is_empty());
+        // Keys that were never written are not a difference.
+        let old = serde_json::json!([{"id": 1, "plugin": PLUGIN, "values": {"WebUrl": "a"}}]);
+        assert!(to_bring_back(&old, &whole("a"), &whole("a")).is_empty());
+    }
+
+    #[test]
+    fn a_game_knows_its_part_and_its_screen() {
+        let said = r#"{"x":1920,"y":0,"w":1920,"h":1080,"split":"1x2","index":1,"web":"w"}"#;
+        let d = &parts_read(said)[0];
+        assert_eq!((d["x"].as_i64(), d["y"].as_i64(), d["h"].as_i64()), (Some(1920), Some(540), Some(540)));
+        assert_eq!((d["screenY"].as_i64(), d["part"].as_bool()), (Some(0), Some(true)));
+    }
+
+    #[test]
+    fn every_setting_of_a_part_is_in_the_plugin() {
+        let known = include_str!("../plasma/org.wallkiln.video/contents/config/main.xml");
+        // `Chosen` is only for the window.
+        for key in OWN.iter().filter(|k| **k != "Chosen") {
+            for end in ["", "2", "3", "4"] {
+                assert!(known.contains(&format!("name=\"{key}{end}\"")), "{key}{end}");
+            }
+        }
     }
 
     #[test]
@@ -1086,8 +1351,8 @@ mod web_safety {
     #[test]
     fn plasma_shows_pages_of_another_process() {
         let text = |file: &str| super::FILES.iter().find(|(name, _)| name.ends_with(file)).unwrap().1;
-        assert!(text("/main.qml").contains("source: root.webInside ? \"WebView.qml\" : \"WebRemote.qml\""));
-        for file in ["/main.qml", "/WebRemote.qml"] {
+        assert!(text("/Part.qml").contains("source: root.webInside ? \"WebView.qml\" : \"WebRemote.qml\""));
+        for file in ["/main.qml", "/Part.qml", "/WebRemote.qml"] {
             assert!(!text(file).contains("import QtWebEngine"), "{file}");
         }
     }

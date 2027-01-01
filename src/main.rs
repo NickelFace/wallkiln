@@ -42,6 +42,7 @@ mod light;
 mod particles;
 mod path;
 mod pkg;
+mod place;
 #[cfg(target_os = "linux")]
 mod plasma;
 mod playlist;
@@ -114,6 +115,9 @@ enum Command {
         /// Plasma screen number, starting at 0 (default: every screen)
         #[arg(long)]
         screen: Option<u32>,
+        /// Part of a divided screen, starting at 1 (default: the whole screen, which is not divided any more then)
+        #[arg(long, requires = "screen", value_parser = clap::value_parser!(u32).range(1..=place::MOST as i64))]
+        part: Option<u32>,
         /// One wallpaper over all screens together instead of a copy on each.
         #[arg(long, conflicts_with = "screen")]
         span: bool,
@@ -363,6 +367,16 @@ enum Command {
         screen: Option<u32>,
     },
 
+    /// Divide a screen into parts, each with a wallpaper of its own (Plasma only).
+    #[cfg(target_os = "linux")]
+    Split {
+        /// Columns x rows, no more than 4 parts: 2x1, 1x2, 3x1, 1x3, 2x2; 1x1 makes the screen whole again
+        grid: String,
+        /// Plasma screen number, starting at 0
+        #[arg(long, default_value_t = 0)]
+        screen: u32,
+    },
+
     /// Show the tray icon.
     Tray,
 
@@ -396,14 +410,15 @@ fn main() -> Result<()> {
     let cli = if double_clicked { Cli::parse_from(["wallkiln", "gui"]) } else { Cli::parse() };
 
     match cli.command {
-        Command::Run { path, screen, span, allow_internet } => {
+        Command::Run { path, screen, part, span, allow_internet } => {
             #[cfg(target_os = "linux")]
             plasma::set_chosen(&path);
             if span {
                 plasma::span_screens();
             }
             if let Some(n) = screen {
-                plasma::set_target_screen(n);
+                anyhow::ensure!(part.is_none() || plasma::can_split(), "only Plasma shows several wallpapers on one screen");
+                plasma::set_target_screen(place::of(n, part.unwrap_or(0)));
             }
             // Bind the control socket so `wallkiln gui` can send stop/apply commands
             gui::start_daemon_socket();
@@ -639,6 +654,16 @@ fn main() -> Result<()> {
             for wallpaper in playlist::next(screen)? {
                 println!("{}", wallpaper.display());
             }
+        }
+
+        #[cfg(target_os = "linux")]
+        Command::Split { grid, screen } => {
+            let wanted = place::Grid::read(&grid);
+            anyhow::ensure!(
+                wanted != place::Grid::WHOLE || grid == "1x1",
+                "{grid} is not a way to divide a screen: try 2x1, 1x2, 3x1 or 2x2"
+            );
+            plasma::split(screen, wanted)?;
         }
 
         Command::Tray => desktop::run_tray()?,

@@ -446,6 +446,23 @@ pub fn screens() -> Vec<Screen> {
         .collect()
 }
 
+/// The windows behind the icons are one for each monitor: none is divided here yet.
+pub fn can_split() -> bool {
+    false
+}
+
+pub fn split(_screen: u32, _grid: crate::place::Grid) -> Result<()> {
+    anyhow::bail!("only Plasma shows several wallpapers on one screen")
+}
+
+pub fn empty_part(_at: u32) -> Result<bool> {
+    Ok(false)
+}
+
+pub fn places() -> Vec<Screen> {
+    screens()
+}
+
 /// The screens, and for each the paths of what WallKiln shows there.
 pub fn shown() -> Vec<(Screen, Option<String>)> {
     screens().into_iter().map(|s| (s.clone(), crate::win::shown_on(s.index))).collect()
