@@ -7,7 +7,7 @@
 //! that says what each vertex holds, the number of skins and the number of
 //! meshes. Every mesh names one material a skin, then gives its vertices (floats) and
 //! its triangles (16-bit indices), each preceded by its size in bytes.
-//! Skeletons (`MDLS`) and animations (`MDLA`) may follow; `puppet.rs` reads them for pictures.
+//! Skeletons (`MDLS`) and animations (`MDLA`) may follow; `skeleton.rs` reads them.
 
 use anyhow::{bail, Context, Result};
 
@@ -26,7 +26,8 @@ pub struct Layout {
 
 impl Layout {
     fn from_flags(flags: u32) -> Layout {
-        let mut at = 3;
+        // With blend shapes the position has a fourth number.
+        let mut at = if flags & 0x1_0000 != 0 { 4 } else { 3 };
         let mut take = |bit: u32, n: usize| {
             (flags & bit != 0).then(|| {
                 at += n;
@@ -130,7 +131,7 @@ impl Reader<'_> {
 }
 
 /// Whether the file has animations of a skeleton (`MDLA`: the tag with its
-/// NUL, where the block ends, how many there are). They are not played.
+/// NUL, where the block ends, how many there are).
 pub fn has_animations(data: &[u8]) -> bool {
     data.windows(17).any(|w| w.starts_with(b"MDLA") && w[4..8].iter().all(u8::is_ascii_digit) && w[8] == 0 && w[13..17] != [0; 4])
 }
@@ -250,7 +251,7 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
@@ -440,6 +441,9 @@ mod tests {
         );
         assert_eq!(Layout::from_flags(0x27).stride, 14);
         assert_eq!(Layout::from_flags(0x27).uv2, Some(12));
+        // An eye of a puppet with blend shapes.
+        let eye = Layout::from_flags(0x0181_000e);
+        assert_eq!((eye.stride, eye.normal, eye.tangent, eye.bones, eye.uv), (21, Some(4), Some(7), Some(11), Some(19)));
         assert_eq!(
             Layout::from_flags(0x0180_0009),
             Layout { stride: 13, normal: None, tangent: None, bones: Some(3), uv: Some(11), uv2: None, color: None }

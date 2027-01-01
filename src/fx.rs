@@ -24,6 +24,8 @@ pub struct Gpu {
     quad: glow::VertexArray,
     /// Targets made from now on keep light brighter than white (HDR scenes).
     pub hdr: std::cell::Cell<bool>,
+    /// The program that turns points by bones, and the texture that has the bones, once a model needs them.
+    skinner: std::cell::Cell<Option<(glow::Program, glow::Texture)>>,
 }
 
 /// Triangles of a model on the GPU.
@@ -34,6 +36,18 @@ pub struct MeshBuf {
     indices: glow::Buffer,
     count: i32,
 }
+
+/// What turns the points of a mesh by bones before it is drawn: the mesh then reads the turned ones.
+#[derive(Clone, Copy)]
+pub struct Skin {
+    /// The points as they are in the file.
+    vao: glow::VertexArray,
+    out: glow::Buffer,
+    points: i32,
+}
+
+/// Numbers of a turned point: its place, where it looks and its tangent.
+const TURNED: usize = 10;
 
 impl MeshBuf {
     /// Only the first so many of its corners.
@@ -68,6 +82,9 @@ pub const UV2: u32 = 4;
 pub const COLOR: u32 = 5;
 /// How a point of a picture is turned by its bones.
 pub const TURN: u32 = 6;
+/// The bones a point of a model follows, and how much.
+const BONES: u32 = 7;
+const PULLS: u32 = 8;
 
 #[derive(Clone, Copy)]
 pub struct Tex {
@@ -264,7 +281,7 @@ impl Gpu {
             gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 20, 12);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-            Ok(Self { gl, uniforms: RefCell::default(), quad: vao, hdr: Default::default() })
+            Ok(Self { gl, uniforms: RefCell::default(), quad: vao, hdr: Default::default(), skinner: Default::default() })
         }
     }
 
@@ -501,6 +518,122 @@ impl Gpu {
             self.gl.delete_vertex_array(mesh.vao);
             self.gl.delete_buffer(mesh.vertices);
             self.gl.delete_buffer(mesh.indices);
+        }
+    }
+
+    /// Let bones move a mesh from now on. Its vertices begin with the place; `normal`, `tangent` and `bones` say where
+    /// those parts are, in floats from the start of one.
+    pub fn skin(&self, mesh: MeshBuf, stride: usize, points: usize, parts: [Option<usize>; 2], bones: usize) -> Result<Skin> {
+        self.skinner()?;
+        let gl = &self.gl;
+        // SAFETY: every object belongs to this context, and the offsets are inside the vertices.
+        unsafe {
+            let vao = gl.create_vertex_array().map_err(|e| anyhow!(e))?;
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(mesh.vertices));
+            let own = [(0, 3, Some(0)), (NORMAL, 3, parts[0]), (TANGENT, 4, parts[1]), (PULLS, 4, Some(bones + 4))];
+            for (at, size, offset) in own.iter().filter_map(|(a, n, o)| Some((*a, *n, (*o)?))) {
+                gl.enable_vertex_attrib_array(at);
+                gl.vertex_attrib_pointer_f32(at, size, glow::FLOAT, false, (stride * 4) as i32, (offset * 4) as i32);
+            }
+            gl.enable_vertex_attrib_array(BONES);
+            gl.vertex_attrib_pointer_i32(BONES, 4, glow::UNSIGNED_INT, (stride * 4) as i32, (bones * 4) as i32);
+            let out = gl.create_buffer().map_err(|e| anyhow!(e))?;
+            gl.bind_vertex_array(Some(mesh.vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(out));
+            gl.buffer_data_size(glow::ARRAY_BUFFER, (points * TURNED * 4) as i32, glow::DYNAMIC_COPY);
+            for (at, size, offset) in [(0, 3, Some(0)), (NORMAL, 3, parts[0].map(|_| 3)), (TANGENT, 4, parts[1].map(|_| 6))] {
+                if let Some(offset) = offset {
+                    gl.vertex_attrib_pointer_f32(at, size, glow::FLOAT, false, (TURNED * 4) as i32, offset * 4);
+                }
+            }
+            gl.bind_vertex_array(Some(self.quad));
+            Ok(Skin { vao, out, points: points as i32 })
+        }
+    }
+
+    fn skinner(&self) -> Result<(glow::Program, glow::Texture)> {
+        if let Some(made) = self.skinner.get() {
+            return Ok(made);
+        }
+        let vert = "#version 130
+in vec3 a_Position, a_Normal; in vec4 a_Tangent4; in uvec4 we_Bones; in vec4 we_Pulls;
+uniform sampler2D u_bones; uniform int u_last;
+out vec3 o_at, o_normal; out vec4 o_tangent;
+mat4 bone(uint n) {
+    int i = min(int(n), u_last);
+    return mat4(texelFetch(u_bones, ivec2(0, i), 0), texelFetch(u_bones, ivec2(1, i), 0), texelFetch(u_bones, ivec2(2, i), 0), texelFetch(u_bones, ivec2(3, i), 0));
+}
+void main() {
+    mat4 m = bone(we_Bones.x) * we_Pulls.x + bone(we_Bones.y) * we_Pulls.y + bone(we_Bones.z) * we_Pulls.z + bone(we_Bones.w) * we_Pulls.w;
+    o_at = (m * vec4(a_Position, 1.0)).xyz;
+    o_normal = mat3(m) * a_Normal;
+    o_tangent = vec4(mat3(m) * a_Tangent4.xyz, a_Tangent4.w);
+    gl_Position = vec4(0.0);
+}";
+        let gl = &self.gl;
+        // SAFETY: standard shader compilation; failures are returned.
+        unsafe {
+            let program = gl.create_program().map_err(|e| anyhow!(e))?;
+            for (kind, src) in [(glow::VERTEX_SHADER, vert), (glow::FRAGMENT_SHADER, "#version 130\nvoid main() {}")] {
+                let shader = gl.create_shader(kind).map_err(|e| anyhow!(e))?;
+                gl.shader_source(shader, src);
+                gl.compile_shader(shader);
+                if !gl.get_shader_compile_status(shader) {
+                    return Err(anyhow!("bones of models: {}", gl.get_shader_info_log(shader).trim()));
+                }
+                gl.attach_shader(program, shader);
+            }
+            for (at, name) in [(0, "a_Position"), (NORMAL, "a_Normal"), (TANGENT, "a_Tangent4"), (BONES, "we_Bones"), (PULLS, "we_Pulls")] {
+                gl.bind_attrib_location(program, at, name);
+            }
+            gl.transform_feedback_varyings(program, &["o_at", "o_normal", "o_tangent"], glow::INTERLEAVED_ATTRIBS);
+            gl.link_program(program);
+            if !gl.get_program_link_status(program) {
+                return Err(anyhow!("bones of models: {}", gl.get_program_info_log(program).trim()));
+            }
+            let bones = gl.create_texture().map_err(|e| anyhow!(e))?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(bones));
+            for name in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::NEAREST as i32);
+            }
+            self.skinner.set(Some((program, bones)));
+            Ok((program, bones))
+        }
+    }
+
+    /// Turn the points of these meshes by bones: a matrix each, from the mesh as it was drawn to where it goes.
+    pub fn turn(&self, skins: impl Iterator<Item = Skin>, bones: &[[f32; 16]]) {
+        let Some((program, texture)) = self.skinner.get().filter(|_| !bones.is_empty()) else { return };
+        let gl = &self.gl;
+        // SAFETY: every object belongs to this context, every buffer has room for its points, and the state is put back.
+        unsafe {
+            gl.use_program(Some(program));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            let pixels = Some(bytemuck::cast_slice(bones));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA32F as i32, 4, bones.len() as i32, 0, glow::RGBA, glow::FLOAT, pixels);
+            gl.uniform_1_i32(gl.get_uniform_location(program, "u_bones").as_ref(), 0);
+            gl.uniform_1_i32(gl.get_uniform_location(program, "u_last").as_ref(), bones.len() as i32 - 1);
+            gl.enable(glow::RASTERIZER_DISCARD);
+            for s in skins {
+                gl.bind_vertex_array(Some(s.vao));
+                gl.bind_buffer_base(glow::TRANSFORM_FEEDBACK_BUFFER, 0, Some(s.out));
+                gl.begin_transform_feedback(glow::POINTS);
+                gl.draw_arrays(glow::POINTS, 0, s.points);
+                gl.end_transform_feedback();
+            }
+            gl.bind_buffer_base(glow::TRANSFORM_FEEDBACK_BUFFER, 0, None);
+            gl.disable(glow::RASTERIZER_DISCARD);
+            gl.bind_vertex_array(Some(self.quad));
+        }
+    }
+
+    pub fn forget_skin(&self, skin: Skin) {
+        // SAFETY: they belong to this context.
+        unsafe {
+            self.gl.delete_vertex_array(skin.vao);
+            self.gl.delete_buffer(skin.out);
         }
     }
 

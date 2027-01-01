@@ -69,10 +69,12 @@ mod script;
 #[cfg_attr(windows, path = "win_shortcut.rs")]
 mod shortcut;
 mod showing;
+mod skeleton;
 mod sound;
 mod standin;
 mod storage;
 mod support;
+mod sway;
 mod swing;
 #[cfg_attr(windows, path = "win_system.rs")]
 mod system;

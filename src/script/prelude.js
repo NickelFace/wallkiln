@@ -589,7 +589,7 @@
         }
     }
 
-    // ── Bones of pictures ──────────────────────────────────────────────────
+    // ── Bones of pictures and models ───────────────────────────────────────
     // An animation layer keeps its own time and tells it as one line through the clock of the
     // scene, so the renderer hears of it only when a script changes something.
     class AnimationLayer {
@@ -601,8 +601,9 @@
             this.visible = value("visible", true) !== false;
             Object.defineProperties(this, {
                 _animation: { value: animation }, _additive: { value: value("additive", false) === true }, _once: { value: once },
+                _object: { value: o }, _layer: { value: puppet.layer },
                 _fade: { value: [value("blendin", false), value("blendout", false)].map((on) => (on === true ? +value("blendtime", 0.5) : 0)) },
-                _now: { value: { at: 0, playing: true, end: null, ended: [] } },
+                _now: { value: { at: 0, playing: true, end: null, fresh: true, ended: [] } },
                 fps: { value: animation.fps, enumerable: true }, frameCount: { value: animation.frames, enumerable: true },
                 duration: { value: animation.frames / animation.fps, enumerable: true },
             });
@@ -614,7 +615,7 @@
             this._now.playing = true;
         }
         pause() { this._now.playing = false; }
-        stop() { this._now.playing = false; this._now.at = 0; }
+        stop() { this._now.playing = false; this._now.at = 0; this._now.fresh = true; }
         isPlaying() { return this._now.playing; }
         getFrame() {
             const all = this.frameCount, at = Math.round(this._now.at * this.fps * 1e6) / 1e6;
@@ -624,6 +625,11 @@
             return Math.min(there, 2 * all - there);
         }
         setFrame(frame) { if (Number.isFinite(+frame)) this._now.at = +frame / this.fps; }
+        // One that moves a value of this, by its own name or that of the value.
+        getAnimation(name) {
+            const own = animations.filter((a) => a._owner === this);
+            return own.find((a) => a.name !== "" && a.name === name) || own.find((a) => a._property === name) || null;
+        }
         // Only animations that blend parameters or state machines mix have these.
         setBlendParameter() { return false; }
         resetBlendParameter() { return false; }
@@ -632,18 +638,19 @@
         getTarget() { return ""; }
         getState() { return ""; }
         _step(dt) {
-            const now = this._now;
-            if (!now.playing) return;
-            const before = now.at;
+            const now = this._now, before = now.at, first = now.fresh;
+            if (!now.playing) return [];
+            now.fresh = false;
             now.at += dt * this.rate;
             let ended = false;
             if (this._ends && now.at >= this.duration) [now.at, now.playing, ended] = [this.duration, false, true];
             // One that goes round ends each time it comes to an end of its frames, whichever way it goes.
             else if (!this._ends) ended = Math.floor(now.at / this.duration) !== Math.floor(before / this.duration);
-            if (!ended) return;
-            for (const f of now.ended.slice()) {
+            const told = passed(this._animation.events || [], before * this.fps, now.at * this.fps, first, this.frameCount, this._ends ? "single" : this._animation.mode);
+            for (const f of ended ? now.ended.slice() : []) {
                 try { f(); } catch (e) { emit("log", `end of an animation: ${e}`); }
             }
+            return told;
         }
         _said() {
             const now = this._now, [into, out] = this._fade;
@@ -660,7 +667,10 @@
     class Puppet {
         constructor(layer, facts) {
             this.id = layer.id;
+            this.layer = layer;
             this.bones = facts.bones;
+            // The places on them that other layers may be fixed to: name, bone, matrix.
+            this.hooks = (facts.hooks || []).map(([name, bone, at]) => [name, bone, new Mat4(at)]);
             this.animations = facts.animations;
             this.pose = facts.bones.map((b) => new Mat4(b[2]));
             this.forced = new Map();
@@ -679,6 +689,19 @@
         own(n) { return this.forced.get(n) ?? this.pose[n]; }
         inPicture(n) { return n < 0 ? new Mat4() : this.inPicture(this.bones[n][1]).multiply(this.own(n)); }
         force(n, m) { if (n >= 0 && m instanceof Mat4 && m.m.every(Number.isFinite)) this.forced.set(n, m.copy()); }
+        hook(which) {
+            const n = typeof which === "string" ? this.hooks.findIndex((h) => h[0] === which) : which;
+            return Number.isInteger(n) && n >= 0 && n < this.hooks.length ? n : -1;
+        }
+        // Where such a place is, seen from the layer.
+        hooked(n) {
+            const [, bone, at] = this.hooks[n], size = this.layer._size, al = this.layer._p.alignment;
+            const m = this.inPicture(bone).multiply(at);
+            if (this.layer._object.model || al === "center") return m;
+            const x = al.includes("left") ? size.x / 2 : al.includes("right") ? -size.x / 2 : 0;
+            const y = al.includes("top") ? -size.y / 2 : al.includes("bottom") ? size.y / 2 : 0;
+            return Mat4.fromTranslation(new Vec3(x, y, 0)).multiply(m);
+        }
         play(which) {
             if (which instanceof AnimationLayer) return this.plays.includes(which) ? which : undefined;
             return typeof which === "number" ? this.plays[which] : this.plays.find((p) => p.name === which);
@@ -695,8 +718,9 @@
         }
         step(dt, pose) {
             if (pose) this.pose = pose.map((m) => new Mat4(m));
-            this.plays.forEach((p) => p._step(dt));
+            const told = this.plays.flatMap((p) => p._step(dt));
             this.plays = this.plays.filter((p) => !p._once || p._now.playing);
+            return told.map((e) => [this.layer, e]);
         }
         said() { return JSON.stringify(this.plays.map((p) => p._said())); }
         tell() {
@@ -708,7 +732,7 @@
         }
     }
     function puppetOf(layer) {
-        const facts = (host.puppets || {})[layer._object.image];
+        const facts = (host.puppets || {})[layer._object.image ?? layer._object.model];
         if (!puppets.has(layer.id) && facts && byId.get(layer.id) === layer) puppets.set(layer.id, new Puppet(layer, facts));
         return puppets.get(layer.id);
     }
@@ -780,6 +804,8 @@
                 _effects: { value: (object.effects || []).map((e, i) => new Effect(this, e, i)) },
                 _size: { value: size.length >= 2 ? new Vec2(size[0], size[1]) : new Vec2(0, 0), writable: true },
                 _parent: { value: object.parent ?? null, writable: true },
+                // The place on a bone of the parent that it is fixed to.
+                _hook: { value: plain(object.attachment) ?? "", writable: true },
                 _handlers: { value: [] },
                 _playing: { value: !object.startsilent, writable: true },
                 id: { value: object.id },
@@ -790,16 +816,38 @@
         get parallaxDepth() { const n = numbers(plain(this._object.parallaxDepth)); return new Vec2(n[0] || 0, n[1] || 0); }
         getParent() { return this._parent === null ? undefined : byId.get(this._parent); }
         getChildren() { return layers.filter((l) => l._parent === this.id); }
-        setParent(to, stay) {
+        // `setParent(layer, stay)` or `setParent(layer, attachment, stay)`.
+        setParent(to, ...how) {
+            const hook = typeof how[0] === "string" || typeof how[0] === "number" ? how.shift() : "", stay = how[0];
             const before = this.getTransformMatrix();
             const parent = typeof to === "object" && to ? to : to === undefined || to === null ? null : scene.getLayer(to);
             this._parent = parent ? parent.id : null;
+            if (hook !== this._hook) emit("layer", this.id, "attachment", (this._hook = parent ? hook : ""));
             emit("layer", this.id, "parent", this._parent);
             if (!stay) return;
-            const over = this.getParent(), own = over ? over.getTransformMatrix().inverse().multiply(before) : before;
-            const { translation, rotation, scale } = own.decompose();
+            if (this._hook !== "") {
+                // It comes to the bone instead.
+                [this.origin, this.angles] = [new Vec3(0, 0, 0), new Vec3(0, 0, 0)];
+                return;
+            }
+            const { translation, rotation, scale } = this._over().inverse().multiply(before).decompose();
             [this.origin, this.angles, this.scale] = [translation, rotation, scale];
         }
+        // What its own place is seen from: its parent, or the place on a bone of that.
+        _over() {
+            const parent = this.getParent();
+            if (!parent) return new Mat4();
+            const puppet = this._hook === "" ? undefined : puppetOf(parent), n = puppet ? puppet.hook(this._hook) : -1;
+            return n < 0 ? parent.getTransformMatrix() : parent.getTransformMatrix().multiply(puppet.hooked(n));
+        }
+        // The places on its bones that other layers may be fixed to.
+        getAttachmentIndex(name) { return puppetOf(this)?.hook(String(name)) ?? -1; }
+        getAttachmentMatrix(which) {
+            const puppet = puppetOf(this), n = puppet?.hook(which) ?? -1;
+            return n < 0 ? this.getTransformMatrix() : this.getTransformMatrix().multiply(puppet.hooked(n));
+        }
+        getAttachmentOrigin(which) { return this.getAttachmentMatrix(which).translation(); }
+        getAttachmentAngles(which) { return this.getAttachmentMatrix(which).decompose().rotation; }
         getEffect(which) {
             return typeof which === "number" ? this._effects[which] : this._effects.find((e) => e.name === which);
         }
@@ -859,7 +907,7 @@
         applyBonePhysicsImpulse(which, way, turn) {
             const n = which === undefined || which === null ? null : puppetOf(this)?.bone(which) ?? -1;
             const by = new Vec3(way), about = new Vec3(turn);
-            if (n !== -1 && by.isFinite() && about.isFinite()) emit("bones", this.id, "push", n, [by.x, by.y], about.z / DEG);
+            if (n !== -1 && by.isFinite() && about.isFinite()) emit("bones", this.id, "push", n, by.toArray(), about.divide(DEG).toArray());
         }
         resetBonePhysicsSimulation(which) {
             const n = which === undefined || which === null ? null : puppetOf(this)?.bone(which) ?? -1;
@@ -871,8 +919,8 @@
         }
         // Where the layer is in the scene, through its parents.
         getTransformMatrix() {
-            const p = this._p, parent = this.getParent(), own = Mat4.compose(p.origin, p.angles, p.scale);
-            return parent ? parent.getTransformMatrix().multiply(own) : own;
+            const p = this._p, own = Mat4.compose(p.origin, p.angles, p.scale);
+            return this._parent === null ? own : this._over().multiply(own);
         }
         // Around the layer's own axes, in radians, unlike `angles`.
         rotateObjectSpace(by) {
@@ -893,10 +941,9 @@
             // No way to turn to its own place, or straight up.
             if (!(to.length() > 1e-6) || !(side.length() > 1e-6 * to.length())) return;
             const front = to.normalize(), x = side.normalize();
-            const parent = this.getParent();
             let turn = Mat4.fromBasis(x, front.cross(x), front);
             if (speed !== undefined) turn = turnTowards(this.getTransformMatrix().turn(), turn, Math.max(0, +speed || 0) * engine.frametime);
-            this.angles = (parent ? parent.getTransformMatrix().turn().transpose().multiply(turn) : turn).extractEuler();
+            this.angles = (this._parent === null ? turn : this._over().turn().transpose().multiply(turn)).extractEuler();
         }
     }
     // From one turn to another, by so many degrees at most.
@@ -1189,7 +1236,7 @@
         // What the camera sees: the values of its path, and its own place for what the path leaves out.
         // Without a turn it looks along -z.
         _shot() {
-            const own = this.getTransformMatrix(), parent = this.getParent(), over = parent ? parent.getTransformMatrix() : new Mat4();
+            const own = this.getTransformMatrix(), over = this._over();
             const look = this._now.path ? this._now.path._look() : {};
             const front = own.forward().length() > 1e-9 ? own.forward().normalize().negate() : new Vec3(0, 0, -1);
             const eye = look.eye ? over.transformPoint(look.eye) : own.translation();
@@ -1399,6 +1446,7 @@
         }
         if (layer._parent === null) delete object.parent;
         else object.parent = layer._parent;
+        if (layer._hook !== (plain(object.attachment) ?? "")) object.attachment = layer._hook;
         return object;
     }
     const scene = {
@@ -1790,7 +1838,10 @@
     }
     function animate(value, write, read, layer, property, owner = layer) {
         if (!value || typeof value !== "object" || !value.animation) return undefined;
-        const a = new Animation(value.animation, (v) => write(v.length === 1 ? v[0] : v.length === 2 ? new Vec2(...v) : new Vec3(...v)), numbers(String(read())), layer, property, owner);
+        // Keys of angles are in radians, as all angles of a scene; layers have degrees.
+        const unit = property === "angles" && owner === layer ? DEG : 1, base = numbers(String(read())).map((x) => x / unit);
+        const put = (v) => write(v.length === 1 ? v[0] * unit : v.length === 2 ? new Vec2(...v) : new Vec3(...v.map((x) => x * unit)));
+        const a = new Animation(value.animation, put, base, layer, property, owner);
         animations.push(a);
         return a;
     }
@@ -1838,6 +1889,15 @@
             attach(layer, v, k, self, read, k in layer._p ? write : () => {});
         }
         wirePath(layer);
+        // How much of an animation of its bones is seen, and how fast it goes.
+        (puppetOf(layer)?.plays || []).forEach((play) => {
+            for (const k of ["visible", "blend", "rate"]) {
+                const read = () => play[k], write = (x) => { if (typeof x === typeof play[k]) play[k] = x; };
+                const animation = animate(play._object[k], write, read, layer, k, play);
+                const self = animation ? Object.create(play, { getAnimation: { value: (name) => (name === undefined ? animation : play.getAnimation(name)) } }) : play;
+                attach(layer, play._object[k], `${k} of animation ${play.name}`, self, read, write);
+            }
+        });
         layer._effects.forEach((effect) => {
             const e = effect._object;
             attach(layer, e.visible, `effect ${effect._index} visible`, effect, () => effect.visible, (x) => { effect.visible = x; });
@@ -1877,7 +1937,9 @@
     // The place of a point in a layer's own units, through its parents.
     function local(layer, p) {
         const parent = layer.getParent();
-        const q = parent ? local(parent, p) : p;
+        let q = parent ? local(parent, p) : p;
+        const puppet = parent && layer._hook !== "" ? puppetOf(parent) : undefined, n = puppet ? puppet.hook(layer._hook) : -1;
+        if (n >= 0) q = puppet.hooked(n).inverse().transformPoint(new Vec3(q.x, q.y, 0));
         const a = -layer._p.angles.z / DEG, o = layer._p.origin, s = layer._p.scale;
         const x = q.x - o.x, y = q.y - o.y;
         return new Vec3((x * Math.cos(a) - y * Math.sin(a)) / (s.x || 1e-9), (x * Math.sin(a) + y * Math.cos(a)) / (s.y || 1e-9), 0);
@@ -2028,7 +2090,9 @@
         }
         films.forEach((f) => f._step(engine.frametime));
         gifs.forEach((g) => g._step(engine.frametime));
-        puppets.forEach((p, id) => (byId.has(id) ? p.step(engine.frametime, (now.bones || {})[id]) : puppets.delete(id)));
+        const told = [];
+        puppets.forEach((p, id) => (byId.has(id) ? told.push(...p.step(engine.frametime, (now.bones || {})[id])) : puppets.delete(id)));
+        for (const [layer, e] of told) tellAnimation(layer, e);
         stepAnimations(engine.frametime);
         stepChanges(engine.frametime);
         for (const s of scripts.slice()) if (s.exports.update) give(s, "update");
