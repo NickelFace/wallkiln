@@ -70,7 +70,7 @@ const GRADE_VERSION: u32 = 25;
 /// Scripts change values over time, copy layers and make shapes of their own.
 const CALLS_VERSION: u32 = 26;
 /// Before this version points of paths stood still, layers did not bend along a path in 3D scenes,
-/// and pictures were not lit.
+/// and lamps did not shine on pictures and effects.
 const LATER_VERSION: u32 = 27;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
@@ -1043,7 +1043,7 @@ impl Loader {
             let d = self.files.get(&format!("shaders/{shader}.{ext}")).with_context(|| format!("no {shader}.{ext}"))?;
             self.files.expand(&String::from_utf8_lossy(&d), &mut HashSet::new(), false)
         };
-        let (mut vert, mut frag) = (source("vert")?, source("frag")?);
+        let (mut vert, frag) = (source("vert")?, source("frag")?);
         let corners = if shader.contains("effects/") { moving_corners(&vert) } else { None };
         let moves_corners = corners.is_some();
         vert = corners.unwrap_or(vert);
@@ -1158,8 +1158,6 @@ impl Loader {
         let lamps = if !combos.contains_key(LIT) {
             String::new()
         } else {
-            // They bring this one, and some drivers do not take it twice.
-            frag = frag.replace("uniform vec3 g_LightAmbientColor;", "");
             let own = if frag.contains("vec3 ComputePBRLightShadow(") { "" } else { "#define WALLKILN_OWN\n" };
             [light::SHADOWS, own, light::LIGHTING].concat()
         };
@@ -1296,7 +1294,6 @@ impl Loader {
     fn effect(&mut self, object: &Value, index: usize, own: i64, w: u32, h: u32) -> Result<Effect> {
         let file = object["file"].as_str().context("effect without file")?;
         let def = self.files.json(file).with_context(|| format!("missing {file}"))?;
-        let commands = def["passes"].as_array().into_iter().flatten().any(|p| p["command"].is_string());
         let mut buffers = HashMap::new();
         for f in def["fbos"].as_array().into_iter().flatten() {
             let name = f["name"].as_str().unwrap_or_default().to_owned();
@@ -1329,9 +1326,8 @@ impl Loader {
                 .filter_map(|b| Some((b["index"].as_u64()? as usize, b["name"].as_str()?.to_owned())))
                 .collect();
             let mut chosen = object["passes"][i].clone();
-            if commands && plain(&chosen["combos"]["LIGHTING"]).as_i64().unwrap_or(0) != 0 {
-                // Effects are not told of the scene's lamps: a lit fluid would be black.
-                chosen["combos"]["LIGHTING"] = 0.into();
+            if is_lit_effect(&chosen) {
+                chosen["combos"][LIT] = 1.into();
             }
             let mut pass = self.pass(&material["passes"][0], &chosen, &binds, own)?;
             pass.target = p["target"].as_str().map(str::to_owned);
@@ -1356,6 +1352,16 @@ impl Loader {
         let visible = plain(&object["visible"]).as_bool().unwrap_or(true);
         Ok(Effect { index: Some(index), visible, passes, steps, buffers: RefCell::new(buffers) })
     }
+}
+
+/// Whether a pass of an effect is to be lit by the lamps of the scene.
+fn is_lit_effect(pass: &Value) -> bool {
+    plain(&pass["combos"]["LIGHTING"]).as_i64().unwrap_or(0) != 0
+}
+
+/// Where the square that effects are drawn on is, for a layer of this size. Its rows go down, the scene goes up.
+fn on_quad(place: &Mat, (w, h): (f32, f32)) -> Mat {
+    model::mul(place, &model::scale(w / 2.0, -h / 2.0, 1.0))
 }
 
 /// The layer a texture such as `_rt_imageLayerComposite_12_a` shows.
@@ -2173,7 +2179,9 @@ impl Renderer {
     fn need_shades(&mut self) {
         let lit =
             self.models().flat_map(|m| &m.pieces).any(|p| p.pass.combos.contains_key(LIT) && p.pass.combos.get("LIGHTING") != Some(&0));
-        if self.camera.is_none() || !lit && self.lamps.iter().all(|l| l.air.is_none()) {
+        let effects = self.items.iter().filter_map(|i| if let Item::Layer(l) = i { Some(&l.effects) } else { None }).flatten();
+        let lit_effects = effects.flat_map(|e| &e.passes).any(|p| p.combos.contains_key(LIT));
+        if self.camera.is_none() || !lit && !lit_effects && self.lamps.iter().all(|l| l.air.is_none()) {
             return;
         }
         let shadows = light::tiles(&self.lamps, [0.0; 3], None).1.iter().any(Option::is_some);
@@ -2363,6 +2371,8 @@ impl Renderer {
                 let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
                 let corners = self.shades.as_ref().and_then(|s| s.corners).filter(|_| !mirror);
                 gpu.set(program, "u_cornerSize", &[w, h, corners.is_some() as u8 as f32]);
+                gpu.set(program, "u_cornerAmbient", &cam.ambient);
+                gpu.set(program, "u_cornerSky", &cam.skylight);
                 gpu.lend(program, "u_corners", 14, corners.map_or(self.stage.loader.white, |c| c[1].tex));
             }
             for (fog, name) in FOGS.iter().zip(["Distance", "Height"]) {
@@ -2572,6 +2582,12 @@ impl Renderer {
         if let Some(shine) = &l.shine {
             current = self.lit(l, shine, current, time);
         }
+        // Lit effects also need its depth, and get rows that go down.
+        let lit = l.effects.iter().filter(|e| e.visible).flat_map(|e| &e.passes).any(|p| p.combos.contains_key(LIT));
+        let in_light = lit.then(|| {
+            let deep = self.stage.objects.get(&l.id).map_or(0.0, |o| place_of(&self.stage.objects, o)[14]);
+            on_quad(&model::mul(&model::translate(0.0, 0.0, deep), &in_scene), l.own)
+        });
         let mut next = 0;
         for effect in l.effects.iter().filter(|e| e.visible) {
             let previous = current;
@@ -2651,6 +2667,18 @@ impl Renderer {
                     "g_EffectModelViewProjectionMatrix",
                 ] {
                     gpu.set(pass.program, m, &[1.0]);
+                }
+                if let Some(place) = in_light.filter(|_| pass.combos.contains_key(LIT)) {
+                    gpu.set(pass.program, "g_EffectModelMatrix", &place);
+                    gpu.set(pass.program, "g_LightAmbientColor", &vec3(&self.general["ambientcolor"], [0.3; 3]));
+                    self.tell_lamps(pass.program);
+                    // The fluid of older scenes knows four, and only bulbs.
+                    for i in 0..4 {
+                        gpu.set(pass.program, &format!("g_LightsPosition[{i}]"), &self.lamps.get(i).map_or([0.0; 3], |l| l.at));
+                    }
+                    for (i, four) in light::for_older(&self.lamps).iter().enumerate() {
+                        gpu.set(pass.program, &format!("g_LightsColorPremultiplied[{i}]"), four);
+                    }
                 }
                 if pass.moves_corners {
                     let (w, h) = (out.tex.w as f32 / 2.0, out.tex.h as f32 / 2.0);
@@ -4839,6 +4867,12 @@ fn has_looks(object: &Value) -> bool {
         || scripts.iter().any(|s| TEXT_LOOKS.iter().any(|k| s.contains(&format!(".{k}"))))
 }
 
+/// Whether lamps shine on an effect of the object, before `LATER_VERSION` not done.
+fn has_lit_effect(object: &Value) -> bool {
+    let effects = object["effects"].as_array().into_iter().flatten();
+    effects.flat_map(|e| e["passes"].as_array().into_iter().flatten()).any(is_lit_effect)
+}
+
 /// Whether an effect of a layer was left out, or did not move the corners of its picture, before `PUPPETS_VERSION`.
 fn has_mended(effect: &Value) -> bool {
     let is = |names: &[&str]| effect["file"].as_str().is_some_and(|f| names.iter().any(|n| f.contains(n)));
@@ -4944,6 +4978,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 14] {
                 let model = o["image"].as_str().and_then(|m| files.json(m));
                 let material = model.and_then(|m| files.json(m["material"].as_str()?));
                 moves(&o["path"])
+                    || has_lit_effect(o)
                     || !flat && !o["pathdeform"].is_null()
                     || material.is_some_and(|m| is_lit(&m["passes"][0], &o["instance"]))
             }),
@@ -5344,5 +5379,18 @@ mod tests {
         }
         let still = camera(Value::Null);
         assert_eq!((still.view(99.0).1[0], still.covered(0.0)), (7.0, 0.0));
+    }
+
+    #[test]
+    fn effects_are_lit_where_their_layer_is() {
+        use super::{has_lit_effect, model, on_quad, Value};
+        let lit = |v: Value| serde_json::json!({"effects": [{"passes": [{}, {"combos": {"LIGHTING": v}}]}]});
+        assert!(has_lit_effect(&lit(1.into())) && has_lit_effect(&lit(serde_json::json!({"value": 1}))));
+        assert!(!has_lit_effect(&lit(0.into())) && !has_lit_effect(&serde_json::json!({"effects": [{"passes": [{}]}]})));
+        // The first row is the top of the layer.
+        let m = on_quad(&model::translate(100.0, 50.0, 7.0), (40.0, 20.0));
+        let at = |x: f32, y: f32| [0, 1, 2].map(|r| m[r] * x + m[4 + r] * y + m[12 + r]);
+        assert_eq!(at(-1.0, -1.0), [80.0, 60.0, 7.0]);
+        assert_eq!(at(1.0, 1.0), [120.0, 40.0, 7.0]);
     }
 }

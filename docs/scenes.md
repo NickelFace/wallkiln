@@ -105,8 +105,8 @@ Models with their materials, normal maps, metal and roughness, reflections in th
 Since 0.22.0, for models with Wallpaper Engine's newer shaders (`generic4` and its kin):
 
 - Up to 32 lamps: bulbs, spotlights with a soft edge, tubes and suns.
-- Shadows of bulbs, spotlights and suns. There is room for 16 shadow pictures: a bulb takes six, a sun three, a spotlight one. Lamps that
-  find no room shine without shadows.
+- Shadows of bulbs, spotlights and suns. Tubes cast none, in Wallpaper Engine neither. There is room for 16 shadow pictures: a bulb takes six, a
+  sun three, a spotlight one. Lamps that find no room shine without shadows.
 - Fog by distance and by height.
 - Light in the air: the beam of a spotlight, the shine around a bulb, rays of a sun, cut by shadows.
 - With **Scenes in Ultra quality**: softer shadows the further they fall, and darker corners where little light gets in.
@@ -117,6 +117,9 @@ Since the version after 0.22.0 pictures in flat scenes are lit too, if their mat
 glow, and the light that is everywhere. Parts turned by bones catch the light the way they are turned. Shiny pictures reflect the picture as it was a frame
 before. Light comes before the effects of the layer. Pictures throw and get no shadows. With `genericimage2` and `genericimage3` every lamp is a
 bulb, and `genericimage2` knows four. A picture bent along a path is lit as if it were flat.
+
+After 0.22.0 the lamps also shine on the fluid simulation when its "Lighting" is switched on. Before, such a fluid was drawn without light.
+In older scenes the fluid takes every lamp for a bulb, knows four of them and gets no shadows.
 
 A scene with many shadows is heavy. With a sun and six spotlights that all had shadows and beams, 20 seconds of video at 1920 × 1080 took 28 seconds
 to render on our machine. With one plain bulb it took 7.
@@ -160,7 +163,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles; that particles which only came out of a path stay behind when it moves; that models hide what is bent along a path in a 3D scene |
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
 | Camera fade | One second each way |
-| Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach |
+| Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes |
 | Lit pictures | How much roughness blurs a reflection, matched on frames of one scene with `genericimage2`. `genericimage3` and `genericimage4` were seen only on copies of it that we changed, without frames to compare |
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 

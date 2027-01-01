@@ -74,6 +74,7 @@ impl Lamp {
             radius: number("radius", 1.0).max(1e-3),
             exponent: number("exponent", 2.0).max(0.0),
             cone: [number("innercone", 30.0).clamp(0.0, outer - 0.01), outer],
+            // Tubes cast none in Wallpaper Engine.
             shadow: yes("castshadow") && kind != Kind::Tube,
             size: number("lightsourcesize", 0.0).max(0.0),
             covers: [0, 1, 2]
@@ -124,6 +125,16 @@ impl Lamp {
             [inner, outer, tile.map_or(-1.0, |t| t as f32), self.size],
         ]
     }
+}
+
+/// The first four lamps as older effects take their colours: three in front, the fourth spread over
+/// the ends. How a radius goes into them is a guess: there the light only fades with distance.
+pub fn for_older(lamps: &[Lamp]) -> [[f32; 4]; 3] {
+    let color = |i: usize| lamps.get(i).map_or([0.0; 3], |l| l.color.map(|c| c * l.radius * l.radius));
+    [0, 1, 2].map(|i| {
+        let [r, g, b] = color(i);
+        [r, g, b, color(3)[i]]
+    })
 }
 
 fn unit(v: Vec3) -> Vec3 {
@@ -271,8 +282,9 @@ float wk_cone(int i, vec3 from) {
 pub const LIGHTING: &str = "
 uniform sampler2D u_corners;
 uniform vec3 u_cornerSize;
-uniform vec3 g_LightAmbientColor;
-uniform vec3 g_LightSkylightColor;
+// Under names of our own: some shaders declare theirs as well.
+uniform vec3 u_cornerAmbient;
+uniform vec3 u_cornerSky;
 #ifdef WALLKILN_OWN
 vec3 ComputePBRLightShadow(vec3 N, vec3 L, vec3 V, vec3 albedo, vec3 color, float radius, float exponent, vec3 tint, vec3 f0, float roughness, float metallic, float seen) {
     float far = max(length(L), 1e-4);
@@ -301,7 +313,7 @@ vec3 PerformLighting_V1(vec3 at, vec3 albedo, vec3 normal, vec3 view, vec3 tint,
     }
     if (u_cornerSize.z > 0.0) {
         float open = texture2D(u_corners, gl_FragCoord.xy / u_cornerSize.xy).r;
-        sum -= albedo * mix(g_LightSkylightColor, g_LightAmbientColor, normal.y * 0.5 + 0.5) * (1.0 - open);
+        sum -= albedo * mix(u_cornerSky, u_cornerAmbient, normal.y * 0.5 + 0.5) * (1.0 - open);
     }
     return sum;
 }
@@ -452,6 +464,14 @@ mod tests {
         assert!((tube.on_flat([0.0; 3])[0] - tube.on_flat([40.0, 0.0, 0.0])[0]).abs() < 1e-4);
         let sun = lamp(json!({"light": "ldirectional"}));
         assert_eq!(sun.on_flat([0.0; 3]), sun.on_flat([1e5, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn older_effects_know_four_lamps() {
+        let bulb = |color: &str| lamp(json!({"light": "lpoint", "radius": 2, "intensity": 3, "color": color}));
+        assert_eq!(for_older(&[bulb("1 0 0")]), [[12.0, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4]]);
+        let five = ["0 0 0", "0 1 0", "0 0 0", "1 0.5 0", "1 1 1"].map(bulb);
+        assert_eq!(for_older(&five), [[0.0, 0.0, 0.0, 12.0], [0.0, 12.0, 0.0, 6.0], [0.0; 4]]);
     }
 
     #[test]
