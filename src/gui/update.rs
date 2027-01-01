@@ -79,6 +79,16 @@ impl Update {
             self.ask(ctx);
         }
     }
+
+    /// The Setup that was ready is gone: the tray is downloading a newer one. What
+    /// was found has no address to download from (`release.json` does not keep it),
+    /// so look anew and ask about that.
+    #[cfg(any(windows, test))]
+    fn look_again(&mut self, ctx: &egui::Context) {
+        self.found = None;
+        self.ready = None;
+        self.install_when_found(ctx);
+    }
 }
 
 impl WallkilnApp {
@@ -144,21 +154,22 @@ impl WallkilnApp {
             ctx,
             |ui| {
                 #[cfg(windows)]
-                if let Some(setup) = self.update.ready.clone() {
+                if self.update.ready.is_some() {
                     // Downloaded already: nothing to wait for.
                     ui.label(tf!("WallKiln {version} is ready", version = release.version));
                     ui.label(t!("WallKiln closes and starts again. If the editor is open, save your work first."));
                     ui.horizontal(|ui| {
                         if ui.add(theme::primary(t!("Restart"))).clicked() {
                             self.update.sure = false;
-                            match crate::update::start(&setup, crate::update::Then::Window) {
-                                Ok(()) => {
+                            match crate::update::start_ready(crate::update::Then::Window) {
+                                Ok(true) => {
                                     self.status_msg = t!("Setup is running. WallKiln starts again by itself.").into();
                                     self.update = Update::default();
                                 }
+                                Ok(false) => self.update.look_again(ctx),
                                 Err(e) => {
+                                    log::warn!("the update did not start: {e:#}");
                                     self.status_msg = format!("{e:#}");
-                                    self.update.ready = None;
                                 }
                             }
                         }
@@ -228,5 +239,14 @@ mod tests {
         assert!(update.ask_when_found);
         send.send(None).unwrap();
         assert!(matches!(update.asked.unwrap().try_recv(), Ok(None)));
+    }
+
+    #[test]
+    fn a_setup_that_is_gone_is_not_offered_again() {
+        let release = serde_json::from_str(r#"{"version":"0.25.0","bytes":1,"sha256":""}"#).unwrap();
+        let (_send, receive) = channel();
+        let mut update = Update { asked: Some(receive), found: Some(release), ready: Some("gone.exe".into()), ..Default::default() };
+        update.look_again(&egui::Context::default());
+        assert!(update.found.is_none() && update.ready.is_none() && update.ask_when_found);
     }
 }
