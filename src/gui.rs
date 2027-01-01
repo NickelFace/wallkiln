@@ -2284,7 +2284,6 @@ impl eframe::App for WallkilnApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.drops.stop();
         self.sync_state();
         // The desktop would go on drawing the scene live, which costs more than its video.
         #[cfg(windows)]

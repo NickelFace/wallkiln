@@ -11,8 +11,6 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 pub(super) struct Drops {
-    #[cfg(target_os = "linux")]
-    wayland: Option<super::dnd_wayland::Watch>,
     /// What could not be imported of the last lot, for the message.
     failed: Arc<Mutex<Vec<String>>>,
 }
@@ -20,19 +18,9 @@ pub(super) struct Drops {
 impl Drops {
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        Self {
-            #[cfg(target_os = "linux")]
-            wayland: super::dnd_wayland::Watch::start(cc),
-            failed: Default::default(),
-        }
-    }
-
-    /// Before the window goes: nothing may wait on its connection any more.
-    pub fn stop(&mut self) {
         #[cfg(target_os = "linux")]
-        {
-            self.wayland = None;
-        }
+        super::dnd_wayland::watch(cc.egui_ctx.clone());
+        Self::default()
     }
 
     /// Where the thread that imports writes what it could not.
@@ -51,9 +39,9 @@ impl Drops {
             (paths, !i.raw.hovered_files.is_empty())
         });
         #[cfg(target_os = "linux")]
-        if let Some(wayland) = &self.wayland {
-            paths.extend(wayland.dropped());
-            over |= wayland.over();
+        {
+            paths.extend(super::dnd_wayland::dropped());
+            over |= super::dnd_wayland::over();
         }
         (paths, over)
     }
