@@ -46,6 +46,8 @@ pub enum Change {
     Order(Vec<i64>),
     /// Play, stop or pause a sound layer.
     Sound(i64, String),
+    /// A function of an effect is to be run: layer, effect, name.
+    Function(i64, usize, String),
     /// Which picture of its GIF a layer shows; `None`: the one that goes with the time.
     Gif(i64, Option<usize>),
     /// The video a layer shows is told where to be and how to play.
@@ -87,6 +89,8 @@ pub struct Input {
     pub audio: Option<Value>,
     /// Events for every script: name and argument.
     pub events: Vec<(&'static str, Value)>,
+    /// The picture is shown as the screensaver.
+    pub screensaver: bool,
 }
 
 pub struct Scripts {
@@ -174,6 +178,7 @@ impl Scripts {
             "audio": input.audio,
             "events": input.events,
             "bones": bones,
+            "screensaver": input.screensaver,
         })
         .to_string();
         let out = self.context.with(|ctx: Ctx| -> Result<String> {
@@ -265,6 +270,7 @@ fn change(c: &Value) -> Option<Change> {
         "destroy" => Change::Destroy(id()?),
         "order" => Change::Order(c[1].as_array()?.iter().filter_map(Value::as_i64).collect()),
         "sound" => Change::Sound(id()?, text(2)?),
+        "function" => Change::Function(id()?, index(2)?, text(3)?),
         "gif" => Change::Gif(id()?, c[2].as_u64().map(|n| n as usize)),
         "film" => Change::Film(
             id()?,
@@ -429,7 +435,6 @@ const METHODS: &[&str] = &[
     "resetBlendParameter",
     "resetBlendParameters",
     "requestTarget",
-    "executeMaterialFunction",
 ];
 /// What scripts could not do with layers and particles before `LAYERS_VERSION` of the videos.
 const LAYER_CALLS: &[&str] = &["emitParticles", "lookAt", "lookAtYaw", "getTransformMatrix", "rotateObjectSpace", "play", "pause", "stop"];
@@ -517,6 +522,34 @@ const NEW_CALLS: &[&str] = &[
     "setMaterialProperty(",
 ];
 
+/// What scripts could not do before `SPATIAL_VERSION` of the videos.
+const ADDED_CALLS: &[&str] = &[
+    "addEndedCallback(",
+    "applyGeneralSettings",
+    "executeMaterialFunction(",
+    "angleBetween(",
+    ".clamp(",
+    ".fract(",
+    ".mod(",
+    ".project(",
+    ".refract(",
+    "toSpherical(",
+    "fromSpherical(",
+    "autosort",
+];
+
+/// Whether a script of the scene calls one of `ADDED_CALLS`.
+pub fn has_added_calls(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    for part in ["objects", "general"] {
+        crate::support::find_scripts(&root[part], &mut scripts);
+    }
+    scripts.iter().any(|s| {
+        let code = without_comments(s);
+        ADDED_CALLS.iter().any(|n| code.contains(n))
+    })
+}
+
 /// Whether scripts ask for bones or their animations, or sit on those, or layers that scripts may look at are fixed to bones.
 pub fn moves_bones(root: &Value) -> bool {
     let objects = || root["objects"].as_array().into_iter().flatten();
@@ -598,6 +631,36 @@ pub fn runs_gifs(objects: &Value) -> bool {
     scripts.iter().any(|s| without_comments(s).contains("getTextureAnimation"))
 }
 
+/// `thisScene.x` for what a script of the scene gives the scene itself: others read it there.
+pub fn given_by_scripts(root: &Value) -> Vec<String> {
+    let mut scripts = Vec::new();
+    for part in ["objects", "general"] {
+        crate::support::find_scripts(&root[part], &mut scripts);
+    }
+    let mut out = Vec::new();
+    for script in scripts {
+        let code = without_comments(script);
+        for (at, mark) in code.match_indices("thisScene.") {
+            let rest = &code[at + mark.len()..];
+            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            let after = rest[name.len()..].trim_start();
+            if !name.is_empty() && after.starts_with('=') && !after.starts_with("==") {
+                out.push(format!("thisScene.{name}"));
+            }
+        }
+    }
+    out
+}
+
+/// Whether the script has a variable of its own by this name, which is not the one of Wallpaper Engine.
+fn has_own(code: &str, name: &str) -> bool {
+    let ends = |after: &str| !after.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$');
+    ["const ", "let ", "var ", "("]
+        .iter()
+        .any(|before| code.match_indices(&format!("{before}{name}")).any(|(at, found)| ends(&code[at + found.len()..])))
+        && !code.contains(&format!("({name}."))
+}
+
 /// What a script calls that WallKiln does not have.
 pub fn missing(script: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -608,6 +671,9 @@ pub fn missing(script: &str) -> Vec<String> {
     };
     let code = without_comments(script);
     for (object, known) in [("engine", ENGINE), ("thisScene", SCENE), ("input", INPUT)] {
+        if object == "input" && has_own(&code, object) {
+            continue;
+        }
         for (at, _) in code.match_indices(&format!("{object}.")) {
             // Not the tail of a longer name such as `myengine.`.
             let part_of_name = |c: char| c.is_alphanumeric() || c == '_' || c == '$' || c == '.';
@@ -1123,6 +1189,69 @@ mod tests {
     }
 
     #[test]
+    fn vectors_have_the_methods_of_wallpaper_engine() {
+        // Every line that is not true is told.
+        let checks = r#"
+            const near = (a, b) => a.toArray().every((x, i) => Math.abs(x - b.toArray()[i]) < 1e-5);
+            const say = (name, ok) => { if (!ok) thisLayer.text = thisLayer.text + name + ";"; };
+            export function init() {
+                const v = new Vec3(1.5, -0.25, 3);
+                say("clamp", near(v.clamp(0, 2), new Vec3(1.5, 0, 2)) && near(v.clamp(new Vec3(2, -1, 0), 4), new Vec3(2, -0.25, 3)));
+                say("fract", near(v.fract(), new Vec3(0.5, 0.75, 0)));
+                say("mod", near(v.mod(1), new Vec3(0.5, 0.75, 0)) && near(new Vec2(-1, 7).mod(new Vec2(4, 5)), new Vec2(3, 2)));
+                say("project", near(new Vec3(3, 4, 0).project(new Vec3(5, 0, 0)), new Vec3(3, 0, 0)) && near(v.project(new Vec3(0)), new Vec3(0)));
+                say("angle2", Math.abs(new Vec2(0, 1).angleBetween(new Vec2(1, 0)) + 90) < 1e-6);
+                say("angle3", Math.abs(new Vec3(0, 1, 0).angleBetween(new Vec3(1, 0, 0)) - 90) < 1e-6);
+                say("straight", near(new Vec3(0, -1, 0).refract(new Vec3(0, 1, 0), 0.5), new Vec3(0, -1, 0)));
+                say("total", near(new Vec3(1, -0.1, 0).normalize().refract(new Vec3(0, 1, 0), 2), new Vec3(0)));
+                say("spherical", near(Vec3.fromSpherical(2, 90, 90), new Vec3(0, 0, 2)) && near(new Vec3(0, 0, 2).toSpherical(), new Vec3(2, 90, 90)));
+                say("four", near(new Vec4(1, 2, 3, 4).mod(3), new Vec4(1, 2, 0, 1)));
+            }"#;
+        let (_, out) = Scripts::start(&host(json!([{"id": 1, "text": {"script": checks, "value": ""}}]))).unwrap();
+        assert!(out.is_empty(), "{out:?}");
+        assert!(has_added_calls(&json!({"objects": [{"visible": {"script": checks, "value": true}}]})));
+    }
+
+    #[test]
+    fn scripts_hear_of_ends_the_language_and_the_screensaver() {
+        let script = "let ends = 0, heard = '';
+            export function init() {
+                const a = thisLayer.getAnimationLayer('Idle');
+                a.addEndedCallback(() => { ends++; });
+                const once = thisLayer.playSingleAnimation('Jump', {autosort: true});
+                once.addEndedCallback(() => { ends += 10; });
+            }
+            export function applyGeneralSettings(changed) { if (changed.hasOwnProperty('language')) heard = changed.language; }
+            export function update() {
+                const a = thisLayer.getAnimationLayer(0), b = thisLayer.getAnimationLayer(1);
+                thisLayer.text = [ends, heard, engine.isScreensaver(), a.name, b && b.name].join(' ');
+                thisLayer.getEffect(0).executeMaterialFunction('clearDye');
+            }";
+        let plays = json!([{"animation": 7, "name": "Idle"}, {"animation": 9, "name": "Glow", "additive": true}]);
+        let mut h = host(json!([{"id": 1, "image": "models/a.json", "animationlayers": plays, "effects": [{"file": "e.json"}],
+            "visible": {"script": script, "value": true}}]));
+        h["language"] = json!("de-de");
+        h["puppets"] = json!({"models/a.json": {"bones": [], "animations": [
+            {"id": 7, "name": "Wave", "mode": "loop", "fps": 10.0, "frames": 10},
+            {"id": 8, "name": "Jump", "mode": "loop", "fps": 10.0, "frames": 5},
+            {"id": 9, "name": "Glow", "mode": "loop", "fps": 10.0, "frames": 1000}]}});
+        let (s, _) = Scripts::start(&h).unwrap();
+        let text = |out: &[Change]| {
+            out.iter().find_map(|c| match c {
+                Change::Layer(1, n, v) if n == "text" => v.as_str().map(str::to_owned),
+                _ => None,
+            })
+        };
+        // The jump, sorted in front of the layer that only adds, is over and gone after half a second.
+        let out = s.frame(&Input { dt: 0.4, ..at(0.4) });
+        assert_eq!(text(&out).unwrap(), "0 de-de false Idle Jump");
+        assert!(out.contains(&Change::Function(1, 0, "clearDye".into())), "{out:?}");
+        let out = s.frame(&Input { dt: 0.7, screensaver: true, ..at(1.1) });
+        assert_eq!(text(&out).unwrap(), "11 de-de true Idle Glow");
+        assert!(missing(script).is_empty());
+    }
+
+    #[test]
     fn an_endless_script_is_stopped() {
         let objects = json!([{"id": 1, "alpha": {"script": "export function update(v) { while (true) {} }", "value": 1}}]);
         let (s, _) = Scripts::start(&host(objects)).unwrap();
@@ -1549,5 +1678,10 @@ mod tests {
     fn names_wallkiln_does_not_have_are_found() {
         let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBlendShapeWeight(); thisScene.bloom = 1; thisScene.windspeed = 1; thisScene.windstrength = 1;";
         assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.windspeed", "getBlendShapeWeight"]);
+        // A variable of its own called `input`, and what another script gives the scene.
+        assert!(missing("const f = (input) => input.replace('a', 'b');").is_empty());
+        assert_eq!(missing("f(input.cursorWorldPosition); input.replace();"), vec!["input.replace"]);
+        let sets = json!({"objects": [{"visible": {"script": "thisScene.car = 1; thisScene.bus == 2;", "value": true}}]});
+        assert_eq!(given_by_scripts(&sets), ["thisScene.car"]);
     }
 }

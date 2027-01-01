@@ -278,7 +278,7 @@ fn track(r: &mut Reader) -> Result<Vec<Pose>> {
 
 /// One animation, if a whole one for `bones` bones begins here. `before` are those already read: an animation cut out of one
 /// of them may have no poses of its own.
-fn animation(r: &mut Reader, version: u32, bones: usize, limbs: usize, before: &[Animation]) -> Result<Animation> {
+fn animation(r: &mut Reader, version: u32, bones: usize, limbs: &[(usize, usize)], before: &[Animation]) -> Result<Animation> {
     let id = r.u32()?;
     r.u32()?;
     let name = r.text()?;
@@ -317,11 +317,15 @@ fn animation(r: &mut Reader, version: u32, bones: usize, limbs: usize, before: &
 }
 
 /// What follows the poses of the bones in an animation of a newer file.
-fn tail(r: &mut Reader, made: &mut Animation, version: u32, cut: bool, limbs: usize, before: &[Animation]) -> Result<()> {
+fn tail(r: &mut Reader, made: &mut Animation, version: u32, cut: bool, limbs: &[(usize, usize)], before: &[Animation]) -> Result<()> {
     let bones = made.tracks.len();
-    // For each limb where its bend points, then for each where it ends.
-    let ends = if bones == 0 { 0 } else { limbs * 2 };
-    made.goals = (0..ends).map(|_| track(r)).collect::<Result<Vec<_>>>()?.split_off(ends / 2);
+    // For limbs that bend in one place where the bend points, then for each where it ends.
+    if bones > 0 {
+        for _ in limbs.iter().filter(|l| l.1 == 2) {
+            track(r)?;
+        }
+        made.goals = limbs.iter().map(|_| track(r)).collect::<Result<_>>()?;
+    }
     r.u32()?;
     let skip = |r: &mut Reader, count: usize, before: usize| -> Result<()> {
         for _ in 0..count {
@@ -335,10 +339,13 @@ fn tail(r: &mut Reader, made: &mut Animation, version: u32, cut: bool, limbs: us
     if r.bytes(1)?[0] != 0 {
         skip(r, bones, 4)?;
     }
-    // The weights of blend shapes.
+    // The weights of blend shapes, for each mesh that has some.
     if r.bytes(1)?[0] != 0 {
-        let count = r.u32()? as usize;
-        skip(r, count, 8)?;
+        for _ in 0..r.u32()? {
+            r.bytes(4)?;
+            let count = u16::from_le_bytes(r.bytes(2)?.try_into()?) as usize;
+            skip(r, count, 2)?;
+        }
     }
     // A box around it all.
     r.bytes(24)?;
@@ -457,7 +464,7 @@ impl Skeleton {
             while animations.len() < wanted && r.at < end {
                 // Events and more follow each one, as many bytes as its version likes.
                 let from = r.at;
-                match animation(&mut r, version, count, limbs.len(), &animations) {
+                match animation(&mut r, version, count, &limbs, &animations) {
                     Ok(a) => animations.push(a),
                     Err(_) => r.at = from + 1,
                 }
@@ -531,11 +538,19 @@ impl Skeleton {
     /// Where the animations want each bone at `time`, seen from its parent.
     pub fn posed(&self, plays: &[Play], time: f32) -> Vec<Mat> {
         let plays: Vec<_> = plays.iter().filter(|p| p.blend != 0.0).filter_map(|p| Some((p, self.animation(p)?))).collect();
+        // One that replaces all before it makes those needless.
+        let last = plays.iter().rposition(|(p, _)| !p.additive && p.blend == 1.0);
         let poses = self.bones.iter().enumerate().map(|(i, bone)| {
             let mut now = bone.rest;
-            for (play, animation) in &plays {
+            for (n, (play, animation)) in plays.iter().enumerate().skip(last.unwrap_or(0)) {
                 let there = animation.at(&animation.tracks[i], play.time(time));
-                now = if play.additive { added(&now, &bone.rest, &there, play.blend) } else { between(&now, &there, play.blend) };
+                now = if Some(n) == last {
+                    there
+                } else if play.additive {
+                    added(&now, &bone.rest, &there, play.blend)
+                } else {
+                    between(&now, &there, play.blend)
+                };
             }
             matrix(&now)
         });

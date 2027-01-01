@@ -191,6 +191,8 @@ Scripts run in a sandbox without files and network, with limits on time and memo
 - change the settings of the scene: glow, colours, field of view, camera shake, parallax, fog, wind and gravity,
 - find an animation by its name, run it, and hear of its events (`getAnimation`, `animationEvent`),
 - follow the mouse and clicks, the sound, the time and the track that is playing,
+- hear of the end of an animation of bones, learn the program's language (`applyGeneralSettings`) and whether they run as the screensaver, and run the
+  functions of an effect (`executeMaterialFunction`),
 - keep values in `localStorage`.
 
 A script opens a program or a file only when you chose it in the settings of the wallpaper.
@@ -203,6 +205,10 @@ do not copy those of Wallpaper Engine. See [Colours of a scene](guide.md#colours
 ### Sound
 
 The sounds of a scene play when **Play sound** is on, also those that a script starts. Scenes that react to music follow what goes to the speakers.
+
+A sound of a 3D scene may be placed (**Spatialization**): it gets quieter with the distance from the camera and comes more from one side than the
+other. Such a scene is drawn live. On Linux this needs `mpv`, as the part that draws the scene plays these sounds itself; without it, or while the
+scene plays as a video, they sound as all others do.
 
 ## What was compared and what is a guess
 
@@ -218,6 +224,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Wide glow on Ultra | Its strength, matched on frames of one scene |
 | Swinging bones | How strong gravity, wind and a push from a script are. For 3D models also in which units the farthest way is, and that the wind does not reach them |
 | Limbs that reach for a point | Which way they bend: they keep to the side they are bent to in the animation |
+| Placed sounds | How loud they are at a distance and on each side. Wallpaper Engine does not publish it; we do what the sound library it uses, miniaudio, does by default, and take a missing `attenuation` and `mindistance` as 1. In flat scenes sounds are not placed |
 | Particles | Values that a file leaves out, such as how close a flock keeps. Which setting in the file gives them the colours of a picture, and that these tint the particle's own colour |
 | Particles and pictures with bones | They pass through them. Wallpaper Engine says that they can hit boxes around the bones, but with the one picture with bones that we tried they passed through there too, in a flat scene. A wallpaper where they do not is needed |
 | Particles in 3D scenes | That those out of a picture or a path fly off to all sides; that an axis is counted in the system's own directions and is its upright one when the file has none; that they turn to where the camera looks, not each to the camera itself |

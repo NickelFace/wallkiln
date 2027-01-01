@@ -120,7 +120,10 @@ const SHIM: &str = r#"
     };
     window.wallpaperMediaIntegration = { PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2, PLAYBACK_STOPPED: 0 };
     window.wallpaperGetUtilities = function () {
-        return { isScreensaver: function () { return false; }, isWallpaper: function () { return true; } };
+        return {
+            isScreensaver: function () { return window.wallkilnSaver === true; },
+            isWallpaper: function () { return window.wallkilnSaver !== true; }
+        };
     };
 
     // Desktop icons take the real mouse, so WallKiln replays it here.
@@ -729,6 +732,11 @@ impl Web {
     /// Sleep hides the page and leaves a black window, so only a page `out_of_sight`
     /// is put to sleep. One that is paused in view (on battery, by the user)
     /// keeps its last picture.
+    /// Whether the page is shown as the screensaver, for `wallpaperGetUtilities`.
+    pub fn screensaver(&self, on: bool) {
+        self.run(&format!("window.wallkilnSaver = {on};"));
+    }
+
     pub fn pause(&mut self, paused: bool, out_of_sight: bool) {
         self.wanted = (paused, out_of_sight);
         if paused && self.drawn.is_none_or(|t| Instant::now() < t) {

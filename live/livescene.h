@@ -29,6 +29,9 @@ class LiveScene : public QQuickItem
     // shows the frames of `leader`, once there is one.
     Q_PROPERTY(bool follows READ follows WRITE setFollows NOTIFY followsChanged)
     Q_PROPERTY(LiveScene *leader READ leader WRITE setLeader NOTIFY leaderChanged)
+    // How loud the renderer is to play the scene's spatialised sounds, which only it can place: 0 when
+    // the viewer plays all sounds itself, or none.
+    Q_PROPERTY(qreal soundVolume READ soundVolume WRITE setSoundVolume NOTIFY soundVolumeChanged)
 
 public:
     explicit LiveScene(QQuickItem *parent = nullptr);
@@ -49,8 +52,11 @@ public:
     void setFollows(bool follows);
     LiveScene *leader() const { return m_leader; }
     void setLeader(LiveScene *leader);
+    qreal soundVolume() const { return m_soundVolume; }
+    void setSoundVolume(qreal volume);
 
 Q_SIGNALS:
+    void soundVolumeChanged();
     void followsChanged();
     void leaderChanged();
     // There is a new frame, or none any more.
@@ -77,7 +83,9 @@ private:
     void writePointer();
     void listen();
     void follow();
+    void writeSoundVolume();
 
+    qreal m_soundVolume = 0;
     bool m_follows = false;
     QPointer<LiveScene> m_leader;
     QString m_folder;

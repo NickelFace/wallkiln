@@ -416,6 +416,9 @@ Item {
             item.program = Qt.binding(() => root.own("LiveProgram"))
             item.folder = Qt.binding(() => root.now.LiveScene)
             item.paused = Qt.binding(() => root.paused)
+            // One built for an older WallKiln has no such property, and every sound plays here.
+            if ("soundVolume" in item)
+                item.soundVolume = Qt.binding(() => sounds.item && !root.follows ? root.volume : 0)
         }
         onStatusChanged: if (status === Loader.Error) console.warn("WallKiln live: the org.wallkiln.live module is not available, showing the video")
     }
@@ -430,6 +433,7 @@ Item {
             volume: root.volume
             output: root.configuration.SoundOutput
             paused: root.paused
+            elsewhere: live.item !== null && "soundVolume" in live.item && live.item.running
         }
     }
 
