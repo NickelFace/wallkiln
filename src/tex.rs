@@ -348,6 +348,18 @@ pub fn video_part_for(data: &[u8], settings: Option<&Settings>) -> Option<(usize
     read().ok()
 }
 
+/// Whether a picture is not to be repeated: its edge goes on beyond it (`ClampUVs`).
+pub fn clamps(data: &[u8]) -> bool {
+    let mut r = Reader { data, pos: 0 };
+    let read = (|| -> Result<u32> {
+        r.tag("TEXV")?;
+        r.tag("TEXI")?;
+        r.u32()?;
+        r.u32()
+    })();
+    read.is_ok_and(|flags| flags & 2 != 0)
+}
+
 fn decode(data: &[u8], all_frames: bool) -> Result<Vec<Frame>> {
     let mut r = Reader { data, pos: 0 };
     r.tag("TEXV")?;

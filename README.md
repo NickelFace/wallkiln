@@ -63,10 +63,9 @@ In scenes made for Wallpaper Engine:
 - Some of what bones can do. Bones of pictures (puppet warp) and 3D models move, swing, and carry what is fixed to them.
   Left out are the opacity of single bones, blend shapes, animations mixed by a state machine, and limbs that reach for a
   point in files from older versions of the editor, which do not store that point.
-- Some particle steps. 51 kinds work. Particles do not hit pictures with bones: no wallpaper where they do was at hand.
+- Some particle steps. 52 kinds work. Particles do not hit pictures with bones: no wallpaper where they do was at hand.
 - Cameras that are layers of the scene, animations shared by the whole scene and animations of one layer that are linked to
   each other work, but no wallpaper with one was at hand: how they are stored is partly a guess.
-- Fog on particles in flat scenes. Pictures and texts have it there, and in 3D scenes everything has.
 
 Wallpapers that are programs (`.exe`, Wallpaper Engine's type "application") are not run on either system: a program can do
 anything on the computer. The library shows them as not supported.

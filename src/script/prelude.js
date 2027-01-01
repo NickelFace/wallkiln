@@ -133,6 +133,31 @@
     const MODULES = { WEMath, WEColor, WEVector };
     const MediaPlaybackEvent = { PLAYBACK_STOPPED: 0, PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2 };
 
+    // `instance` of a particle layer: `lifetime`, `colorn` and the eight control points with their angles.
+    const instances = new Map();
+    function particleInstance(id, given) {
+        const out = {};
+        const property = (name, start, send) => {
+            let now = start;
+            Object.defineProperty(out, name, { enumerable: true,
+                get: () => now instanceof Vec3 ? new Vec3(now) : now,
+                set: (v) => {
+                    const next = typeof start === "number" ? +v : new Vec3(v);
+                    if (!(typeof next === "number" ? Number.isFinite(next) : next.isFinite())) return;
+                    now = next;
+                    emit("particles", id, "set", name, typeof next === "number" ? [next, next, next] : [next.x, next.y, next.z]);
+                } });
+        };
+        const vector = (v, or) => { const n = numbers(plain(v)); return n.length ? new Vec3(n[0], n[1] ?? 0, n[2] ?? 0) : new Vec3(or); };
+        property("lifetime", numbers(plain(given.lifetime))[0] ?? 1);
+        property("colorn", vector(given.colorn, 1));
+        for (let i = 0; i < 8; i++) {
+            property(`controlpoint${i}`, vector(given[`controlpoint${i}`], 0));
+            property(`controlpointangle${i}`, vector(given[`controlpointangle${i}`], 0));
+        }
+        return Object.freeze(out);
+    }
+
     // ── Values of scene.json ───────────────────────────────────────────────
     // A value with a script or an animation is {"value": ...}; unbound
     // settings may be nested in each other.
@@ -912,6 +937,12 @@
         resetBonePhysicsSimulation(which) {
             const n = which === undefined || which === null ? null : puppetOf(this)?.bone(which) ?? -1;
             if (n !== -1) emit("bones", this.id, "still", n);
+        }
+        // What the scene may change of a particle system, while it runs.
+        get instance() {
+            if (!this._object.particle) return undefined;
+            if (!instances.has(this.id)) instances.set(this.id, particleInstance(this.id, this._object.instanceoverride ?? {}));
+            return instances.get(this.id);
         }
         // Whether the system runs or not, this many particles come out at once.
         emitParticles(count) {

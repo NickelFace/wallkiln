@@ -87,14 +87,19 @@ themselves do so, with the gravity and wind of the scene, and lag behind when th
 
 ### Particles
 
-All the usual emitters, and 51 kinds of steps: movement, turning, colours and sizes over the life of a particle, vortices, turbulence,
+All the usual emitters, and 52 kinds of steps: movement, turning, colours and sizes over the life of a particle, vortices, turbulence,
 points that attract, collisions with planes, balls, boxes, the edges of the scene and 3D models, flocks, values that follow other values. Particles
 can come out of a picture or a text, also in its colours, leave trails and ropes, start other particles, and be lit by the lamps of the scene.
 
 In 3D scenes particles stand in the scene among the models: they get smaller with distance, go behind things, collide with models, are lit by lamps
 and lie in their shadows, and fade in the fog. Since 0.24.0 they also come out of pictures, texts and paths there, travel along paths, and flock in
 all directions. They face the viewer, lie in a fixed direction or stand upright around an axis, as the author chose. In flat scenes lamps throw no
-shadows on particles, and there is no fog on them.
+shadows on particles. The fog of such a scene covers them, as it covers pictures.
+
+Particles also follow the sound (an emitter that puts out as much as it hears), go with the time of day and with the distance from the camera,
+take over how their control point moves, take the places of their parent's particles as control points, and in a flat scene may come nearer and
+move away with perspective. Ropes are curves through their particles. Scripts can change `instance` of a particle layer: `lifetime`, `colorn`,
+`controlpoint0` to `controlpoint7` and their angles.
 
 ### Paths
 
@@ -232,6 +237,8 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Limbs that reach for a point | Which way they bend: they keep to the side they are bent to in the animation |
 | Placed sounds | How loud they are at a distance and on each side. Wallpaper Engine does not publish it; we do what the sound library it uses, miniaudio, does by default, and take a missing `attenuation` and `mindistance` as 1. In flat scenes sounds are not placed |
 | Particles | Values that a file leaves out, such as how close a flock keeps. Which setting in the file gives them the colours of a picture, and that these tint the particle's own colour |
+| Particles that follow the sound | The values a file leaves out (where the response begins and ends, which bands), as the test runs of Wallpaper Engine were silent |
+| Particles, some settings | What `lift` and `maxdownwardspeed` of a point that pulls do exactly; that the values a script sets count for particles already there; angles of control points from scripts are taken in radians |
 | Particles and pictures with bones | They pass through them. Wallpaper Engine says that they can hit boxes around the bones, but with the one picture with bones that we tried they passed through there too, in a flat scene. A wallpaper where they do not is needed |
 | Particles in 3D scenes | That those out of a picture or a path fly off to all sides; that an axis is counted in the system's own directions and is its upright one when the file has none; that they turn to where the camera looks, not each to the camera itself |
 | Pictures in 3D scenes | That one point of a picture is one unit of the scene before its scale; that models hide a picture only if its material asks for it, and a text always |
