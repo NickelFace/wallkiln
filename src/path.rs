@@ -313,12 +313,12 @@ impl Pull {
         }
     }
 
-    pub fn push(&self, path: &Path, pos: Vec3, velocity: [f32; 2]) -> [f32; 2] {
+    pub fn push(&self, path: &Path, pos: Vec3, velocity: Vec3) -> Vec3 {
         let (place, way) = path.nearest(pos);
         let to = add(place, pos, -1.0);
         let far = length(to);
         if self.radius > 0.0 && far > self.radius {
-            return [0.0; 2];
+            return [0.0; 3];
         }
         // Weaker close to the path, so that they settle on it.
         let pull = self.towards * (far / 20.0).min(1.0) / far.max(1e-3);
@@ -394,8 +394,8 @@ mod tests {
         assert_eq!(at(json!({"endbehavior": 4}), None, 3.0, 0.0), Some(300.0));
         assert_eq!(at(json!({"endbehavior": 5}), None, 3.0, 0.0), None);
         let pull = Pull::of(&json!({"damping": 2, "radius": 50}));
-        let push = pull.push(&p, [50.0, 30.0, 0.0], [0.0; 2]);
-        assert!(push[0] > 0.0 && push[1] < 0.0, "{push:?}");
-        assert_eq!(pull.push(&p, [50.0, 90.0, 0.0], [0.0; 2]), [0.0; 2]);
+        let push = pull.push(&p, [50.0, 30.0, -30.0], [0.0; 3]);
+        assert!(push[0] > 0.0 && push[1] < 0.0 && push[2] > 0.0, "{push:?}");
+        assert_eq!(pull.push(&p, [50.0, 90.0, 0.0], [0.0; 3]), [0.0; 3]);
     }
 }
