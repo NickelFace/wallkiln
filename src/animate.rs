@@ -97,6 +97,10 @@ const SCRIPT_CALLS_VERSION: u32 = 31;
 /// Before this version 3D models stood as they were bound to their bones, nothing was fixed to a bone, limbs did not reach
 /// for their goals, scripts on animations of bones did not run, and pictures with blend shapes were not bent at all.
 const BONES_VERSION: u32 = 32;
+/// Before this version the parts of a picture with bones did not cut one another, nor did they fade or change places with its
+/// bones, blend shapes did not move, and limbs did not mind which way to bend and how the point they reach for is turned.
+/// 33 and 34 are taken by other work.
+const PARTS_VERSION: u32 = 36;
 /// The places on bones that layers are fixed to are nodes of their own, numbered from here.
 const HOOKS: i64 = i64::MIN / 2;
 /// So many parents above each other at most.
@@ -6343,12 +6347,12 @@ fn has_new_light(files: &Files, root: &Value) -> bool {
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
 /// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION`, of `THROWS_VERSION`, of
-/// `SCRIPT_CALLS_VERSION` or of `BONES_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 20] {
+/// `SCRIPT_CALLS_VERSION`, of `BONES_VERSION` or of `PARTS_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 21] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 20] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 21] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 20] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 21] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -6430,6 +6434,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 20] {
         has_new_light(&files, &root),
         crate::script::has_added_calls(&root) || has_conditional_buffers(&files, &root),
         has_new_bones(&files, &root),
+        has_new_parts(&files, &root),
     ]
 }
 
@@ -6452,6 +6457,19 @@ fn has_new_bones(files: &Files, root: &Value) -> bool {
     })
 }
 
+/// Whether something of `PARTS_VERSION` moves in a scene.
+fn has_new_parts(files: &Files, root: &Value) -> bool {
+    root["objects"].as_array().into_iter().flatten().any(|o| {
+        let picture = o["image"].as_str().and_then(|i| files.json(i)).and_then(|i| files.get(i["puppet"].as_str()?));
+        picture
+            .and_then(|d| Puppet::read(&d).ok())
+            .is_some_and(|p| !p.clips.is_empty() || p.skeleton.reaches() || p.skeleton.changes_looks())
+            || (o["model"].as_str().and_then(|m| files.get(m)))
+                .and_then(|d| Skeleton::read(&d).ok()?)
+                .is_some_and(|s| s.reaches() || s.changes_looks())
+    }) || crate::script::weighs_shapes(root)
+}
+
 /// Where the video of a scene with its present settings belongs, and where
 /// versions before 0.3.3 kept it: they named it by the folder of the scene and
 /// the time the scene changed.
@@ -6460,7 +6478,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, parts] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -6516,6 +6534,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if bones {
         version = version.max(BONES_VERSION);
+    }
+    if parts {
+        version = version.max(PARTS_VERSION);
     }
     if calls_of_31 {
         version = version.max(SCRIPT_CALLS_VERSION);
@@ -6832,7 +6853,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
@@ -6840,7 +6861,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
@@ -6858,7 +6879,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
@@ -6866,7 +6887,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
@@ -6874,7 +6895,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         std::fs::create_dir_all(dir.join("materials")).unwrap();

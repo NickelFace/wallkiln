@@ -79,6 +79,10 @@ costs more.
 Pictures with bones (puppet warp) move as they were animated, with several animations on top of each other. Bones that swing by
 themselves do so, with the gravity and wind of the scene, and lag behind when the layer moves. Hair and ribbons are made this way.
 
+Since the version after 0.27.0 one part of a picture can cut another, so that an eye does not stick out of a lid that closes. Single
+bones fade and come in front of each other as animated, blend shapes move, also those of 3D models with bones, and scripts can set them.
+Limbs that reach for a point bend to the side the file says, and the last bone turns with that point.
+
 ### Particles
 
 All the usual emitters, and 51 kinds of steps: movement, turning, colours and sizes over the life of a particle, vortices, turbulence,
@@ -223,7 +227,8 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Camera shake | How far one step of the setting moves the picture |
 | Wide glow on Ultra | Its strength, matched on frames of one scene |
 | Swinging bones | How strong gravity, wind and a push from a script are. For 3D models also in which units the farthest way is, and that the wind does not reach them |
-| Limbs that reach for a point | Which way they bend: they keep to the side they are bent to in the animation |
+| Limbs that reach for a point | Seen in Wallpaper Engine on files of our own. A limb of three bones and more bends to the right side, but not as round as there; points of contact are not used |
+| Parts of pictures that cut each other | The settings of a mask, seen on files of our own. With a mask that is cut by another one and has several parts, Wallpaper Engine shows a little more than we do |
 | Placed sounds | How loud they are at a distance and on each side. Wallpaper Engine does not publish it; we do what the sound library it uses, miniaudio, does by default, and take a missing `attenuation` and `mindistance` as 1. In flat scenes sounds are not placed |
 | Particles | Values that a file leaves out, such as how close a flock keeps. Which setting in the file gives them the colours of a picture, and that these tint the particle's own colour |
 | Particles and pictures with bones | They pass through them. Wallpaper Engine says that they can hit boxes around the bones, but with the one picture with bones that we tried they passed through there too, in a flat scene. A wallpaper where they do not is needed |
@@ -251,5 +256,5 @@ at on a Windows desktop.
 
 ## What is missing
 
-The list is in the [README](../README.md#not-done-yet), so that it is kept in one place. The parts you are most likely to meet: single bones
-of a puppet do not fade, and blend shapes do not change.
+The list is in the [README](../README.md#not-done-yet), so that it is kept in one place. The parts you are most likely to meet: particles do not
+hit pictures with bones, and animations mixed by a state machine do not play.
