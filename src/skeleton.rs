@@ -79,6 +79,7 @@ pub struct Hook {
     pub at: Mat,
 }
 
+#[derive(Default)]
 pub struct Skeleton {
     pub bones: Vec<Bone>,
     animations: Vec<Animation>,

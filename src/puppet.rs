@@ -108,6 +108,8 @@ pub struct Puppet {
     pub indices: Vec<u32>,
     parts: Vec<Part>,
     pub clips: Vec<Clip>,
+    /// No point follows any bone.
+    pub still: bool,
     /// Where a script puts bones in the next picture, seen from their parents.
     forced: Vec<(usize, Mat)>,
     /// The weights of blend shapes in it.
@@ -161,10 +163,16 @@ impl Puppet {
     pub fn read(data: &[u8]) -> Result<Puppet> {
         let (meshes, end) = model::parse_to_end(data)?;
         let mesh = meshes.first().context("a puppet without triangles")?;
-        let (Some(uv), Some(pull)) = (mesh.layout.uv, mesh.layout.bones) else { bail!("the triangles follow no bones") };
-        let skeleton = Skeleton::read(data)?.context("a puppet without a skeleton")?;
+        let uv = mesh.layout.uv.context("the triangles have no place in the picture")?;
+        let pull = mesh.layout.bones;
+        let skeleton = match Skeleton::read(data)? {
+            Some(s) => s,
+            // Triangles were made for the picture, but no bones yet: they only say which part of it is seen.
+            None if pull.is_none() => Skeleton::default(),
+            None => bail!("a puppet without a skeleton"),
+        };
         let points = mesh.vertices.chunks_exact(mesh.layout.stride).map(|v| {
-            let pulls = std::array::from_fn(|i| (v[pull + i].to_bits() as usize, v[pull + 4 + i]));
+            let pulls = pull.map_or([(0, 0.0); 4], |at| std::array::from_fn(|i| (v[at + i].to_bits() as usize, v[at + 4 + i])));
             let morph = mesh.layout.morph.map_or(0, |at| v[at].max(0.0) as usize);
             Point { at: [v[0], v[1]], uv: [v[uv], v[uv + 1]], pulls, morph }
         });
@@ -175,7 +183,16 @@ impl Puppet {
         // Older files say nothing of this.
         let known = parts(&mut Reader { data, at: end }, skeleton.bones.len(), mesh.indices.len());
         let (parts, clips) = known.unwrap_or_default();
-        Ok(Puppet { skeleton, points, indices: mesh.indices.clone(), parts, clips, forced: Vec::new(), weighed: Vec::new() })
+        Ok(Puppet {
+            skeleton,
+            points,
+            indices: mesh.indices.clone(),
+            parts,
+            clips,
+            still: pull.is_none(),
+            forced: Vec::new(),
+            weighed: Vec::new(),
+        })
     }
 
     /// Take a bone's place from a script, if there is such a bone.
@@ -272,6 +289,10 @@ impl Puppet {
                 n => shapes.map_or(([0.0; 3], 1.0), |s| s.at(n - 1, &looks.weights)),
             };
             let (x, y) = (x + way[0], y + way[1]);
+            if self.still {
+                out.extend([x / size.0 + 0.5, 0.5 - y / size.1, 0.0, uv[0], uv[1], 1.0 - opacity, 0.0, 0.0]);
+                continue;
+            }
             if let Some(all) = &looks.opacities {
                 let sum: f32 = pulls.iter().filter_map(|(bone, weight)| Some(all.get(*bone)? * weight)).sum();
                 opacity *= sum.clamp(0.0, 1.0);
@@ -380,6 +401,24 @@ pub(crate) mod tests {
         assert_eq!(corner(&p, &[play(7, false, 0.5, 2.0)], 0.5), [55.0, 50.0]);
         let periods = [7, 8, 9].map(|id| p.skeleton.period(&[play(id, false, 1.0, 0.5)]));
         assert_eq!(periods, [4.0, 8.0, 0.0]);
+    }
+
+    #[test]
+    fn triangles_without_bones_stay() {
+        let mut d = b"MDLV0013\0".to_vec();
+        [9u32, 1, 1].iter().for_each(|w| d.extend(w.to_le_bytes()));
+        d.extend(b"materials/a.json\0\0\0\0\0");
+        d.extend((3u32 * 20).to_le_bytes());
+        for v in [[-25.0f32, 25.0, 0.0, 0.25, 0.25], [25.0, 25.0, 0.0, 0.75, 0.25], [25.0, -25.0, 0.0, 0.75, 0.75]] {
+            v.iter().for_each(|v| d.extend(v.to_le_bytes()));
+        }
+        d.extend(6u32.to_le_bytes());
+        [0u16, 1, 2].iter().for_each(|i| d.extend(i.to_le_bytes()));
+        d.extend([0; 11]);
+        let p = Puppet::read(&d).unwrap();
+        let v = p.vertices(&p.bones(&[play(1, false, 1.0, 1.0)], 1.0, None), &p.looks(&[], 1.0), (100.0, 100.0));
+        assert_eq!(v[8..16], [0.75, 0.25, 0.0, 0.75, 0.25, 0.0, 0.0, 0.0]);
+        assert_eq!((p.indices.len(), p.swings(), p.steps(&Looks::default()).is_none()), (3, false, true));
     }
 
     #[test]
