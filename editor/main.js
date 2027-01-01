@@ -79,7 +79,7 @@ function begin(d) {
 function words() {
     document.documentElement.lang = LANGUAGE;
     document.title = T('WallKiln editor', 'Редактор WallKiln');
-    for (const [id, text] of [['save', T('Save', 'Сохранить')], ['apply', T('Put on desktop', 'На рабочий стол')], ['about', T('Description…', 'Описание…')], ['add-open', T('＋ Add a layer', '＋ Добавить слой')], ['tab-layers', T('Layers', 'Слои')], ['tab-scene', T('Scene options', 'Сцена')],
+    for (const [id, text] of [['save', T('Save', 'Сохранить')], ['apply', T('Put on desktop', 'На рабочий стол')], ['about', T('Description…', 'Описание…')], ['to-scene', T('Export as a scene…', 'Экспорт в сцену…')], ['add-open', T('＋ Add a layer', '＋ Добавить слой')], ['tab-layers', T('Layers', 'Слои')], ['tab-scene', T('Scene options', 'Сцена')],
         ['layers-head', T('Layers, front first', 'Слои, верхний — первый')], ['info-ok', T('Done', 'Готово')]]) $(id).textContent = text;
     for (const [id, text] of [['undo', T('Undo (Ctrl+Z)', 'Отменить (Ctrl+Z)')], ['redo', T('Redo (Ctrl+Y)', 'Вернуть (Ctrl+Y)')], ['zoom-out', T('Smaller (Ctrl+−)', 'Мельче (Ctrl+−)')],
         ['zoom-in', T('Larger (Ctrl++)', 'Крупнее (Ctrl++)')], ['zoom-value', T('Show all (Ctrl+0)', 'Всё целиком (Ctrl+0)')]]) $(id).title = $(id).ariaLabel = text;
@@ -106,7 +106,7 @@ function actions() {
     $('title').oninput = () => { title = $('title').value; dirty = true; };
 }
 async function main() {
-    words(); actions(); startView(); startTimeline(); startCoding(); startObjects(); startQuick();
+    words(); actions(); startView(); startTimeline(); startCoding(); startObjects(); startQuick(); startExport();
     addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
     addEventListener('pagehide', () => navigator.sendBeacon('bye'));
     const ping = () => fetch('ping', { method: 'POST' });
