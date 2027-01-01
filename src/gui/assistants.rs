@@ -17,6 +17,13 @@ pub struct Assistants {
     said: String,
 }
 
+impl Assistants {
+    /// Their dialog is open.
+    pub fn asking(&self) -> bool {
+        self.open
+    }
+}
+
 /// The settings many clients read (`mcpServers` in a JSON file).
 fn as_json(exe: &Path) -> String {
     let all = serde_json::json!({"mcpServers": {"wallkiln": {"command": exe.to_string_lossy(), "args": ["mcp"]}}});

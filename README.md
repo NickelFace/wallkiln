@@ -37,6 +37,7 @@ The [documentation](docs/README.md) ([по-русски](docs/README.ru.md)) has
   through, pages that ask for it get the sound spectrum, and what a page saves stays on disk. Pages reach
   the network (https and wss) only when the `org.wallkiln.web` guard is installed, which lets them read
   nothing on disk but their own copy and the files you chose; without it they stay offline.
+- **A page from the internet as a wallpaper** by its address (http or https), added only after you agree. It reads no files.
 - **Scene scripts and text.** Scripts run in a sandbox with no files and no network. Scenes can show the
   time and the track that is playing, follow the mouse, take clicks and play their own sounds. Texts can have an
   outline, a shadow, a blur and a background.
@@ -44,7 +45,8 @@ The [documentation](docs/README.md) ([по-русски](docs/README.ru.md)) has
   choices, pictures, and what a button of the wallpaper opens) and keeps only what you change.
 - **Different wallpapers per monitor.**
 - **Import** of videos, pictures, GIFs, HTML pages, ZIP archives, `scene.pkg` files and folders into a
-  library under `~/.local/share/wallkiln/library`.
+  library under `~/.local/share/wallkiln/library`, from the menu or dropped into the window. Favourites and folders of your
+  own sort it.
 - **Export** of one wallpaper, or of everything you pick with Ctrl+A or Ctrl+click, to ZIPs that WallKiln imports again, without your own paths. A scene can
   go as its rendered video.
 - **An editor** for wallpapers of your own: pictures, text, clocks, shapes, particles and sound, with a timeline

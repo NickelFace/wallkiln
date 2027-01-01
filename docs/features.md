@@ -52,6 +52,9 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Use:** Import an HTML file or its folder.
 - **Example:** What a page can ask WallKiln for is in [A wallpaper's folder](command-line.md#a-wallpapers-folder).
 - **Limits:** No windows, no permissions, and no internet unless it is allowed.
+- **A web address:** **Import → Web address…** shows a page from the internet instead. WallKiln asks first, takes only `http`
+  and `https`, and marks it **Online**. It reads no files and gets only the sound spectrum. It needs no guard, so it works
+  with the `.deb` package too. [How it differs](guide.md#a-page-from-the-internet).
 - **Linux and Windows:** On Windows you allow the internet for each page in its settings. On Linux pages reach it only through a guard that
   `live/install.sh` builds. The `.deb` package does not bring it, so there pages stay offline, see [Web pages](plugins.md#web-pages). Pages can show the load of the computer (`wallkilnRegisterSystemListener`) on both systems; the temperature of the processor is on Linux only. Games in a window of their own are on Linux only.
 
@@ -198,7 +201,8 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 
 - **Problem:** Wallpapers lie in many folders, and those of Steam go when Steam goes.
 - **How it works:** WallKiln keeps copies in a folder of its own. It also shows what Wallpaper Engine has, without copying.
-- **Use:** The window opens with it. Ctrl+F searches, the types at the top narrow it down, a right click has the rest.
+- **Use:** The window opens with it. Ctrl+F searches, the types at the top narrow it down, a right click has the rest. Stars and folders of your own
+  sort it, and Delete removes what is selected after asking.
 - **Example:** `wallkiln library --move-to /mnt/big/wallpapers` moves it. Every copy is checked before the old one goes to the trash.
 - **Limits:** Moving needs room for all of it on the new disk, since the old copies go last.
 - **Linux and Windows:** The same.
@@ -207,7 +211,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 
 - **Problem:** Wallpapers come as videos, pictures, pages, archives and packages.
 - **How it works:** Each is copied and described by a small `project.json`.
-- **Use:** **Import**. [Types and limits](guide.md#importing).
+- **Use:** **Import**, or drop files and folders into the window. [Types and limits](guide.md#importing).
 - **Example:** `wallkiln add ~/Downloads/wallpaper.zip`
 - **Limits:** 4 GB and 20,000 files for an archive or a folder. Programs (`.exe`) are not run, since a program can do anything on the computer.
 - **Linux and Windows:** The same.

@@ -422,6 +422,10 @@ pub fn url_path(folder: &Path, file: &Path) -> Option<String> {
 struct Events {
     loaded: Cell<bool>,
     dead: Cell<bool>,
+    /// It is a site on the internet (`address.rs`): it is told of the sound and nothing else.
+    remote: Cell<bool>,
+    /// That site did not load.
+    failed: Cell<bool>,
     /// The page has registered an audio listener.
     wants_audio: Cell<bool>,
     /// The page has registered a media listener.
@@ -455,6 +459,9 @@ pub struct Web {
     view: ICoreWebView2,
     events: Rc<Events>,
     properties: String,
+    /// The site it shows, and when to try it again: the network may not be up yet at login.
+    address: Option<String>,
+    retry: Option<Instant>,
     /// What the page is told of how the user wants it shown, and how many frames it is asked to keep to (0: 30).
     dressed: String,
     fps: u32,
@@ -523,9 +530,12 @@ impl Web {
         let hosts: Vec<(String, &PathBuf)> = page.folders.iter().map(|f| (host_name(f), f)).collect();
         let origins: Vec<String> = hosts.iter().map(|(h, _)| format!("https://{h}/")).collect();
         let relative = url_path(first, &page.page).context("the page lies outside its folder")?;
-        let start = format!("{}{relative}", origins[0]);
+        // A wallpaper that is a page from the internet names it in its copy.
+        let address = page.internet.then(|| crate::address::shown_by(first)).flatten();
+        let start = address.clone().unwrap_or_else(|| format!("{}{relative}", origins[0]));
         let size = (area.right - area.left, area.bottom - area.top);
         let events = Rc::new(Events::default());
+        events.remote.set(address.is_some());
         // SAFETY: COM calls on live objects, all on this thread.
         unsafe {
             let view = controller.CoreWebView2()?;
@@ -555,7 +565,8 @@ impl Web {
             }
             view.cast::<ICoreWebView2_8>()?.SetIsMuted(muted)?;
             let mapping = view.cast::<ICoreWebView2_3>()?;
-            for (host, folder) in &hosts {
+            // A site gets no folder of this computer.
+            for (host, folder) in hosts.iter().filter(|_| address.is_none()) {
                 mapping.SetVirtualHostNameToFolderMapping(
                     &HSTRING::from(host.as_str()),
                     &HSTRING::from(folder.as_path()),
@@ -566,11 +577,22 @@ impl Web {
             let mut token = 0;
             for frames in [false, true] {
                 let allowed = origins.clone();
+                let site = address.clone();
                 let handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
                     let to = text(|p| args.Uri(p))?;
                     let inner = frames && ["about:", "data:", "blob:"].iter().any(|s| to.starts_with(s));
-                    if !inner && !allowed.iter().any(|o| to.starts_with(o.as_str())) {
+                    let mut redirect = windows::core::BOOL(0);
+                    args.IsRedirected(&mut redirect)?;
+                    let stays = match &site {
+                        // Its own site, wherever that sends it on, and the frames it shows. A file never.
+                        Some(site) => {
+                            let web = to.starts_with("https://") || to.starts_with("http://");
+                            web && (frames || redirect.as_bool() || crate::address::same_site(&to, site))
+                        }
+                        None => allowed.iter().any(|o| to.starts_with(o.as_str())),
+                    };
+                    if !inner && !stays {
                         args.SetCancel(true)?;
                     }
                     Ok(())
@@ -608,6 +630,8 @@ impl Web {
                         log::info!("web: loaded {shown_page}");
                     } else {
                         log::warn!("web: {shown_page} did not load (WebView2 error {})", status.0);
+                        // Not what this program stopped itself.
+                        seen.failed.set(status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED);
                     }
                     seen.loaded.set(true);
                     Ok(())
@@ -641,7 +665,7 @@ impl Web {
                         let text = take_pwstr(text);
                         if let Some(error) = text.strip_prefix("wallkiln-error ") {
                             log::warn!("web: the page says: {error}");
-                        } else if let Some(picture) = text.strip_prefix("wallkiln-led ") {
+                        } else if let Some(picture) = text.strip_prefix("wallkiln-led ").filter(|_| !lit.remote.get()) {
                             if LIGHTS_ON.load(Ordering::Relaxed) && !lit.lights_off.get() && picture.len() < 128 * 128 * 6 + 16 {
                                 if let Some(lights) = &*LIGHTS.lock().unwrap_or_else(|e| e.into_inner()) {
                                     let _ = lights.send(picture.to_owned());
@@ -678,6 +702,8 @@ impl Web {
                 view,
                 events,
                 properties: page.properties.clone(),
+                address,
+                retry: None,
                 dressed: String::new(),
                 fps: 0,
                 mirrored: false,
@@ -856,6 +882,16 @@ impl Web {
             self.drawn = Some(now + TO_DRAW);
             self.paused = false;
         }
+        if let Some(address) = &self.address {
+            if self.events.failed.replace(false) {
+                self.retry = Some(now + Duration::from_secs(30));
+            }
+            if self.retry.is_some_and(|t| now >= t) {
+                self.retry = None;
+                // SAFETY: COM call on a live view.
+                let _ = unsafe { self.view.Navigate(&HSTRING::from(address.as_str())) };
+            }
+        }
         if self.wanted.0 && !self.paused {
             self.pause(true, self.wanted.1);
         }
@@ -884,7 +920,11 @@ impl Web {
             let seen = self.events.clone();
             let handler = ExecuteScriptCompletedHandler::create(Box::new(move |error, result| {
                 if error.is_ok() {
-                    let flags: u8 = result.trim().parse().unwrap_or(0);
+                    let mut flags: u8 = result.trim().parse().unwrap_or(0);
+                    // No keys, news or lights for a site.
+                    if seen.remote.get() {
+                        flags &= 1;
+                    }
                     seen.wants_audio.set(seen.wants_audio.get() || flags & 1 != 0);
                     seen.wants_media.set(seen.wants_media.get() || flags & 2 != 0);
                     seen.wants_lights.set(seen.wants_lights.get() || flags & 4 != 0);

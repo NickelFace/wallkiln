@@ -65,6 +65,45 @@ Item {
     property var guard: null
     readonly property bool guarded: guard !== null
 
+    // A wallpaper that is a page from the internet: WallKiln names its address
+    // behind the "#" of the page of its own (address.rs), after the user agreed.
+    // Such a page is a stranger's site, so no guard is needed to keep it off the
+    // disk (a site cannot read files), and it is told only of the sound.
+    property string address: ""
+    function addressOf(from) {
+        const found = from.match(/#wallkiln-address=([^&#]*)$/)
+        const named = found ? decodeURIComponent(found[1]) : ""
+        return /^https?:[/][/]/i.test(named) ? named : ""
+    }
+    // Before a page is opened: the guard watches WallKiln's copies only, and
+    // would keep a site's plain http requests from it.
+    function turnTo() {
+        const next = addressOf(source)
+        if (next === address)
+            return
+        address = next
+        retry.stop()
+        if (guard !== null)
+            guard.profile = address === "" ? saved : null
+        else if (address === "")
+            guardUp()
+        // Between a page of the disk and a site, the old one goes first.
+        const old = view.url.toString()
+        if (old !== "" && old !== "about:blank")
+            sized = false
+    }
+    // The network may not be up yet when the desktop starts.
+    Timer {
+        id: retry
+
+        interval: 30000
+        onTriggered: if (web.address !== "") view.url = web.address
+    }
+    function host(of) {
+        const found = of.match(/^https?:[/][/]([^/?#]*)/i)
+        return found ? found[1].toLowerCase().replace(/^www[.]/, "") : ""
+    }
+
     function guardUp() {
         if (guard !== null)
             return
@@ -80,7 +119,7 @@ Item {
 
     // The wallpaper's own copy (…/wallkiln/web/<name>) and every chosen file.
     function allow() {
-        if (guard === null)
+        if (guard === null || addressOf(source) !== "")
             return
         const path = decodeURIComponent(source.toString().replace(/^file:\/\//, ""))
         const at = path.indexOf("/wallkiln/web/")
@@ -520,6 +559,9 @@ Item {
 
     function askWishes() {
         view.runJavaScript("!!window.wallkilnWantsAudio", wants => web.wantsAudio = wants === true)
+        // A site gets no keys, no news of what plays or of the computer, and no lights.
+        if (address !== "")
+            return
         view.runJavaScript("!!window.wallkilnWantsMedia", wants => web.wantsMedia = wants === true)
         view.runJavaScript("!!window.wallkilnWantsSystem", wants => web.wantsSystem = wants === true)
         view.runJavaScript("window.wallkilnWantsKeys === true", wants => web.wantsKeys = wants === true)
@@ -613,16 +655,18 @@ Item {
         backgroundColor: "black"
         audioMuted: web.muted
 
-        settings.localContentCanAccessFileUrls: true
+        settings.localContentCanAccessFileUrls: web.address === ""
         // Only behind the guard: see the shim above.
-        settings.localContentCanAccessRemoteUrls: web.guarded
+        settings.localContentCanAccessRemoteUrls: web.guarded && web.address === ""
         settings.javascriptCanOpenWindows: false
         settings.javascriptCanAccessClipboard: false
         settings.playbackRequiresUserGesture: false
         settings.showScrollBars: false
 
         Component.onCompleted: {
-            web.guardUp()
+            web.turnTo()
+            if (web.address === "")
+                web.guardUp()
             web.prepare()
             web.open()
         }
@@ -630,6 +674,17 @@ Item {
         onNavigationRequested: request => {
             if (!web.sized && request.url.toString() === "about:blank")
                 return
+            if (web.address !== "") {
+                // Its own site, wherever that sends it on, and the frames it shows. A file never.
+                const to = request.url.toString()
+                const inner = !request.isMainFrame && /^(about|data|blob):/.test(to)
+                const host = web.host(to), home = web.host(web.address)
+                const own = !request.isMainFrame || request.navigationType === WebEngineNavigationRequest.RedirectNavigation
+                    || host === home || host.endsWith("." + home)
+                if (!inner && !(host !== "" && own))
+                    request.reject()
+                return
+            }
             // Both as the engine writes them: the page's own address has
             // %20 for a space, the request a plain space.
             const page = Qt.resolvedUrl(web.source).toString()
@@ -638,6 +693,9 @@ Item {
                 request.reject()
         }
         onJavaScriptConsoleMessage: (level, message, line, source) => {
+            // A site neither opens windows of WallKiln nor colours the lights.
+            if (web.address !== "" && message.startsWith("wallkiln:"))
+                return
             if (message === "wallkiln:quit") {
                 web.quitAsked()
             } else if (message.startsWith("wallkiln:led ")) {
@@ -659,6 +717,15 @@ Item {
             web.died()
         }
         onContextMenuRequested: request => request.accepted = true
+        // Nothing asks the user for a file or a password behind the icons.
+        onFileDialogRequested: request => {
+            request.accepted = true
+            request.dialogReject()
+        }
+        onAuthenticationDialogRequested: request => {
+            request.accepted = true
+            request.dialogReject()
+        }
         onPermissionRequested: permission => permission.deny()
         onJavaScriptDialogRequested: request => {
             request.accepted = true
@@ -670,6 +737,8 @@ Item {
                     measure.restart()
                 return
             }
+            if (web.address !== "" && info.status === WebEngineView.LoadFailedStatus)
+                retry.restart()
             if (info.status === WebEngineView.LoadSucceededStatus) {
                 web.wantsAudio = false
                 web.wantsMedia = false
@@ -693,7 +762,7 @@ Item {
         if (source === "")
             return
         if (sized)
-            view.url = source
+            view.url = address !== "" ? address : source
         else if (view.url.toString() !== "about:blank")
             view.url = "about:blank"
     }
@@ -715,6 +784,7 @@ Item {
     }
 
     onSourceChanged: {
+        turnTo()
         allow()
         open()
     }

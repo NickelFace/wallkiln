@@ -801,7 +801,8 @@ fn parts_read(said: &str) -> Vec<serde_json::Value> {
 /// The path a `file://` URL names.
 fn path_of_url(url: &str) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
-    let rest = url.strip_prefix("file://")?.as_bytes();
+    // A `#` of a folder's name is written `%23`.
+    let rest = url.strip_prefix("file://")?.split('#').next()?.as_bytes();
     let mut bytes = Vec::with_capacity(rest.len());
     let mut i = 0;
     while i < rest.len() {
@@ -977,9 +978,19 @@ pub fn apply_web(page: &Path, properties: &str) -> Result<bool> {
         ("Game", "0"),
         ("LiveOff", "0"),
         ("Words", &words()),
-        ("WebUrl", &file_url(&page)),
+        ("WebUrl", &web_url(&page)),
     ])?;
     Ok(true)
+}
+
+/// The address of a page for the plugin. For a wallpaper that is a page from the
+/// internet (`address.rs`) that address goes behind it, and the plugin loads it.
+fn web_url(page: &Path) -> String {
+    let mut url = file_url(page);
+    if let Some(address) = page.parent().and_then(crate::address::shown_by) {
+        url = format!("{url}#wallkiln-address={}", crate::address::encode(&address));
+    }
+    url
 }
 
 /// Give the page of the wallpaper in `folder` new settings wherever it is
@@ -1468,7 +1479,8 @@ mod web_safety {
         let (_, view) = super::FILES.iter().find(|(name, _)| name.ends_with("WebView.qml")).unwrap();
         let settings: Vec<&str> =
             view.lines().map(str::trim).filter(|l| l.starts_with("settings.localContentCanAccessRemoteUrls")).collect();
-        assert_eq!(settings, ["settings.localContentCanAccessRemoteUrls: web.guarded"]);
+        // A site (`address.rs`) is no local content, and gets nothing of the setting.
+        assert_eq!(settings, [r#"settings.localContentCanAccessRemoteUrls: web.guarded && web.address === """#]);
         // And `guarded` comes from the guard alone.
         let guarded: Vec<&str> = view.lines().map(str::trim).filter(|l| l.contains("bool guarded")).collect();
         assert_eq!(guarded, ["readonly property bool guarded: guard !== null"]);

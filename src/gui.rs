@@ -24,12 +24,17 @@ mod daynight;
 mod discover;
 mod displays;
 pub(crate) use displays::profile;
+#[cfg(target_os = "linux")]
+mod dnd_wayland;
+mod dropped;
 mod lights;
+mod online;
 mod playback;
 mod playlists;
 mod progress;
 pub mod properties;
 mod rich;
+mod shelves;
 mod showing;
 mod storage;
 mod theme;
@@ -69,6 +74,9 @@ struct GuiState {
     /// What the displays showed before one wallpaper went over all of them.
     #[serde(default)]
     before_group: Option<displays::Profile>,
+    /// Favourites and the folders of the library.
+    #[serde(default)]
+    shelves: shelves::Shelves,
 }
 
 fn yes() -> bool {
@@ -181,6 +189,8 @@ struct LibEntry {
     editable: bool,
     /// Made in the editor: each object in it can be moved there.
     layered: bool,
+    /// The page from the internet it loads (`address.rs`).
+    online: Option<String>,
 }
 
 /// The columns of the list view.
@@ -274,9 +284,13 @@ pub struct WallkilnApp {
     export_rights: usize,
     /// How many of them have music in them.
     export_music: usize,
-    exported: progress::Progress,        // of the wallpaper being exported
-    confirm_remove: Option<PathBuf>,     // a library copy waiting for "move to trash?"
-    renaming: Option<(PathBuf, String)>, // a wallpaper and the name being typed for it
+    exported: progress::Progress,              // of the wallpaper being exported
+    confirm_remove: Option<PathBuf>,           // a library copy waiting for "move to trash?"
+    confirm_remove_many: Option<Vec<PathBuf>>, // the same for several at once
+    shelf: shelves::View,                      // which favourites and folder are shown
+    online: online::Online,                    // dialogs of wallpapers from the internet
+    drops: dropped::Drops,                     // files dragged into the window
+    renaming: Option<(PathBuf, String)>,       // a wallpaper and the name being typed for it
     storage: storage::Storage,
     assistants: assistants::Assistants,
     discover: discover::Discover,
@@ -377,6 +391,10 @@ impl WallkilnApp {
             export_music: 0,
             exported: Default::default(),
             confirm_remove: None,
+            confirm_remove_many: None,
+            shelf: Default::default(),
+            online: Default::default(),
+            drops: dropped::Drops::new(cc),
             renaming: None,
             storage: Default::default(),
             assistants: Default::default(),
@@ -491,7 +509,8 @@ impl WallkilnApp {
 
         let editable = crate::editor::can_edit(&path);
         let layered = crate::editor::is_design(&path);
-        self.library.push(LibEntry { path, title, own_title, kind, status, preview_path, texture: None, editable, layered });
+        let online = crate::address::of(&crate::library::resolve_preset(&path).0);
+        self.library.push(LibEntry { path, title, own_title, kind, status, preview_path, texture: None, editable, layered, online });
     }
 
     fn listed_as(&self, path: &Path, own_title: &str) -> String {
@@ -614,8 +633,14 @@ impl WallkilnApp {
     /// Import a file, archive or folder, off the drawing thread: converting
     /// and copying can take a while.
     fn add_entry(&mut self, path: PathBuf) {
+        self.add_entries(vec![path]);
+    }
+
+    /// The same for several, as dropped into the window. What cannot be
+    /// imported is named and does not hold the others up.
+    fn add_entries(&mut self, paths: Vec<PathBuf>) {
         // Picked again by hand: no longer hidden.
-        self.state.hidden.retain(|h| *h != path);
+        self.state.hidden.retain(|h| !paths.contains(h));
         if self.importing.is_some() {
             self.status_msg = t!("Still importing the previous one.").into();
             return;
@@ -623,11 +648,27 @@ impl WallkilnApp {
         let (send, receive) = std::sync::mpsc::channel();
         self.importing = Some(receive);
         self.status_msg = t!("Importing…").into();
+        let failures = self.drops.failures();
         std::thread::spawn(move || {
-            let added = crate::library::root()
-                .ok_or_else(|| anyhow::anyhow!("no data directory"))
-                .and_then(|root| crate::library::import(&path, &root));
-            let _ = send.send(added.map_err(|e| format!("{e:#}")));
+            let mut added: Vec<PathBuf> = Vec::new();
+            let mut failed = Vec::new();
+            for path in paths {
+                let one = crate::library::root()
+                    .ok_or_else(|| anyhow::anyhow!("no data directory"))
+                    .and_then(|root| crate::library::import(&path, &root));
+                match one {
+                    Ok(folders) => added.extend(folders.into_iter().filter(|f| !added.contains(f)).collect::<Vec<_>>()),
+                    Err(e) => failed.push(format!("{e:#}")),
+                }
+            }
+            let _ = send.send(if added.is_empty() {
+                Err(failed.join("; "))
+            } else {
+                if let Ok(mut told) = failures.lock() {
+                    *told = failed;
+                }
+                Ok(added)
+            });
         });
     }
 
@@ -679,6 +720,12 @@ impl WallkilnApp {
     /// A Wallpaper Engine wallpaper that was copied into the library is listed
     /// once: as the copy.
     fn drop_superseded(&mut self) {
+        // The star and the folder go over to the copy.
+        for entry in &self.library {
+            if let Some(copy) = crate::library::imported_copy(&entry.path).filter(|copy| *copy != entry.path) {
+                self.state.shelves.carry(&entry.path, &copy);
+            }
+        }
         self.library.retain(|e| crate::library::imported_copy(&e.path).is_none_or(|copy| copy == e.path));
         self.drop_twins();
     }
@@ -733,6 +780,7 @@ impl WallkilnApp {
         self.sync_state();
         // Show it even if another kind only was listed.
         self.filter = "all";
+        self.shelf.show_all();
         self.status_msg = match folders.len() {
             1 => t!("Imported. Double-click it to apply.").into(),
             n => tf!("Imported {n} wallpapers. Double-click one to apply.", n = n),
@@ -945,8 +993,14 @@ impl WallkilnApp {
     }
 
     /// A copy in the library goes to the trash, after asking. A folder that
-    /// lies elsewhere is only taken out of the window, and stays out.
+    /// lies elsewhere is only taken out of the window, and stays out. With
+    /// several marked, and the selected one among them, it is all of them.
     fn remove_selected(&mut self) {
+        if self.marked.len() > 1 && self.selected.and_then(|i| self.library.get(i)).is_none_or(|e| self.marked.contains(&e.path)) {
+            let marked = self.library.iter().map(|e| &e.path).filter(|p| self.marked.contains(*p)).cloned().collect();
+            self.confirm_remove_many = Some(marked);
+            return;
+        }
         let Some(entry) = self.selected.and_then(|i| self.library.get(i)) else { return };
         if in_library(&entry.path) {
             self.confirm_remove = Some(entry.path.clone());
@@ -960,8 +1014,65 @@ impl WallkilnApp {
 
     /// The same for a wallpaper of the library that is not the selected one.
     fn remove_folder(&mut self, folder: &Path) {
+        self.marked.clear();
         self.selected = self.library.iter().position(|e| e.path == folder);
         self.remove_selected();
+    }
+
+    /// A copy of the library goes to the trash, and with it what was noted of it.
+    fn trash_entry(&mut self, path: &Path) -> anyhow::Result<()> {
+        move_to_trash(path)?;
+        self.state.shelves.forget(path);
+        crate::address::forget(path);
+        self.drop_entry(path);
+        Ok(())
+    }
+
+    fn draw_confirm_remove_many(&mut self, ctx: &egui::Context) {
+        let Some(paths) = self.confirm_remove_many.take() else { return };
+        let mut answer = ctx.input(|i| i.key_pressed(egui::Key::Escape)).then_some(false);
+        egui::Window::new(t!("Remove wallpapers")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
+            ctx,
+            |ui| {
+                ui.set_max_width(460.0);
+                ui.label(tf!(
+                    "Remove {count} wallpapers? WallKiln's own copies go to the trash, where you can restore them. Folders that lie elsewhere are only taken out of the window.",
+                    count = paths.len()
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button(t!("Remove")).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button(t!("Cancel")).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            },
+        );
+        match answer {
+            None => self.confirm_remove_many = Some(paths),
+            Some(false) => {}
+            Some(true) => {
+                let mut failed = 0;
+                for path in &paths {
+                    if in_library(path) {
+                        if let Err(e) = self.trash_entry(path) {
+                            log::warn!("{}: {e:#}", path.display());
+                            failed += 1;
+                        }
+                    } else if self.library.iter().any(|e| e.path == *path) {
+                        self.state.hidden.push(path.clone());
+                        self.drop_entry(path);
+                    }
+                }
+                self.marked.clear();
+                self.status_msg = if failed == 0 {
+                    tf!("{count} wallpapers removed.", count = paths.len())
+                } else {
+                    tf!("{failed} could not be moved to the trash.", failed = failed)
+                };
+            }
+        }
     }
 
     fn drop_entry(&mut self, path: &Path) {
@@ -994,8 +1105,10 @@ impl WallkilnApp {
         let mut action = properties::Action::None;
         let mut asked = Asked::Nothing;
         let mut redressed = false;
+        let mut shelved = None;
         egui::SidePanel::right("properties").default_width(320.0).min_width(240.0).resizable(true).show(ctx, |ui| {
             asked = draw_details(ui, entry);
+            shelved = shelves::details(ui, &self.state.shelves, &entry.path);
             if let Some(display) = self.display.as_mut() {
                 ui.add_space(6.0);
                 redressed = display.draw(ui);
@@ -1008,6 +1121,10 @@ impl WallkilnApp {
         let path = entry.path.clone();
         let title = entry.title.clone();
         let picture = entry.kind == "image" && self.state.last_applied.as_ref() == Some(&path);
+        if let Some(shelved) = shelved {
+            self.do_shelf(&path, shelved);
+            return;
+        }
         if redressed {
             self.follow_display(picture.then_some(path.as_path()));
         }
@@ -1074,9 +1191,8 @@ impl WallkilnApp {
                 ui.horizontal(|ui| {
                     if ui.button(t!("Move to trash")).clicked() {
                         self.confirm_remove = None;
-                        match move_to_trash(&path) {
+                        match self.trash_entry(&path) {
                             Ok(()) => {
-                                self.drop_entry(&path);
                                 self.status_msg = tf!("{title} is in the trash.", title = title);
                             }
                             Err(e) => {
@@ -1098,6 +1214,21 @@ impl WallkilnApp {
         save_gui_state(&self.state);
     }
 
+    /// A dialog or a panel over the library is open: keys are not for the library.
+    fn asking(&self) -> bool {
+        self.settings_open
+            || self.confirm_remove.is_some()
+            || self.confirm_remove_many.is_some()
+            || self.renaming.is_some()
+            || self.displays.open
+            || self.displays.choosing
+            || self.assistants.asking()
+            || self.update.asking()
+            || self.storage.asking()
+            || self.shelf.asking()
+            || self.online.asking()
+    }
+
     // ── Wallpaper control ─────────────────────────────────────────────────────
 
     fn apply_wallpaper(&mut self, path: &Path) {
@@ -1106,6 +1237,10 @@ impl WallkilnApp {
     }
 
     fn start_applying(&mut self, path: &Path, screen: Option<u32>, span: bool) {
+        if self.ask_before_online(path, screen, span) {
+            self.displays.queue.clear();
+            return;
+        }
         log::info!("apply {}{}", path.display(), screen.map(|n| format!(" on screen {n}")).unwrap_or_default());
         // Replace whatever is running: one wallpaper process at a time.
         if send_socket_cmd("stop") {
@@ -1282,6 +1417,10 @@ impl WallkilnApp {
                     ui.close_menu();
                     self.pick(true);
                 }
+                if ui.button(t!("Web address…")).on_hover_text(t!("A page from the internet as a wallpaper")).clicked() {
+                    ui.close_menu();
+                    self.online.ask_address();
+                }
                 if ui
                     .button(t!("From Wallpaper Engine"))
                     .on_hover_text(t!("Copy the Wallpaper Engine wallpapers the library does not have yet, so they stay without Steam"))
@@ -1329,6 +1468,7 @@ impl WallkilnApp {
         (0..self.library.len())
             .filter(|&i| self.filter == "all" || self.library[i].kind == self.filter)
             .filter(|&i| self.found(&self.library[i]))
+            .filter(|&i| self.on_shelf(&self.library[i].path))
             .collect()
     }
 
@@ -1338,13 +1478,16 @@ impl WallkilnApp {
             for (kind, label) in
                 [("all", t!("All")), ("scene", t!("Scenes")), ("video", t!("Video")), ("image", t!("Images")), ("web", t!("Web"))]
             {
-                let count = self.library.iter().filter(|e| (kind == "all" || e.kind == kind) && self.found(e)).count();
+                let listed = |e: &&LibEntry| (kind == "all" || e.kind == kind) && self.found(e) && self.on_shelf(&e.path);
+                let count = self.library.iter().filter(listed).count();
                 if ui.selectable_label(self.filter == kind, format!("{label} ({count})")).clicked() {
                     self.filter = kind;
                     self.selected = None;
                     self.marked.clear();
                 }
             }
+            ui.separator();
+            self.draw_shelf_choice(ui);
             ui.separator();
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.search)
@@ -1396,11 +1539,13 @@ impl WallkilnApp {
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut apply = None;
             let mut picked_in_menu = None;
+            let mut shelved = None;
             // The rows touch, so that every point of the list belongs to one.
             for (row, idx) in shown.into_iter().enumerate() {
                 let entry = &self.library[idx];
                 let picked = self.selected == Some(idx) || self.marked.contains(&entry.path);
-                let response = list_row(ui, entry, &self.columns, row % 2 == 1, picked);
+                let starred = self.state.shelves.is_favourite(&entry.path);
+                let response = list_row(ui, entry, &self.columns, row % 2 == 1, picked, starred);
                 let response = match &entry.status {
                     WallpaperStatus::Partial(msgs) => response.on_hover_text(said(msgs)),
                     WallpaperStatus::NotSupported(msg) => response.on_hover_text(msg),
@@ -1413,6 +1558,12 @@ impl WallkilnApp {
                 if response.secondary_clicked() {
                     self.selected = Some(idx);
                 }
+                let shelves = &self.state.shelves;
+                let mut more = |ui: &mut egui::Ui| {
+                    if let Some(asked) = shelves::menu(ui, shelves, &path) {
+                        shelved = Some((path.clone(), asked));
+                    }
+                };
                 if let Some(picked) = entry_menu(
                     &response,
                     self.library[idx].editable,
@@ -1420,6 +1571,7 @@ impl WallkilnApp {
                     self.has_night(),
                     self.lights_of(idx, ui),
                     &self.named_of(idx),
+                    &mut more,
                 ) {
                     picked_in_menu = Some((idx, picked));
                 }
@@ -1432,6 +1584,9 @@ impl WallkilnApp {
             }
             if let Some((idx, picked)) = picked_in_menu {
                 self.do_picked(ui.ctx(), idx, picked);
+            }
+            if let Some((path, asked)) = shelved {
+                self.do_shelf(&path, asked);
             }
         });
     }
@@ -1501,7 +1656,7 @@ impl WallkilnApp {
             self.export_selected();
         }
 
-        if can_act && ui.button(t!("Remove")).clicked() {
+        if (can_act || self.marked.len() > 1) && ui.button(t!("Remove")).clicked() {
             self.remove_selected();
         }
     }
@@ -1589,6 +1744,7 @@ impl WallkilnApp {
             let mut new_selected = self.selected;
             let mut now_hovered = None;
             let mut picked_in_menu = None;
+            let mut shelved = None;
 
             if entries_len == 0 {
                 self.draw_empty(ui);
@@ -1621,7 +1777,17 @@ impl WallkilnApp {
                         if self.library[idx].layered {
                             draw_mark(ui, card_response.rect);
                         }
-                        if card_response.hovered() {
+                        if self.library[idx].online.is_some() {
+                            draw_online_mark(ui, card_response.rect);
+                        }
+                        // The star: shown on a starred one and under the mouse, where a click turns it.
+                        let path = self.library[idx].path.clone();
+                        let starred = self.state.shelves.is_favourite(&path);
+                        let over = ui.rect_contains_pointer(card_response.rect);
+                        if (starred || over) && draw_star(ui, card_response.rect, &path, starred) {
+                            shelved = Some((path.clone(), shelves::Asked::Favourite(!starred)));
+                        }
+                        if over {
                             now_hovered = Some(idx);
                         }
                         let note = match &self.library[idx].status {
@@ -1630,6 +1796,10 @@ impl WallkilnApp {
                             _ => None,
                         };
                         let title = &self.library[idx].title;
+                        let note = match (&self.library[idx].online, note) {
+                            (Some(address), Some(note)) => Some(format!("{address}\n{note}")),
+                            (address, note) => address.clone().or(note),
+                        };
                         card_response = card_response.on_hover_text(match note {
                             Some(note) => format!("{title}\n{note}"),
                             None => title.clone(),
@@ -1649,6 +1819,12 @@ impl WallkilnApp {
                         if card_response.secondary_clicked() {
                             new_selected = Some(idx);
                         }
+                        let shelves = &self.state.shelves;
+                        let mut more = |ui: &mut egui::Ui| {
+                            if let Some(asked) = shelves::menu(ui, shelves, &path) {
+                                shelved = Some((path.clone(), asked));
+                            }
+                        };
                         if let Some(picked) = entry_menu(
                             &card_response,
                             self.library[idx].editable,
@@ -1656,6 +1832,7 @@ impl WallkilnApp {
                             self.has_night(),
                             self.lights_of(idx, ui),
                             &self.named_of(idx),
+                            &mut more,
                         ) {
                             picked_in_menu = Some((idx, picked));
                         }
@@ -1674,6 +1851,9 @@ impl WallkilnApp {
             self.selected = new_selected;
             if let Some((idx, picked)) = picked_in_menu {
                 self.do_picked(ui.ctx(), idx, picked);
+            }
+            if let Some((path, asked)) = shelved {
+                self.do_shelf(&path, asked);
             }
             if now_hovered != self.hovered {
                 self.hovered = now_hovered;
@@ -1716,10 +1896,12 @@ impl WallkilnApp {
                     self.search.clear();
                 }
             } else {
-                ui.label(RichText::new(t!("No wallpapers of this type")).size(17.0).strong());
+                let words = if self.shelf.narrowed() { t!("No wallpapers here") } else { t!("No wallpapers of this type") };
+                ui.label(RichText::new(words).size(17.0).strong());
                 ui.add_space(8.0);
                 if ui.button(t!("Show all")).clicked() {
                     self.filter = "all";
+                    self.shelf.show_all();
                 }
             }
         });
@@ -1996,6 +2178,10 @@ impl eframe::App for WallkilnApp {
             self.importing = None;
             let fine = added.is_ok();
             self.show_imported(added);
+            let failed = self.drops.take_failed();
+            if !failed.is_empty() {
+                self.status_msg = tf!("Imported, but not all: {why}", why = failed.join("; "));
+            }
             if fine {
                 self.clean_duplicates();
             }
@@ -2019,7 +2205,12 @@ impl eframe::App for WallkilnApp {
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.marked.clear();
             }
+            // As the Remove button; not behind a dialog or another page.
+            if !self.discover.open && !self.asking() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
+                self.remove_selected();
+            }
         }
+        self.follow_drops(ctx);
         #[cfg(windows)]
         self.follow_settings(ctx);
         self.load_pending_previews(ctx);
@@ -2069,6 +2260,9 @@ impl eframe::App for WallkilnApp {
         self.draw_playback_window(ctx);
         self.draw_playlists(ctx);
         self.draw_confirm_remove(ctx);
+        self.draw_confirm_remove_many(ctx);
+        self.draw_shelf_dialogs(ctx);
+        self.draw_online(ctx);
         self.draw_assistants(ctx);
         self.draw_rename(ctx);
         self.draw_storage(ctx);
@@ -2183,7 +2377,7 @@ fn list_header(ui: &mut egui::Ui, columns: &mut [f32; 2], sort: &mut (usize, boo
 
 /// One wallpaper of the list view: the whole width of the row takes clicks.
 /// Every second row is shaded (`odd`), to tell the rows apart.
-fn list_row(ui: &mut egui::Ui, entry: &LibEntry, columns: &[f32; 2], odd: bool, picked: bool) -> egui::Response {
+fn list_row(ui: &mut egui::Ui, entry: &LibEntry, columns: &[f32; 2], odd: bool, picked: bool, starred: bool) -> egui::Response {
     const ROW_H: f32 = 52.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), egui::Sense::click());
     response.widget_info(|| {
@@ -2229,6 +2423,12 @@ fn list_row(ui: &mut egui::Ui, entry: &LibEntry, columns: &[f32; 2], odd: bool, 
     pills.set_clip_rect(place.intersect(ui.clip_rect()));
     pills.spacing_mut().item_spacing.x = 6.0;
     theme::pill(&mut pills, &entry.kind, kind_color(&entry.kind));
+    if starred {
+        theme::pill(&mut pills, "★", theme::FLAME);
+    }
+    if entry.online.is_some() {
+        theme::pill(&mut pills, t!("Online"), theme::FLAME);
+    }
     if entry.layered {
         theme::pill(&mut pills, MARK, theme::EMBER);
     }
@@ -2937,6 +3137,7 @@ enum Picked {
 /// The menu the right button opens on a wallpaper, and what was picked in it.
 /// `lists` says whether it is in the playlist and in the one for the night, `night` whether there is one,
 /// `lights` whether it colours the lights while those follow wallpapers, `named` the further playlists.
+/// `more` adds the lines of the favourites and folders.
 fn entry_menu(
     response: &egui::Response,
     editable: bool,
@@ -2944,6 +3145,7 @@ fn entry_menu(
     night: bool,
     lights: Option<bool>,
     named: &[(String, bool)],
+    more: &mut dyn FnMut(&mut egui::Ui),
 ) -> Option<Picked> {
     let mut picked = None;
     response.context_menu(|ui| {
@@ -2979,6 +3181,8 @@ fn entry_menu(
             });
         }
         ui.separator();
+        more(ui);
+        ui.separator();
         if ui.button(t!("Remove")).clicked() {
             picked = Some(Picked::Remove);
             ui.close_menu();
@@ -2996,6 +3200,27 @@ fn draw_mark(ui: &egui::Ui, card: egui::Rect) {
     let place = egui::Rect::from_min_size(card.min + Vec2::splat(12.0), text.size() + Vec2::new(12.0, 4.0));
     ui.painter().rect_filled(place, 8.0, theme::EMBER.gamma_multiply(0.9));
     ui.painter().galley(place.min + Vec2::new(6.0, 2.0), text, Color32::WHITE);
+}
+
+/// Of a page from the internet, in the same corner: such a one is never from the editor.
+fn draw_online_mark(ui: &egui::Ui, card: egui::Rect) {
+    let text = ui.painter().layout_no_wrap(t!("Online").to_owned(), egui::FontId::proportional(10.5), theme::DEEP);
+    let place = egui::Rect::from_min_size(card.min + Vec2::splat(12.0), text.size() + Vec2::new(12.0, 4.0));
+    ui.painter().rect_filled(place, 8.0, theme::FLAME);
+    ui.painter().galley(place.min + Vec2::new(6.0, 2.0), text, theme::DEEP);
+}
+
+/// The star in the other corner of a card's picture; true when clicked.
+fn draw_star(ui: &mut egui::Ui, card: egui::Rect, wallpaper: &Path, starred: bool) -> bool {
+    let place = egui::Rect::from_min_size(egui::pos2(card.right() - 34.0, card.top() + 10.0), Vec2::splat(24.0));
+    let response = ui.interact(place, ui.id().with(("star", wallpaper)), egui::Sense::click());
+    let tip = if starred { t!("Remove from favourites") } else { t!("Add to favourites") };
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, starred, tip));
+    let colour = if starred || response.hovered() { theme::FLAME } else { Color32::WHITE };
+    ui.painter().circle_filled(place.center(), 12.0, theme::DEEP.gamma_multiply(0.8));
+    let font = egui::FontId::proportional(17.0);
+    ui.painter().text(place.center(), egui::Align2::CENTER_CENTER, if starred { "★" } else { "☆" }, font, colour);
+    response.on_hover_text(tip).clicked()
 }
 
 struct Card<'a> {
@@ -3056,6 +3281,10 @@ fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> Asked {
     ui.add(egui::Label::new(RichText::new(&entry.title).strong().size(15.0).color(theme::text(ui))).wrap());
     if entry.layered {
         ui.horizontal(|ui| theme::pill(ui, MARK, theme::EMBER));
+    }
+    if let Some(address) = &entry.online {
+        ui.horizontal(|ui| theme::pill(ui, t!("Online"), theme::FLAME));
+        ui.add(egui::Label::new(RichText::new(address).size(11.5).color(theme::MUTED)).wrap());
     }
     match &entry.status {
         WallpaperStatus::Works => {}
