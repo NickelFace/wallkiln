@@ -128,6 +128,21 @@ pub enum Order {
     Stop,
     /// Put out this many at once, whether it runs or not.
     Emit(u32),
+    /// Change one of the values a scene may set of a system (`instance` of its layer).
+    Set(Setting, [f32; 3]),
+}
+
+/// What of a system scripts may change while it runs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Setting {
+    /// A factor on how long particles live.
+    Lifetime,
+    /// A colour all particles are tinted with, 0..1.
+    Color,
+    /// Where a control point is, in the system's own units.
+    Point(usize),
+    /// How a control point is turned, in radians.
+    Angle(usize),
 }
 
 /// What scripts did to a system so far, in the system's time.
@@ -362,7 +377,7 @@ pub struct Held {
 
 impl Held {
     /// How far `pos` of the system is from the camera; 0 where that is not known.
-    pub fn from_camera(&self, pos: [f32; 3]) -> f32 {
+    pub fn camera_distance(&self, pos: [f32; 3]) -> f32 {
         self.place.map_or(0.0, |p| {
             let [x, y] = p.world([pos[0], pos[1]]);
             (x - p.camera[0]).hypot(y - p.camera[1]).hypot(pos[2] - p.camera[2])
@@ -554,11 +569,11 @@ pub struct System {
     life: (f32, f32),
     size_scale: f32,
     speed_scale: f32,
-    life_scale: f32,
+    life_scale: Cell<f32>,
     alpha_scale: f32,
     /// The scene's `rate` override: how fast the whole system runs.
     time_scale: f32,
-    color: Option<[f32; 3]>,
+    color: Cell<Option<[f32; 3]>>,
     /// Frames in the picture's sprite sheet; set by whoever loads the picture.
     pub frames: usize,
     /// It stands in a 3D scene: its particles also have a place in depth.
@@ -587,11 +602,13 @@ pub struct System {
     /// The point the emitter sits on.
     mouth: Point,
     /// A turn of what comes out, from the scene's `controlpointangle` of that point.
-    tilt: f32,
+    tilt: Cell<Option<f32>>,
+    /// The turn the scene itself gives.
+    own_tilt: f32,
     /// What was so when each particle was born: where the emitter's point was, and how things moved.
     homes: RefCell<HashMap<i64, Home>>,
     /// When the place was told last, and how fast the system and the mouse move.
-    seen: Cell<Option<(f32, [f32; 2], Option<[f32; 3]>)>>,
+    seen: Cell<Option<Seen>>,
     speeds: Cell<([f32; 2], [f32; 3])>,
     /// Particles stay in the scene when the system moves (bit 1 of the top `flags`).
     in_world: bool,
@@ -623,9 +640,14 @@ pub struct System {
     left: RefCell<HashMap<i64, [[f32; 3]; 2]>>,
 }
 
+/// When a system was told its place, where that was and where the mouse.
+type Seen = (f32, [f32; 2], Option<[f32; 3]>);
+
 /// What was so when a particle was born.
 #[derive(Clone, Copy)]
 struct Home {
+    /// How a script had turned that point.
+    tilt: f32,
     /// Where the emitter's control point was.
     point: [f32; 3],
     place: Option<Place>,
@@ -706,7 +728,7 @@ impl Hears {
 /// A random number of a step, bent by its `exponent`.
 fn spread(r: f32, step: &Value) -> f32 {
     match num(&step["exponent"], 1.0) {
-        e if e == 1.0 => r,
+        1.0 => r,
         e => r.powf(e.max(0.0)),
     }
 }
@@ -886,16 +908,7 @@ impl Field {
         {
             return None;
         }
-        Some(Field {
-            limit,
-            drag: movement.map_or(0.0, |m| num(&m["drag"], 0.0)),
-            turbulence,
-            attract,
-            vortices,
-            rules,
-            flock,
-            pulls,
-        })
+        Some(Field { limit, drag: movement.map_or(0.0, |m| num(&m["drag"], 0.0)), turbulence, attract, vortices, rules, flock, pulls })
     }
 
     /// Acceleration at `pos` and system time `time`, besides gravity and drag. `deep`: in a 3D scene.
@@ -1021,12 +1034,13 @@ impl System {
             life,
             size_scale: num(&o["size"], 1.0),
             speed_scale,
-            life_scale,
+            life_scale: Cell::new(life_scale),
             life_bend: named(&def, "initializer", "lifetimerandom").map_or(1.0, |l| num(&l["exponent"], 1.0).max(0.0)),
             held: Cell::new(Held::default()),
             gravity,
             mouth,
-            tilt: vec3(&o[format!("controlpointangle{}", mouth.id)], 0.0)[2],
+            own_tilt: vec3(&o[format!("controlpointangle{}", mouth.id)], 0.0)[2],
+            tilt: Cell::new(None),
             homes: RefCell::default(),
             seen: Cell::new(None),
             speeds: Cell::default(),
@@ -1035,7 +1049,7 @@ impl System {
             hears,
             alpha_scale: num(&o["alpha"], 1.0),
             time_scale: num(&o["rate"], 1.0).max(0.0),
-            color,
+            color: Cell::new(color),
             frames: 1,
             deep: false,
             facing: Facing::of(r),
@@ -1126,7 +1140,8 @@ impl System {
     fn home(&self, n: i64) -> Home {
         *self.homes.borrow_mut().entry(n).or_insert_with(|| {
             let held = self.held.get();
-            Home { point: self.mouth.now(&held).unwrap_or(self.mouth.at), place: held.place, speeds: self.speeds.get() }
+            let tilt = self.tilt.get().unwrap_or(self.own_tilt);
+            Home { tilt, point: self.mouth.now(&held).unwrap_or(self.mouth.at), place: held.place, speeds: self.speeds.get() }
         })
     }
 
@@ -1251,7 +1266,26 @@ impl System {
         self.obey(order, time * self.time_scale);
     }
 
+    /// What a script sets counts for this system, not for its children.
+    fn set(&self, setting: Setting, value: [f32; 3]) {
+        match setting {
+            Setting::Lifetime => self.life_scale.set(value[0].clamp(0.0, 1000.0)),
+            Setting::Color => self.color.set(Some(value)),
+            Setting::Point(n) if n < 8 => {
+                let mut held = self.held.get();
+                held.set[n] = Some(value);
+                self.held.set(held);
+            }
+            Setting::Angle(n) if n == self.mouth.id => self.tilt.set(Some(value[2])),
+            _ => {}
+        }
+    }
+
     fn obey(&self, order: Order, time: f32) {
+        if let Order::Set(setting, value) = order {
+            self.set(setting, value);
+            return;
+        }
         self.orders.borrow_mut().at(time);
         if let Order::Emit(count) = order {
             self.emit(count, time);
@@ -1319,11 +1353,11 @@ impl System {
     fn lifetime(&self, n: i64) -> f32 {
         let r = self.random(n, 0);
         let r = if self.life_bend == 1.0 { r } else { r.powf(self.life_bend) };
-        mix(self.life.0, self.life.1, r) * self.life_scale
+        mix(self.life.0, self.life.1, r) * self.life_scale.get()
     }
 
     fn longest(&self) -> f32 {
-        self.life.0.max(self.life.1) * self.life_scale
+        self.life.0.max(self.life.1) * self.life_scale.get()
     }
 
     /// Particles born from `from` to `to` as (number, birth, lifetime), in
@@ -1507,7 +1541,7 @@ impl System {
         let count = knots.len() - 1;
         // How many pieces between two particles the picture takes to run once.
         let many = if look.scrolling {
-            (self.rate * (self.life.0 + self.life.1) / 2.0 * self.life_scale - 1.0) / look.scale - 1.0
+            (self.rate * (self.life.0 + self.life.1) / 2.0 * self.life_scale.get() - 1.0) / look.scale - 1.0
         } else {
             knots.len() as f32 / look.scale - 1.0
         };
@@ -1731,8 +1765,10 @@ impl System {
             }
         }
         velocity = std::array::from_fn(|i| velocity[i] + away[i] * outward);
-        if self.tilt != 0.0 {
-            let (sin, cos) = self.tilt.sin_cos();
+        // One that a script turns leaves what it put out before as it was.
+        let tilt = if self.tilt.get().is_some() { self.home(n).tilt } else { self.own_tilt };
+        if tilt != 0.0 {
+            let (sin, cos) = tilt.sin_cos();
             velocity = [velocity[0] * cos - velocity[1] * sin, velocity[0] * sin + velocity[1] * cos, velocity[2]];
         }
         if let Some(v) = init("inheritcontrolpointvelocity") {
@@ -2012,7 +2048,7 @@ impl System {
             alpha *= change(done, num(&c["starttime"], 0.0), num(&c["endtime"], 1.0), num(&c["startvalue"], 1.0), num(&c["endvalue"], 0.0));
         }
         // The scene's colour override tints the system's own colours.
-        if let Some(tint) = self.color {
+        if let Some(tint) = self.color.get() {
             color = std::array::from_fn(|i| color[i] * tint[i]);
         }
         // Over its life the colour is multiplied by one that changes.
@@ -2724,7 +2760,8 @@ mod tests {
         let s = still(json!({"controlpoint": points.clone()}), json!({}));
         assert_eq!(s.position(0, 1.0), [10.0, 0.0, 0.0]);
         let emitter = json!([{"rate": 1, "distancemax": 0, "controlpoint": 1, "origin": "1 1 0"}]);
-        let s = still(json!({"controlpoint": points.clone(), "emitter": emitter}), json!({"instanceoverride": {"controlpoint1": "0 30 0"}}));
+        let s =
+            still(json!({"controlpoint": points.clone(), "emitter": emitter}), json!({"instanceoverride": {"controlpoint1": "0 30 0"}}));
         assert_eq!(s.position(0, 1.0), [1.0, 31.0, 0.0]);
         // The emitter follows the mouse through its point, not by its own flags.
         assert!(!follows_mouse(&json!({"emitter": [{"flags": 2}], "controlpoint": points})));
@@ -2863,7 +2900,25 @@ mod tests {
         let mut out = Vec::new();
         parent.sprites(2.0, &mut out);
         // Point 2 is the second oldest particle of the parent, in the middle of the line.
-        assert!(out.iter().any(|p| p.picture == 1 && (p.pos[0] - 100.0).abs() < 1e-3), "{:?}", out.iter().map(|p| p.pos).collect::<Vec<_>>());
+        assert!(
+            out.iter().any(|p| p.picture == 1 && (p.pos[0] - 100.0).abs() < 1e-3),
+            "{:?}",
+            out.iter().map(|p| p.pos).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_script_sets_values_of_a_system() {
+        let fast = json!({"name": "velocityrandom", "min": "100 0 0", "max": "100 0 0"});
+        let s = still(json!({"initializer": [{"name": "lifetimerandom", "min": 4, "max": 4}, fast]}), json!({}));
+        s.order(Order::Set(Setting::Lifetime, [2.0; 3]), 0.0);
+        s.order(Order::Set(Setting::Color, [0.0, 1.0, 0.0]), 0.0);
+        s.order(Order::Set(Setting::Point(0), [5.0, 7.0, 0.0]), 0.0);
+        s.order(Order::Set(Setting::Angle(0), [0.0, 0.0, std::f32::consts::FRAC_PI_2]), 0.0);
+        assert_eq!(s.lifetime(0), 8.0);
+        assert_eq!(s.sprite(0, 1.0, 0.1).color, [0.0, 1.0, 0.0, 1.0]);
+        let [x, y, _] = s.position(0, 1.0);
+        assert!((x - 5.0).abs() < 1e-3 && (y - 107.0).abs() < 1e-3, "{x} {y}");
     }
 
     #[test]

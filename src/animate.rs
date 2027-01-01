@@ -6022,6 +6022,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 20] {
         crate::script::has_added_calls(&root) || has_conditional_buffers(&files, &root),
         root["objects"].as_array().into_iter().flatten().any(|o| {
             has_new_particles(&files, o, &o["particle"], 0)
+                || root["objects"].to_string().contains(".instance.")
                 || o["particle"].is_string() && flat && FOGS.iter().any(|f| f.is_on(&root["general"]))
         }),
     ]
@@ -6046,12 +6047,16 @@ fn has_new_particles(files: &Files, object: &Value, file: &Value, depth: u32) ->
             || name.starts_with("collision") && s["flags"].as_i64().unwrap_or(0) & 4 != 0
             || name.starts_with("remap")
     };
-    def["controlpoint"].as_array().is_some_and(|c| c.iter().any(moved) || c.iter().enumerate().any(|(i, c)| c["id"].as_u64() != Some(i as u64)))
+    def["controlpoint"]
+        .as_array()
+        .is_some_and(|c| c.iter().any(moved) || c.iter().enumerate().any(|(i, c)| c["id"].as_u64() != Some(i as u64)))
         || list("initializer").iter().chain(list("operator")).any(step)
         || list("renderer").iter().any(|r| r["name"] == "rope" || r["name"] == "ropetrail")
         || list("emitter").iter().any(|e| !e["audioprocessingmode"].is_null() || e["flags"].as_i64().unwrap_or(0) & 2 != 0)
         || def["flags"].as_i64().unwrap_or(0) & 5 != 0
-        || list("children").iter().any(|c| c["flags"].as_i64().unwrap_or(0) & 1 != 0 || has_new_particles(files, object, &c["name"], depth + 1))
+        || list("children")
+            .iter()
+            .any(|c| c["flags"].as_i64().unwrap_or(0) & 1 != 0 || has_new_particles(files, object, &c["name"], depth + 1))
 }
 
 /// The part of the local day that is over.
@@ -6438,12 +6443,18 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [
+                false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false
+            ]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [
+                true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false
+            ]
         );
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
         for (general, object, new) in [
@@ -6458,17 +6469,26 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [
+                false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false
+            ]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [
+                false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false
+            ]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [
+                false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false
+            ]
         );
         std::fs::create_dir_all(dir.join("materials")).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "car.model"}]}"#).unwrap();

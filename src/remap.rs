@@ -224,7 +224,7 @@ impl Remap {
             Input::Position => s.pos,
             Input::Time => [s.time; 3],
             Input::Day => [s.held.day; 3],
-            Input::Camera => [s.held.from_camera(s.pos); 3],
+            Input::Camera => [s.held.camera_distance(s.pos); 3],
             Input::Origin => s.held.place.map_or([0.0; 3], |p| p.origin),
             Input::Spin => [s.spin; 3],
             Input::Distance => [length(to(point(0)?)); 3],
