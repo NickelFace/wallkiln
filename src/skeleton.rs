@@ -538,8 +538,9 @@ impl Skeleton {
     /// Where the animations want each bone at `time`, seen from its parent.
     pub fn posed(&self, plays: &[Play], time: f32) -> Vec<Mat> {
         let plays: Vec<_> = plays.iter().filter(|p| p.blend != 0.0).filter_map(|p| Some((p, self.animation(p)?))).collect();
-        // One that replaces all before it makes those needless.
-        let last = plays.iter().rposition(|(p, _)| !p.additive && p.blend == 1.0);
+        // One that replaces all before it makes those needless. Flat pictures have few bones and keep to the last digit.
+        let flat = self.bones.iter().all(|b| lies(&b.rest));
+        let last = plays.iter().rposition(|(p, _)| !flat && !p.additive && p.blend == 1.0);
         let poses = self.bones.iter().enumerate().map(|(i, bone)| {
             let mut now = bone.rest;
             for (n, (play, animation)) in plays.iter().enumerate().skip(last.unwrap_or(0)) {
