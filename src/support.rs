@@ -12,6 +12,7 @@
 
 use crate::compose::package_path;
 use crate::puppet::Puppet;
+use crate::skeleton::Skeleton;
 use crate::we::{plain, Files};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -314,7 +315,6 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
         // Shaders the object draws with, and the combos chosen for them.
         let mut shaders: Vec<(String, HashMap<String, i64>)> = Vec::new();
         let mut video = false;
-        let moves = |model: &str| files.get(model).is_some_and(|d| crate::model::has_animations(&d));
         if let Some(model) = object["image"].as_str().and_then(|m| files.json(m)) {
             if let Some(m) = model["material"].as_str() {
                 material_shaders(&files, m, &Value::Null, &mut shaders);
@@ -322,7 +322,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
             }
             if let Some(data) = model["puppet"].as_str().and_then(|p| files.get(p)) {
                 match Puppet::read(&data) {
-                    Ok(p) if p.chains => drop(swinging.insert(name.clone())),
+                    Ok(p) if p.skeleton.chains => drop(swinging.insert(name.clone())),
                     Err(_) if crate::model::has_animations(&data) => drop(skeletons.insert(name.clone())),
                     _ => {}
                 }
@@ -351,8 +351,11 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
                 material_shaders(&files, &m, &Value::Null, &mut shaders);
                 video |= material_has_video(&files, &m);
             }
-            if moves(model) {
-                skeletons.insert(name.clone());
+            let data = files.get(model).unwrap_or_default();
+            match Skeleton::read(&data) {
+                Ok(Some(s)) if s.chains => drop(swinging.insert(name.clone())),
+                Err(_) if crate::model::has_animations(&data) => drop(skeletons.insert(name.clone())),
+                _ => {}
             }
         }
         if let Some(def) = object["particle"].as_str().and_then(|p| files.json(p)) {
