@@ -140,12 +140,24 @@ Since 0.22.0, for models with Wallpaper Engine's newer shaders (`generic4` and i
 - Light in the air: the beam of a spotlight, the shine around a bulb, rays of a sun, cut by shadows.
 - With **Scenes in Ultra quality**: softer shadows the further they fall, and darker corners where little light gets in.
 
-Models with the older shaders take every lamp for a bulb, know four of them and get no shadows.
+After 0.25.0 a spotlight can throw a picture (`usecookie`), as in Wallpaper Engine: a square as wide as its outer cone, which turns with
+the lamp and is seen in its beam too. When several spotlights do, all of them throw the picture of the last one, and four can at most.
+Spotlights and suns that were not turned shine to the right (along x); before, they shone away from the viewer.
+
+What lights a model depends on its shader, as in Wallpaper Engine:
+
+| Shader | Lamps | Shadows |
+| --- | --- | --- |
+| `generic4` and its kin | Bulbs, spotlights, tubes and suns | Yes |
+| `generic3` | The same, by an older formula and without pictures: a spotlight that throws one is a bulb there | No |
+| `generic2`, `generic` | Four of the oldest kind (`point`), and no others | No |
+
+Lamps of the oldest kind do not shine on models with newer shaders, on particles and on pictures with `genericimage4`.
 
 Since 0.23.0 pictures in flat scenes are lit too, if their material asks for it: by normal maps, maps of metal, roughness, reflection and
 glow, and the light that is everywhere. Parts turned by bones catch the light the way they are turned. Shiny pictures reflect the picture as it was a frame
-before. Light comes before the effects of the layer. With `genericimage2` and `genericimage3` every lamp is a
-bulb, and `genericimage2` knows four. A picture bent along a path is lit as if it were flat.
+before. Light comes before the effects of the layer. `genericimage2` and `genericimage3` see the same lamps as `generic2` and `generic3`
+in the table above (until 0.25.0 every lamp was a bulb for them). A picture bent along a path is lit as if it were flat.
 
 Since 0.24.0 pictures are lit in 3D scenes as well, where they stand among the models. Pictures with `genericimage4` throw shadows and get them, from
 each other and from models, in both kinds of scenes. The shadow has the outline of the picture, cut where it is half transparent. Pictures with the
@@ -201,6 +213,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Wide glow on Ultra | Its strength, matched on frames of one scene |
 | Swinging bones | How strong gravity, wind and a push from a script are |
 | Particles | Values that a file leaves out, such as how close a flock keeps. Which setting in the file gives them the colours of a picture, and that these tint the particle's own colour |
+| Particles and pictures with bones | They pass through them. Wallpaper Engine says that they can hit boxes around the bones, but with the one picture with bones that we tried they passed through there too, in a flat scene. A wallpaper where they do not is needed |
 | Particles in 3D scenes | That those out of a picture or a path fly off to all sides; that an axis is counted in the system's own directions and is its upright one when the file has none; that they turn to where the camera looks, not each to the camera itself |
 | Pictures in 3D scenes | That one point of a picture is one unit of the scene before its scale; that models hide a picture only if its material asks for it, and a text always |
 | Shared animations | Where a scene keeps them: we read `globalanimations` next to its camera and objects, or among its settings. That the speed belongs to the shared one |
@@ -211,7 +224,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
 | Camera fade | One second each way |
 | Cameras that are layers | How a scene stores them and their paths; that they look along -z; that the front one is used when several are shown; that in a flat scene the place 0 0 shows the whole scene |
-| Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes |
+| Lamps, shadows, fog | Values that a file leaves out, how soft shadows are on Ultra, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes. Where lamps shine, their kinds on models, and the pictures they throw were compared with frames of Wallpaper Engine under Proton on scenes of our own. Not compared: which lamps the fluid sees |
 | Lit pictures | How much roughness blurs a reflection, matched on frames of one scene with `genericimage2`. `genericimage3` and `genericimage4` were seen only on copies of it that we changed, without frames to compare. That pictures throw shadows unless the file says no, and that a shadow is cut at half opacity |
 | Fog on pictures and texts | Compared with frames of Wallpaper Engine under Proton on scenes of our own, not with a wallpaper. In flat scenes also not compared: fog on what moves with the mouse. Not compared: pictures with bones, which have it, and shapes of four corners (`quad`), which have none here |
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
