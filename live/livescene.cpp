@@ -114,6 +114,24 @@ void LiveScene::setPointer(const QPointF &pointer)
     writePointer();
 }
 
+void LiveScene::setStretched(bool stretched)
+{
+    if (stretched == m_stretched)
+        return;
+    m_stretched = stretched;
+    Q_EMIT stretchedChanged();
+    m_dirty = true;
+    update();
+}
+
+void LiveScene::sayFrame()
+{
+    if (m_frame.isNull() || m_frame.size() == m_frameSize)
+        return;
+    m_frameSize = m_frame.size();
+    Q_EMIT frameChanged();
+}
+
 void LiveScene::setFollows(bool follows)
 {
     if (follows == m_follows)
@@ -149,6 +167,7 @@ void LiveScene::follow()
     if (m_leader && !m_leader->m_frame.isNull()) {
         m_frame = m_leader->m_frame;
         m_dirty = true;
+        sayFrame();
         update();
     }
     setRunning(m_leader && m_leader->m_running);
@@ -159,8 +178,8 @@ void LiveScene::writePointer()
     if (!m_map || m_width == 0 || m_height == 0 || width() <= 0 || height() <= 0 || m_pointer.x() < 0)
         return;
     const qreal scale = qMax(width() / m_width, height() / m_height);
-    const qreal x = ((m_width - width() / scale) / 2 + m_pointer.x() / scale) / m_width;
-    const qreal y = ((m_height - height() / scale) / 2 + m_pointer.y() / scale) / m_height;
+    const qreal x = m_stretched ? m_pointer.x() / width() : ((m_width - width() / scale) / 2 + m_pointer.x() / scale) / m_width;
+    const qreal y = m_stretched ? m_pointer.y() / height() : ((m_height - height() / scale) / 2 + m_pointer.y() / scale) / m_height;
     reinterpret_cast<std::atomic<float> *>(m_map + PointerAt)->store(float(qBound(0.0, x, 1.0)), std::memory_order_relaxed);
     reinterpret_cast<std::atomic<float> *>(m_map + PointerAt + 4)->store(float(qBound(0.0, y, 1.0)), std::memory_order_relaxed);
 }
@@ -329,6 +348,7 @@ void LiveScene::poll()
     m_seq = seq;
     m_frame = image;
     m_dirty = true;
+    sayFrame();
     setRunning(true);
     update();
     Q_EMIT shown();
@@ -354,7 +374,8 @@ QSGNode *LiveScene::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     // Fill the item, cutting off what sticks out (as PreserveAspectCrop).
     const qreal scale = qMax(width() / m_frame.width(), height() / m_frame.height());
     const QSizeF shown(width() / scale, height() / scale);
-    node->setSourceRect(QRectF((m_frame.width() - shown.width()) / 2, (m_frame.height() - shown.height()) / 2, shown.width(), shown.height()));
+    node->setSourceRect(m_stretched ? QRectF(QPointF(0, 0), QSizeF(m_frame.size()))
+                                    : QRectF((m_frame.width() - shown.width()) / 2, (m_frame.height() - shown.height()) / 2, shown.width(), shown.height()));
     node->setRect(boundingRect());
     return node;
 }

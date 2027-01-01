@@ -31,6 +31,10 @@ class LiveScene : public QQuickItem
     Q_PROPERTY(LiveScene *leader READ leader WRITE setLeader NOTIFY leaderChanged)
     // How loud the renderer is to play the scene's spatialised sounds, which only it can place: 0 when
     // the viewer plays all sounds itself, or none.
+    // The size of the frames, once there is one; and whether they fill the item whatever their shape,
+    // instead of being cut to it.
+    Q_PROPERTY(QSize frame READ frame NOTIFY frameChanged)
+    Q_PROPERTY(bool stretched READ stretched WRITE setStretched NOTIFY stretchedChanged)
     Q_PROPERTY(qreal soundVolume READ soundVolume WRITE setSoundVolume NOTIFY soundVolumeChanged)
 
 public:
@@ -44,6 +48,9 @@ public:
     bool paused() const { return m_paused; }
     void setPaused(bool paused);
     bool running() const { return m_running; }
+    QSize frame() const { return m_frameSize; }
+    bool stretched() const { return m_stretched; }
+    void setStretched(bool stretched);
     QPointF pointer() const { return m_pointer; }
     void setPointer(const QPointF &pointer);
     // The left button went down or up over the item.
@@ -57,6 +64,8 @@ public:
 
 Q_SIGNALS:
     void soundVolumeChanged();
+    void frameChanged();
+    void stretchedChanged();
     void followsChanged();
     void leaderChanged();
     // There is a new frame, or none any more.
@@ -84,7 +93,10 @@ private:
     void listen();
     void follow();
     void writeSoundVolume();
+    void sayFrame();
 
+    QSize m_frameSize;
+    bool m_stretched = false;
     qreal m_soundVolume = 0;
     bool m_follows = false;
     QPointer<LiveScene> m_leader;

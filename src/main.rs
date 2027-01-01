@@ -68,6 +68,7 @@ mod saver;
 mod script;
 #[cfg_attr(windows, path = "win_shortcut.rs")]
 mod shortcut;
+mod showing;
 mod skeleton;
 mod sound;
 mod standin;
@@ -412,7 +413,6 @@ fn main() -> Result<()> {
 
     match cli.command {
         Command::Run { path, screen, part, span, allow_internet } => {
-            #[cfg(target_os = "linux")]
             plasma::set_chosen(&path);
             if span {
                 plasma::span_screens();
