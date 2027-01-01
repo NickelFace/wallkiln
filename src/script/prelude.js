@@ -787,6 +787,7 @@
         attenuation: (v) => (Number.isFinite(v) && v >= 0 ? +v : undefined),
         mindistance: (v) => (Number.isFinite(v) && v >= 0 ? +v : undefined),
         solid: (v) => (typeof v === "boolean" ? v : undefined),
+        sortorder: (v) => (Number.isFinite(v) ? +v : undefined),
         // Curves it follows or lies along.
         pathfollow: (v) => (typeof v === "boolean" ? v : undefined),
         pathalign: (v) => (typeof v === "boolean" ? v : undefined),
@@ -798,7 +799,7 @@
     const DEFAULTS = { pathfollow: false, pathalign: false, pathprogress: 0, pathdeform: false, pathdeformmode: 0, pathdeformorientation: 0,
         pathdeformprogress: 0, pathdeformwidth: 0, pathdeformlength: 0, pathdeformfeather: 0,
         visible: true, alpha: 1, brightness: 1, pointsize: 32, colorBlendMode: 0, text: "", font: "",
-        alignment: "center", horizontalalign: "center", verticalalign: "center", volume: 1, attenuation: 1, mindistance: 1, solid: true };
+        alignment: "center", horizontalalign: "center", verticalalign: "center", volume: 1, attenuation: 1, mindistance: 1, solid: true, sortorder: 0 };
 
     // What only texts have. The usual values are those of `text::Looks`.
     const flag = (v) => (typeof v === "boolean" ? v : undefined);
@@ -1329,6 +1330,21 @@
 
     const layerOf = (object) => (plain(object.camera) ? new CameraLayer(object) : typeof plain(object.light) === "string" ? new LightLayer(object) : object.text === undefined || object.text === null ? new Layer(object) : new TextLayer(object));
 
+    // How a material is drawn, with its usual values first.
+    const LOOKS = {
+        blending: ["normal", "translucent", "additive", "alphatocoverage", "screen", "multiply", "subtractive", "exclusion", "lighten", "darken",
+            "modulate2x", "negativetint", "inversemultiply", "modulatedadditive"],
+        colorwrite: ["enabled", "disabled"], depthtest: ["disabled", "enabled"], depthwrite: ["disabled", "enabled"], cullmode: ["nocull", "normal"],
+    };
+    const IMaterial = Object.freeze({
+        BLEND_NORMAL: "normal", BLEND_TRANSLUCENT: "translucent", BLEND_ADDITIVE: "additive", BLEND_ALPHA_TO_COVERAGE: "alphatocoverage",
+        BLEND_SCREEN: "screen", BLEND_MULTIPLY: "multiply", BLEND_SUBTRACTIVE: "subtractive", BLEND_EXCLUSION: "exclusion",
+        BLEND_LIGHTEN: "lighten", BLEND_DARKEN: "darken", BLEND_MODULATE_2X: "modulate2x", BLEND_NEGATIVE_TINT: "negativetint",
+        BLEND_INVERSE_MULTIPLY: "inversemultiply", BLEND_MODULATED_ADDITIVE: "modulatedadditive",
+        COLOR_WRITE_DISABLED: "disabled", COLOR_WRITE_ENABLED: "enabled", DEPTH_TEST_DISABLED: "disabled", DEPTH_TEST_ENABLED: "enabled",
+        DEPTH_WRITE_DISABLED: "disabled", DEPTH_WRITE_ENABLED: "enabled", CULL_NORMAL: "normal", CULL_NO_CULL: "nocull",
+    });
+
     class Effect {
         constructor(layer, object, index) {
             Object.defineProperties(this, {
@@ -1360,7 +1376,14 @@
                 const pass = (this._object.passes || [])[i] || {};
                 const values = {};
                 for (const k in pass.constantshadervalues || {}) values[k] = shaderValue(pass.constantshadervalues[k]);
+                const looks = Object.fromEntries(Object.keys(LOOKS).filter((k) => !(k in values)).map((k) => [k, LOOKS[k][0]]));
                 const set = (k, v) => {
+                    if (k in looks) {
+                        if (looks[k] === v || !LOOKS[k].includes(v)) return;
+                        looks[k] = v;
+                        emit("look", this._layer.id, this._index, i, k, v);
+                        return;
+                    }
                     const list = flat(v);
                     if (!finite(list)) return;
                     const before = flat(values[k]);
@@ -1369,9 +1392,9 @@
                     emit("value", this._layer.id, this._index, i, k, list);
                 };
                 this._materials[i] = new Proxy({}, {
-                    get: (_, k) => (k === "getAnimation" ? () => this._animation : copyOf(values[k])),
+                    get: (_, k) => (k === "getAnimation" ? () => this._animation : k in looks ? looks[k] : copyOf(values[k])),
                     set: (_, k, v) => (set(String(k), v), true),
-                    has: (_, k) => k in values,
+                    has: (_, k) => k in values || k in looks,
                     ownKeys: () => Reflect.ownKeys(values),
                     getOwnPropertyDescriptor: (_, k) => (k in values ? { value: copyOf(values[k]), writable: true, enumerable: true, configurable: true } : undefined),
                 });
@@ -1584,7 +1607,7 @@
     const SETTINGS = {
         bloom: false, bloomstrength: 2, bloomthreshold: 0.65, bloomtint: "1 1 1",
         clearcolor: "0 0 0", ambientcolor: "0.3 0.3 0.3", skylightcolor: "0.3 0.3 0.3",
-        fov: 50, nearz: 0.01, farz: 10000, camerafade: false,
+        fov: 50, perspectiveoverridefov: 95, transparentsorting: false, clearenabled: true, nearz: 0.01, farz: 10000, camerafade: false,
         ...Object.fromEntries(["fogdistance", "fogheight"].flatMap((k) => [[k, false], [`${k}color`, "0.5 0.5 0.5"],
             [`${k}start`, 0], [`${k}end`, 100], [`${k}startdensity`, 0], [`${k}enddensity`, 1]])),
         camerashake: false, camerashakespeed: 3, camerashakeamplitude: 0.5, camerashakeroughness: 1,
@@ -2053,7 +2076,7 @@
         if (typeof host.clock === "number") fakeClock(host.clock);
         screensaver = host.screensaver === true;
         lookAtTheClock();
-        Object.assign(global, { Vec2, Vec3, Vec4, Mat3, Mat4, MediaPlaybackEvent, engine, input, shared, localStorage, console, thisScene: scene,
+        Object.assign(global, { Vec2, Vec3, Vec4, Mat3, Mat4, IMaterial, MediaPlaybackEvent, engine, input, shared, localStorage, console, thisScene: scene,
             IScene, IModelData, IEngineAnimationOptions, ICamera, CameraEvent, AnimationEvent });
         input.cursorWorldPosition = new Vec3(host.canvas[0] / 2, host.canvas[1] / 2, 0);
         const general = host.general || {};

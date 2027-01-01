@@ -291,6 +291,20 @@ pub fn wants_point_filter(data: &[u8]) -> bool {
     data.get(22..26).and_then(|b| b.try_into().ok()).is_some_and(|b| u32::from_le_bytes(b) & FLAG_NO_INTERPOLATION != 0)
 }
 
+/// Textures of this format keep two numbers a point, normal maps for one.
+pub const TWO_CHANNELS: u32 = 8;
+
+/// How the points of a texture are kept: the first number after the tags.
+pub fn format(data: &[u8]) -> Option<u32> {
+    data.get(18..22).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes)
+}
+
+/// Whether a texture ends at its edges instead of beginning anew.
+pub fn is_clamped(data: &[u8]) -> bool {
+    const FLAG_CLAMP: u32 = 2;
+    data.get(22..26).and_then(|b| b.try_into().ok()).is_some_and(|b| u32::from_le_bytes(b) & FLAG_CLAMP != 0)
+}
+
 /// How much of a texture `is_video` and `video_part` need.
 pub const HEAD: usize = 4096;
 

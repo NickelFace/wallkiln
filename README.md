@@ -66,6 +66,7 @@ In scenes made for Wallpaper Engine:
 - Some particle steps. 52 kinds work. Particles do not hit pictures with bones: no wallpaper where they do was at hand.
 - Cameras that are layers of the scene, animations shared by the whole scene and animations of one layer that are linked to
   each other work, but no wallpaper with one was at hand: how they are stored is partly a guess.
+- In 3D scenes, layers that show what is behind them (`composelayer`) do not stand among the models: they lie flat on the picture.
 
 Wallpapers that are programs (`.exe`, Wallpaper Engine's type "application") are not run on either system: a program can do
 anything on the computer. The library shows them as not supported.

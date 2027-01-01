@@ -48,6 +48,8 @@ pub enum Change {
     Sound(i64, String),
     /// A function of an effect is to be run: layer, effect, name.
     Function(i64, usize, String),
+    /// How a pass of an effect is drawn: blending, `colorwrite` and the like.
+    Look(i64, usize, usize, String, String),
     /// Which picture of its GIF a layer shows; `None`: the one that goes with the time.
     Gif(i64, Option<usize>),
     /// The video a layer shows is told where to be and how to play.
@@ -271,6 +273,7 @@ fn change(c: &Value) -> Option<Change> {
         "order" => Change::Order(c[1].as_array()?.iter().filter_map(Value::as_i64).collect()),
         "sound" => Change::Sound(id()?, text(2)?),
         "function" => Change::Function(id()?, index(2)?, text(3)?),
+        "look" => Change::Look(id()?, index(2)?, index(3)?, text(4)?, text(5)?),
         "gif" => Change::Gif(id()?, c[2].as_u64().map(|n| n as usize)),
         "film" => Change::Film(
             id()?,
@@ -364,6 +367,9 @@ const SCENE: &[&str] = &[
     "bloomstrength",
     "bloomthreshold",
     "bloomtint",
+    "perspectiveoverridefov",
+    "transparentsorting",
+    "clearenabled",
     "clearcolor",
     "ambientcolor",
     "skylightcolor",
@@ -559,6 +565,20 @@ pub fn has_added_calls(root: &Value) -> bool {
     scripts.iter().any(|s| {
         let code = without_comments(s);
         ADDED_CALLS.iter().any(|n| code.contains(n))
+    })
+}
+
+/// What scripts could not do with materials and the order of things before `MATERIALS_VERSION` of the videos.
+const LOOKS: &[&str] = &["blending", "colorwrite", "sortorder", "transparentsorting", "perspectiveoverridefov", "clearenabled"];
+/// Whether scripts change how materials are drawn, or in what order.
+pub fn changes_materials(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    for part in ["objects", "general"] {
+        crate::support::find_scripts(&root[part], &mut scripts);
+    }
+    scripts.iter().any(|s| {
+        let code = without_comments(s);
+        LOOKS.iter().any(|n| code.contains(n))
     })
 }
 
@@ -1233,6 +1253,32 @@ mod tests {
         let (_, out) = Scripts::start(&host(json!([{"id": 1, "text": {"script": checks, "value": ""}}]))).unwrap();
         assert!(out.is_empty(), "{out:?}");
         assert!(has_added_calls(&json!({"objects": [{"visible": {"script": checks, "value": true}}]})));
+    }
+
+    #[test]
+    fn scripts_change_how_materials_are_drawn() {
+        let script = "export function init() {
+                const m = thisLayer.getEffect(0).getMaterial(0);
+                if (m.blending === 'normal') m.blending = IMaterial.BLEND_ADDITIVE;
+                m.blending = 'nonsense';
+                m.colorwrite = IMaterial.COLOR_WRITE_ENABLED;
+                m.cullmode = 'normal';
+                thisLayer.sortorder = 3;
+                thisScene.clearenabled = false;
+                thisScene.perspectiveoverridefov = 40;
+            }";
+        let objects = json!([{"id": 1, "image": "a.json", "effects": [{"file": "e.json", "passes": [{}]}], "visible": {"script": script, "value": true}}]);
+        let (_, out) = Scripts::start(&host(objects.clone())).unwrap();
+        let look = |name: &str, to: &str| Change::Look(1, 0, 0, name.into(), to.into());
+        let looks: Vec<&Change> = out.iter().filter(|c| matches!(c, Change::Look(..))).collect();
+        assert_eq!(looks, [&look("blending", "additive"), &look("cullmode", "normal")]);
+        assert!(out.iter().any(|c| matches!(c, Change::Layer(1, n, v) if n == "sortorder" && v.as_f64() == Some(3.0))), "{out:?}");
+        assert!(out.iter().any(|c| matches!(c, Change::Scene(n, v) if n == "clearenabled" && *v == false)), "{out:?}");
+        assert!(
+            out.iter().any(|c| matches!(c, Change::Scene(n, v) if n == "perspectiveoverridefov" && v.as_f64() == Some(40.0))),
+            "{out:?}"
+        );
+        assert!(changes_materials(&json!({"objects": objects})) && !changes_materials(&json!({"objects": [{"id": 1}]})));
     }
 
     #[test]
