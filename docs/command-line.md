@@ -100,6 +100,7 @@ days = ["mon", "tue", "wed", "thu", "fri"]   # none: every day
 from = "09:00"
 to = "17:00"                        # the same as from: all day; earlier: over midnight
 playlist = "Work"                   # or wallpaper = "/path"
+screen = 1                          # only on the second display; none: on all
 
 [[programs]]                        # while it runs the wallpapers pause
 program = "blender"

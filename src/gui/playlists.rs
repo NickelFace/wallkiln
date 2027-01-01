@@ -250,6 +250,9 @@ impl WallkilnApp {
         let names: Vec<String> = std::iter::once(String::new()).chain(config.playlists.iter().map(|l| l.name.clone())).collect();
         let selected = self.selected.and_then(|i| self.library.get(i)).map(|e| (e.path.clone(), e.title.clone()));
         let mut gone = None;
+        let mut screens: Vec<u32> = self.places.iter().map(|p| crate::place::screen(p.index)).collect();
+        screens.dedup();
+        let on = |screen: Option<u32>| screen.map_or_else(|| t!("All screens").to_owned(), |n| tf!("Display {n}", n = n + 1));
         for (i, slot) in config.schedule.iter_mut().enumerate() {
             ui.group(|ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -293,6 +296,14 @@ impl WallkilnApp {
                             }
                         }
                     });
+                    // A line for a display that is not there now keeps its choice.
+                    if screens.len() > 1 || slot.screen.is_some() {
+                        egui::ComboBox::from_id_salt(("slot_screen", i)).selected_text(on(slot.screen)).show_ui(ui, |ui| {
+                            for screen in std::iter::once(None).chain(screens.iter().copied().map(Some)) {
+                                ui.selectable_value(&mut slot.screen, screen, on(screen));
+                            }
+                        });
+                    }
                     if ui.button("✖").on_hover_text(t!("Remove")).clicked() {
                         gone = Some(i);
                     }

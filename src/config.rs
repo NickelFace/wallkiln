@@ -317,6 +317,10 @@ pub struct Slot {
     #[serde(default, with = "crate::daynight::clock")]
     pub to: u32,
 
+    /// The one display it is for, by number; without: every display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<u32>,
+
     /// The playlist by its name (empty for `[playlist]`), unless `wallpaper` is set.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub playlist: String,

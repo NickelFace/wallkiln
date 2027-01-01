@@ -170,7 +170,8 @@ Every playlist has its own time and order, and may:
   after the longest of their videos);
 - give a wallpaper a time of its own, and with **Keep its settings** the values its settings have now.
 
-The **schedule** shows a wallpaper or a playlist from one time to another on the days you choose. The first line that fits counts.
+The **schedule** shows a wallpaper or a playlist from one time to another on the days you choose. The first line that fits counts. With
+several displays a line can be for one of them only; each display follows the first line that fits it.
 Choosing a playlist yourself puts it before the schedule until its next line begins or ends. Outside all lines the playlists are
 as usual; if they are empty, the scheduled wallpaper stays.
 

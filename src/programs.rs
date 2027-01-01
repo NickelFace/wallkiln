@@ -74,6 +74,17 @@ impl Held {
         if let Some(screens) = self.lists.get_mut("screens").and_then(Value::as_object_mut) {
             screens.values_mut().for_each(names);
         }
+        let slot = |v: &mut Value| {
+            if let Some(text) = v.as_str() {
+                *v = crate::playlist::renamed_slot(text, old, new).into();
+            }
+        };
+        if let Some(over) = self.lists.get_mut("over") {
+            slot(over);
+        }
+        if let Some(left) = self.lists.get_mut("left").and_then(Value::as_object_mut) {
+            left.values_mut().for_each(slot);
+        }
     }
 }
 
