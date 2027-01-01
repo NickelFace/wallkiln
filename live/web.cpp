@@ -224,8 +224,11 @@ private:
 
     Q_SLOT void ask()
     {
+        // A page may be told to draw less often (WebHost.qml, `fps`).
+        const int wanted = m_host ? m_host->property("fps").toInt() : 0;
+        const int between = wanted > 0 ? qMax(FrameMs, 1000 / wanted) : FrameMs;
         if (!m_tick.isActive())
-            m_tick.start(qMax<qint64>(0, FrameMs - m_since.elapsed()));
+            m_tick.start(qMax<qint64>(0, between - m_since.elapsed()));
     }
 
     void draw()

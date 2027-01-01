@@ -35,6 +35,14 @@ Window {
 
             required property var modelData
             readonly property bool span: modelData.span === "1"
+            readonly property var look: {
+                try {
+                    return modelData.look ? JSON.parse(modelData.look) : {}
+                } catch (e) {
+                    return {}
+                }
+            }
+            readonly property var grade: GraphicsInfo.api === GraphicsInfo.OpenGL ? look.grade ?? null : null
 
             x: modelData.x - modelData.screenX
             y: modelData.y - modelData.screenY
@@ -54,11 +62,25 @@ Window {
                     xScale: part.modelData.flip === "1" ? -1 : 1
                 }
 
+                Component {
+                    id: coloured
+
+                    Grade {
+                        grade: part.grade
+                    }
+                }
+
                 Loader {
                     anchors.fill: parent
                     active: !!part.modelData.video && !part.modelData.web
                     source: "VideoView.qml"
+                    layer.enabled: part.grade !== null && !part.modelData.live
+                    layer.effect: coloured
                     onLoaded: {
+                        item.rate = part.look.rate ?? 1
+                        item.align = part.look.align ?? "fill"
+                        item.shiftX = part.look.x ?? 0
+                        item.shiftY = part.look.y ?? 0
                         item.volume = 0
                         item.paused = Qt.binding(() => live.item !== null && live.item.running)
                         item.source = part.modelData.video
@@ -69,7 +91,10 @@ Window {
                     anchors.fill: parent
                     source: part.modelData.web ? "" : part.modelData.image || ""
                     asynchronous: true
-                    fillMode: Image.PreserveAspectCrop
+                    fillMode: part.look.align === "fit" ? Image.PreserveAspectFit
+                        : part.look.align === "stretch" ? Image.Stretch : Image.PreserveAspectCrop
+                    layer.enabled: part.grade !== null
+                    layer.effect: coloured
                 }
 
                 Loader {
@@ -93,7 +118,10 @@ Window {
                     anchors.fill: parent
                     active: !!part.modelData.web
                     source: "WebView.qml"
+                    layer.enabled: part.grade !== null
+                    layer.effect: coloured
                     onLoaded: {
+                        item.fps = part.look.fps ?? 0
                         item.saver = true
                         item.part = !!part.modelData.part
                         item.store = "wallkiln-saver-" + part.modelData.x + "-" + part.modelData.y

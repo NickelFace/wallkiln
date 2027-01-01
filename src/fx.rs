@@ -287,11 +287,13 @@ impl Gpu {
 
     /// Show `canvas` on the screen, filling a `w`×`h` window and cropping
     /// what does not fit, like the videos.
-    pub fn present(&self, screen: &Screen, canvas: Target, w: i32, h: i32) {
-        let (cw, ch) = (canvas.tex.w as f32, canvas.tex.h as f32);
-        let scale = (w as f32 / cw).max(h as f32 / ch);
-        let (sw, sh) = (w as f32 / scale, h as f32 / scale);
-        let (sx, sy) = ((cw - sw) / 2.0, (ch - sh) / 2.0);
+    /// The canvas lies at `place` (left, top, width, height) of the window, as in a mirror when `flipped`.
+    pub fn present(&self, screen: &Screen, canvas: Target, w: i32, h: i32, place: [f32; 4], flipped: bool) {
+        let [left, top, width, height] = place;
+        let (mut from, mut to) = (left, left + width);
+        if flipped {
+            (from, to) = (w as f32 - from, w as f32 - to);
+        }
         // SAFETY: framebuffers of this context; the window's DC is current.
         unsafe {
             let gl = &self.gl;
@@ -299,7 +301,24 @@ impl Gpu {
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
             gl.viewport(0, 0, w, h);
             // The canvas keeps its top row first; the window's bottom row is first.
-            gl.blit_framebuffer(sx as i32, sy as i32, (sx + sw) as i32, (sy + sh) as i32, 0, h, w, 0, glow::COLOR_BUFFER_BIT, glow::LINEAR);
+            // What the picture does not cover is black.
+            gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            let (high, low) = (h as f32 - top, h as f32 - top - height);
+            let (cw, ch) = (canvas.tex.w, canvas.tex.h);
+            let round = |v: f32| v.round() as i32;
+            gl.blit_framebuffer(
+                0,
+                0,
+                cw as i32,
+                ch as i32,
+                round(from),
+                round(high),
+                round(to),
+                round(low),
+                glow::COLOR_BUFFER_BIT,
+                glow::LINEAR,
+            );
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             windows_sys::Win32::Graphics::OpenGL::SwapBuffers(screen.dc);
         }
