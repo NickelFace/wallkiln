@@ -678,7 +678,7 @@ fn note(ui: &mut egui::Ui, d: &Def, link: &mut Option<String>) {
         Some(colour) => {
             let frame = egui::Frame::none().fill(colour.gamma_multiply(0.18)).stroke(egui::Stroke::new(1.0_f32, colour));
             frame.rounding(4.0).inner_margin(6.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
+                ui.set_width(ui.available_width() - 6.0);
                 words(ui, false);
             });
         }

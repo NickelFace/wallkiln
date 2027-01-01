@@ -48,6 +48,8 @@ pub enum Change {
     Sound(i64, String),
     /// A function of an effect is to be run: layer, effect, name.
     Function(i64, usize, String),
+    /// How a pass of an effect is drawn: blending, `colorwrite` and the like.
+    Look(i64, usize, usize, String, String),
     /// Which picture of its GIF a layer shows; `None`: the one that goes with the time.
     Gif(i64, Option<usize>),
     /// The video a layer shows is told where to be and how to play.
@@ -104,6 +106,8 @@ pub struct Scripts {
     pub bones: bool,
     /// Of any layer, and not only of those that others are fixed to.
     pub all_bones: bool,
+    /// Some script asks for blend shapes.
+    pub shapes: bool,
 }
 
 /// Whether any value in `v` has a script.
@@ -155,6 +159,7 @@ impl Scripts {
                 listens,
                 bones: sees_bones(host),
                 all_bones: asks(host, &["Bone", "ttachment"]),
+                shapes: weighs_shapes(host),
             },
             changes(&text),
         ))
@@ -163,11 +168,11 @@ impl Scripts {
     /// Run what is due for one picture.
     #[cfg(test)]
     pub fn frame(&self, input: &Input) -> Vec<Change> {
-        self.frame_with(input, Value::Null)
+        self.frame_with(input, Value::Null, Value::Null)
     }
 
     /// What the scripts change in the next picture. `bones` has the matrices of the bones of each layer.
-    pub fn frame_with(&self, input: &Input, bones: Value) -> Vec<Change> {
+    pub fn frame_with(&self, input: &Input, bones: Value, shapes: Value) -> Vec<Change> {
         let Some(frame) = &self.frame else { return Vec::new() };
         self.deadline.set(Instant::now() + PATIENCE);
         let [x, y] = input.mouse.unwrap_or_default();
@@ -178,6 +183,7 @@ impl Scripts {
             "audio": input.audio,
             "events": input.events,
             "bones": bones,
+            "shapes": shapes,
             "screensaver": input.screensaver,
         })
         .to_string();
@@ -271,6 +277,7 @@ fn change(c: &Value) -> Option<Change> {
         "order" => Change::Order(c[1].as_array()?.iter().filter_map(Value::as_i64).collect()),
         "sound" => Change::Sound(id()?, text(2)?),
         "function" => Change::Function(id()?, index(2)?, text(3)?),
+        "look" => Change::Look(id()?, index(2)?, index(3)?, text(4)?, text(5)?),
         "gif" => Change::Gif(id()?, c[2].as_u64().map(|n| n as usize)),
         "film" => Change::Film(
             id()?,
@@ -285,6 +292,9 @@ fn change(c: &Value) -> Option<Change> {
                 match c[2].as_str()? {
                     "plays" => Order::Plays(Play::all(&json!({"animationlayers": c[3]}))),
                     "force" => Order::Force(c[3].as_array()?.iter().filter_map(matrix).collect()),
+                    "weigh" => Order::Weigh(
+                        c[3].as_array()?.iter().filter_map(|w| Some((w[0].as_u64()? as usize, w[1].as_f64()? as f32))).collect(),
+                    ),
                     "push" => Order::Push(bone(), <[f32; 3]>::try_from(floats(&c[4])).ok()?, <[f32; 3]>::try_from(floats(&c[5])).ok()?),
                     _ => Order::Still(bone()),
                 },
@@ -299,6 +309,7 @@ fn change(c: &Value) -> Option<Change> {
                     "pause" => Order::Pause,
                     "stop" => Order::Stop,
                     "emit" => Order::Emit(c[3].as_f64()? as u32),
+                    "set" => Order::Set(setting(c[3].as_str()?)?, <[f32; 3]>::try_from(floats(&c[4])).ok()?),
                     _ => return None,
                 },
             )
@@ -363,6 +374,9 @@ const SCENE: &[&str] = &[
     "bloomstrength",
     "bloomthreshold",
     "bloomtint",
+    "perspectiveoverridefov",
+    "transparentsorting",
+    "clearenabled",
     "clearcolor",
     "ambientcolor",
     "skylightcolor",
@@ -426,9 +440,6 @@ pub fn changes_scene(root: &Value) -> bool {
 const INPUT: &[&str] = &["cursorWorldPosition", "cursorScreenPosition", "cursorLeftDown"];
 /// Methods Wallpaper Engine has and the prelude does not.
 const METHODS: &[&str] = &[
-    "getBlendShapeIndex",
-    "getBlendShapeWeight",
-    "setBlendShapeWeight",
     "transformAttachmentToTexture",
     "setBlendParameter",
     "getBlendParameter",
@@ -436,6 +447,17 @@ const METHODS: &[&str] = &[
     "resetBlendParameters",
     "requestTarget",
 ];
+/// The name of a value of `instance` of a particle layer.
+fn setting(name: &str) -> Option<crate::particles::Setting> {
+    use crate::particles::Setting;
+    let point = |prefix: &str| name.strip_prefix(prefix)?.parse().ok().filter(|n| *n < 8);
+    match name {
+        "lifetime" => Some(Setting::Lifetime),
+        "colorn" => Some(Setting::Color),
+        _ => point("controlpointangle").map(Setting::Angle).or_else(|| point("controlpoint").map(Setting::Point)),
+    }
+}
+
 /// What scripts could not do with layers and particles before `LAYERS_VERSION` of the videos.
 const LAYER_CALLS: &[&str] = &["emitParticles", "lookAt", "lookAtYaw", "getTransformMatrix", "rotateObjectSpace", "play", "pause", "stop"];
 /// Whether scripts of layers call one of `LAYER_CALLS` or use matrices.
@@ -550,17 +572,36 @@ pub fn has_added_calls(root: &Value) -> bool {
     })
 }
 
+/// What scripts could not do with materials and the order of things before `MATERIALS_VERSION` of the videos.
+const LOOKS: &[&str] = &["blending", "colorwrite", "sortorder", "transparentsorting", "perspectiveoverridefov", "clearenabled"];
+/// Whether scripts change how materials are drawn, or in what order.
+pub fn changes_materials(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    for part in ["objects", "general"] {
+        crate::support::find_scripts(&root[part], &mut scripts);
+    }
+    scripts.iter().any(|s| {
+        let code = without_comments(s);
+        LOOKS.iter().any(|n| code.contains(n))
+    })
+}
+
 /// Whether scripts ask for bones or their animations, or sit on those, or layers that scripts may look at are fixed to bones.
 pub fn moves_bones(root: &Value) -> bool {
     let objects = || root["objects"].as_array().into_iter().flatten();
-    asks(root, &["Bone", "AnimationLayer", "playSingleAnimation", "animationEvent", "ttachment"])
+    asks(root, &["Bone", "AnimationLayer", "playSingleAnimation", "animationEvent", "ttachment", "BlendShape"])
         || objects().any(|o| has_scripts(&o["animationlayers"]) || has_animations(&o["animationlayers"]))
         || objects().any(is_hung) && has_scripts(&root["objects"])
 }
 
+/// Whether scripts ask for blend shapes.
+pub fn weighs_shapes(root: &Value) -> bool {
+    asks(root, &["BlendShape"])
+}
+
 /// Whether scripts ask where bones are in every picture, or layers are fixed to some.
 pub fn sees_bones(root: &Value) -> bool {
-    asks(root, &["Bone", "ttachment"]) || root["objects"].as_array().into_iter().flatten().any(is_hung)
+    asks(root, &["Bone", "ttachment", "BlendShape"]) || root["objects"].as_array().into_iter().flatten().any(is_hung)
 }
 
 /// Whether an object is fixed to a bone of its parent.
@@ -978,9 +1019,10 @@ mod tests {
 
     #[test]
     fn scripts_run_particle_systems() {
-        use crate::particles::Order;
+        use crate::particles::{Order, Setting};
         let script = "export function init() { const p = thisScene.getLayer('p'); p.emitParticles(); p.emitParticles(20.7); p.pause();
-            thisLayer.text = String(p.isPlaying()); p.stop(); p.play(); thisLayer.emitParticles(5); thisScene.getLayer('s').stop(); }";
+            thisLayer.text = String(p.isPlaying()); p.stop(); p.play(); thisLayer.emitParticles(5); thisScene.getLayer('s').stop();
+            p.instance.lifetime = 2; p.instance.controlpoint3 = new Vec3(p.instance.lifetime, 4, 5); }";
         let (_, out) = Scripts::start(&host(json!([{"id": 1, "text": {"script": script, "value": ""}},
             {"id": 2, "name": "p", "particle": "particles/a.json"}, {"id": 3, "name": "s", "sound": ["a.mp3"]}])))
         .unwrap();
@@ -988,7 +1030,17 @@ mod tests {
         let told = Change::Layer(1, "text".into(), json!("false"));
         assert_eq!(
             out,
-            [p(Order::Emit(1)), p(Order::Emit(20)), p(Order::Pause), told, p(Order::Stop), p(Order::Play), Change::Sound(3, "stop".into())]
+            [
+                p(Order::Emit(1)),
+                p(Order::Emit(20)),
+                p(Order::Pause),
+                told,
+                p(Order::Stop),
+                p(Order::Play),
+                Change::Sound(3, "stop".into()),
+                p(Order::Set(Setting::Lifetime, [2.0; 3])),
+                p(Order::Set(Setting::Point(3), [2.0, 4.0, 5.0]))
+            ]
         );
     }
 
@@ -1125,12 +1177,30 @@ mod tests {
         // The jump is over after half a second.
         assert_eq!(s.frame(&at(0.5)), vec![told(json!([layer(7, 1.0, 1.0, 0.0)]))]);
         assert_eq!(s.frame(&at(1.0)), vec![told(json!([layer(7, 1.0, 2.0, -1.7)]))]);
-        let out = s.frame_with(&Input { dt: 1.0, ..at(2.0) }, json!({"1": [still(0.0), still(20.0)]}));
+        let out = s.frame_with(&Input { dt: 1.0, ..at(2.0) }, json!({"1": [still(0.0), still(20.0)]}), Value::Null);
         let text = Change::Layer(1, "text".into(), json!("1 3 2 1 0 120 0 0"));
         let force = Change::Bones(1, Order::Force(vec![(1, crate::model::translate(1.0, 2.0, 0.0))]));
         assert_eq!(out, vec![text, Change::Bones(1, Order::Push(Some(1), [3.0, 4.0, 0.0], [0.0, 0.0, std::f32::consts::PI])), force]);
         // What was set counts for one picture.
         assert_eq!(s.frame(&at(2.5)), vec![Change::Bones(1, Order::Force(Vec::new()))]);
+    }
+
+    #[test]
+    fn scripts_weigh_blend_shapes() {
+        let script = "export function update() { const l = thisLayer, n = l.getBlendShapeIndex('blink');
+            if (engine.runtime === 2) { l.setBlendShapeWeight(n, 0.5); l.setBlendShapeWeight('frown', 1); }
+            l.text = [n, l.getBlendShapeIndex('frown'), l.getBlendShapeWeight('blink'), l.getBlendShapeWeight(9)].join(' '); }";
+        let mut host = host(json!([{"id": 1, "image": "models/a.json", "visible": {"script": script, "value": true}}]));
+        assert!(weighs_shapes(&host) && missing(script).is_empty());
+        host["puppets"] =
+            json!({"models/a.json": {"bones": [["", -1, crate::model::IDENTITY]], "animations": [], "shapes": ["smile", "blink"]}});
+        let (s, _) = Scripts::start(&host).unwrap();
+        let text = |t: &str| Change::Layer(1, "text".into(), json!(t));
+        let weigh = |w| Change::Bones(1, crate::skeleton::Order::Weigh(w));
+        assert_eq!(s.frame_with(&at(1.0), Value::Null, json!({"1": [0.0, 0.25]})), vec![text("1 -1 0.25 0")]);
+        assert_eq!(s.frame_with(&at(2.0), Value::Null, json!({"1": [0.0, 0.25]})), vec![text("1 -1 0.5 0"), weigh(vec![(1, 0.5)])]);
+        // What was set counts for one picture.
+        assert_eq!(s.frame_with(&at(3.0), Value::Null, json!({"1": [0.0, 0.25]})), vec![text("1 -1 0.25 0"), weigh(vec![])]);
     }
 
     #[test]
@@ -1174,9 +1244,9 @@ mod tests {
             {"id": 7, "name": "Walk", "mode": "loop", "fps": 10.0, "frames": 20, "events": [{"frame": 5.0, "name": "step"}]}]}});
         assert!(moves_bones(&host) && sees_bones(&host));
         let (s, _) = Scripts::start(&host).unwrap();
-        let out = s.frame_with(&at(1.0), json!({"1": [still(0.0), still(10.0)]}));
+        let out = s.frame_with(&at(1.0), json!({"1": [still(0.0), still(10.0)]}), Value::Null);
         assert!(out.contains(&Change::Layer(2, "text".into(), json!(" step 5"))), "{out:?}");
-        let out = s.frame_with(&at(2.0), json!({"1": [still(0.0), still(20.0)]}));
+        let out = s.frame_with(&at(2.0), json!({"1": [still(0.0), still(20.0)]}), Value::Null);
         assert!(out.contains(&Change::Layer(2, "text".into(), json!("blink 0 -1 140 0 0 90 140"))), "{out:?}");
         let hung: Vec<_> = out.iter().filter(|c| matches!(c, Change::Layer(2, k, _) if k == "attachment" || k == "parent")).collect();
         assert_eq!(hung.last(), Some(&&Change::Layer(2, "parent".into(), json!(1))), "{out:?}");
@@ -1185,7 +1255,7 @@ mod tests {
         let plays = |out: &[Change]| {
             out.iter().any(|c| matches!(c, Change::Bones(1, crate::skeleton::Order::Plays(p)) if p[0].rate == 3.0 && p[0].blend == 0.25))
         };
-        assert!(!plays(&out) && plays(&s.frame_with(&at(3.0), json!({}))));
+        assert!(!plays(&out) && plays(&s.frame_with(&at(3.0), json!({}), Value::Null)));
     }
 
     #[test]
@@ -1210,6 +1280,32 @@ mod tests {
         let (_, out) = Scripts::start(&host(json!([{"id": 1, "text": {"script": checks, "value": ""}}]))).unwrap();
         assert!(out.is_empty(), "{out:?}");
         assert!(has_added_calls(&json!({"objects": [{"visible": {"script": checks, "value": true}}]})));
+    }
+
+    #[test]
+    fn scripts_change_how_materials_are_drawn() {
+        let script = "export function init() {
+                const m = thisLayer.getEffect(0).getMaterial(0);
+                if (m.blending === 'normal') m.blending = IMaterial.BLEND_ADDITIVE;
+                m.blending = 'nonsense';
+                m.colorwrite = IMaterial.COLOR_WRITE_ENABLED;
+                m.cullmode = 'normal';
+                thisLayer.sortorder = 3;
+                thisScene.clearenabled = false;
+                thisScene.perspectiveoverridefov = 40;
+            }";
+        let objects = json!([{"id": 1, "image": "a.json", "effects": [{"file": "e.json", "passes": [{}]}], "visible": {"script": script, "value": true}}]);
+        let (_, out) = Scripts::start(&host(objects.clone())).unwrap();
+        let look = |name: &str, to: &str| Change::Look(1, 0, 0, name.into(), to.into());
+        let looks: Vec<&Change> = out.iter().filter(|c| matches!(c, Change::Look(..))).collect();
+        assert_eq!(looks, [&look("blending", "additive"), &look("cullmode", "normal")]);
+        assert!(out.iter().any(|c| matches!(c, Change::Layer(1, n, v) if n == "sortorder" && v.as_f64() == Some(3.0))), "{out:?}");
+        assert!(out.iter().any(|c| matches!(c, Change::Scene(n, v) if n == "clearenabled" && *v == false)), "{out:?}");
+        assert!(
+            out.iter().any(|c| matches!(c, Change::Scene(n, v) if n == "perspectiveoverridefov" && v.as_f64() == Some(40.0))),
+            "{out:?}"
+        );
+        assert!(changes_materials(&json!({"objects": objects})) && !changes_materials(&json!({"objects": [{"id": 1}]})));
     }
 
     #[test]
@@ -1676,8 +1772,8 @@ mod tests {
 
     #[test]
     fn names_wallkiln_does_not_have_are_found() {
-        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBlendShapeWeight(); thisScene.bloom = 1; thisScene.windspeed = 1; thisScene.windstrength = 1;";
-        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.windspeed", "getBlendShapeWeight"]);
+        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBlendParameter(); thisScene.bloom = 1; thisScene.windspeed = 1; thisScene.windstrength = 1;";
+        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.windspeed", "getBlendParameter"]);
         // A variable of its own called `input`, and what another script gives the scene.
         assert!(missing("const f = (input) => input.replace('a', 'b');").is_empty());
         assert_eq!(missing("f(input.cursorWorldPosition); input.replace();"), vec!["input.replace"]);

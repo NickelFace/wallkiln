@@ -133,6 +133,31 @@
     const MODULES = { WEMath, WEColor, WEVector };
     const MediaPlaybackEvent = { PLAYBACK_STOPPED: 0, PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2 };
 
+    // `instance` of a particle layer: `lifetime`, `colorn` and the eight control points with their angles.
+    const instances = new Map();
+    function particleInstance(id, given) {
+        const out = {};
+        const property = (name, start, send) => {
+            let now = start;
+            Object.defineProperty(out, name, { enumerable: true,
+                get: () => now instanceof Vec3 ? new Vec3(now) : now,
+                set: (v) => {
+                    const next = typeof start === "number" ? +v : new Vec3(v);
+                    if (!(typeof next === "number" ? Number.isFinite(next) : next.isFinite())) return;
+                    now = next;
+                    emit("particles", id, "set", name, typeof next === "number" ? [next, next, next] : [next.x, next.y, next.z]);
+                } });
+        };
+        const vector = (v, or) => { const n = numbers(plain(v)); return n.length ? new Vec3(n[0], n[1] ?? 0, n[2] ?? 0) : new Vec3(or); };
+        property("lifetime", numbers(plain(given.lifetime))[0] ?? 1);
+        property("colorn", vector(given.colorn, 1));
+        for (let i = 0; i < 8; i++) {
+            property(`controlpoint${i}`, vector(given[`controlpoint${i}`], 0));
+            property(`controlpointangle${i}`, vector(given[`controlpointangle${i}`], 0));
+        }
+        return Object.freeze(out);
+    }
+
     // ── Values of scene.json ───────────────────────────────────────────────
     // A value with a script or an animation is {"value": ...}; unbound
     // settings may be nested in each other.
@@ -674,6 +699,10 @@
             this.animations = facts.animations;
             this.pose = facts.bones.map((b) => new Mat4(b[2]));
             this.forced = new Map();
+            // Blend shapes: their names, the weights animations give them and those of scripts.
+            this.shapes = facts.shapes || [];
+            this.weights = this.shapes.map(() => 0);
+            this.weighed = new Map();
             this.told = null;
             this.plays = (layer._object.animationlayers || []).map((o) => {
                 const animation = this.animation(plain(o.animation));
@@ -716,8 +745,13 @@
             this.plays.splice(first < 0 ? this.plays.length : first, 0, made);
             return made;
         }
-        step(dt, pose) {
+        shape(which) {
+            const n = typeof which === "string" ? this.shapes.indexOf(which) : which;
+            return Number.isInteger(n) && n >= 0 && n < this.shapes.length ? n : -1;
+        }
+        step(dt, pose, weights) {
             if (pose) this.pose = pose.map((m) => new Mat4(m));
+            if (weights) this.weights = weights;
             const told = this.plays.flatMap((p) => p._step(dt));
             this.plays = this.plays.filter((p) => !p._once || p._now.playing);
             return told.map((e) => [this.layer, e]);
@@ -729,6 +763,9 @@
             if (this.forced.size || this.held) emit("bones", this.id, "force", [...this.forced].map(([n, m]) => [n, m.m]));
             this.held = this.forced.size > 0;
             this.forced = new Map();
+            if (this.weighed.size || this.pressed) emit("bones", this.id, "weigh", [...this.weighed]);
+            this.pressed = this.weighed.size > 0;
+            this.weighed = new Map();
         }
     }
     function puppetOf(layer) {
@@ -762,6 +799,7 @@
         attenuation: (v) => (Number.isFinite(v) && v >= 0 ? +v : undefined),
         mindistance: (v) => (Number.isFinite(v) && v >= 0 ? +v : undefined),
         solid: (v) => (typeof v === "boolean" ? v : undefined),
+        sortorder: (v) => (Number.isFinite(v) ? +v : undefined),
         // Curves it follows or lies along.
         pathfollow: (v) => (typeof v === "boolean" ? v : undefined),
         pathalign: (v) => (typeof v === "boolean" ? v : undefined),
@@ -773,7 +811,7 @@
     const DEFAULTS = { pathfollow: false, pathalign: false, pathprogress: 0, pathdeform: false, pathdeformmode: 0, pathdeformorientation: 0,
         pathdeformprogress: 0, pathdeformwidth: 0, pathdeformlength: 0, pathdeformfeather: 0,
         visible: true, alpha: 1, brightness: 1, pointsize: 32, colorBlendMode: 0, text: "", font: "",
-        alignment: "center", horizontalalign: "center", verticalalign: "center", volume: 1, attenuation: 1, mindistance: 1, solid: true };
+        alignment: "center", horizontalalign: "center", verticalalign: "center", volume: 1, attenuation: 1, mindistance: 1, solid: true, sortorder: 0 };
 
     // What only texts have. The usual values are those of `text::Looks`.
     const flag = (v) => (typeof v === "boolean" ? v : undefined);
@@ -912,6 +950,22 @@
         resetBonePhysicsSimulation(which) {
             const n = which === undefined || which === null ? null : puppetOf(this)?.bone(which) ?? -1;
             if (n !== -1) emit("bones", this.id, "still", n);
+        }
+        // Other shapes its points may go to, by name or number. What is set counts for one picture.
+        getBlendShapeIndex(name) { return puppetOf(this)?.shape(String(name)) ?? -1; }
+        getBlendShapeWeight(which) {
+            const puppet = puppetOf(this), n = puppet?.shape(which) ?? -1;
+            return n < 0 ? 0 : puppet.weighed.get(n) ?? puppet.weights[n];
+        }
+        setBlendShapeWeight(which, weight) {
+            const puppet = puppetOf(this), n = puppet?.shape(which) ?? -1;
+            if (n >= 0 && Number.isFinite(+weight)) puppet.weighed.set(n, +weight);
+        }
+        // What the scene may change of a particle system, while it runs.
+        get instance() {
+            if (!this._object.particle) return undefined;
+            if (!instances.has(this.id)) instances.set(this.id, particleInstance(this.id, this._object.instanceoverride ?? {}));
+            return instances.get(this.id);
         }
         // Whether the system runs or not, this many particles come out at once.
         emitParticles(count) {
@@ -1298,6 +1352,21 @@
 
     const layerOf = (object) => (plain(object.camera) ? new CameraLayer(object) : typeof plain(object.light) === "string" ? new LightLayer(object) : object.text === undefined || object.text === null ? new Layer(object) : new TextLayer(object));
 
+    // How a material is drawn, with its usual values first.
+    const LOOKS = {
+        blending: ["normal", "translucent", "additive", "alphatocoverage", "screen", "multiply", "subtractive", "exclusion", "lighten", "darken",
+            "modulate2x", "negativetint", "inversemultiply", "modulatedadditive"],
+        colorwrite: ["enabled", "disabled"], depthtest: ["disabled", "enabled"], depthwrite: ["disabled", "enabled"], cullmode: ["nocull", "normal"],
+    };
+    const IMaterial = Object.freeze({
+        BLEND_NORMAL: "normal", BLEND_TRANSLUCENT: "translucent", BLEND_ADDITIVE: "additive", BLEND_ALPHA_TO_COVERAGE: "alphatocoverage",
+        BLEND_SCREEN: "screen", BLEND_MULTIPLY: "multiply", BLEND_SUBTRACTIVE: "subtractive", BLEND_EXCLUSION: "exclusion",
+        BLEND_LIGHTEN: "lighten", BLEND_DARKEN: "darken", BLEND_MODULATE_2X: "modulate2x", BLEND_NEGATIVE_TINT: "negativetint",
+        BLEND_INVERSE_MULTIPLY: "inversemultiply", BLEND_MODULATED_ADDITIVE: "modulatedadditive",
+        COLOR_WRITE_DISABLED: "disabled", COLOR_WRITE_ENABLED: "enabled", DEPTH_TEST_DISABLED: "disabled", DEPTH_TEST_ENABLED: "enabled",
+        DEPTH_WRITE_DISABLED: "disabled", DEPTH_WRITE_ENABLED: "enabled", CULL_NORMAL: "normal", CULL_NO_CULL: "nocull",
+    });
+
     class Effect {
         constructor(layer, object, index) {
             Object.defineProperties(this, {
@@ -1329,7 +1398,14 @@
                 const pass = (this._object.passes || [])[i] || {};
                 const values = {};
                 for (const k in pass.constantshadervalues || {}) values[k] = shaderValue(pass.constantshadervalues[k]);
+                const looks = Object.fromEntries(Object.keys(LOOKS).filter((k) => !(k in values)).map((k) => [k, LOOKS[k][0]]));
                 const set = (k, v) => {
+                    if (k in looks) {
+                        if (looks[k] === v || !LOOKS[k].includes(v)) return;
+                        looks[k] = v;
+                        emit("look", this._layer.id, this._index, i, k, v);
+                        return;
+                    }
                     const list = flat(v);
                     if (!finite(list)) return;
                     const before = flat(values[k]);
@@ -1338,9 +1414,9 @@
                     emit("value", this._layer.id, this._index, i, k, list);
                 };
                 this._materials[i] = new Proxy({}, {
-                    get: (_, k) => (k === "getAnimation" ? () => this._animation : copyOf(values[k])),
+                    get: (_, k) => (k === "getAnimation" ? () => this._animation : k in looks ? looks[k] : copyOf(values[k])),
                     set: (_, k, v) => (set(String(k), v), true),
-                    has: (_, k) => k in values,
+                    has: (_, k) => k in values || k in looks,
                     ownKeys: () => Reflect.ownKeys(values),
                     getOwnPropertyDescriptor: (_, k) => (k in values ? { value: copyOf(values[k]), writable: true, enumerable: true, configurable: true } : undefined),
                 });
@@ -1553,7 +1629,7 @@
     const SETTINGS = {
         bloom: false, bloomstrength: 2, bloomthreshold: 0.65, bloomtint: "1 1 1",
         clearcolor: "0 0 0", ambientcolor: "0.3 0.3 0.3", skylightcolor: "0.3 0.3 0.3",
-        fov: 50, nearz: 0.01, farz: 10000, camerafade: false,
+        fov: 50, perspectiveoverridefov: 95, transparentsorting: false, clearenabled: true, nearz: 0.01, farz: 10000, camerafade: false,
         ...Object.fromEntries(["fogdistance", "fogheight"].flatMap((k) => [[k, false], [`${k}color`, "0.5 0.5 0.5"],
             [`${k}start`, 0], [`${k}end`, 100], [`${k}startdensity`, 0], [`${k}enddensity`, 1]])),
         camerashake: false, camerashakespeed: 3, camerashakeamplitude: 0.5, camerashakeroughness: 1,
@@ -2022,7 +2098,7 @@
         if (typeof host.clock === "number") fakeClock(host.clock);
         screensaver = host.screensaver === true;
         lookAtTheClock();
-        Object.assign(global, { Vec2, Vec3, Vec4, Mat3, Mat4, MediaPlaybackEvent, engine, input, shared, localStorage, console, thisScene: scene,
+        Object.assign(global, { Vec2, Vec3, Vec4, Mat3, Mat4, IMaterial, MediaPlaybackEvent, engine, input, shared, localStorage, console, thisScene: scene,
             IScene, IModelData, IEngineAnimationOptions, ICamera, CameraEvent, AnimationEvent });
         input.cursorWorldPosition = new Vec3(host.canvas[0] / 2, host.canvas[1] / 2, 0);
         const general = host.general || {};
@@ -2091,7 +2167,7 @@
         films.forEach((f) => f._step(engine.frametime));
         gifs.forEach((g) => g._step(engine.frametime));
         const told = [];
-        puppets.forEach((p, id) => (byId.has(id) ? told.push(...p.step(engine.frametime, (now.bones || {})[id])) : puppets.delete(id)));
+        puppets.forEach((p, id) => (byId.has(id) ? told.push(...p.step(engine.frametime, (now.bones || {})[id], (now.shapes || {})[id])) : puppets.delete(id)));
         for (const [layer, e] of told) tellAnimation(layer, e);
         stepAnimations(engine.frametime);
         stepChanges(engine.frametime);

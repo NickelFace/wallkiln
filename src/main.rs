@@ -60,6 +60,7 @@ mod mcp;
 #[cfg_attr(windows, path = "win_media.rs")]
 mod media;
 mod model;
+mod morph;
 #[cfg(windows)]
 #[path = "win_plasma.rs"]
 mod plasma;

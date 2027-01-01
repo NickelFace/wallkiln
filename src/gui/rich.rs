@@ -368,7 +368,7 @@ pub fn is_plain(lines: &[Line]) -> bool {
 /// what also says it in another language drops the Chinese, else the other
 /// words of each piece stay. Empty when nothing readable is left.
 pub fn without_chinese(lines: Vec<Line>) -> Vec<Line> {
-    use super::words::{has_chinese, without_chinese};
+    use super::words::{goes_with_chinese, has_chinese, without_chinese};
     if !lines.iter().flatten().any(|s| has_chinese(&s.text)) {
         return lines;
     }
@@ -380,7 +380,9 @@ pub fn without_chinese(lines: Vec<Line>) -> Vec<Line> {
         }
         Some(span)
     };
-    lines.into_iter().map(|l| tidy(l.into_iter().filter_map(keep).collect())).filter(|l| !l.is_empty()).collect()
+    // A line of Chinese full stops and brackets alone says nothing.
+    let stray = |l: &Line| l.iter().flat_map(|s| s.text.chars()).all(|c| goes_with_chinese(c) || c.is_ascii_punctuation() || c == ' ');
+    lines.into_iter().map(|l| tidy(l.into_iter().filter_map(keep).collect())).filter(|l| !l.is_empty() && !stray(l)).collect()
 }
 
 fn styled(span: &Span, weak: bool) -> RichText {
@@ -511,5 +513,6 @@ mod tests {
         let lines = without_chinese(parse("<a href='https://pixiv.net/u'><big><b>点此跳转至Pixiv（Redirect to Pixiv）"));
         assert_eq!(words(&lines), "Pixiv Redirect to Pixiv");
         assert_eq!(lines[0][0].link.as_deref(), Some("https://pixiv.net/u"));
+        assert_eq!(words(&without_chinese(parse("中文说明<br>。<br>Boom（）"))), "Boom（）");
     }
 }
