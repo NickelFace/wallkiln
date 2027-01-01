@@ -16,7 +16,7 @@ const PLUGIN: &str = "org.wallkiln.video";
 
 /// The settings that every part of a divided monitor has for itself. The first part has them under these names, as an
 /// undivided monitor does, the others with their number: `VideoUrl2`.
-const OWN: [&str; 15] = [
+const OWN: [&str; 16] = [
     "VideoUrl",
     "WebUrl",
     "LiveScene",
@@ -32,9 +32,10 @@ const OWN: [&str; 15] = [
     "Game",
     "LiveOff",
     "Flip",
+    "Look",
 ];
 
-const FILES: [(&str, &str); 28] = [
+const FILES: [(&str, &str); 31] = [
     ("contents/ui/Part.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Part.qml")),
     ("contents/ui/Parts.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Parts.js")),
     ("contents/ui/Saver.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Saver.qml")),
@@ -59,11 +60,18 @@ const FILES: [(&str, &str); 28] = [
     ("contents/ui/WebLed.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WebLed.qml")),
     ("contents/ui/ClockOverlay.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/ClockOverlay.qml")),
     ("contents/ui/WindowWatcher.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WindowWatcher.qml")),
+    ("contents/ui/Grade.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Grade.qml")),
+    ("contents/ui/Place.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Place.js")),
+    ("contents/ui/PageLevels.js", include_str!("../plasma/org.wallkiln.video/contents/ui/PageLevels.js")),
     ("metadata.json", include_str!("../plasma/org.wallkiln.video/metadata.json")),
     ("contents/config/main.xml", include_str!("../plasma/org.wallkiln.video/contents/config/main.xml")),
     ("contents/ui/main.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/main.qml")),
     ("contents/ui/VideoView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/VideoView.qml")),
 ];
+
+/// Its files that are not texts: the compiled shader of the colours (plasma/shaders/grade.py).
+const COMPILED: [(&str, &[u8]); 1] =
+    [("contents/ui/grade.frag.qsb", include_bytes!("../plasma/org.wallkiln.video/contents/ui/grade.frag.qsb"))];
 
 /// Copy the plugin into the user's data directory (also updates it). Plasma
 /// keeps the QML it has loaded, so a changed plugin is noted for the window,
@@ -71,9 +79,9 @@ const FILES: [(&str, &str); 28] = [
 fn install() -> Result<()> {
     let root = dirs::data_dir().context("no data directory")?.join("plasma/wallpapers").join(PLUGIN);
     let mut changed = false;
-    for (name, body) in FILES {
+    for (name, body) in FILES.iter().map(|(name, body)| (*name, body.as_bytes())).chain(COMPILED) {
         let path = root.join(name);
-        if std::fs::read_to_string(&path).is_ok_and(|old| old == body) {
+        if std::fs::read(&path).is_ok_and(|old| old == body) {
             continue;
         }
         changed |= path.exists();
@@ -447,8 +455,9 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
 pub fn apply_image(image: &Path) -> Result<()> {
     let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
     let on_a_part = SCREEN.get().is_some_and(|at| place::part(*at).is_some());
-    if spans() || on_a_part || !config.transition.is_empty() || !config.flipped_screens.is_empty() {
-        // Plasma's own plugin knows only its monitor, no parts, and neither transitions nor mirrors.
+    if spans() || on_a_part || !config.transition.is_empty() || !config.flipped_screens.is_empty() || !chosen_look().is_empty() {
+        // Plasma's own plugin knows only its monitor, no parts, neither transitions nor mirrors, and none of the
+        // choices of how a picture is shown.
         install()?;
         let (battery, lock, paused) = pause_settings();
         return show(&[
@@ -850,6 +859,7 @@ pub fn saver() -> Result<Option<std::process::Child>> {
         ("program", "LiveProgram"),
         ("off", "LiveOff"),
         ("flip", "Flip"),
+        ("look", "Look"),
         ("span", "Span"),
     ];
     let read: String =
@@ -982,6 +992,39 @@ pub fn set_sound(on: bool, output: &str) -> Result<()> {
     Ok(())
 }
 
+/// How the wallpaper the user chose is shown, as the plugin reads it.
+fn chosen_look() -> String {
+    CHOSEN.get().map(|folder| crate::showing::Showing::of(folder).told()).unwrap_or_default()
+}
+
+/// Tell every desktop (and part of one) how the wallpaper it shows is to be shown, after the user changed that.
+pub fn set_showing() -> Result<()> {
+    if !is_plasma() || !dirs::data_dir().is_some_and(|d| d.join("plasma/wallpapers").join(PLUGIN).is_dir()) {
+        return Ok(());
+    }
+    install()?;
+    let said = evaluate(&format!(
+        "const out = []; for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           for (const [end] of partsOf(d)) out.push([d.id, end, String(d.readConfig('Chosen' + end))]); }} \
+         print(JSON.stringify(out));"
+    ))?;
+    let shown: Vec<(u32, String, String)> = serde_json::from_str(said.trim())?;
+    let mut script = String::new();
+    for (id, end, chosen) in shown.iter().filter(|(_, _, chosen)| !chosen.is_empty()) {
+        let look = serde_json::to_string(&crate::showing::Showing::of(Path::new(chosen)).told())?;
+        let key = serde_json::to_string(&format!("Look{end}"))?;
+        script.push_str(&format!(
+            "for (const d of desktops()) {{ if (d.id != {id}) continue; \
+               d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; d.writeConfig({key}, {look}); }}"
+        ));
+    }
+    if !script.is_empty() {
+        evaluate(&script)?;
+    }
+    Ok(())
+}
+
 /// Switch to our plugin and write its settings.
 fn show(values: &[(&str, &str)]) -> Result<()> {
     let target = SCREEN.get().copied();
@@ -991,6 +1034,7 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
     let chosen = CHOSEN.get().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
     let time = config.transition_ms.to_string();
+    let look = chosen_look();
     // The transition is told first: it holds back what follows.
     let shared = [
         ("TransitionTime", &time[..]),
@@ -998,6 +1042,7 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
         ("Span", if spans() { "1" } else { "0" }),
         ("Flip", ""),
         ("Chosen", &chosen),
+        ("Look", &look),
         ("Image", ""),
     ];
     let shared = &shared[..shared.len() - picture as usize];
@@ -1336,6 +1381,14 @@ mod web_safety {
         assert_eq!(guarded, ["readonly property bool guarded: guard !== null"]);
     }
 
+    /// Windows takes the code of the page's volume from between the backquotes of this file (`win_web.rs`).
+    #[test]
+    fn the_volume_of_pages_is_all_between_two_backquotes() {
+        let file = super::FILES.iter().find(|(name, _)| name.ends_with("PageLevels.js")).unwrap().1;
+        let parts: Vec<&str> = file.split('`').collect();
+        assert!(parts.len() == 3 && parts[1].contains("window.wallkilnLevel = function"));
+    }
+
     /// A file of the plugin left out of the program would be missing on every
     /// desktop but the maker's.
     #[test]
@@ -1343,7 +1396,8 @@ mod web_safety {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plasma/org.wallkiln.video/contents/ui");
         for file in std::fs::read_dir(folder).unwrap() {
             let name = format!("contents/ui/{}", file.unwrap().file_name().to_string_lossy());
-            assert!(super::FILES.iter().any(|(n, _)| *n == name), "{name} is not in FILES");
+            let carried = super::FILES.iter().any(|(n, _)| *n == name) || super::COMPILED.iter().any(|(n, _)| *n == name);
+            assert!(carried, "{name} is not in FILES");
         }
     }
 

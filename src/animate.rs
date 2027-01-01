@@ -2086,6 +2086,8 @@ struct Renderer {
     pointer_last: std::cell::Cell<[f32; 2]>,
     /// A live scene has seen the mouse.
     has_pointer: std::cell::Cell<bool>,
+    /// The user turned the mouse parallax of this scene off (`showing.rs`).
+    unmoved: std::cell::Cell<bool>,
     /// The clock of the scripts of a live scene.
     pace: Option<f32>,
     parallax: Option<Parallax>,
@@ -2170,7 +2172,7 @@ impl Renderer {
 
     /// How far something at `depth` moves with the mouse, in canvas pixels.
     fn follow(&self, depth: [f32; 2]) -> [f32; 2] {
-        let Some(p) = self.parallax.filter(|_| self.has_pointer.get()) else { return [0.0; 2] };
+        let Some(p) = self.parallax.filter(|_| self.has_pointer.get() && !self.unmoved.get()) else { return [0.0; 2] };
         let [mx, my] = self.pointer.get();
         let k = p.amount * p.influence;
         [(0.5 - mx) * self.canvas.tex.w as f32 * k * depth[0], (0.5 - my) * self.canvas.tex.h as f32 * k * depth[1]]
@@ -2196,6 +2198,7 @@ impl Renderer {
         let influence = self.parallax.map_or(1.0, |p| p.influence);
         self.gpu.set(program, "g_PointerPosition", &[mx, my]);
         self.gpu.set(program, "g_PointerPositionLast", &self.pointer_last.get());
+        let influence = if self.unmoved.get() { 0.0 } else { influence };
         self.gpu.set(program, "g_ParallaxPosition", &[0.5 + (mx - 0.5) * influence, 0.5 + (0.5 - my) * influence]);
     }
 
@@ -5133,6 +5136,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
             pointer: std::cell::Cell::new([0.5, 0.5]),
             pointer_last: std::cell::Cell::new([0.5, 0.5]),
             has_pointer: std::cell::Cell::new(false),
+            unmoved: Default::default(),
             pace: None,
             parallax: Parallax::of(&root["general"]),
             shake,
@@ -5643,6 +5647,35 @@ impl Placed {
     }
 }
 
+/// The time of a live scene: the clock's since it started, faster or slower as the user set the speed.
+struct Clock {
+    /// Finer than what is drawn with: after days a frame is less than the steps of an `f32`.
+    time: f64,
+    last: std::time::Instant,
+}
+
+impl Clock {
+    fn new(now: std::time::Instant) -> Clock {
+        Clock { time: 0.0, last: now }
+    }
+
+    fn tick(&mut self, now: std::time::Instant, rate: f32) -> f32 {
+        self.time += now.duration_since(self.last).as_secs_f64() * f64::from(rate);
+        self.last = now;
+        // Particle numbers grow with time and lose precision in f32 after
+        // about an hour of a busy system: start over every half hour.
+        (self.time % f64::from(WRAP)) as f32
+    }
+}
+
+/// Where the picture of a scene lies in a window of `window` pixels: left, top, width and height.
+#[cfg(windows)]
+fn lies(shown: &crate::showing::Showing, window: (i32, i32), canvas: (f32, f32)) -> [f32; 4] {
+    let window = [f64::from(window.0), f64::from(window.1)];
+    let source = [f64::from(canvas.0), f64::from(canvas.1)];
+    crate::showing::place(window, source, &shown.align, shown.x, shown.y).map(|v| v as f32)
+}
+
 /// How long a live scene was drawn, without pauses.
 struct Played {
     /// Finer than the others: after days a frame is less than the steps of an `f32`.
@@ -5656,8 +5689,8 @@ impl Played {
     }
 
     /// From one frame to the next, with the work of both. A long stop is not caught up with.
-    fn step(&mut self, now: std::time::Instant) -> f32 {
-        let dt = now.duration_since(self.last).as_secs_f32().min(0.25);
+    fn step(&mut self, now: std::time::Instant, rate: f32) -> f32 {
+        let dt = now.duration_since(self.last).as_secs_f32().min(0.25) * rate;
         self.last = now;
         self.time += f64::from(dt);
         dt
@@ -5737,7 +5770,9 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
     let output = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().sound_output;
     let mut jukebox: Option<crate::jukebox::Jukebox> = None;
     let start = Instant::now();
-    let step = Duration::from_secs_f32(1.0 / quality.fps as f32);
+    let mut shown = crate::showing::Watch::new(folder);
+    let mut clock = Clock::new(start);
+    let mirror: Vec<u16> = format!("{}\0", crate::win::FLIP_PROPERTY).encode_utf16().collect();
     let (cw, ch) = (r.canvas.tex.w as f32, r.canvas.tex.h as f32);
     let media = r.scripts.is_some().then(crate::media::watch);
     let mut stored = Stored { file: stored_file(folder), waiting: None, since: start };
@@ -5746,6 +5781,11 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
     let (mut held, mut resting) = (false, false);
     loop {
         let began = Instant::now();
+        let changed = shown.poll(began);
+        let (rate, fps) = (shown.now.rate as f32, shown.now.frames(quality.fps));
+        r.unmoved.set(!shown.now.parallax);
+        // SAFETY: only asks for a property of a window.
+        let flipped = unsafe { !GetPropW(parent, mirror.as_ptr()).is_null() };
         // SAFETY: the usual message loop and window queries of this thread.
         unsafe {
             if IsWindow(parent) == 0 {
@@ -5777,6 +5817,11 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
             jukebox = None;
         } else if jukebox.is_none() {
             jukebox = tracks.as_deref().and_then(|t| crate::jukebox::Jukebox::start(t, &output));
+            if let Some(j) = &jukebox {
+                j.level(shown.now.volume / 100.0);
+            }
+        } else if let Some(j) = jukebox.as_ref().filter(|_| changed) {
+            j.level(shown.now.volume / 100.0);
         }
         if std::mem::take(&mut resting) {
             if let Some(j) = &jukebox {
@@ -5805,19 +5850,16 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
             }
         }
         .then(|| {
-            let scale = (w as f32 / cw).max(h as f32 / ch);
-            let (x, y) = ((at.x - corner.x) as f32, (at.y - corner.y) as f32);
-            let u = ((cw - w as f32 / scale) / 2.0 + x / scale) / cw;
-            let v = ((ch - h as f32 / scale) / 2.0 + y / scale) / ch;
-            [u, v]
+            let [left, top, width, height] = lies(&shown.now, (w, h), (cw, ch));
+            let x = (at.x - corner.x) as f32;
+            let x = if flipped { w as f32 - x } else { x };
+            [(x - left) / width, ((at.y - corner.y) as f32 - top) / height]
         })
         .filter(|[u, v]| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v));
-        r.set_pointer(pointer, 1.0 / quality.fps as f32);
-        // Particle numbers grow with time and lose precision in f32 after
-        // about an hour of a busy system: start over every half hour.
-        let time = start.elapsed().as_secs_f32() % WRAP;
+        r.set_pointer(pointer, 1.0 / fps as f32);
+        let time = clock.tick(Instant::now(), rate);
         if let Some(scripts) = &r.scripts {
-            let mut input = crate::script::Input { dt: played.step(Instant::now()), screensaver, ..Default::default() };
+            let mut input = crate::script::Input { dt: played.step(Instant::now(), rate), screensaver, ..Default::default() };
             input.time = played.time as f32;
             input.mouse = pointer.map(|[x, y]| [x * r.stage.cw, (1.0 - y) * r.stage.ch]);
             // A press counts on the desktop only; its release anywhere.
@@ -5862,8 +5904,8 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
         }
         stored.write(false);
         r.frame(time);
-        r.gpu.present(&screen, r.canvas, w, h);
-        if let Some(rest) = step.checked_sub(began.elapsed()) {
+        r.gpu.present(&screen, r.canvas, w, h, lies(&shown.now, (w, h), (cw, ch)), flipped);
+        if let Some(rest) = Duration::from_secs_f32(1.0 / fps as f32).checked_sub(began.elapsed()) {
             std::thread::sleep(rest);
         }
     }
@@ -5903,7 +5945,8 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
     let spectrum = crate::audio::Spectrum::start();
     let parent = std::os::unix::process::parent_id();
     let start = std::time::Instant::now();
-    let step = std::time::Duration::from_secs_f32(1.0 / quality.fps as f32);
+    let mut shown = crate::showing::Watch::new(folder);
+    let mut clock = Clock::new(start);
     let mut px = vec![0u8; frame_len as usize];
     let mut seq = 0u64;
     let mut word = [0u8; 4];
@@ -5932,6 +5975,9 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
             _ => {}
         }
         sounds.rest(false);
+        shown.poll(began);
+        let (rate, fps) = (shown.now.rate as f32, shown.now.frames(quality.fps));
+        r.unmoved.set(!shown.now.parallax);
         file.read_exact_at(&mut word, shared::VOLUME_AT)?;
         let volume = f32::from_le_bytes(word);
         if let Some(s) = &spectrum {
@@ -5941,10 +5987,10 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         file.read_exact_at(&mut xy, shared::POINTER_AT)?;
         let (x, y) = (f32::from_le_bytes([xy[0], xy[1], xy[2], xy[3]]), f32::from_le_bytes([xy[4], xy[5], xy[6], xy[7]]));
         let mouse = (x >= 0.0 && y >= 0.0).then_some([x.min(1.0), y.min(1.0)]);
-        r.set_pointer(mouse, 1.0 / quality.fps as f32);
-        let time = start.elapsed().as_secs_f32() % WRAP;
+        r.set_pointer(mouse, 1.0 / fps as f32);
+        let time = clock.tick(std::time::Instant::now(), rate);
         if let Some(scripts) = &r.scripts {
-            let mut input = crate::script::Input { dt: played.step(std::time::Instant::now()), screensaver, ..Default::default() };
+            let mut input = crate::script::Input { dt: played.step(std::time::Instant::now(), rate), screensaver, ..Default::default() };
             input.time = played.time as f32;
             input.mouse = mouse.map(|[x, y]| [x * r.stage.cw, (1.0 - y) * r.stage.ch]);
             let mut counts = [0u32; 2];
@@ -5990,7 +6036,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         seq += 1;
         file.write_all_at(&px, shared::DATA_AT + (seq % 2) * frame_len)?;
         file.write_all_at(&seq.to_le_bytes(), shared::SEQ_AT)?;
-        if let Some(rest) = step.checked_sub(began.elapsed()) {
+        if let Some(rest) = std::time::Duration::from_secs_f32(1.0 / fps as f32).checked_sub(began.elapsed()) {
             std::thread::sleep(rest);
         }
     }
@@ -6606,20 +6652,26 @@ mod tests {
         let at = |ms: u64| start + std::time::Duration::from_millis(ms);
         let mut played = super::Played::new(start);
         // Whatever the work of a frame costs, a second is a second.
-        let all: f32 = (1..=50).map(|i| played.step(at(i * 20))).sum();
+        let all: f32 = (1..=50).map(|i| played.step(at(i * 20), 1.0)).sum();
         assert!((all - 1.0).abs() < 1e-4 && (played.time - 1.0).abs() < 1e-4, "{all}");
         // A pause does not count.
         played.pause(at(5000));
-        assert!((played.step(at(5020)) - 0.02).abs() < 1e-4);
+        assert!((played.step(at(5020), 1.0) - 0.02).abs() < 1e-4);
         assert!((played.time - 1.02).abs() < 1e-4);
         // Nor does more than a quarter of a second at once.
-        assert_eq!(played.step(at(9000)), 0.25);
+        assert_eq!(played.step(at(9000), 1.0), 0.25);
         // It goes on after a week as well.
         played.time = 604_800.0;
         (1..=50).for_each(|i| {
-            played.step(at(9000 + i * 20));
+            played.step(at(9000 + i * 20), 1.0);
         });
         assert!((played.time - 604_801.0).abs() < 1e-3);
+        // Twice as fast: two seconds in one.
+        let mut fast = super::Played::new(start);
+        assert!((fast.step(at(100), 2.0) - 0.2).abs() < 1e-4 && (fast.time - 0.2).abs() < 1e-4);
+        let mut clock = super::Clock::new(start);
+        assert!((clock.tick(at(1000), 0.5) - 0.5).abs() < 1e-4);
+        assert!((clock.tick(at(2000), 2.0) - 2.5).abs() < 1e-4);
     }
 
     #[test]

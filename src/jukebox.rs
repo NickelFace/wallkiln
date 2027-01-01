@@ -27,6 +27,8 @@ trait Deck {
     fn release(&mut self) {}
     /// How loud the left and the right channel are, each 0..1 of the layer's own volume.
     fn mix(&mut self, _left: f32, _right: f32) {}
+    /// How loud the wallpaper as a whole is to be, 0..1.
+    fn level(&mut self, _level: f64) {}
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -182,6 +184,7 @@ struct Mpv {
     /// The layer's own volume, and what the place of the sound makes of each channel.
     volume: f64,
     mix: [f32; 2],
+    level: f64,
     /// Whether it has the filter that weighs the channels.
     placed: bool,
     /// Since when a file should play: right after it was given, mpv still says that it has none.
@@ -190,7 +193,7 @@ struct Mpv {
 }
 
 impl Mpv {
-    fn start(said: &Value, output: &str, files: Vec<PathBuf>, mix: [f32; 2]) -> Result<Mpv> {
+    fn start(said: &Value, output: &str, files: Vec<PathBuf>, mix: [f32; 2], level: f64) -> Result<Mpv> {
         static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let number = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("wallkiln-sound-{}-{number}", std::process::id());
@@ -201,7 +204,7 @@ impl Mpv {
         let mut command = crate::desktop::tool("mpv");
         command
             .arg(format!("--input-ipc-server={address}"))
-            .arg(format!("--volume={:.1}", steps(volume, mix)))
+            .arg(format!("--volume={:.1}", steps(volume * level, mix)))
             .args(["--no-config", "--idle=yes", "--no-video", "--force-window=no", "--terminal=no", "--stop-screensaver=no"])
             .args(["--audio-client-name=WallKiln", "--gapless-audio=yes"]);
         // One file in a loop is played without a gap.
@@ -222,7 +225,8 @@ impl Mpv {
             .stderr(Stdio::null())
             .spawn()
             .context("cannot start mpv for the sounds of the scene")?;
-        let mut mpv = Mpv { child, pipe: None, address, files, rest: Vec::new(), volume, mix, placed, loaded: Instant::now(), seen: false };
+        let mut mpv =
+            Mpv { child, pipe: None, address, files, rest: Vec::new(), volume, mix, level, placed, loaded: Instant::now(), seen: false };
         for _ in 0..100 {
             if let Ok(pipe) = mpv.open() {
                 mpv.pipe = Some(pipe);
@@ -290,6 +294,11 @@ fn balance([left, right]: [f32; 2]) -> f32 {
 }
 
 impl Deck for Mpv {
+    fn level(&mut self, level: f64) {
+        self.level = level;
+        self.ask(json!(["set_property", "volume", steps(self.volume * level, self.mix)]));
+    }
+
     fn mix(&mut self, left: f32, right: f32) {
         let mix = [left, right];
         // Only what can be heard is told: mpv answers every time.
@@ -297,7 +306,7 @@ impl Deck for Mpv {
             return;
         }
         self.mix = mix;
-        self.ask(json!(["set_property", "volume", steps(self.volume, mix)]));
+        self.ask(json!(["set_property", "volume", steps(self.volume * self.level, mix)]));
         self.ask(json!(["af-command", "place", "balance_out", format!("{:.3}", balance(mix))]));
     }
 
@@ -338,6 +347,7 @@ struct Later {
     output: String,
     files: Vec<PathBuf>,
     mix: [f32; 2],
+    level: f64,
     mpv: Option<Mpv>,
     /// It could not be started, which is not tried again.
     failed: bool,
@@ -354,6 +364,7 @@ impl Later {
             output: output.to_owned(),
             files,
             mix: [1.0; 2],
+            level: 1.0,
             mpv: None,
             failed: false,
             #[cfg(windows)]
@@ -365,7 +376,7 @@ impl Later {
 impl Deck for Later {
     fn load(&mut self, file: usize) {
         if self.mpv.is_none() && !self.failed {
-            match Mpv::start(&self.said, &self.output, self.files.clone(), self.mix) {
+            match Mpv::start(&self.said, &self.output, self.files.clone(), self.mix, self.level) {
                 Ok(mpv) => {
                     #[cfg(windows)]
                     {
@@ -408,6 +419,13 @@ impl Deck for Later {
         }
     }
 
+    fn level(&mut self, level: f64) {
+        self.level = level;
+        if let Some(m) = &mut self.mpv {
+            m.level(level);
+        }
+    }
+
     fn mix(&mut self, left: f32, right: f32) {
         self.mix = [left, right];
         if let Some(m) = &mut self.mpv {
@@ -419,6 +437,7 @@ impl Deck for Later {
 enum Order {
     Layer(i64, String),
     Rest(bool),
+    Level(f64),
     /// Layers and how loud their left and right channels are.
     Heard(Vec<(i64, [f32; 2])>),
 }
@@ -443,6 +462,12 @@ impl Jukebox {
 
     pub fn rest(&self, rests: bool) {
         let _ = self.0.send(Order::Rest(rests));
+    }
+
+    /// How loud the wallpaper as a whole is to be, 0 to 1.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn level(&self, level: f64) {
+        let _ = self.0.send(Order::Level(level.clamp(0.0, 1.0)));
     }
 
     /// Where spatialised sounds are heard from now.
@@ -480,6 +505,7 @@ fn play(tracks: &[Value], output: &str, orders: &Receiver<Order>) {
         match orders.recv_timeout(every) {
             Ok(Order::Layer(layer, what)) => all.iter_mut().filter(|t| t.layer == Some(layer)).for_each(|t| t.command(&what)),
             Ok(Order::Rest(rests)) => all.iter_mut().for_each(|t| t.rest(rests, Instant::now())),
+            Ok(Order::Level(level)) => all.iter_mut().for_each(|t| t.deck.level(level)),
             Ok(Order::Heard(heard)) => {
                 for (layer, [left, right]) in heard {
                     all.iter_mut().filter(|t| t.layer == Some(layer)).for_each(|t| t.deck.mix(left, right));
@@ -614,7 +640,7 @@ mod tests {
         wav.resize(wav.len() + samples as usize * 2, 0);
         std::fs::write(&file, wav).unwrap();
         let said = json!({"mode": "single", "volume": 0.5});
-        if let Ok(mut mpv) = Mpv::start(&said, "null", vec![file], [1.0; 2]) {
+        if let Ok(mut mpv) = Mpv::start(&said, "null", vec![file], [1.0; 2], 1.0) {
             mpv.load(0);
             assert!(!mpv.over());
             mpv.pause(true);

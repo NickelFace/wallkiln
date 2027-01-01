@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Window
 import org.kde.plasma.plasma5support as P5Support
 import "Heard.js" as Heard
+import "Place.js" as Place
 import "Span.js" as Span
 
 Item {
@@ -55,7 +56,8 @@ Item {
         return {
             VideoUrl: own("VideoUrl"), WebUrl: own("WebUrl"), WebStamp: own("WebStamp"), LiveScene: own("LiveScene"),
             Overlay: own("Overlay"), Sound: own("Sound"), Rules: own("Rules"), Game: own("Game"), LiveOff: own("LiveOff"),
-            Span: divided ? "0" : configuration.Span, Image: own("Image"), WebProperties: own("WebProperties")
+            Span: divided ? "0" : configuration.Span, Image: own("Image"), WebProperties: own("WebProperties"),
+            Look: own("Look")
         }
     }
 
@@ -111,9 +113,41 @@ Item {
     readonly property int turned: own("Flip") === "1" ? -1 : 1
 
     readonly property string page: root.now.WebUrl
+    // How the user wants this wallpaper shown (showing.rs); empty: as usual.
+    readonly property var look: {
+        try {
+            return root.now.Look ? JSON.parse(root.now.Look) : {}
+        } catch (e) {
+            console.warn("WallKiln look:", e)
+            return {}
+        }
+    }
+    readonly property real level: look.volume ?? 1
     readonly property real volume: {
         const v = parseFloat(own("Volume"))
-        return isNaN(v) ? 1 : Math.max(0, Math.min(1, v))
+        return (isNaN(v) ? 1 : Math.max(0, Math.min(1, v))) * level
+    }
+    readonly property string align: look.align ?? "fill"
+    readonly property real shiftX: look.x ?? 0
+    readonly property real shiftY: look.y ?? 0
+    // Colours of the video, the picture or the page (grade.rs). The shader is written for OpenGL.
+    readonly property var grade: GraphicsInfo.api === GraphicsInfo.OpenGL ? look.grade ?? null : null
+
+    // Where a picture of `pw` x `ph` lies on the stage; all of it while that is not known.
+    function spot(pw, ph) {
+        const all = { x: stage.x, y: stage.y, width: stage.width, height: stage.height }
+        if ((align === "fill" && shiftX === 0 && shiftY === 0) || !(pw > 0 && ph > 0))
+            return all
+        const at = Place.place(stage.width, stage.height, pw / Screen.devicePixelRatio, ph / Screen.devicePixelRatio, align, shiftX, shiftY)
+        return { x: stage.x + at.x, y: stage.y + at.y, width: at.width, height: at.height }
+    }
+
+    Component {
+        id: coloured
+
+        Grade {
+            grade: root.grade
+        }
     }
     // One wallpaper over all monitors: as large as all of them together, of
     // which this desktop shows its part.
@@ -380,29 +414,70 @@ Item {
         paused: root.paused || root.liveShown
         volume: root.follows ? 0 : root.volume
         output: root.configuration.SoundOutput
+        rate: root.look.rate ?? 1
+        align: root.align
+        shiftX: root.shiftX
+        shiftY: root.shiftY
+        layer.enabled: root.grade !== null && root.now.LiveScene === ""
+        layer.effect: coloured
     }
 
-    Image {
-        id: picture
-
+    // A picture has no video view under it: its own black where it does not reach.
+    Item {
         anchors.fill: stage
+        clip: true
         transform: Scale {
             origin.x: root.width / 2 - stage.x
             xScale: root.turned
         }
-        source: root.now.Image
-        visible: source.toString() !== ""
-        asynchronous: true
-        fillMode: Image.PreserveAspectCrop
+        visible: picture.source.toString() !== ""
+        layer.enabled: root.grade !== null
+        layer.effect: coloured
+
+        Rectangle {
+            anchors.fill: parent
+            color: "black"
+        }
+
+        Image {
+            id: picture
+
+            readonly property var at: root.spot(implicitWidth, implicitHeight)
+            readonly property bool placed: at.width !== stage.width || at.height !== stage.height || at.x !== stage.x || at.y !== stage.y
+
+            x: at.x - stage.x
+            y: at.y - stage.y
+            width: at.width
+            height: at.height
+            source: root.now.Image
+            asynchronous: true
+            fillMode: placed ? Image.Stretch : Image.PreserveAspectCrop
+        }
+    }
+
+    // Where a live scene does not reach (fit, centre, a shift), the video under
+    // it must not show through.
+    Rectangle {
+        anchors.fill: stage
+        color: "black"
+        visible: root.liveShown && (live.x > stage.x || live.y > stage.y
+            || live.x + live.width < stage.x + stage.width || live.y + live.height < stage.y + stage.height)
     }
 
     // A scene that reacts to sound, drawn live over the video it replaces.
     Loader {
         id: live
 
-        anchors.fill: stage
+        // One of an older module does not say how large its frames are, and fills the screen.
+        readonly property size frame: item !== null && "frame" in item ? item.frame : Qt.size(0, 0)
+        readonly property var at: root.spot(frame.width, frame.height)
+
+        x: at.x
+        y: at.y
+        width: at.width
+        height: at.height
         transform: Scale {
-            origin.x: root.width / 2 - stage.x
+            origin.x: root.width / 2 - live.x
             xScale: root.turned
         }
         active: root.hasLive && !root.off && !root.restarting
@@ -416,6 +491,8 @@ Item {
             item.program = Qt.binding(() => root.own("LiveProgram"))
             item.folder = Qt.binding(() => root.now.LiveScene)
             item.paused = Qt.binding(() => root.paused)
+            if ("stretched" in item)
+                item.stretched = Qt.binding(() => root.align === "stretch")
             // One built for an older WallKiln has no such property, and every sound plays here.
             if ("soundVolume" in item)
                 item.soundVolume = Qt.binding(() => sounds.item && !root.follows ? root.volume : 0)
@@ -446,10 +523,14 @@ Item {
         }
     }
 
+    // The clock lies where the video does.
     ClockOverlay {
-        anchors.fill: stage
+        x: stage.x + video.spot.x
+        y: stage.y + video.spot.y
+        width: video.spot.width
+        height: video.spot.height
         transform: Scale {
-            origin.x: root.width / 2 - stage.x
+            origin.x: root.width / 2 - stage.x - video.spot.x
             xScale: root.turned
         }
         // A live scene draws its clocks itself.
@@ -494,6 +575,8 @@ Item {
         }
         active: false
         source: root.webInside ? "WebView.qml" : "WebRemote.qml"
+        layer.enabled: root.grade !== null && root.page !== ""
+        layer.effect: coloured
 
         function inside(why) {
             console.warn("WallKiln web:", why, "- the page runs inside Plasma")
@@ -527,6 +610,8 @@ Item {
             item.paused = Qt.binding(() => root.paused)
             // As on Windows: the page is heard while sound is on in WallKiln.
             item.muted = Qt.binding(() => root.unheard)
+            item.volume = Qt.binding(() => root.level)
+            item.fps = Qt.binding(() => root.look.fps ?? 0)
             item.leads = Qt.binding(() => root.leads)
         }
     }
