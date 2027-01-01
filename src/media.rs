@@ -181,7 +181,7 @@ fn cover(address: &str) -> Option<RgbaImage> {
         let cache = dirs::cache_dir()?.join("wallkiln").join("covers");
         return config.covers_online.then(|| fetched(address, &cache, download))?;
     }
-    picture(&std::fs::read(unescape(address.strip_prefix("file://")?)).ok()?)
+    picture(&std::fs::read(crate::web::unescape(address.strip_prefix("file://")?)).ok()?)
 }
 
 /// The cover at `address` from the cache, or else as `get` brings it.
@@ -249,19 +249,6 @@ fn picture(data: &[u8]) -> Option<RgbaImage> {
     reader.limits(limits);
     let picture = reader.decode().ok()?;
     Some(if picture.width().max(picture.height()) > COVER { picture.thumbnail(COVER, COVER).to_rgba8() } else { picture.to_rgba8() })
-}
-
-/// `%20` and the like in a file address.
-pub(crate) fn unescape(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let code = (bytes[i] == b'%').then(|| path.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
-        out.push(code.unwrap_or(bytes[i]));
-        i += if code.is_some() { 3 } else { 1 };
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The three colours a cover has most of, coarsely counted.

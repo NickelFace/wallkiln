@@ -224,6 +224,19 @@ pub fn add_preset_files(preset: &Path, page: &Path, root: &Path, internet: bool)
 pub const SECOND: &str = "~";
 const COPIES: u32 = 6;
 
+/// `%20` and the like in a file address.
+pub fn unescape(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let code = (bytes[i] == b'%').then(|| path.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(code.unwrap_or(bytes[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// The folder name of the first copy, for a folder that may be another copy.
 pub fn first_copy(name: &str) -> &str {
     match name.rsplit_once(SECOND) {

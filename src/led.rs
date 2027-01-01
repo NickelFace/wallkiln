@@ -285,7 +285,7 @@ pub fn left_alone(off: &[PathBuf], path: &Path) -> bool {
 /// The same for a page by its address. Plasma shows a copy of it, in a folder
 /// `…/wallkiln/web/<name of the wallpaper's folder>` (`web::prepare`).
 fn page_left_alone(off: &[PathBuf], address: &str) -> bool {
-    let address = crate::media::unescape(address.split(['?', '#']).next().unwrap_or(""));
+    let address = crate::web::unescape(address.split(['?', '#']).next().unwrap_or(""));
     let copy = address.split_once("/wallkiln/web/").and_then(|(_, rest)| rest.split('/').next());
     match copy {
         Some(copy) => off.iter().any(|o| o.file_name().is_some_and(|n| n.to_str() == Some(crate::web::first_copy(copy)))),
