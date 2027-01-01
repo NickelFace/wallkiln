@@ -344,6 +344,8 @@ const SCENE: &[&str] = &[
     "bloomstrength",
     "bloomthreshold",
     "bloomtint",
+    "perspectiveoverridefov",
+    "transparentsorting",
     "clearcolor",
     "ambientcolor",
     "skylightcolor",

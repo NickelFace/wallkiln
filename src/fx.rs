@@ -54,11 +54,13 @@ pub struct Depth {
     pub cull: bool,
     /// Drawn in a mirror, which turns the winding around once more.
     pub mirror: bool,
+    /// Only its depth counts (`colorwrite`).
+    pub unseen: bool,
 }
 
 impl Depth {
     /// For flat pictures: no depth buffer, both sides seen.
-    pub const NONE: Depth = Depth { test: false, write: false, cull: false, mirror: false };
+    pub const NONE: Depth = Depth { test: false, write: false, cull: false, mirror: false, unseen: false };
 }
 
 /// Vertex attributes after position (0) and texture coordinates (1).
@@ -82,11 +84,81 @@ pub struct Target {
     pub tex: Tex,
 }
 
-#[derive(Clone, Copy)]
+/// How what is drawn meets what is there. The sums of all but the first three were measured in Wallpaper Engine.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Blend {
     Replace,
     Alpha,
     Additive,
+    Screen,
+    Multiply,
+    Subtractive,
+    Exclusion,
+    Lighten,
+    Darken,
+    Modulate2x,
+    NegativeTint,
+    InverseMultiply,
+    ModulatedAdditive,
+}
+
+impl Blend {
+    /// By the name a material gives it (`blending`). What is solid but for its holes (`alphatocoverage`) has no smooth
+    /// edges here: they are cut at half opacity, as the shaders of Wallpaper Engine do it themselves without several
+    /// samples a pixel.
+    pub fn named(name: Option<&str>) -> Blend {
+        match name {
+            Some("translucent") => Blend::Alpha,
+            Some("additive") => Blend::Additive,
+            Some("screen") => Blend::Screen,
+            Some("multiply") => Blend::Multiply,
+            Some("subtractive") => Blend::Subtractive,
+            Some("exclusion") => Blend::Exclusion,
+            Some("lighten") => Blend::Lighten,
+            Some("darken") => Blend::Darken,
+            Some("modulate2x") => Blend::Modulate2x,
+            Some("negativetint") => Blend::NegativeTint,
+            Some("inversemultiply") => Blend::InverseMultiply,
+            Some("modulatedadditive") => Blend::ModulatedAdditive,
+            _ => Blend::Replace,
+        }
+    }
+
+    /// What newer shaders do to their colour for it (`NATIVEBLENDPREP`): 1 light in fog gets weaker, 3 the colour is
+    /// multiplied by the opacity, 4 it also goes to the middle grey that changes nothing.
+    pub fn prepared(self) -> i64 {
+        match self {
+            Blend::Additive => 1,
+            Blend::Modulate2x => 4,
+            Blend::Screen
+            | Blend::Multiply
+            | Blend::Exclusion
+            | Blend::NegativeTint
+            | Blend::InverseMultiply
+            | Blend::ModulatedAdditive => 3,
+            _ => 0,
+        }
+    }
+
+    /// The factors of what is drawn and of what is there, and the sum. The opacity of the target stays as it was.
+    fn sum(self) -> (u32, u32, u32) {
+        use glow::*;
+        match self {
+            Blend::Replace => (ONE, ZERO, FUNC_ADD),
+            Blend::Alpha => (SRC_ALPHA, ONE_MINUS_SRC_ALPHA, FUNC_ADD),
+            Blend::Additive => (SRC_ALPHA, ONE, FUNC_ADD),
+            Blend::Screen => (ONE, ONE_MINUS_SRC_COLOR, FUNC_ADD),
+            Blend::Multiply => (DST_COLOR, ONE_MINUS_SRC_ALPHA, FUNC_ADD),
+            Blend::Subtractive => (SRC_ALPHA, ONE, FUNC_REVERSE_SUBTRACT),
+            Blend::Exclusion => (ONE_MINUS_DST_COLOR, ONE_MINUS_SRC_COLOR, FUNC_ADD),
+            Blend::Lighten => (ONE, ONE, MAX),
+            Blend::Darken => (ONE, ONE, MIN),
+            Blend::Modulate2x => (DST_COLOR, SRC_COLOR, FUNC_ADD),
+            Blend::NegativeTint => (ONE_MINUS_DST_COLOR, ONE_MINUS_SRC_ALPHA, FUNC_ADD),
+            Blend::InverseMultiply => (ZERO, ONE_MINUS_SRC_COLOR, FUNC_ADD),
+            Blend::ModulatedAdditive => (DST_COLOR, ONE, FUNC_ADD),
+        }
+    }
 }
 
 /// An OpenGL context without a window, current on this thread.
@@ -493,7 +565,8 @@ impl Gpu {
         unsafe {
             if depth.test {
                 gl.enable(glow::DEPTH_TEST);
-                gl.depth_func(glow::LEQUAL);
+                // Of two things at one place the first stays, as in Wallpaper Engine.
+                gl.depth_func(glow::LESS);
             }
             gl.depth_mask(depth.write);
             if depth.cull {
@@ -502,9 +575,15 @@ impl Gpu {
                 gl.front_face(if depth.mirror { glow::CCW } else { glow::CW });
                 gl.cull_face(glow::BACK);
             }
+            if depth.unseen {
+                gl.color_mask(false, false, false, false);
+            }
             gl.bind_vertex_array(Some(mesh.vao));
             gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_INT, 0);
             gl.bind_vertex_array(Some(self.quad));
+            if depth.unseen {
+                gl.color_mask(true, true, true, true);
+            }
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
             gl.depth_mask(true);
@@ -596,6 +675,28 @@ impl Gpu {
         Ok(())
     }
 
+    /// Copy how far things are in `from` into a target of `depth_target` as large.
+    pub fn copy_depth(&self, from: Target, to: Target) {
+        let (w, h) = (to.tex.w as i32, to.tex.h as i32);
+        // SAFETY: both framebuffers belong to this context.
+        unsafe {
+            self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(from.fbo));
+            self.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(to.fbo));
+            self.gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, glow::DEPTH_BUFFER_BIT, glow::NEAREST);
+        }
+    }
+
+    /// Let a picture end at its edges instead of beginning anew.
+    pub fn clamp(&self, t: Tex) {
+        // SAFETY: t is a valid texture of this context.
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(t.id));
+            for side in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                self.gl.tex_parameter_i32(glow::TEXTURE_2D, side, glow::CLAMP_TO_EDGE as i32);
+            }
+        }
+    }
+
     pub fn clear_depth(&self, target: Target) {
         // SAFETY: the framebuffer belongs to this context.
         unsafe {
@@ -624,11 +725,14 @@ impl Gpu {
                 Blend::Replace => gl.disable(glow::BLEND),
                 Blend::Alpha => {
                     gl.enable(glow::BLEND);
+                    gl.blend_equation(glow::FUNC_ADD);
                     gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
                 }
-                Blend::Additive => {
+                other => {
+                    let (source, there, sum) = other.sum();
                     gl.enable(glow::BLEND);
-                    gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE, glow::ZERO, glow::ONE);
+                    gl.blend_equation_separate(sum, glow::FUNC_ADD);
+                    gl.blend_func_separate(source, there, glow::ZERO, glow::ONE);
                 }
             }
         }

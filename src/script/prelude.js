@@ -697,6 +697,7 @@
         verticalalign: (v) => (typeof v === "string" ? v : undefined),
         volume: (v) => (Number.isFinite(v) ? +v : undefined),
         solid: (v) => (typeof v === "boolean" ? v : undefined),
+        sortorder: (v) => (Number.isFinite(v) ? +v : undefined),
         // Curves it follows or lies along.
         pathfollow: (v) => (typeof v === "boolean" ? v : undefined),
         pathalign: (v) => (typeof v === "boolean" ? v : undefined),
@@ -708,7 +709,7 @@
     const DEFAULTS = { pathfollow: false, pathalign: false, pathprogress: 0, pathdeform: false, pathdeformmode: 0, pathdeformorientation: 0,
         pathdeformprogress: 0, pathdeformwidth: 0, pathdeformlength: 0, pathdeformfeather: 0,
         visible: true, alpha: 1, brightness: 1, pointsize: 32, colorBlendMode: 0, text: "", font: "",
-        alignment: "center", horizontalalign: "center", verticalalign: "center", volume: 1, solid: true };
+        alignment: "center", horizontalalign: "center", verticalalign: "center", volume: 1, solid: true, sortorder: 0 };
 
     // What only texts have. The usual values are those of `text::Looks`.
     const flag = (v) => (typeof v === "boolean" ? v : undefined);
@@ -1459,7 +1460,7 @@
     const SETTINGS = {
         bloom: false, bloomstrength: 2, bloomthreshold: 0.65, bloomtint: "1 1 1",
         clearcolor: "0 0 0", ambientcolor: "0.3 0.3 0.3", skylightcolor: "0.3 0.3 0.3",
-        fov: 50, nearz: 0.01, farz: 10000, camerafade: false,
+        fov: 50, perspectiveoverridefov: 95, transparentsorting: false, nearz: 0.01, farz: 10000, camerafade: false,
         ...Object.fromEntries(["fogdistance", "fogheight"].flatMap((k) => [[k, false], [`${k}color`, "0.5 0.5 0.5"],
             [`${k}start`, 0], [`${k}end`, 100], [`${k}startdensity`, 0], [`${k}enddensity`, 1]])),
         camerashake: false, camerashakespeed: 3, camerashakeamplitude: 0.5, camerashakeroughness: 1,

@@ -129,11 +129,26 @@ moment and change its speed, and do the same with GIFs. The sound of such a vide
 
 Models with their materials, normal maps, metal and roughness, reflections in the floor, and a camera with perspective. Their bones do not move.
 
+After 0.27.0 materials of models, pictures and particles do more, as it was measured in Wallpaper Engine:
+
+- All of its blending modes: besides the usual ones also screen, multiply, subtractive, exclusion, lighten, darken, modulate 2x, negative tint, inverse
+  multiply, modulated additive, and alpha to coverage (holes with a hard edge at half opacity). What is solid (`normal`) does not ask how opaque its
+  picture is. A material can also leave only its depth (`colorwrite`).
+- `transparentsorting` of a 3D scene: first everything solid, then see-through things by their `sortorder` and from far to near. Without it
+  everything is drawn in the order of the scene.
+- Soft edges where particles or models with `generic4` touch something (`SOFTBLENDING`), fur made of shells, pictures of other layers on a model, and
+  pictures that end at their edges.
+- See-through models throw shadows when their material asks for it (`castshadowalphatocoverage`).
+
+In a flat scene a model or picture with `perspective` is seen from a point in front of the middle, by `perspectiveoverridefov`, or 95 degrees when the
+scene does not say. A picture without it that is turned out of the plane only gets narrower.
+
 ### Light, shadows and fog
 
 Since 0.22.0, for models with Wallpaper Engine's newer shaders (`generic4` and its kin):
 
-- Up to 32 lamps: bulbs, spotlights with a soft edge, tubes and suns.
+- Bulbs, spotlights with a soft edge, tubes and suns. Up to 64 of them light one thing. If a scene has more, those that reach it count, and of them
+  those nearest to the camera. Until 0.27.0 a scene had its first 32.
 - Shadows of bulbs, spotlights and suns. Tubes cast none, in Wallpaper Engine neither. There is room for 16 shadow pictures: a bulb takes six, a
   sun three, a spotlight one. Lamps that find no room shine without shadows.
 - Fog by distance and by height.
@@ -222,6 +237,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Events of animations | That every script of the layer hears them; that frames skipped by a script are silent |
 | Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles; that particles which only came out of a path stay behind when it moves; that models hide what is bent along a path in a 3D scene; what an automatic end does next to a point that is not automatic, and letters on a closed path. Place, length, soft edge and shape were compared with Wallpaper Engine under Proton on scenes of our own |
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
+| Materials | Which lamps are left out when more than 64 reach one thing: Wallpaper Engine drew 200 on one wall. That a picture turned by a script, and not in the file, stays flat |
 | Camera fade | One second each way |
 | Cameras that are layers | How a scene stores them and their paths; that they look along -z; that the front one is used when several are shown; that in a flat scene the place 0 0 shows the whole scene |
 | Lamps, shadows, fog | Values that a file leaves out, how soft shadows are on Ultra, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes. Where lamps shine, their kinds on models, and the pictures they throw were compared with frames of Wallpaper Engine under Proton on scenes of our own. Not compared: which lamps the fluid sees |
