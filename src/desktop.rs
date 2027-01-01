@@ -141,8 +141,35 @@ fn open_window_with(args: &[&str]) {
     }
 }
 
+/// Whether this tray is the first since the user logged in: started by the session, not by the window.
 #[cfg(target_os = "linux")]
-struct Tray;
+fn first_since_login() -> bool {
+    // The folder lasts as long as the session.
+    let first = std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|runtime| {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(Path::new(&runtime).join("wallkiln-session")).is_ok()
+    });
+    first && std::env::var_os(TRAY_FROM_WINDOW).is_none()
+}
+
+#[cfg(target_os = "linux")]
+struct Tray {
+    menu: crate::traymenu::Menu,
+}
+
+/// A submenu to choose a playlist: for all screens (`None`) or for one.
+#[cfg(target_os = "linux")]
+fn lists_of(menu: &crate::traymenu::Menu, screen: Option<u32>, current: Option<&String>) -> Vec<ksni::MenuItem<Tray>> {
+    use ksni::menu::CheckmarkItem;
+    menu.lists
+        .iter()
+        .map(|name| {
+            let (label, checked) = (crate::playlist::label(name).replace('_', "__"), current == Some(name));
+            let name = name.clone();
+            let activate = Box::new(move |_: &mut Tray| crate::traymenu::open_list(name.clone(), screen));
+            CheckmarkItem { label, checked, activate, ..Default::default() }.into()
+        })
+        .collect()
+}
 
 #[cfg(target_os = "linux")]
 impl ksni::Tray for Tray {
@@ -177,7 +204,7 @@ impl ksni::Tray for Tray {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::{MenuItem, StandardItem};
+        use ksni::menu::{CheckmarkItem, MenuItem, StandardItem, SubMenu};
         let mut items = vec![
             StandardItem { label: t!("Open WallKiln").into(), activate: Box::new(|_| open_window()), ..Default::default() }.into(),
             StandardItem {
@@ -215,6 +242,39 @@ impl ksni::Tray for Tray {
             }
             .into(),
         ];
+        let menu = &self.menu;
+        let mut more: Vec<MenuItem<Self>> = Vec::new();
+        if menu.lists.len() > 1 {
+            let mut lists = lists_of(menu, None, menu.all.as_ref());
+            if !menu.screens.is_empty() {
+                lists.push(MenuItem::Separator);
+                for (n, current) in &menu.screens {
+                    let label = tf!("Display {n}", n = n + 1);
+                    lists.push(SubMenu { label, submenu: lists_of(menu, Some(*n), Some(current)), ..Default::default() }.into());
+                }
+            }
+            more.push(SubMenu { label: t!("Playlists").into(), submenu: lists, ..Default::default() }.into());
+        }
+        if !menu.recent.is_empty() {
+            let recent = menu.recent.iter().map(|(path, title)| {
+                let path = path.clone();
+                let activate = Box::new(move |_: &mut Self| crate::traymenu::apply(&path));
+                StandardItem { label: title.replace('_', "__"), activate, ..Default::default() }.into()
+            });
+            more.push(SubMenu { label: t!("Recent wallpapers").into(), submenu: recent.collect(), ..Default::default() }.into());
+        }
+        more.push(
+            CheckmarkItem {
+                label: t!("Wallpaper sound").into(),
+                checked: menu.sound,
+                activate: Box::new(|_| crate::traymenu::switch_sound()),
+                ..Default::default()
+            }
+            .into(),
+        );
+        // Before the line above Quit.
+        let at = items.len() - 2;
+        items.splice(at..at, more);
         if let Some(program) = crate::programs::pausing() {
             // Why they stand still, although nobody paused them here.
             let label = tf!("Paused while {program} runs", program = program);
@@ -235,7 +295,8 @@ pub fn run_tray() -> Result<()> {
     if let Err(e) = install_launcher() {
         log::warn!("no Start menu shortcut: {e:#}");
     }
-    std::thread::spawn(crate::playlist::watch);
+    let login = std::env::var_os(TRAY_FROM_WINDOW).is_none();
+    std::thread::spawn(move || crate::playlist::watch(login));
     std::thread::spawn(|| crate::programs::watch(|| {}));
     crate::win::run_host()
 }
@@ -246,15 +307,40 @@ pub fn run_tray() -> Result<()> {
     crate::gui::take_over("wallkiln-tray.sock");
     install_launcher()?;
     // At login the panel may not be ready yet; wait for it.
-    let tray = Tray.assume_sni_available(true).spawn().context("creating the tray icon")?;
+    let login = first_since_login();
+    let tray = Tray { menu: crate::traymenu::read(&[]) };
+    let tray = tray.assume_sni_available(true).spawn().context("creating the tray icon")?;
+    let shown = tray.clone();
+    std::thread::spawn(move || refresh(shown));
     std::thread::spawn(watch_for_updates);
     std::thread::spawn(crate::saver::watch);
-    std::thread::spawn(crate::playlist::watch);
+    std::thread::spawn(move || crate::playlist::watch(login));
     // The menu says which program the wallpapers are paused for.
     crate::programs::watch(move || {
         tray.update(|_| {});
     });
     Ok(())
+}
+
+/// Keep the menu as the settings are: they change in the window and on the command line too.
+#[cfg(target_os = "linux")]
+fn refresh(tray: ksni::blocking::Handle<Tray>) {
+    let mut screens = Vec::new();
+    let mut last = crate::traymenu::Menu::default();
+    for round in 0u32.. {
+        // The desktop is asked for its screens less often.
+        if round % 20 == 0 {
+            screens = crate::traymenu::screens();
+        }
+        let menu = crate::traymenu::read(&screens);
+        if menu != last {
+            last = menu.clone();
+            if tray.update(|t| t.menu = menu).is_none() {
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
 }
 
 /// While the tray runs: look for a newer WallKiln a minute after it starts and

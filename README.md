@@ -73,6 +73,8 @@ anything on the computer. The library shows them as not supported.
 
 The desktop widget is a part of Plasma, so there is none on Windows.
 
+A wallpaper cannot be shown in a window of its own, for recording it (Wallpaper Engine's "Play in window").
+
 `wallkiln check <folder>` says which of these a scene needs, apart from the lights.
 
 ## Install

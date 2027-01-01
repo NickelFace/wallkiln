@@ -25,6 +25,7 @@ mod check;
 mod clock;
 mod compose;
 mod config;
+mod control;
 mod daynight;
 mod desktop;
 mod doctor;
@@ -83,6 +84,7 @@ mod system;
 mod tex;
 mod text;
 mod transition;
+mod traymenu;
 mod update;
 mod video_cache;
 mod we;
@@ -371,6 +373,15 @@ enum Command {
         screen: Option<u32>,
     },
 
+    /// Take a playlist and show it; without a name, list them.
+    Playlist {
+        /// Its name; "main" for the one without.
+        name: Option<String>,
+        /// Only on this screen, counted from 0; otherwise on every screen.
+        #[arg(long)]
+        screen: Option<u32>,
+    },
+
     /// Divide a screen into parts, each with a wallpaper of its own (Plasma only).
     #[cfg(target_os = "linux")]
     Split {
@@ -379,6 +390,29 @@ enum Command {
         /// Plasma screen number, starting at 0
         #[arg(long, default_value_t = 0)]
         screen: u32,
+    },
+
+    /// Read and change the settings of a wallpaper.
+    Property {
+        #[command(subcommand)]
+        action: control::Property,
+    },
+
+    /// Say which wallpaper every screen shows.
+    Current {
+        /// As JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Put back a profile kept in the window (Displays): which wallpaper was on which screen. Without a name: list them.
+    Profile { name: Option<String> },
+
+    /// Take the wallpapers off and put back what the desktop showed before.
+    Stop {
+        /// Only on this screen, counted from 0
+        #[arg(long)]
+        screen: Option<u32>,
     },
 
     /// Show the tray icon.
@@ -415,6 +449,11 @@ fn main() -> Result<()> {
 
     match cli.command {
         Command::Run { path, screen, part, span, allow_internet } => {
+            // Applied by hand: no playlist has its own values for it any more.
+            if std::env::var_os(playlist::FROM_PLAYLIST).is_none() {
+                we::set_playlist_values(&path, None);
+            }
+            std::env::remove_var(playlist::FROM_PLAYLIST);
             plasma::set_chosen(&path);
             if span {
                 plasma::span_screens();
@@ -434,6 +473,7 @@ fn main() -> Result<()> {
             } else {
                 anyhow::bail!("{} is neither a wallpaper folder with project.json nor a video", path.display());
             }
+            playlist::remember(&path);
         }
 
         #[cfg(windows)]
@@ -659,6 +699,20 @@ fn main() -> Result<()> {
             }
         }
 
+        Command::Playlist { name: Some(name), screen } => {
+            for wallpaper in playlist::open(&name, screen)? {
+                println!("{}", wallpaper.display());
+            }
+        }
+        Command::Playlist { name: None, .. } => {
+            let config = config::Config::load(&config::Config::system_path())?;
+            for list in std::iter::once(&config.playlist).chain(&config.playlists) {
+                let used = config.active_playlist == list.name || config.screen_playlists.values().any(|n| *n == list.name);
+                let mark = if used { "*" } else { " " };
+                println!("{mark} {} ({})", playlist::label(&list.name), list.wallpapers.len());
+            }
+        }
+
         #[cfg(target_os = "linux")]
         Command::Split { grid, screen } => {
             let wanted = place::Grid::read(&grid);
@@ -668,6 +722,11 @@ fn main() -> Result<()> {
             );
             plasma::split(screen, wanted)?;
         }
+
+        Command::Property { action } => control::property(action)?,
+        Command::Current { json } => control::current(json)?,
+        Command::Profile { name } => gui::profile(name.as_deref())?,
+        Command::Stop { screen } => control::stop(screen)?,
 
         Command::Tray => desktop::run_tray()?,
 

@@ -23,14 +23,17 @@ mod assistants;
 mod daynight;
 mod discover;
 mod displays;
+pub(crate) use displays::profile;
 #[cfg(target_os = "linux")]
 mod dnd_wayland;
 mod dropped;
 mod lights;
 mod online;
+mod playlists;
 mod programs;
 mod progress;
 pub mod properties;
+mod rich;
 mod shelves;
 mod showing;
 mod storage;
@@ -255,6 +258,9 @@ pub struct WallkilnApp {
     playlist: Vec<PathBuf>,
     /// Those for the night.
     night_playlist: Vec<PathBuf>,
+    /// The named playlists and their wallpapers.
+    named_lists: Vec<(String, Vec<PathBuf>)>,
+    lists_window: playlists::Window,
     add_folder_buf: String,        // text field for Add Folder
     daemon_process: Option<Child>, // child `wallkiln run` process
     applying: progress::Progress,  // of the scene that process renders, if it does
@@ -359,6 +365,8 @@ impl WallkilnApp {
             running: Vec::new(),
             playlist: Vec::new(),
             night_playlist: Vec::new(),
+            named_lists: Vec::new(),
+            lists_window: Default::default(),
             add_folder_buf: String::new(),
             daemon_process: None,
             applying: Default::default(),
@@ -407,8 +415,7 @@ impl WallkilnApp {
             hovered: None,
             state: state.clone(),
         };
-        let lists = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().playlist;
-        (app.playlist, app.night_playlist) = (lists.wallpapers, lists.night);
+        app.read_lists();
         // The screen chosen last time; Screen 1 at first or when that screen is gone.
         if app.places.len() > 1 {
             let saved = state.target_screen.as_deref();
@@ -985,6 +992,7 @@ impl WallkilnApp {
                 }
                 Err(e) => self.status_msg = tf!("Failed: {e}", e = format!("{e:#}")),
             },
+            Picked::Named(n) => self.toggle_named(n, &path),
             Picked::Lights => self.toggle_lights(&path),
             Picked::Remove => self.remove_selected(),
         }
@@ -1568,6 +1576,7 @@ impl WallkilnApp {
                     self.lists_of(idx),
                     self.has_night(),
                     self.lights_of(idx, ui),
+                    &self.named_of(idx),
                     &mut more,
                 ) {
                     picked_in_menu = Some((idx, picked));
@@ -1828,6 +1837,7 @@ impl WallkilnApp {
                             self.lists_of(idx),
                             self.has_night(),
                             self.lights_of(idx, ui),
+                            &self.named_of(idx),
                             &mut more,
                         ) {
                             picked_in_menu = Some((idx, picked));
@@ -2006,6 +2016,9 @@ impl WallkilnApp {
                         );
                         ui.checkbox(&mut self.state.settings.playlist_shuffle, t!("Shuffle"));
                         ui.label(egui::RichText::new(tf!("{n} in the playlist", n = self.playlist.len())).weak());
+                        if ui.button(t!("Playlists and schedule…")).clicked() {
+                            self.lists_window.open = true;
+                        }
                     });
                     ui.end_row();
 
@@ -2258,6 +2271,7 @@ impl eframe::App for WallkilnApp {
 
         // Settings modal
         self.draw_settings(ctx);
+        self.draw_playlists(ctx);
         self.draw_confirm_remove(ctx);
         self.draw_confirm_remove_many(ctx);
         self.draw_shelf_dialogs(ctx);
@@ -2562,6 +2576,8 @@ enum Pick {
     Folder,
     OpenWallpaper,
     OpenPicture,
+    /// A picture, a GIF or a video for a texture of a scene.
+    OpenTexture,
     OpenFile,
     SaveZip,
 }
@@ -2572,6 +2588,8 @@ const WALLPAPER_FILES: [&str; 15] =
 /// Ask for a file or folder. An empty answer means the user cancelled;
 /// `Err` that there is no dialog.
 const PICTURE_FILES: [&str; 5] = ["png", "jpg", "jpeg", "bmp", "webp"];
+/// What moves and can be a texture too (`film.rs`).
+const MOVING_FILES: [&str; 6] = ["gif", "mp4", "webm", "mkv", "mov", "avi"];
 
 #[cfg(target_os = "linux")]
 fn ask_path(title: &str, pick: Pick, start: &Path) -> Result<String, ()> {
@@ -2588,6 +2606,10 @@ fn ask_path(title: &str, pick: Pick, start: &Path) -> Result<String, ()> {
             let patterns: Vec<String> = PICTURE_FILES.iter().map(|e| format!("*.{e}")).collect();
             dialog.arg("--getopenfilename").arg(start).arg(format!("Pictures ({})", patterns.join(" ")))
         }
+        Pick::OpenTexture => {
+            let patterns: Vec<String> = PICTURE_FILES.iter().chain(&MOVING_FILES).map(|e| format!("*.{e}")).collect();
+            dialog.arg("--getopenfilename").arg(start).arg(format!("Pictures and videos ({})", patterns.join(" ")))
+        }
         Pick::OpenFile => dialog.arg("--getopenfilename").arg(start),
     };
     match dialog.output() {
@@ -2603,6 +2625,10 @@ fn ask_path(title: &str, pick: Pick, start: &Path) -> Result<String, ()> {
         Pick::Folder => dialog.set_directory(start).pick_folder(),
         Pick::OpenWallpaper => dialog.set_directory(start).add_filter(t!("Wallpapers"), &WALLPAPER_FILES).pick_file(),
         Pick::OpenPicture => dialog.set_directory(start).add_filter(t!("Pictures"), &PICTURE_FILES).pick_file(),
+        Pick::OpenTexture => {
+            let all: Vec<&str> = PICTURE_FILES.iter().chain(&MOVING_FILES).copied().collect();
+            dialog.set_directory(start).add_filter(t!("Pictures"), &all).pick_file()
+        }
         Pick::OpenFile => dialog.set_directory(start).pick_file(),
         Pick::SaveZip => {
             let dialog = dialog.add_filter("ZIP archive", &["zip"]);
@@ -2808,6 +2834,16 @@ pub fn listed() -> Vec<crate::mcp::Listed> {
 
 fn gui_state_path() -> PathBuf {
     dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("wallkiln").join("gui.json")
+}
+
+/// The name of a wallpaper as the window has it: the user's, its own, or that of its file.
+pub fn title_of(wallpaper: &Path) -> String {
+    if let Some(name) = load_gui_state().names.get(wallpaper) {
+        return name.clone();
+    }
+    let title = crate::library::read_project(wallpaper).ok().and_then(|p| p["title"].as_str().map(str::to_owned));
+    let file = || wallpaper.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    title.filter(|t| !t.trim().is_empty()).unwrap_or_else(file)
 }
 
 /// What was applied last: it comes back at the next login.
@@ -3117,12 +3153,14 @@ enum Picked {
     NightPlaylist,
     /// Whether it colours the lights.
     Lights,
+    /// The same with a named one, by its number.
+    Named(usize),
     Remove,
 }
 
 /// The menu the right button opens on a wallpaper, and what was picked in it.
 /// `lists` says whether it is in the playlist and in the one for the night, `night` whether there is one,
-/// `lights` whether it colours the lights while those follow wallpapers.
+/// `lights` whether it colours the lights while those follow wallpapers, `named` the further playlists.
 /// `more` adds the lines of the favourites and folders.
 fn entry_menu(
     response: &egui::Response,
@@ -3130,6 +3168,7 @@ fn entry_menu(
     lists: [bool; 2],
     night: bool,
     lights: Option<bool>,
+    named: &[(String, bool)],
     more: &mut dyn FnMut(&mut egui::Ui),
 ) -> Option<Picked> {
     let mut picked = None;
@@ -3154,6 +3193,16 @@ fn entry_menu(
                 picked = Some(line);
                 ui.close_menu();
             }
+        }
+        if !named.is_empty() {
+            ui.menu_button(t!("Playlists"), |ui| {
+                for (n, (name, mut inside)) in named.iter().cloned().enumerate() {
+                    if ui.checkbox(&mut inside, name).changed() {
+                        picked = Some(Picked::Named(n));
+                        ui.close_menu();
+                    }
+                }
+            });
         }
         ui.separator();
         more(ui);

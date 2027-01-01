@@ -38,7 +38,7 @@ env_logger  = "0.11"
 
 # ── Screenshot / PNG ─────────────────────────────────────────────────────────
 # Pure-Rust PNG encoder — no C headers needed.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 
 # Lets us safely cast plain-data vertex arrays to raw bytes for GPU upload.
 bytemuck = { version = "1", features = ["derive"] }

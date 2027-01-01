@@ -46,6 +46,15 @@ An archive or folder may have up to 4 GB and 20,000 files.
 The panel on the right shows what a wallpaper lets you change: switches, sliders, colours, texts, files. A change is seen
 on the desktop at once, except in rendered scenes, which are rendered again. **Reset** brings the original values back. Only what you changed is kept.
 
+The panel is laid out as its author made it for Wallpaper Engine: groups that fold (closed until you open them), titles, lines, pictures and
+notes in coloured boxes. A link in it asks first and shows its address, then opens in your browser. Pictures that a text loads from the
+internet are not fetched.
+
+**Save preset…** keeps the present values under a name of your own, for this wallpaper; pick the name in the list to bring them back, and
+**Delete preset** forgets it.
+
+A setting that is a picture in a scene also takes a video or an animated GIF, which then moves in the scene (without sound).
+
 ## How a wallpaper is shown
 
 **Display**, in the panel on the right, says how the picked wallpaper is shown: fill, fit, stretch or centre and a shift, its volume, the speed of a
@@ -117,6 +126,29 @@ sunrise and sunset, or the light or dark theme of the system. Then right click w
 **Add to night playlist**. When the day or the night begins, its wallpapers come at once, also when **Change the wallpaper** is
 set to **Never**. For the sun WallKiln takes the city of your time zone, or the latitude and longitude you enter. It does not
 ask the internet. On Windows enter them yourself: until then the day is from 07:00 to 19:00.
+
+### Several playlists and a schedule
+
+**Settings → Playlists and schedule…** keeps further playlists with names of their own. Make one, then add wallpapers with
+**Add** for the one selected in the library, or with a right click and **Playlists**. **Show on** puts a playlist on all screens
+or on one, so each screen can have its own. The same from the tray's **Playlists**, or with `wallkiln playlist Work`
+(`--screen 1` for the second screen, `wallkiln playlist main` to go back, `wallkiln playlist` to list them).
+
+Every playlist has its own time and order, and may:
+
+- **Always start with the first wallpaper** when it is opened and after logging in;
+- treat the first wallpaper as an **introduction**, shown at the start only;
+- **change at login** (this needs **Start at login**, as do the two above after logging in);
+- **change when a video has played to its end**, instead of after the minutes (screens on one playlist change together,
+  after the longest of their videos);
+- give a wallpaper a time of its own, and with **Keep its settings** the values its settings have now.
+
+The **schedule** shows a wallpaper or a playlist from one time to another on the days you choose. The first line that fits counts.
+Choosing a playlist yourself puts it before the schedule until its next line begins or ends. Outside all lines the playlists are
+as usual; if they are empty, the scheduled wallpaper stays.
+
+The length of a video is counted by the tray, so a pause by a maximised window, a locked screen or the battery is not taken off
+it. With a wallpaper on two screens at once, the last values kept for it count on both.
 
 The tray's menu also has **Pause wallpapers**. The same from a terminal or a keyboard shortcut of your desktop:
 `wallkiln pause --toggle`, `wallkiln mute --toggle` and `wallkiln next` ([all commands](command-line.md)).

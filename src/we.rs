@@ -33,6 +33,9 @@ impl Settings {
         if let Some(file) = user_file(original) {
             settings.set_all(read_values(&file));
         }
+        if let Some(file) = playlist_file_in_force(original) {
+            settings.set_all(read_values(&file));
+        }
         (base, settings)
     }
 
@@ -227,6 +230,34 @@ pub fn user_value(original: &Path, name: &str) -> Option<Value> {
 pub fn user_file(original: &Path) -> Option<PathBuf> {
     let name = original.file_name()?.to_string_lossy().into_owned();
     Some(dirs::config_dir()?.join("wallkiln/properties").join(format!("{name}.json")))
+}
+
+/// Where the values are that the playlist showing a wallpaper keeps for it.
+fn playlist_file(original: &Path) -> Option<PathBuf> {
+    let name = original.file_name()?.to_string_lossy().into_owned();
+    Some(dirs::data_dir()?.join("wallkiln/playlist-values").join(format!("{name}.json")))
+}
+
+/// Keep the values a playlist has for a wallpaper it shows, or forget those from before.
+pub fn set_playlist_values(original: &Path, values: Option<&Map<String, Value>>) {
+    let Some(file) = playlist_file(original) else { return };
+    let Some(values) = values else {
+        let _ = std::fs::remove_file(file);
+        return;
+    };
+    let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
+    if let Err(e) = std::fs::write(&file, Value::Object(values.clone()).to_string()) {
+        log::warn!("{}: {e}", file.display());
+    }
+}
+
+/// The file of those values, unless the user changed the settings since: the last word counts.
+pub fn playlist_file_in_force(original: &Path) -> Option<PathBuf> {
+    let file = playlist_file(original)?;
+    let written = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let kept = written(&file)?;
+    let changed = user_file(original).and_then(|p| written(&p)).is_some_and(|user| user > kept);
+    (!changed).then_some(file)
 }
 
 /// Where the user keeps how one wallpaper is shown (`showing.rs`): beside the values of its settings, in a file of

@@ -114,6 +114,8 @@ const DEEPEST: usize = 32;
 const POINTS_VERSION: u32 = 34;
 /// Textures with variants are shown, with the one the settings ask for.
 const VARIANTS_VERSION: u32 = 35;
+/// Since this version a video or a GIF the user chose for a texture moves: a GIF showed its first picture only.
+const USER_FILMS_VERSION: u32 = 37;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -1507,6 +1509,11 @@ impl Loader {
             return Some(Input::Fixed(*t));
         }
         let path = self.user_picture(name, entry["type"].as_str() == Some("usershortcut"))?;
+        // A video or a GIF moves, as the scene's own videos do.
+        if let Some(t) = self.films.file(&key, &path) {
+            self.textures.insert(key, t);
+            return Some(Input::Fixed(t));
+        }
         let picture = image::ImageReader::open(&path).and_then(|r| r.with_guessed_format()).ok().and_then(|r| r.decode().ok());
         let Some(picture) = picture else {
             log::warn!("{} cannot be read as a picture", path.display());
@@ -7307,6 +7314,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if materials {
         version = version.max(MATERIALS_VERSION);
+    }
+    if settings.values().values().any(|v| v.as_str().is_some_and(crate::film::names_a_film)) {
+        version = version.max(USER_FILMS_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);

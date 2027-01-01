@@ -17,7 +17,7 @@ fn is_chinese(c: char) -> bool {
 }
 
 /// Its punctuation and full-width letters, which mean nothing without it.
-fn goes_with_chinese(c: char) -> bool {
+pub(super) fn goes_with_chinese(c: char) -> bool {
     matches!(c, '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ffef}')
 }
 

@@ -260,6 +260,15 @@ fn repoint_file(file: &Path, moved: &[(PathBuf, PathBuf)]) -> Result<()> {
     Ok(())
 }
 
+/// The settings with every wallpaper named in them at its new place: the
+/// playlists and what single wallpapers have of their own there, the
+/// timetable, the program rules and the lights.
+fn repoint_config(config: &crate::config::Config, moved: &[(PathBuf, PathBuf)]) -> Result<crate::config::Config> {
+    let mut value = serde_json::to_value(config)?;
+    repoint(&mut value, moved);
+    Ok(serde_json::from_value(value)?)
+}
+
 /// Where each wallpaper was, and where it went.
 type Moved = Vec<(PathBuf, PathBuf)>;
 
@@ -309,13 +318,18 @@ pub fn move_library(to: &Path) -> Result<usize> {
 
     // From here on both places are complete, so it does not matter which one is used.
     let path = crate::config::Config::system_path();
-    let mut config = crate::config::Config::load(&path)?;
+    let mut config = repoint_config(&crate::config::Config::load(&path)?, &moved)?;
     config.library = Some(to.clone());
     config.save(&path)?;
     crate::library::forget_root();
     let own = dirs::config_dir().context("no config directory")?.join("wallkiln");
     for file in ["gui.json", "shown.json", "internet.json", "urls.json"] {
         repoint_file(&own.join(file), &moved)?;
+    }
+    // Whose turn it is in the playlists, and what was applied lately (playlist.rs).
+    let data = dirs::data_dir().context("no data directory")?.join("wallkiln");
+    for file in ["playlist.json", "recent.json"] {
+        repoint_file(&data.join(file), &moved)?;
     }
     // Settings go by the name of the folder; a namesake got another one.
     for (from, to) in &moved {
@@ -417,6 +431,38 @@ mod tests {
         std::fs::create_dir_all(folder.join("files")).unwrap();
         std::fs::write(folder.join("project.json"), r#"{"title": "T", "type": "video"}"#).unwrap();
         std::fs::write(folder.join("files/video.mp4"), content).unwrap();
+    }
+
+    #[test]
+    fn the_settings_follow_the_library_when_it_moves() {
+        use crate::config::{Config, Item, Playlist, ProgramRule, Slot};
+        let (old, new) = (PathBuf::from("/old/library/Rain"), PathBuf::from("/new/Rain"));
+        let other = PathBuf::from("/elsewhere/Snow");
+        let list = |name: &str| Playlist {
+            name: name.into(),
+            wallpapers: vec![old.clone(), other.clone()],
+            night: vec![old.join("files/a.mp4")],
+            items: [(old.to_string_lossy().into_owned(), Item { minutes: 7, ..Default::default() })].into(),
+            ..Default::default()
+        };
+        let config = Config {
+            playlist: list(""),
+            playlists: vec![list("work")],
+            schedule: vec![Slot { from: 480, to: 600, wallpaper: Some(old.clone()), ..Default::default() }],
+            programs: vec![ProgramRule { program: "game".into(), wallpaper: Some(old.clone()) }],
+            lights_off: vec![old.clone()],
+            ..Default::default()
+        };
+        let moved = repoint_config(&config, &[(old, new.clone())]).unwrap();
+        for list in [&moved.playlist, &moved.playlists[0]] {
+            assert_eq!(list.wallpapers, [new.clone(), other.clone()]);
+            assert_eq!(list.night, [new.join("files/a.mp4")]);
+            assert_eq!(list.items[new.to_string_lossy().as_ref()].minutes, 7);
+        }
+        assert_eq!((moved.schedule[0].from, moved.schedule[0].to), (480, 600));
+        assert_eq!(moved.schedule[0].wallpaper.as_ref(), Some(&new));
+        assert_eq!(moved.programs[0].wallpaper.as_ref(), Some(&new));
+        assert_eq!(moved.lights_off, [new]);
     }
 
     #[test]

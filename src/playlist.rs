@@ -4,16 +4,25 @@
 //! playlist.rs — wallpapers that take turns, and the commands `pause`,
 //! `mute` and `next`.
 //!
-//! The list and the minutes are in the settings file (`[playlist]`). The tray
-//! keeps the time: `watch` runs in it and calls `next` when a wallpaper has
-//! stayed long enough. What was shown last and when is in
-//! `<data>/wallkiln/playlist.json`, so the turn survives a restart.
+//! The lists are in the settings file: `[playlist]`, further named ones in
+//! `[[playlists]]`, which of them each screen takes, and `[[schedule]]` for
+//! hours of the week. The tray keeps the time: `watch` runs in it and changes
+//! the wallpaper when it has stayed long enough. What was shown last and when
+//! is in `<data>/wallkiln/playlist.json`, so the turns survive a restart.
+//! The wallpapers applied lately are in `<data>/wallkiln/recent.json`.
 
-use crate::config::Config;
+use crate::config::{Config, Playlist, Slot};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Set for the `wallkiln run` a playlist starts: the values it keeps for a wallpaper stay for that one only.
+pub const FROM_PLAYLIST: &str = "WALLKILN_FROM_PLAYLIST";
+/// The turn of the wallpaper of the schedule, which is in no list.
+const SCHEDULED: &str = "@schedule";
+const RECENT: usize = 8;
 
 /// What the screens were given last, and when (seconds of the Unix clock).
 #[derive(Default, Serialize, Deserialize)]
@@ -39,18 +48,66 @@ impl Turn {
     }
 }
 
-fn turn_path() -> Option<PathBuf> {
-    Some(dirs::data_dir()?.join("wallkiln/playlist.json"))
+/// The turns of all lists: `main` that of `[playlist]`, as the file had it before there were others.
+#[derive(Default, Serialize, Deserialize)]
+struct State {
+    #[serde(flatten)]
+    main: Turn,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    lists: BTreeMap<String, Turn>,
+    /// The part of the schedule that runs, as its settings.
+    #[serde(default)]
+    slot: Option<String>,
+    /// The part the user left by opening a playlist.
+    #[serde(default)]
+    over: Option<String>,
 }
 
-fn read_turn() -> Turn {
-    turn_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+impl State {
+    fn turn(&mut self, key: &str) -> &mut Turn {
+        if key.is_empty() {
+            &mut self.main
+        } else {
+            self.lists.entry(key.to_owned()).or_default()
+        }
+    }
 }
 
-fn write_turn(turn: &Turn) {
-    let Some(path) = turn_path() else { return };
+fn data_file(name: &str) -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("wallkiln").join(name))
+}
+
+fn read_json<T: Default + serde::de::DeserializeOwned>(name: &str) -> T {
+    data_file(name).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn write_json<T: Serialize>(name: &str, value: &T) {
+    let Some(path) = data_file(name) else { return };
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
-    let _ = std::fs::write(path, serde_json::to_string(turn).unwrap_or_default());
+    let _ = std::fs::write(path, serde_json::to_string(value).unwrap_or_default());
+}
+
+fn read_state() -> State {
+    read_json("playlist.json")
+}
+
+fn write_state(state: &State) {
+    write_json("playlist.json", state);
+}
+
+/// The wallpapers applied lately that are still there, the last one first.
+pub fn recent() -> Vec<PathBuf> {
+    read_json::<Vec<PathBuf>>("recent.json").into_iter().filter(|p| p.exists()).collect()
+}
+
+/// Note a wallpaper that was applied.
+pub fn remember(wallpaper: &Path) {
+    let wallpaper = wallpaper.canonicalize().unwrap_or_else(|_| wallpaper.to_path_buf());
+    let mut list: Vec<PathBuf> = read_json("recent.json");
+    list.retain(|p| *p != wallpaper);
+    list.insert(0, wallpaper);
+    list.truncate(RECENT);
+    write_json("recent.json", &list);
 }
 
 fn now() -> u64 {
@@ -104,53 +161,229 @@ pub fn toggle(wallpaper: &Path, night: bool) -> Result<bool> {
     Ok(added)
 }
 
-/// Show the next wallpapers of the playlist: on one screen, or a different one
-/// on every screen. Returns what was shown.
-pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
-    let config = Config::load(&Config::system_path())?;
-    let night = config.playlist.at_night();
-    let list = config.playlist.of(night);
-    anyhow::ensure!(!list.is_empty(), "the playlist is empty: add wallpapers to it in the window (right click, Add to playlist)");
-    // One wallpaper over all screens is followed by one over all of them.
-    let span = screen.is_none() && crate::plasma::spanned_now();
-    let screens: Vec<Option<u32>> = match screen {
-        None if span => vec![None],
-        // Every part of a divided screen has its turn.
-        Some(n) => {
-            let parts: Vec<Option<u32>> =
-                crate::plasma::places().iter().map(|s| s.index).filter(|p| crate::place::screen(*p) == n).map(Some).collect();
-            if parts.is_empty() {
-                vec![Some(n)]
-            } else {
-                parts
+/// The screens that take turns from one list.
+#[derive(Debug, Clone)]
+struct Group {
+    /// The name of the list, under which its turn is kept.
+    key: String,
+    list: Playlist,
+    screens: Vec<Option<u32>>,
+}
+
+/// Which screens (`places`: the screens and parts of divided ones) take what, `slot` being in force.
+fn groups(config: &Config, places: &[u32], slot: Option<&Slot>) -> Vec<Group> {
+    // One screen is shown to without naming it.
+    let all: Vec<Option<u32>> = if places.len() > 1 { places.iter().map(|p| Some(*p)).collect() } else { vec![None] };
+    if let Some(slot) = slot {
+        let (key, list) = match &slot.wallpaper {
+            Some(wallpaper) => (SCHEDULED.to_owned(), Playlist { wallpapers: vec![wallpaper.clone()], ..Playlist::default() }),
+            None => (slot.playlist.clone(), config.list(&slot.playlist).cloned().unwrap_or_default()),
+        };
+        return vec![Group { key, list, screens: all }];
+    }
+    let mut out: Vec<Group> = Vec::new();
+    for screen in all {
+        let place = screen.or(places.first().copied()).unwrap_or(0);
+        let name = config.list_of_screen(crate::place::screen(place)).to_owned();
+        match out.iter_mut().find(|g| g.key == name) {
+            Some(group) => group.screens.push(screen),
+            None => {
+                let list = config.list(&name).cloned().unwrap_or_default();
+                out.push(Group { key: name, list, screens: vec![screen] });
             }
         }
-        None => {
-            let all = crate::plasma::places();
-            if all.len() > 1 {
-                all.iter().map(|s| Some(s.index)).collect()
-            } else {
-                vec![None]
-            }
-        }
+    }
+    out
+}
+
+/// Of `groups`, that of the screen `screen`, with its parts only.
+fn of_screen(groups: Vec<Group>, places: &[u32], screen: u32) -> Group {
+    let mut parts: Vec<Option<u32>> = places.iter().filter(|p| crate::place::screen(**p) == screen).map(|p| Some(*p)).collect();
+    if parts.is_empty() {
+        parts.push(Some(screen));
+    }
+    let has = |g: &Group| g.screens.iter().any(|s| s.is_none_or(|s| crate::place::screen(s) == screen));
+    let mut group = groups.iter().find(|g| has(g)).or(groups.first()).cloned().expect("there is always a group");
+    group.screens = parts;
+    group
+}
+
+fn places() -> Vec<u32> {
+    crate::plasma::places().iter().map(|s| s.index).collect()
+}
+
+/// Whether the part of the schedule holds now: `weekday` from Monday (0), `minute` of the day.
+fn holds(slot: &Slot, weekday: u32, minute: u32) -> bool {
+    const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    let on = |day: u32| slot.days.is_empty() || slot.days.iter().any(|d| d.eq_ignore_ascii_case(DAYS[day as usize % 7]));
+    if slot.from == slot.to {
+        on(weekday)
+    } else if slot.from < slot.to {
+        on(weekday) && (slot.from..slot.to).contains(&minute)
+    } else {
+        // Over midnight: the night belongs to the day it began on.
+        on(weekday) && minute >= slot.from || on(weekday + 6) && minute < slot.to
+    }
+}
+
+/// The part of the schedule that holds now, and what tells it from the others.
+fn running(config: &Config) -> Option<(&Slot, String)> {
+    let local = now() as i64 + crate::journal::offset_seconds();
+    // 1 January 1970 was a Thursday.
+    let weekday = (local.div_euclid(86_400) + 3).rem_euclid(7) as u32;
+    let minute = (local.rem_euclid(86_400) / 60) as u32;
+    let slot = config.schedule.iter().find(|s| holds(s, weekday, minute))?;
+    Some((slot, serde_json::to_string(slot).unwrap_or_default()))
+}
+
+/// The part of the schedule to obey: none when the user left it.
+fn obeyed<'a>(config: &'a Config, state: &State) -> Option<&'a Slot> {
+    running(config).filter(|(_, key)| state.over.as_ref() != Some(key)).map(|(slot, _)| slot)
+}
+
+/// The wallpapers for a turn. `starting`: the list was just opened, so it begins as it wants to.
+fn choose(list: &Playlist, wallpapers: &[PathBuf], shown: &[PathBuf], count: usize, starting: bool, seed: u64) -> Vec<PathBuf> {
+    let Some((first, rest)) = wallpapers.split_first() else { return Vec::new() };
+    let after_first = |others: &[PathBuf], shown: &[PathBuf]| {
+        let mut picked = vec![first.clone()];
+        picked.extend(pick(others, shown, count.saturating_sub(1), list.shuffle, seed));
+        picked
     };
-    let mut turn = read_turn();
+    if list.intro && !rest.is_empty() {
+        if starting {
+            after_first(rest, &[])
+        } else {
+            pick(rest, shown, count, list.shuffle, seed)
+        }
+    } else if starting && list.from_first {
+        if list.shuffle {
+            after_first(wallpapers, std::slice::from_ref(first))
+        } else {
+            pick(wallpapers, &[], count, false, seed)
+        }
+    } else {
+        pick(wallpapers, shown, count, list.shuffle, seed)
+    }
+}
+
+/// Give the screens of `group` their next wallpapers.
+fn show(group: &Group, starting: bool, span: bool) -> Result<Vec<PathBuf>> {
+    let night = group.list.at_night();
+    let wallpapers = group.list.of(night);
+    if wallpapers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let screens: &[Option<u32>] = if span { &[None] } else { &group.screens };
+    let mut state = read_state();
+    let turn = state.turn(&group.key);
     turn.begin(night);
     let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-    let picked = pick(&list, &turn.shown, screens.len(), config.playlist.shuffle, seed);
+    let picked = choose(&group.list, &wallpapers, &turn.shown, screens.len(), starting, seed);
     // Written first: a wallpaper that fails is not tried again every minute.
     turn.changed = now();
     turn.shown.clone_from(&picked);
-    write_turn(&turn);
+    write_state(&state);
     // One wallpaper process at a time, as in the window.
     crate::gui::send_socket_cmd("stop");
-    for (wallpaper, screen) in picked.iter().zip(&screens) {
+    for (wallpaper, screen) in picked.iter().zip(screens) {
+        let preset = group.list.items.get(wallpaper.to_string_lossy().as_ref()).map(|i| &i.preset).filter(|p| !p.is_empty());
+        crate::we::set_playlist_values(wallpaper, preset);
         let mut command = std::process::Command::new(crate::desktop::executable());
         command.arg("run").arg(wallpaper).args(screen.map(crate::place::arguments).unwrap_or_default()).args(span.then_some("--span"));
-        let status = command.status().context("starting wallkiln run")?;
+        let status = command.env(FROM_PLAYLIST, "1").status().context("starting wallkiln run")?;
         anyhow::ensure!(status.success(), "{} could not be shown", wallpaper.display());
     }
+    // A video is timed from when it plays, not from when its scene began to render.
+    let mut state = read_state();
+    state.turn(&group.key).changed = now();
+    write_state(&state);
     Ok(picked)
+}
+
+/// Show the next wallpapers of the playlists: on one screen, or a different one
+/// on every screen. Returns what was shown.
+pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
+    let config = Config::load(&Config::system_path())?;
+    let places = places();
+    let mut all = groups(&config, &places, obeyed(&config, &read_state()));
+    // One wallpaper over all screens is followed by one over all of them.
+    let span = screen.is_none() && all.len() == 1 && crate::plasma::spanned_now();
+    if let Some(n) = screen {
+        all = vec![of_screen(all, &places, n)];
+    }
+    let empty = all.iter().all(|g| g.list.of(g.list.at_night()).is_empty());
+    anyhow::ensure!(!empty, "the playlist is empty: add wallpapers to it in the window (right click, Add to playlist)");
+    let mut shown = Vec::new();
+    for group in &all {
+        shown.extend(show(group, false, span)?);
+    }
+    Ok(shown)
+}
+
+/// The name of a playlist as people see it.
+pub fn label(name: &str) -> String {
+    if name.is_empty() {
+        t!("Main playlist").to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The name in the settings of what the user typed.
+fn found<'a>(config: &'a Config, asked: &str) -> Option<&'a str> {
+    let named = config.playlists.iter().map(|l| l.name.as_str()).find(|n| *n == asked);
+    let main = ["", "default", "main"].contains(&asked) || asked == t!("Main playlist");
+    named.or_else(|| main.then_some(""))
+}
+
+/// Take the playlist `asked` on every screen, or on one, and show it at once.
+pub fn open(asked: &str, screen: Option<u32>) -> Result<Vec<PathBuf>> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    let name = found(&config, asked).with_context(|| format!("there is no playlist named {asked}"))?.to_owned();
+    let list = config.list(&name).context("no such playlist")?;
+    anyhow::ensure!(!list.of(list.at_night()).is_empty(), "the playlist {} is empty", label(&name));
+    match screen {
+        None => {
+            config.active_playlist.clone_from(&name);
+            config.screen_playlists.clear();
+        }
+        Some(n) => {
+            config.screen_playlists.insert(n.to_string(), name.clone());
+        }
+    }
+    config.save(&path)?;
+    // What the user asks for goes before the schedule, until its next part.
+    let mut state = read_state();
+    state.slot = running(&config).map(|(_, key)| key);
+    state.over.clone_from(&state.slot);
+    write_state(&state);
+    let places = places();
+    let mut all = groups(&config, &places, None);
+    let span = screen.is_none() && all.len() == 1 && crate::plasma::spanned_now();
+    if let Some(n) = screen {
+        all = vec![of_screen(all, &places, n)];
+    }
+    let mut shown = Vec::new();
+    for group in &all {
+        shown.extend(show(group, true, span)?);
+    }
+    Ok(shown)
+}
+
+/// Put the wallpaper in the named playlist, or take it out. Says whether it is in now.
+pub fn toggle_in(name: &str, wallpaper: &Path) -> Result<bool> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    let list = config.list_mut(name).context("no such playlist")?;
+    let was = list.wallpapers.len();
+    list.wallpapers.retain(|p| p != wallpaper);
+    let added = list.wallpapers.len() == was;
+    if added {
+        list.wallpapers.push(wallpaper.to_path_buf());
+    }
+    config.save(&path)?;
+    Ok(added)
 }
 
 /// Pause the wallpapers or let them play; `None` changes it over. Says whether
@@ -231,44 +464,186 @@ fn switched(sound: bool, muted: &[u32], screen: u32, all: &[u32]) -> (bool, Vec<
     }
 }
 
-/// In the tray: change the wallpaper when its minutes are over. Paused
-/// wallpapers stay, and so does the time they were shown.
-pub fn watch() {
-    loop {
-        std::thread::sleep(Duration::from_secs(15));
-        let Ok(config) = Config::load(&Config::system_path()) else { continue };
-        let playlist = &config.playlist;
-        let part = playlist.daynight.is_night();
-        let nothing = playlist.wallpapers.is_empty() && playlist.night.is_empty();
-        if playlist.minutes == 0 && part.is_none() || config.paused || nothing || crate::programs::holding().is_some() {
-            continue;
-        }
-        let mut turn = read_turn();
-        // The day or the night begins: its wallpapers come at once, unless both parts have the same.
-        if part.is_some() && part != turn.night && playlist.of(true) != playlist.of(false) {
-            log::info!("playlist: the {} begins", if part == Some(true) { "night" } else { "day" });
-            show_next();
-            continue;
-        }
-        if playlist.minutes == 0 {
-            continue;
-        }
-        if turn.changed == 0 || turn.changed > now() {
-            // Turned on just now: the first change comes after the minutes.
-            turn.changed = now();
-            write_turn(&turn);
-            continue;
-        }
-        if now() - turn.changed >= u64::from(playlist.minutes) * 60 {
-            show_next();
-        }
+/// The video a wallpaper is, if it is one.
+fn video_of(wallpaper: &Path) -> Option<PathBuf> {
+    if wallpaper.is_file() {
+        return Some(wallpaper.to_path_buf());
+    }
+    let (folder, _) = crate::library::resolve_preset(wallpaper);
+    let project = crate::library::read_project(&folder).ok()?;
+    if crate::library::project_kind(&project) != "video" {
+        return None;
+    }
+    crate::library::inside(&folder, project["file"].as_str()?)
+}
+
+/// The seconds in what FFmpeg says of a file: `Duration: 00:01:02.50, …`.
+fn duration_in(said: &str) -> Option<f64> {
+    let text = said.split_once("Duration: ")?.1.split(',').next()?;
+    let mut parts = text.split(':').map(|p| p.trim().parse::<f64>().ok());
+    let seconds = parts.next()?? * 3600.0 + parts.next()?? * 60.0 + parts.next()??;
+    (seconds > 0.0).then_some(seconds)
+}
+
+/// How long the video of a wallpaper is.
+fn video_seconds(wallpaper: &Path) -> Option<f64> {
+    let video = video_of(wallpaper)?;
+    let said = crate::desktop::tool("ffmpeg").args(["-hide_banner", "-nostdin", "-i"]).arg(&video).output();
+    let said = String::from_utf8_lossy(&said.map_err(|e| log::warn!("the length of {}: {e}", video.display())).ok()?.stderr).into_owned();
+    duration_in(&said)
+}
+
+/// How long it plays once at the speed the user gave it; not a change every second for a tiny loop.
+fn play_seconds(wallpaper: &Path, length: f64) -> u64 {
+    ((length / crate::showing::Showing::of(wallpaper).rate).round() as u64).max(5)
+}
+
+/// How many seconds the wallpapers `shown` stay; `None`: until asked to change.
+fn stays(list: &Playlist, shown: &[PathBuf], mut length: impl FnMut(&Path) -> Option<u64>) -> Option<u64> {
+    let own = |p: &PathBuf| list.items.get(p.to_string_lossy().as_ref()).map(|i| i.minutes).filter(|m| *m > 0);
+    let usual = Some(u64::from(list.minutes) * 60).filter(|s| *s > 0);
+    let each = shown.iter().filter_map(|p| match own(p) {
+        Some(minutes) => Some(u64::from(minutes) * 60),
+        None if list.video_end => length(p).or(usual),
+        None => usual,
+    });
+    // Screens on one list change together: when the first wallpaper is over, but no video is cut off.
+    if list.video_end {
+        each.max().or(usual)
+    } else {
+        each.min().or(usual)
     }
 }
 
-fn show_next() {
-    match next(None) {
+/// Show what the screens take now, beginning the lists that `begin` names.
+fn show_all(config: &Config, slot: Option<&Slot>, begin: impl Fn(&Playlist) -> Option<bool>) {
+    for group in groups(config, &places(), slot) {
+        let Some(starting) = begin(&group.list) else { continue };
+        told(show(&group, starting, false));
+    }
+}
+
+/// Into the journal.
+fn told(shown: Result<Vec<PathBuf>>) {
+    match shown {
+        Ok(shown) if shown.is_empty() => {}
         Ok(shown) => log::info!("playlist: {}", shown.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")),
         Err(e) => log::warn!("playlist: {e:#}"),
+    }
+}
+
+/// One look at the clock, with the screens as they are. Returns how long until the next one.
+fn tick(config: &Config, places: &[u32], lengths: &mut HashMap<PathBuf, Option<f64>>) -> Duration {
+    let mut wait = Duration::from_secs(15);
+    let slot = running(config).map(|(_, key)| key);
+    let mut state = read_state();
+    if state.slot != slot {
+        // A part of the schedule begins or ends.
+        state.slot = slot;
+        state.over = None;
+        write_state(&state);
+        show_all(config, obeyed(config, &state), |list| Some(list.from_first || list.intro));
+        return wait;
+    }
+    for group in groups(config, places, obeyed(config, &state)) {
+        let list = &group.list;
+        if list.of(list.at_night()).is_empty() {
+            continue;
+        }
+        // A list opened meanwhile may have a short video: look again soon.
+        if list.video_end {
+            wait = wait.min(Duration::from_secs(5));
+        }
+        let part = list.daynight.is_night();
+        let mut state = read_state();
+        let turn = state.turn(&group.key);
+        // The day or the night begins: its wallpapers come at once, unless both parts have the same.
+        let begins = part.is_some() && part != turn.night && list.of(true) != list.of(false);
+        if !begins {
+            let length = |p: &Path| {
+                let length = *lengths.entry(p.to_path_buf()).or_insert_with(|| video_seconds(p));
+                length.map(|l| play_seconds(p, l))
+            };
+            let Some(stays) = stays(list, &turn.shown, length) else { continue };
+            if turn.changed == 0 || turn.changed > now() {
+                // Turned on just now: the first change comes after its time.
+                turn.changed = now();
+                write_state(&state);
+                continue;
+            }
+            let had = now() - turn.changed;
+            if had < stays {
+                wait = wait.min(Duration::from_secs(stays - had));
+                continue;
+            }
+        }
+        told(show(&group, false, group.screens.len() > 1 && crate::plasma::spanned_now()));
+        wait = Duration::from_secs(1);
+    }
+    wait
+}
+
+/// A video does not go on while paused, so its time stands still too.
+fn hold(config: &Config, places: &[u32], passed: u64) {
+    let mut state = read_state();
+    let keys: Vec<String> =
+        groups(config, places, obeyed(config, &state)).into_iter().filter(|g| g.list.video_end).map(|g| g.key).collect();
+    if keys.is_empty() {
+        return;
+    }
+    for key in keys {
+        let turn = state.turn(&key);
+        if turn.changed > 0 {
+            turn.changed = (turn.changed + passed).min(now());
+        }
+    }
+    write_state(&state);
+}
+
+/// In the tray: change the wallpaper when its time is over, and at the hours of
+/// the schedule. Paused wallpapers stay, and so does the time they were shown.
+/// `login`: this tray is the first since the user logged in.
+pub fn watch(login: bool) {
+    let mut lengths = HashMap::new();
+    if login {
+        // The desktop and, on Windows, the host of the wallpapers come up first.
+        std::thread::sleep(Duration::from_secs(5));
+        if let Ok(config) = Config::load(&Config::system_path()) {
+            // What was chosen over the schedule before does not last over a login.
+            let mut state = read_state();
+            state.over = None;
+            write_state(&state);
+            let wants = |list: &Playlist| list.at_login || list.intro || list.from_first;
+            show_all(&config, obeyed(&config, &read_state()), |list| wants(list).then_some(true));
+        }
+    }
+    let mut wait = Duration::from_secs(5);
+    let mut last = Instant::now();
+    // The desktop is asked for its screens at most twice a minute.
+    let mut screens: Option<(Instant, Vec<u32>)> = None;
+    loop {
+        std::thread::sleep(wait);
+        let passed = last.elapsed().as_secs_f64().round() as u64;
+        last = Instant::now();
+        wait = Duration::from_secs(15);
+        let Ok(config) = Config::load(&Config::system_path()) else { continue };
+        let lists = std::iter::once(&config.playlist).chain(&config.playlists);
+        let nothing = config.schedule.is_empty() && lists.clone().all(|l| l.wallpapers.is_empty() && l.night.is_empty());
+        // A part of the schedule that was taken away is still noted as ended.
+        if nothing && read_state().slot.is_none() {
+            continue;
+        }
+        if screens.as_ref().is_none_or(|(asked, _)| asked.elapsed() > Duration::from_secs(30)) {
+            screens = Some((Instant::now(), places()));
+        }
+        let places = screens.as_ref().map(|(_, s)| s.as_slice()).unwrap_or_default();
+        if config.paused || crate::programs::holding().is_some() {
+            if lists.clone().any(|l| l.video_end) {
+                hold(&config, places, passed);
+            }
+            continue;
+        }
+        wait = tick(&config, places, &mut lengths);
     }
 }
 
@@ -344,6 +719,147 @@ mod tests {
         assert!(!list.at_night() && list.of(false) == here && list.of(true).is_empty());
         list.daynight.by = crate::daynight::By::Clock;
         assert_eq!(list.of(true), here);
+    }
+
+    fn of(names: &[&str]) -> Playlist {
+        Playlist { wallpapers: paths(names), ..Playlist::default() }
+    }
+
+    #[test]
+    fn a_playlist_begins_as_it_wants_to() {
+        let mut list = of(&["intro", "a", "b"]);
+        let all = list.wallpapers.clone();
+        assert_eq!(choose(&list, &all, &paths(&["a"]), 1, true, 0), paths(&["b"]));
+        list.from_first = true;
+        assert_eq!(choose(&list, &all, &paths(&["a"]), 2, true, 0), paths(&["intro", "a"]));
+        assert_eq!(choose(&list, &all, &paths(&["a"]), 1, false, 0), paths(&["b"]));
+        list.intro = true;
+        assert_eq!(choose(&list, &all, &paths(&["b"]), 1, true, 0), paths(&["intro"]));
+        // The first one is not shown again.
+        assert_eq!(choose(&list, &all, &paths(&["intro"]), 1, false, 0), paths(&["a"]));
+        assert_eq!(choose(&list, &all, &paths(&["b"]), 1, false, 0), paths(&["a"]));
+        list.shuffle = true;
+        for seed in 0..50 {
+            assert_ne!(choose(&list, &all, &paths(&["a"]), 1, false, seed), paths(&["intro"]));
+            assert_eq!(choose(&list, &all, &[], 2, true, seed)[0], PathBuf::from("intro"));
+        }
+        // With one wallpaper there is nothing to leave out.
+        assert_eq!(choose(&list, &paths(&["intro"]), &[], 1, false, 0), paths(&["intro"]));
+    }
+
+    #[test]
+    fn a_wallpaper_may_stay_its_own_time_or_until_its_video_ends() {
+        let mut list = of(&["a", "b"]);
+        list.minutes = 30;
+        let video = |p: &Path| (p == Path::new("a")).then_some(42);
+        assert_eq!(stays(&list, &paths(&["a"]), video), Some(1800));
+        list.video_end = true;
+        assert_eq!(stays(&list, &paths(&["a"]), video), Some(42));
+        // Not a video: the minutes of the list.
+        assert_eq!(stays(&list, &paths(&["b"]), video), Some(1800));
+        // Two screens: the longest of them is waited for.
+        let videos = |p: &Path| Some(if p == Path::new("a") { 42 } else { 60 });
+        assert_eq!(stays(&list, &paths(&["a", "b"]), videos), Some(60));
+        list.items.insert("a".into(), crate::config::Item { minutes: 2, ..Default::default() });
+        assert_eq!(stays(&list, &paths(&["a"]), video), Some(120));
+        list.minutes = 0;
+        assert_eq!(stays(&list, &paths(&["b"]), video), None);
+        assert_eq!(stays(&list, &[], video), None);
+    }
+
+    #[test]
+    fn ffmpeg_says_how_long_a_video_is() {
+        assert_eq!(duration_in("  Duration: 00:01:02.50, start: 0.000000, bitrate: 1 kb/s"), Some(62.5));
+        assert_eq!(duration_in("  Duration: N/A, bitrate: N/A"), None);
+        assert_eq!(duration_in("nothing"), None);
+    }
+
+    fn slot(days: &[&str], from: u32, to: u32) -> Slot {
+        Slot { days: days.iter().map(|d| (*d).to_owned()).collect(), from: from * 60, to: to * 60, ..Slot::default() }
+    }
+
+    #[test]
+    fn the_schedule_goes_by_day_and_hour() {
+        let work = slot(&["mon", "tue"], 9, 17);
+        assert!(holds(&work, 0, 9 * 60) && holds(&work, 1, 17 * 60 - 1));
+        assert!(!holds(&work, 0, 17 * 60) && !holds(&work, 2, 10 * 60));
+        // Friday night lasts into Saturday, and no other morning.
+        let night = slot(&["fri"], 22, 6);
+        assert!(holds(&night, 4, 23 * 60) && holds(&night, 5, 5 * 60));
+        assert!(!holds(&night, 4, 5 * 60) && !holds(&night, 5, 23 * 60));
+        let sunday = slot(&["sun"], 22, 6);
+        assert!(holds(&sunday, 0, 60));
+        let weekend = slot(&["sat", "sun"], 0, 0);
+        assert!(holds(&weekend, 5, 12 * 60) && !holds(&weekend, 0, 12 * 60));
+        assert!(holds(&slot(&[], 0, 0), 3, 1));
+    }
+
+    fn two_lists() -> Config {
+        let mut config = Config { playlist: of(&["a"]), ..Config::default() };
+        config.playlists = vec![Playlist { name: "Work".into(), ..of(&["w"]) }];
+        config
+    }
+
+    #[test]
+    fn every_screen_takes_its_playlist() {
+        let mut config = two_lists();
+        let told = |config: &Config, places: &[u32], slot: Option<&Slot>| -> Vec<(String, Vec<Option<u32>>)> {
+            groups(config, places, slot).into_iter().map(|g| (g.key, g.screens)).collect()
+        };
+        assert_eq!(told(&config, &[0, 1], None), [(String::new(), vec![Some(0), Some(1)])]);
+        assert_eq!(told(&config, &[0], None), [(String::new(), vec![None])]);
+        config.screen_playlists.insert("1".into(), "Work".into());
+        assert_eq!(told(&config, &[0, 1], None), [(String::new(), vec![Some(0)]), ("Work".into(), vec![Some(1)])]);
+        // The one screen left is screen 2.
+        assert_eq!(told(&config, &[1], None), [("Work".into(), vec![None])]);
+        let one = of_screen(groups(&config, &[0, 1], None), &[0, 1], 1);
+        assert_eq!((one.key.as_str(), one.screens), ("Work", vec![Some(1)]));
+        // The schedule goes before both.
+        let mut hours = slot(&[], 0, 0);
+        hours.wallpaper = Some("s".into());
+        assert_eq!(told(&config, &[0, 1], Some(&hours)), [(SCHEDULED.into(), vec![Some(0), Some(1)])]);
+        config.active_playlist = "Work".into();
+        assert_eq!(told(&config, &[0], None), [("Work".into(), vec![None])]);
+        // A list that is gone gives the main one.
+        config.remove_list("Work");
+        assert_eq!(told(&config, &[0, 1], None), [(String::new(), vec![Some(0), Some(1)])]);
+        assert!(config.screen_playlists.is_empty() && config.active_playlist.is_empty());
+    }
+
+    #[test]
+    fn playlists_and_the_schedule_are_kept_in_the_settings_file() {
+        let mut config = two_lists();
+        config.active_playlist = "Work".into();
+        config.screen_playlists.insert("1".into(), String::new());
+        config.playlists[0].intro = true;
+        config.playlists[0].items.insert(
+            "w".into(),
+            crate::config::Item {
+                minutes: 5,
+                preset: serde_json::json!({"color": "1 0 0", "rain": true, "size": 2.5}).as_object().unwrap().clone(),
+            },
+        );
+        config.schedule = vec![slot(&["mon"], 8, 12)];
+        config.schedule[0].wallpaper = Some("/library/a".into());
+        config.programs = vec![crate::config::ProgramRule { program: "game".into(), wallpaper: None }];
+        let text = toml::to_string_pretty(&config).unwrap();
+        let again: Config = toml::from_str(&text).unwrap();
+        assert_eq!((again.active_playlist, again.screen_playlists), (config.active_playlist, config.screen_playlists), "{text}");
+        assert_eq!(again.playlists[0].items, config.playlists[0].items);
+        assert_eq!((again.playlists[0].intro, &again.playlists[0].name), (true, &"Work".to_owned()));
+        assert_eq!(again.schedule, config.schedule);
+        assert_eq!(again.programs, config.programs);
+        // The main playlist is written as before.
+        assert!(text.contains("[playlist]") && !text.contains("from_first"), "{text}");
+    }
+
+    #[test]
+    fn the_turns_of_an_older_version_are_read() {
+        let mut state: State = serde_json::from_str(r#"{"shown":["a"],"changed":5,"night":null,"other":[]}"#).unwrap();
+        assert_eq!((state.main.changed, state.turn("").shown.clone()), (5, paths(&["a"])));
+        state.turn("Work").changed = 7;
+        let again: State = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!((again.main.changed, again.lists["Work"].changed), (5, 7));
     }
 
     #[test]

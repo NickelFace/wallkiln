@@ -219,10 +219,10 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 ### Settings of a wallpaper
 
 - **Problem:** A wallpaper is nearly right, but too fast or in the wrong colour.
-- **How it works:** The author offers switches, sliders, colours, texts and files. WallKiln keeps only what you changed.
+- **How it works:** The author offers switches, sliders, colours, texts and files, arranged with groups, titles, pictures and links. WallKiln keeps only what you changed, and your own presets of the values (**Save preset…**).
 - **Use:** Pick a wallpaper and look at the panel on the right. **Reset** takes all of it back.
 - **Example:** A slower speed or another colour is seen on the desktop at once.
-- **Limits:** A rendered scene is rendered again after a change.
+- **Limits:** A rendered scene is rendered again after a change. Of an animated picture in the panel only the first frame is shown.
 - **Linux and Windows:** The same.
 
 ### Colours of a scene
@@ -240,9 +240,9 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 
 - **Problem:** The same wallpaper gets dull, and changing it by hand gets forgotten.
 - **How it works:** The tray icon shows the next one of your list after the time you chose. Each display gets one of its own.
-- **Use:** Right click, **Add to playlist**, then **Settings → Change the wallpaper**.
+- **Use:** Right click, **Add to playlist**, then **Settings → Change the wallpaper**. **Playlists and schedule…** there keeps further named playlists, one for each screen if you like, and hours of the week for them.
 - **Example:** `wallkiln next` on a keyboard shortcut. See [the guide](guide.md#playlist).
-- **Limits:** It needs the tray icon.
+- **Limits:** It needs the tray icon. The length of a video is counted by the tray, not asked from the player.
 - **Linux and Windows:** The same.
 
 ### Day and night
@@ -381,7 +381,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Problem:** Keyboard shortcuts and scripts need something to call.
 - **How it works:** Nearly all functions have a command.
 - **Use:** `wallkiln --help`, and the [list of commands](command-line.md#commands).
-- **Example:** `wallkiln next`, `wallkiln pause --toggle`
+- **Example:** `wallkiln next`, `wallkiln pause --toggle`, `wallkiln property set "Lagoon" speed 20`
 - **Limits:** Commands that change the desktop need a session that is logged in.
 - **Linux and Windows:** The same commands, apart from `setup` and `--allow-internet`.
 
