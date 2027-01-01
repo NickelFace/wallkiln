@@ -116,6 +116,12 @@ const POINTS_VERSION: u32 = 34;
 const VARIANTS_VERSION: u32 = 35;
 /// Since this version a video or a GIF the user chose for a texture moves: a GIF showed its first picture only.
 const USER_FILMS_VERSION: u32 = 37;
+/// Before this version most videos in textures were not seen, buffers of effects needed names that begin with `_rt_`,
+/// shaders of the wallpaper's own got neither the opacity nor the colour of their layer and had to be strict, models made
+/// small or large were lit too much, a picture of one point gave its effects one point, no system had more than 4000
+/// particles, BC7 was not read, letters of other scripts could be empty boxes, fog did not dim light in the air, parallax
+/// did not lay layers apart, and in 3D things lay on their side on paths that run over the ground.
+const SWEEP_VERSION: u32 = 38;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -7201,12 +7207,12 @@ fn has_new_grains(files: &Files, name: &Value, depth: u32) -> bool {
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
 /// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION`, of `THROWS_VERSION`, of
 /// `SCRIPT_CALLS_VERSION` or of `BONES_VERSION`, whether a texture has variants, and whether there is something of
-/// `POINTS_VERSION`, of `MATERIALS_VERSION` or of `PARTS_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 24] {
+/// `POINTS_VERSION`, of `MATERIALS_VERSION`, of `PARTS_VERSION` or of `SWEEP_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 25] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 24] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 25] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 24] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 25] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -7296,7 +7302,51 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 24] {
         }),
         models || has_new_materials(&files, &root),
         has_new_parts(&files, &root),
+        models || has_swept(&files, &root),
     ]
+}
+
+/// Whether there is something of `SWEEP_VERSION` in a scene, models apart. Its own shaders may be any of those that did
+/// not work before.
+fn has_swept(files: &Files, root: &Value) -> bool {
+    const USUAL: f32 = 4000.0;
+    let textures = || files.pkg.iter().filter(|f| f.0.ends_with(".tex"));
+    let crowd = |d: &[u8]| {
+        let def: Value = serde_json::from_slice(d).unwrap_or_default();
+        numbers(&def["maxcount"]).first().is_some_and(|m| *m > USUAL)
+    };
+    let general = &root["general"];
+    let moves = Parallax::of(general).is_some_and(|p| p.amount != 0.0) || general["cameraparallax"].is_object();
+    let apart = moves && !plain(&general["orthogonalprojection"]).is_null();
+    files.pkg.keys().any(|n| n.starts_with("shaders/") && n.ends_with(".frag"))
+        || textures().any(|(_, d)| tex::is_bare_video(d) || tex::format(d).is_some_and(|f| f >= 10))
+        || files.pkg.iter().any(|(n, d)| n.starts_with("particles/") && n.ends_with(".json") && crowd(d))
+        || root["objects"].as_array().into_iter().flatten().any(|o| {
+            let stretched = || {
+                let model = files.json(o["image"].as_str()?)?;
+                let material = files.json(model["material"].as_str()?)?;
+                let picture = files.pkg.get(&format!("materials/{}.tex", material["passes"][0]["textures"][0].as_str()?))?;
+                let (w, h) = tex::size(picture)?;
+                let side = |i: usize, name: &str| numbers(&o["size"]).get(i).copied().or(model[name].as_f64().map(|v| v as f32));
+                Some(side(0, "width")? > w as f32 + 1.0 || side(1, "height")? > h as f32 + 1.0)
+            };
+            // Light in the air, and things turned along paths that may lie in any way.
+            let is = |name: &str| !o[name].is_null() && plain(&o[name]).as_bool() != Some(false);
+            let off = || {
+                let (at, depth) = (numbers(&o["origin"]), numbers(&o["parallaxDepth"]));
+                let size = plain(&general["orthogonalprojection"]);
+                ["width", "height"].iter().enumerate().any(|(i, side)| {
+                    let middle = numbers(&size[side]).first().map_or(0.0, |s| s / 2.0);
+                    depth.get(i).is_some_and(|d| *d != 0.0) && (o["parent"].is_i64() || at.get(i).is_some_and(|a| (a - middle).abs() > 0.5))
+                })
+            };
+            apart && off()
+                || is("castvolumetrics")
+                || is("pathalign")
+                // Beyond Latin.
+                || plain(&o["text"]).as_str().is_some_and(|t| t.chars().any(|c| c > '\u{24f}'))
+                || o["effects"].as_array().is_some_and(|e| !e.is_empty()) && stretched() == Some(true)
+        })
 }
 
 /// Whether bones move something in a scene that they did not move before `BONES_VERSION`.
@@ -7377,7 +7427,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, variants, points, materials, parts] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, variants, points, materials, parts, swept] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -7436,6 +7486,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if parts {
         version = version.max(PARTS_VERSION);
+    }
+    if swept {
+        version = version.max(SWEEP_VERSION);
     }
     if calls_of_31 {
         version = version.max(SCRIPT_CALLS_VERSION);
@@ -7786,25 +7839,14 @@ mod tests {
 
     #[test]
     fn finds_models_in_an_unpacked_scene() {
+        let only = |on: &[usize]| -> [bool; 25] { std::array::from_fn(|i| on.contains(&i)) };
         let dir = std::env::temp_dir().join(format!("wallkiln-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
-        assert_eq!(
-            uses(&dir, &Default::default()),
-            [
-                false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false
-            ]
-        );
+        assert_eq!(uses(&dir, &Default::default()), only(&[]));
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
-        assert_eq!(
-            uses(&dir, &Default::default()),
-            [
-                true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, true, false
-            ]
-        );
+        assert_eq!(uses(&dir, &Default::default()), only(&[0, 22, 24]));
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
         for (general, object, new) in [
             ("{}", r#"{"path": {"points": [{"position": "0 0"}]}}"#, false),
@@ -7816,29 +7858,11 @@ mod tests {
             assert_eq!(uses(&dir, &Default::default())[13], new, "{general} {object}");
         }
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
-        assert_eq!(
-            uses(&dir, &Default::default()),
-            [
-                false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false
-            ]
-        );
+        assert_eq!(uses(&dir, &Default::default()), only(&[1]));
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(
-            uses(&dir, &Default::default()),
-            [
-                false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false
-            ]
-        );
+        assert_eq!(uses(&dir, &Default::default()), only(&[1]));
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
-        assert_eq!(
-            uses(&dir, &Default::default()),
-            [
-                false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false
-            ]
-        );
+        assert_eq!(uses(&dir, &Default::default()), only(&[]));
         std::fs::create_dir_all(dir.join("materials")).unwrap();
         // A texture with variants, which were not shown before `VARIANTS_VERSION`.
         std::fs::write(dir.join("car.json"), r#"{"objects": []}"#).unwrap();
@@ -8101,6 +8125,55 @@ mod tests {
         let pkg = [("materials/eye.json".to_owned(), pass.as_bytes().to_vec()), ("models/x.json".to_owned(), pass.as_bytes().to_vec())];
         let files = crate::we::Files { pkg: pkg.into(), assets: None, settings: Default::default() };
         assert_eq!(super::shown_on_models(&files), [641]);
+    }
+
+    #[test]
+    fn things_look_along_paths_that_lie_down() {
+        use super::{aligned, model};
+        use std::f32::consts::FRAC_PI_2;
+        let same = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-3);
+        let flat = model::IDENTITY;
+        assert!(same(aligned([0.1, 0.2, 0.3], [0.0, 2.0, 0.0], &flat, &flat), [0.1, 0.2, 0.3 + FRAC_PI_2]));
+        // The paths of Sonic Jam: over the ground, with a thing that stands on them.
+        let path = model::rotate(-FRAC_PI_2, std::f32::consts::PI, 0.0);
+        for way in [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [-0.6, 0.0, 0.8]] {
+            let [x, y, z] = aligned([FRAC_PI_2, 0.0, FRAC_PI_2], way, &path, &flat);
+            let m = model::rotate(x, y, z);
+            // It stands upright and its front, z, looks along the path.
+            assert!(same([m[4], m[5], m[6]], [0.0, 1.0, 0.0]) && same([m[8], m[9], m[10]], way), "{way:?} {m:?}");
+        }
+    }
+
+    #[test]
+    fn parallax_lays_layers_apart() {
+        // The trees of 3817652306 are 2048 wide.
+        let x = |at: f32| at + super::apart(2.0, [1.85, 1.0], [at - 960.0, 0.0])[0];
+        for (a, b) in [(88.6, 524.257), (524.257, 960.0), (960.0, 1395.74)] {
+            assert!((x(b) - x(a) - 2048.0).abs() < 1.0, "{}", x(b) - x(a));
+        }
+    }
+
+    #[test]
+    fn what_the_sweep_found_makes_a_new_video() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-swept-{}", std::process::id()));
+        for d in ["materials", "particles", "shaders"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("project.json"), r#"{"file": "scene.json", "type": "scene"}"#).unwrap();
+        let of = |object: &str| {
+            std::fs::write(dir.join("scene.json"), format!(r#"{{"general": {{}}, "objects": [{{"id": 1, {object}}}]}}"#)).unwrap();
+            uses(&dir, &Default::default())[24]
+        };
+        assert!(!of(r#""text": "12:34""#) && of(r#""text": "\u6211""#));
+        let many = |n: u32| std::fs::write(dir.join("particles/a.json"), format!(r#"{{"maxcount": {n}}}"#)).unwrap();
+        many(4000);
+        assert!(!of(r#""particle": "particles/a.json""#));
+        many(4001);
+        assert!(of(r#""particle": "particles/a.json""#));
+        many(1);
+        std::fs::write(dir.join("shaders/a.frag"), "void main() {}").unwrap();
+        assert!(of(r#""particle": "particles/a.json""#));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
