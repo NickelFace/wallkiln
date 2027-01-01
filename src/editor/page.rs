@@ -54,6 +54,10 @@ pub fn page_of(folder: &Path) -> Option<(PathBuf, String)> {
     let base = crate::library::resolve_preset(folder).0;
     let project = crate::library::read_project(&base).ok()?;
     let file = project["file"].as_str()?.to_owned();
+    // A page from the internet has none of its own to lay layers over.
+    if crate::address::of(&base).is_some() {
+        return None;
+    }
     let there = crate::library::project_kind(&project) == "web" && crate::library::inside(&base, &file).is_some_and(|p| p.is_file());
     there.then_some((base, file))
 }

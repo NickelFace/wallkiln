@@ -73,6 +73,10 @@ libc = "0.2"
 # Tells when nobody has used the computer for a while (eframe has both already).
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# Files dragged into the window on Wayland, which winit does not take yet:
+# a queue of our own on the window's connection (all in the tree already).
+wayland-backend = { version = "0.3", features = ["client_system"] }
+raw-window-handle = "0.6"
 
 # ── Windows: wallpaper windows behind the desktop icons, tray, dialogs ───────
 [target.'cfg(windows)'.dependencies]

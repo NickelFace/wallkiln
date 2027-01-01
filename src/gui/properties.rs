@@ -86,7 +86,7 @@ impl Panel {
         defs.sort_by_key(|(order, d)| (*order, d.name.clone()));
         let defs: Vec<Def> = defs.into_iter().map(|(_, d)| d).collect();
         #[cfg(windows)]
-        let internet = (kind == "web").then(|| crate::win::internet_allowed(folder));
+        let internet = (kind == "web" && crate::address::of(folder).is_none()).then(|| crate::win::internet_allowed(folder));
         #[cfg(not(windows))]
         let internet: Option<bool> = None;
         if defs.is_empty() && internet.is_none() {
