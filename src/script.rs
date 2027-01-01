@@ -328,6 +328,18 @@ const SCENE: &[&str] = &[
     "nearz",
     "farz",
     "camerafade",
+    "fogdistance",
+    "fogdistancecolor",
+    "fogdistancestart",
+    "fogdistanceend",
+    "fogdistancestartdensity",
+    "fogdistanceenddensity",
+    "fogheight",
+    "fogheightcolor",
+    "fogheightstart",
+    "fogheightend",
+    "fogheightstartdensity",
+    "fogheightenddensity",
     "camerashake",
     "camerashakespeed",
     "camerashakeamplitude",
@@ -881,7 +893,7 @@ mod tests {
 
     #[test]
     fn names_wallkiln_does_not_have_are_found() {
-        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBlendShapeWeight(); thisScene.bloom = 1; thisScene.fogdistance = 1;";
-        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.fogdistance", "getBlendShapeWeight"]);
+        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBlendShapeWeight(); thisScene.bloom = 1; thisScene.windstrength = 1;";
+        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.windstrength", "getBlendShapeWeight"]);
     }
 }

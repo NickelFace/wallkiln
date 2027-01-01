@@ -485,6 +485,74 @@ impl Gpu {
         }
     }
 
+    /// A target that keeps only how far things are, to be read as a picture.
+    pub fn depth_target(&self, w: u32, h: u32) -> Result<Target> {
+        let tex = self.texture(w.max(1), h.max(1), None, false)?;
+        let gl = &self.gl;
+        // SAFETY: tex is a valid texture of this context; no pixels are given.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex.id));
+            let (w, h) = (tex.w as i32, tex.h as i32);
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::DEPTH_COMPONENT24 as i32, w, h, 0, glow::DEPTH_COMPONENT, glow::UNSIGNED_INT, None);
+            for (name, value) in [
+                (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+                (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+            ] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
+            }
+            let fbo = gl.create_framebuffer().map_err(|e| anyhow!(e))?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::TEXTURE_2D, Some(tex.id), 0);
+            gl.draw_buffer(glow::NONE);
+            gl.read_buffer(glow::NONE);
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                return Err(anyhow!("cannot create a {w}x{h} depth target"));
+            }
+            Ok(Target { fbo, tex })
+        }
+    }
+
+    /// Draw how far a mesh is into a part (x, y, width, height) of a depth target. `leaning`: a
+    /// little further than it is, more so on slopes, so that it throws no shadow on itself.
+    pub fn draw_depth(&self, program: glow::Program, target: Target, part: [u32; 4], mesh: MeshBuf, leaning: bool) {
+        let gl = &self.gl;
+        // SAFETY: every object belongs to this context; the state is put back afterwards.
+        unsafe {
+            gl.use_program(Some(program));
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            let [x, y, w, h] = part.map(|n| n as i32);
+            gl.viewport(x, y, w, h);
+            gl.disable(glow::BLEND);
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::LEQUAL);
+            gl.depth_mask(true);
+            if leaning {
+                gl.enable(glow::POLYGON_OFFSET_FILL);
+                gl.polygon_offset(2.0, 4.0);
+            }
+            gl.bind_vertex_array(Some(mesh.vao));
+            gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_INT, 0);
+            gl.bind_vertex_array(Some(self.quad));
+            gl.disable(glow::POLYGON_OFFSET_FILL);
+            gl.disable(glow::DEPTH_TEST);
+        }
+    }
+
+    /// Give a shader a picture under a name of its own. The first places are those of `draw`.
+    pub fn lend(&self, program: glow::Program, name: &str, place: u32, picture: Tex) {
+        // SAFETY: both belong to this context.
+        unsafe {
+            self.gl.use_program(Some(program));
+            if let Some(at) = self.gl.get_uniform_location(program, name) {
+                self.gl.uniform_1_i32(Some(&at), place as i32);
+                self.gl.active_texture(glow::TEXTURE0 + place);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(picture.id));
+            }
+        }
+    }
+
     /// Give a render target a depth buffer, for drawing models into it.
     pub fn add_depth(&self, target: Target) -> Result<()> {
         let gl = &self.gl;

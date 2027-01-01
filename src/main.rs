@@ -38,6 +38,7 @@ mod journal;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod jukebox;
 mod led;
+mod light;
 mod particles;
 mod path;
 mod pkg;

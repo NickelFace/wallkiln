@@ -741,7 +741,22 @@
     }
     defineVectors(TextLayer, TEXT_VECTORS);
     defineProperties(TextLayer, TEXT_PROPERTIES);
-    const layerOf = (object) => (object.text === undefined || object.text === null ? new Layer(object) : new TextLayer(object));
+    // What only lamps have. Any other layer may have things of a script's own by these names.
+    const LIGHT_DEFAULTS = { intensity: 1, radius: 1, exponent: 2, innercone: 30, outercone: 45, density: 1, volumetricsscattering: 1,
+        volumetricsexponent: 1, distance: 100, lightsourcesize: 0, cascadedistance0: 10, cascadedistance1: 50, cascadedistance2: 200,
+        castvolumetrics: false, castshadow: false };
+    const LIGHT_PROPERTIES = Object.fromEntries(Object.entries(LIGHT_DEFAULTS).map(([k, v]) => [k, typeof v === "boolean" ? flag : amount]));
+    class LightLayer extends Layer {
+        constructor(object) {
+            super(object);
+            this._p.controlpoint = vec3(object.controlpoint, "0 0 0");
+            for (const k in LIGHT_PROPERTIES) this._p[k] = LIGHT_PROPERTIES[k](plain(object[k])) ?? LIGHT_DEFAULTS[k];
+        }
+        get light() { return plain(this._object.light); }
+    }
+    defineVectors(LightLayer, { controlpoint: "0 0 0" });
+    defineProperties(LightLayer, LIGHT_PROPERTIES);
+    const layerOf = (object) => (typeof plain(object.light) === "string" ? new LightLayer(object) : object.text === undefined || object.text === null ? new Layer(object) : new TextLayer(object));
 
     class Effect {
         constructor(layer, object, index) {
@@ -983,6 +998,8 @@
         bloom: false, bloomstrength: 2, bloomthreshold: 0.65, bloomtint: "1 1 1",
         clearcolor: "0 0 0", ambientcolor: "0.3 0.3 0.3", skylightcolor: "0.3 0.3 0.3",
         fov: 50, nearz: 0.01, farz: 10000, camerafade: false,
+        ...Object.fromEntries(["fogdistance", "fogheight"].flatMap((k) => [[k, false], [`${k}color`, "0.5 0.5 0.5"],
+            [`${k}start`, 0], [`${k}end`, 100], [`${k}startdensity`, 0], [`${k}enddensity`, 1]])),
         camerashake: false, camerashakespeed: 3, camerashakeamplitude: 0.5, camerashakeroughness: 1,
         cameraparallax: false, cameraparallaxamount: 0.5, cameraparallaxdelay: 0.1, cameraparallaxmouseinfluence: 0.5,
     };
