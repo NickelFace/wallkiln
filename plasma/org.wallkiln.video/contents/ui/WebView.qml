@@ -589,7 +589,12 @@ Item {
 
         active: web.wantsLed && web.program !== "" && !web.paused
         source: "WebLed.qml"
-        onLoaded: item.program = web.program
+        onLoaded: {
+            item.program = web.program
+            // Whose pictures these are, so that the wallpaper can be switched off.
+            if (typeof item.say === "function")
+                item.say("from web " + web.source)
+        }
     }
 
     Connections {

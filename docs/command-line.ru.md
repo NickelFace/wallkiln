@@ -56,7 +56,14 @@ ai_folders = []                     # папки, которые им откры
 pause_on_battery = true
 pause_on_lock = true
 language = "en-AU"                 # en-AU, en-GB, en-US, es, it, zh, uk или ru
-lights = false                      # веб-обоям можно красить подсветку устройств через OpenRGB
+lights = false                      # подсветка устройств повторяет обои, через OpenRGB
+lights_screen = 0                   # экран, видео или сцена которого задаёт цвета, с нуля
+lights_brightness = 100             # проценты
+lights_boost = false                # более сочные и яркие цвета
+lights_off = []                     # папки обоев, которые не трогают подсветку
+covers_online = true                # скачивать обложки, названные проигрывателем по адресу https (Linux)
+audio_device = ""                   # что слушают обои со спектром; пусто: выход по умолчанию
+audio_threshold = 0                 # проценты; звук тише считается тишиной
 paused = false                      # что выставили `wallkiln pause` и трей
 
 [playlist]

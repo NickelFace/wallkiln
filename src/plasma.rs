@@ -35,8 +35,9 @@ const OWN: [&str; 16] = [
     "Look",
 ];
 
-const FILES: [(&str, &str); 31] = [
+const FILES: [(&str, &str); 32] = [
     ("contents/ui/Part.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Part.qml")),
+    ("contents/ui/FrameLights.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/FrameLights.qml")),
     ("contents/ui/Parts.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Parts.js")),
     ("contents/ui/Saver.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Saver.qml")),
     ("contents/ui/SaverLayer.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SaverLayer.qml")),
@@ -429,7 +430,11 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
     let mut script = String::new();
     for d in back {
         let mut values = d["values"].as_object().cloned().unwrap_or_default();
-        let of_now = |k: &str| k.starts_with("Volume") || k.starts_with("Flip") || ["Transition", "TransitionTime"].contains(&k);
+        let of_now = |k: &str| {
+            k.starts_with("Volume")
+                || k.starts_with("Flip")
+                || ["Transition", "TransitionTime", "Lights", "Monitor", "Program"].contains(&k)
+        };
         values.retain(|k, _| !SETTINGS.contains(&k.as_str()) && !of_now(k));
         if d["plugin"] == PLUGIN {
             let settings = [volume, &output, battery, lock, paused, &words()].map(serde_json::Value::from);
@@ -992,6 +997,31 @@ pub fn set_sound(on: bool, output: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether the lights follow, as the plugin reads it, and the program it asks for their pictures' way.
+fn light_settings(config: &crate::config::Config) -> (&'static str, String) {
+    let program = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    (if config.lights { "1" } else { "0" }, program)
+}
+
+/// Start or stop colouring the lights from scenes and videos on every desktop that shows our plugin.
+pub fn set_lights() -> Result<()> {
+    if !is_plasma() {
+        return Ok(());
+    }
+    let config = crate::config::Config::load(&crate::config::Config::system_path())?;
+    if config.lights && dirs::data_dir().is_some_and(|d| d.join("plasma/wallpapers").join(PLUGIN).is_dir()) {
+        install()?;
+    }
+    let (lights, program) = light_settings(&config);
+    let program = serde_json::to_string(&program)?;
+    evaluate(&format!(
+        "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           d.writeConfig('Monitor', String(d.screen)); d.writeConfig('Program', {program}); d.writeConfig('Lights', '{lights}'); }}"
+    ))?;
+    Ok(())
+}
+
 /// How the wallpaper the user chose is shown, as the plugin reads it.
 fn chosen_look() -> String {
     CHOSEN.get().map(|folder| crate::showing::Showing::of(folder).told()).unwrap_or_default()
@@ -1034,6 +1064,7 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
     let chosen = CHOSEN.get().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
     let time = config.transition_ms.to_string();
+    let (lights, program) = light_settings(&config);
     let look = chosen_look();
     // The transition is told first: it holds back what follows.
     let shared = [
@@ -1042,6 +1073,9 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
         ("Span", if spans() { "1" } else { "0" }),
         ("Flip", ""),
         ("Chosen", &chosen),
+        ("Lights", lights),
+        ("Monitor", ""),
+        ("Program", &program),
         ("Look", &look),
         ("Image", ""),
     ];
@@ -1072,6 +1106,7 @@ fn show_script(target: Option<u32>, values: &[(&str, &str)], flipped: &[u32]) ->
         let value = match *key {
             "Volume" => volume_of(value, &at),
             "Flip" => flip_of(flipped, &at),
+            "Monitor" => "String(d.screen)".to_owned(),
             _ => serde_json::to_string(value)?,
         };
         let end = if OWN.contains(key) { " + end" } else { "" };
@@ -1146,11 +1181,12 @@ pub fn split(screen: u32, grid: Grid) -> Result<()> {
            for (const k in shared) d.writeConfig(k, shared[k]); \
            const all = {new}; all.forEach((p, i) => {{ for (const k of {OWN:?}) {{ const name = k + (i ? i + 1 : ''), v = p[k] || ''; \
              if (String(d.readConfig(name)) != v) d.writeConfig(name, v); }} }}); \
-           d.writeConfig('Split', '{key}'); \
+           d.writeConfig('Split', '{key}'); d.writeConfig('Monitor', String(d.screen)); \
            for (const [end, at] of partsOf(d)) {{ d.writeConfig('Volume' + end, {volume}); d.writeConfig('Flip' + end, {flip}); }} }}",
         shared = serde_json::json!({
             "Span": "0", "SoundOutput": output, "PauseOnBattery": battery, "PauseOnLock": lock, "Paused": paused, "Words": words(),
             "Transition": config.transition, "TransitionTime": config.transition_ms.to_string(),
+            "Lights": light_settings(&config).0, "Program": light_settings(&config).1,
         }),
         new = serde_json::Value::Array(new),
         key = grid.key(),
