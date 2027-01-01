@@ -319,9 +319,10 @@ impl WallkilnApp {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .fixed_size(Vec2::new((window.width() - 60.0).min(720.0), 0.0))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().max_height(window.height() - 50.0).min_scrolled_height(window.height() - 50.0).show(
-                    ui,
-                    |ui| {
+                let shown = egui::ScrollArea::vertical()
+                    .max_height(window.height() - 50.0)
+                    .min_scrolled_height(window.height() - 50.0)
+                    .show(ui, |ui| {
                         self.draw_heading(ui);
                         ui.add_space(8.0);
                         if self.displays.splitting.is_some() {
@@ -350,8 +351,14 @@ impl WallkilnApp {
                             }
                             at_right(ui, |ui| close |= ui.add(theme::primary(t!("To the library"))).clicked());
                         });
-                    },
-                );
+                    });
+                // The window takes the new height a frame later: without this it waited for the mouse, its last row cut.
+                let heights = (shown.content_size.y, shown.inner_rect.height());
+                let before =
+                    ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<(f32, f32)>("displays_heights".into()), heights));
+                if before != heights {
+                    ctx.request_repaint();
+                }
             });
         if close {
             self.displays.open = false;
