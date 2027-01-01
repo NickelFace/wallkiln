@@ -101,6 +101,8 @@ section:not(.hero){padding-block:clamp(4rem,9vw,7.5rem)}
 .cmd button{position:absolute;right:.5rem;top:.5rem;min-height:36px;padding:0 .8rem;border-radius:8px;background:var(--shelf);color:var(--ash);font-size:.95rem}
 .cmd button:hover{background:var(--line)}
 .cmd pre{padding-top:3.2rem}
+#contact{margin-top:3rem;max-width:46em}
+#contact p{margin-top:.6rem;color:var(--smoke)}
 #tools{margin-top:3rem;max-width:46em;scroll-margin-top:1rem}
 #tools>*+*{margin-top:1rem}
 #tools>p{color:var(--smoke)}
