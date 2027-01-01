@@ -340,8 +340,8 @@ impl Puppet {
         poses.collect()
     }
 
-    /// The points at `time` as `x y z u v`, the position in parts of a picture of this size, from its
-    /// top left. `swinging` is what its bones remember, and with it the place of the picture in its own points.
+    /// The points at `time` as `x y z u v` and how they are turned, the position in parts of a picture of this size,
+    /// from its top left. The turn is where the way to the right leads, less that way itself. `swinging` is what its bones remember, and with it the place of the picture in its own points.
     pub fn vertices(&self, plays: &[Play], time: f32, size: (f32, f32), swinging: Option<(&mut Swinging, [f32; 2], &Air)>) -> Vec<f32> {
         let parents: Vec<_> = self.bones.iter().map(|b| b.parent).collect();
         let own = |t| {
@@ -354,15 +354,17 @@ impl Puppet {
             _ => in_picture(&parents, &own(time)),
         };
         let bones: Vec<Mat> = world.iter().zip(&self.bones).map(|(w, b)| model::mul(w, &b.unbind)).collect();
-        let mut out = Vec::with_capacity(self.points.len() * 5);
+        let mut out = Vec::with_capacity(self.points.len() * 7);
         for Point { at: [x, y], uv, pulls } in &self.points {
-            let mut to = [0.0; 2];
+            let (mut to, mut right) = ([0.0; 2], [0.0; 2]);
             for (bone, weight) in pulls.iter().filter(|p| p.1 != 0.0) {
                 let m = &bones[*bone];
                 to[0] += (m[0] * x + m[4] * y + m[12]) * weight;
                 to[1] += (m[1] * x + m[5] * y + m[13]) * weight;
+                right[0] += m[0] * weight;
+                right[1] += m[1] * weight;
             }
-            out.extend([to[0] / size.0 + 0.5, 0.5 - to[1] / size.1, 0.0, uv[0], uv[1]]);
+            out.extend([to[0] / size.0 + 0.5, 0.5 - to[1] / size.1, 0.0, uv[0], uv[1], right[0] - 1.0, right[1]]);
         }
         out
     }
@@ -450,7 +452,7 @@ pub(crate) mod tests {
     fn corner(p: &Puppet, plays: &[Play], time: f32) -> [f32; 2] {
         let v = p.vertices(plays, time, (100.0, 100.0), None);
         assert_eq!((v[0], v[1]), (0.0, 0.0), "the left half stays");
-        [(v[5] - 0.5) * 100.0, (0.5 - v[6]) * 100.0].map(|v| (v * 100.0).round() / 100.0)
+        [(v[7] - 0.5) * 100.0, (0.5 - v[8]) * 100.0].map(|v| (v * 100.0).round() / 100.0)
     }
 
     #[test]
@@ -512,5 +514,10 @@ pub(crate) mod tests {
         assert_eq!(corner(&p, &[held], 0.0), [50.0, 80.0]);
         p.force(Vec::new());
         assert_eq!(corner(&p, &[], 0.0), [50.0, 50.0]);
+        // A quarter to the left: what led to the right leads up.
+        p.force(vec![(1, model::rotate(0.0, 0.0, std::f32::consts::FRAC_PI_2))]);
+        let v = p.vertices(&[], 0.0, (100.0, 100.0), None);
+        assert_eq!(v[5..7], [0.0, 0.0]);
+        assert!((v[12] + 1.0).abs() < 1e-5 && (v[13] - 1.0).abs() < 1e-5);
     }
 }

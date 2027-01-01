@@ -55,6 +55,8 @@ pub const NORMAL: u32 = 2;
 pub const TANGENT: u32 = 3;
 pub const UV2: u32 = 4;
 pub const COLOR: u32 = 5;
+/// How a point of a picture is turned by its bones.
+pub const TURN: u32 = 6;
 
 #[derive(Clone, Copy)]
 pub struct Tex {
@@ -274,6 +276,18 @@ impl Gpu {
         }
     }
 
+    /// Make smaller and smaller copies of a picture for shaders that want it blurred. Says how many there are.
+    pub fn shrink(&self, t: Tex) -> u32 {
+        let gl = &self.gl;
+        // SAFETY: t is a valid texture of this context.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(t.id));
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+        }
+        t.w.max(t.h).ilog2()
+    }
+
     pub fn target(&self, w: u32, h: u32) -> Result<Target> {
         self.target_of(w, h, self.hdr.get())
     }
@@ -344,6 +358,7 @@ impl Gpu {
             for name in ["a_Color", "a_Color4", "a_Color4u"] {
                 gl.bind_attrib_location(program, COLOR, name);
             }
+            gl.bind_attrib_location(program, TURN, "we_Turn");
             gl.link_program(program);
             if !gl.get_program_link_status(program) {
                 return Err(anyhow!("shader does not link: {}", gl.get_program_info_log(program).trim()));

@@ -113,6 +113,11 @@ Since 0.22.0, for models with Wallpaper Engine's newer shaders (`generic4` and i
 
 Models with the older shaders take every lamp for a bulb, know four of them and get no shadows.
 
+Since the version after 0.22.0 pictures in flat scenes are lit too, if their material asks for it: by normal maps, maps of metal, roughness, reflection and
+glow, and the light that is everywhere. Parts turned by bones catch the light the way they are turned. Shiny pictures reflect the picture as it was a frame
+before. Light comes before the effects of the layer. Pictures throw and get no shadows. With `genericimage2` and `genericimage3` every lamp is a
+bulb, and `genericimage2` knows four. A picture bent along a path is lit as if it were flat.
+
 A scene with many shadows is heavy. With a sun and six spotlights that all had shadows and beams, 20 seconds of video at 1920 × 1080 took 28 seconds
 to render on our machine. With one plain bulb it took 7.
 
@@ -156,6 +161,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
 | Camera fade | One second each way |
 | Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach |
+| Lit pictures | How much roughness blurs a reflection, matched on frames of one scene with `genericimage2`. `genericimage3` and `genericimage4` were seen only on copies of it that we changed, without frames to compare |
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
 We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, or with scripts that reach for
@@ -168,5 +174,4 @@ at on a Windows desktop.
 ## What is missing
 
 The list is in the [README](../README.md#not-done-yet), so that it is kept in one place. The parts you are most likely to meet: bones of 3D models
-do not move, ropes and limbs of puppets that reach for a point only follow the other bones, and pictures are not lit by normal and metal
-maps, so armour shines less than in the original.
+do not move, and ropes and limbs of puppets that reach for a point only follow the other bones.
