@@ -17,7 +17,26 @@ The editor speaks the language chosen in *Settings → Language*.
 | Made in the editor | It is changed in place |
 | Made in the editor and imported from elsewhere | A copy is opened, the original stays |
 | Picture or video (MP4, WebM) | A copy is opened with the file as its first layer |
-| Scene, program or somebody else's web page | Cannot be edited |
+| Video in another format (MKV, MOV, AVI) | The same, after it is converted |
+| Somebody else's web page, or one from Discover | A copy is opened, and your layers lie over its page |
+| Scene | It becomes a video first, which can take some minutes. A copy is opened with that video as its first layer |
+
+### Over a web page
+
+A web page is a program, and WallKiln cannot take it apart into layers. It stays whole and goes on moving, hearing the music
+and following the mouse, and everything you add lies over it. **Scene options → The page under the layers** changes its brightness,
+contrast, saturation, hue and blur. Its own settings stay in the library beside those of your layers. To change its code,
+press **… → Open folder**.
+
+Effects layers, lamps and ways of blending act on your layers, not on the page. The preview shows the picture the page had,
+with your layers over it. In the editor the page gets no mouse and no internet.
+
+### A scene as a video
+
+The video is the one WallKiln makes of the scene, with the settings it has now, so it repeats. What only a live scene
+has is not in it: the reaction to the mouse and to sound, the clock and the sounds. Add a layer for those.
+
+A wallpaper whose every object is a layer, such as its clock and its date, has the mark **WallKiln** in the library.
 
 ## Layers
 
@@ -350,8 +369,8 @@ A saved wallpaper is a folder with a web page. `design.js` holds the design, `pl
 
 **Export as a scene…** makes a second wallpaper in the library, in the format of Wallpaper Engine (`scene.json`). It appears
 under **Scenes**. WallKiln plays it as a video, as it does other scenes, so it asks less of a weak computer. The wallpaper you
-are editing stays as it is; export it again after a change, and the scene is replaced. The scene itself cannot be opened in
-the editor.
+are editing stays as it is; export it again after a change, and the scene is replaced. The editor opens the scene itself only
+as a video.
 
 | Goes into the scene | How |
 | --- | --- |
@@ -383,5 +402,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Music, volume in code | 0.16.0 |
 | Bones of puppets | 0.16.0 |
 | Layers drawn by code, shaders of your own, the keyboard in code | 0.22.0 |
+| Layers over a web page | 0.27.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

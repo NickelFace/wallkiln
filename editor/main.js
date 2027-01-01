@@ -71,7 +71,7 @@ function showStart() {
 
 function begin(d) {
     design = d; picked = []; pickedKey = null; history = [JSON.stringify(design)]; future = [];
-    if (player) { player.at = 0; player.set(design); } else player = new WallKilnPlayer(view, design, { editing: true, contain: true, view: look, sandbox: 'sandbox.html', say: heardCode, shader: heardShader, drawn: () => { if (player && player.playing) moved(); } });
+    if (player) { player.at = 0; player.set(design); } else player = new WallKilnPlayer(view, design, { editing: true, contain: true, view: look, sandbox: 'sandbox.html', say: heardCode, shader: heardShader, drawn: () => { placeUnder(); if (player && player.playing) moved(); } });
     showPart(); fit(); refresh();
 }
 
@@ -114,8 +114,10 @@ async function main() {
     ping(); new EventSource('alive');
 
     const got = await (await fetch('design')).json();
-    title = got.title || ''; describe = got.description || ''; tags = got.tags || []; license = got.license || ''; moving = !!got.moving; $('title').value = title;
+    // Beside the original in the library it needs a name of its own.
+    title = (got.title || '') + (got.copy && got.under && got.title ? T(' (copy)', ' (копия)') : ''); describe = got.description || ''; tags = got.tags || []; license = got.license || ''; moving = !!got.moving; $('title').value = title;
     begin(got.design || blank([]));
+    startUnder(got.under); player.draw(performance.now());
     new ResizeObserver(fit).observe(stage);
     demoTrack($('demo').checked); $('demo').addEventListener('change', () => demoTrack($('demo').checked));
     setInterval(() => { if ($('demo').checked && (design.layers.some(l => l.type === 'sound' || l.bass > 0) || (trying && WallKilnScripts.listens(design)))) { player.heard = demoSound(performance.now() / 1000); player.wake(); } else player.heard.fill(0); }, 40);
@@ -123,6 +125,6 @@ async function main() {
     setInterval(() => { if (!drag) drawOver(); }, 1000);
     document.fonts.ready.then(() => { player.wake(); drawOver(); });
     if (got.fresh) showStart();
-    if (got.copy) status(T('A copy: the original stays as it is.', 'Это копия: оригинал останется как был.'));
+    if (got.copy) status(got.under ? T('A copy: the original stays as it is. Your layers lie over its page.', 'Это копия: оригинал останется как был. Ваши слои лежат поверх его страницы.') : T('A copy: the original stays as it is.', 'Это копия: оригинал останется как был.'));
 }
 main().catch(e => status(e.message, true));

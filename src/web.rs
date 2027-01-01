@@ -62,10 +62,10 @@ fn copy(from: &Path, to: &Path, depth: usize, policy: &str) -> Result<()> {
     Ok(())
 }
 
-/// The settings of a web wallpaper as the page gets them: project.json's
+/// The settings of a web wallpaper with the values they have now: project.json's
 /// properties with the preset's values, then those of earlier versions'
 /// file, then the user's (`we::user_file`). `original` is the folder picked.
-pub fn properties(original: &Path) -> anyhow::Result<String> {
+pub fn chosen(original: &Path) -> anyhow::Result<serde_json::Value> {
     let (base, preset) = crate::library::resolve_preset(original);
     let mut properties = crate::library::read_project(&base)?["general"]["properties"].take();
     for (name, mut value) in preset {
@@ -85,6 +85,12 @@ pub fn properties(original: &Path) -> anyhow::Result<String> {
     if let Some(file) = crate::we::user_file(original) {
         with_overrides(&mut properties, &file);
     }
+    Ok(properties)
+}
+
+/// The same as the page gets them.
+pub fn properties(original: &Path) -> anyhow::Result<String> {
+    let mut properties = chosen(original)?;
     for property in properties.as_object_mut().into_iter().flat_map(|all| all.values_mut()) {
         if property["type"] == "directory" {
             let video = property["fileType"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("video"));

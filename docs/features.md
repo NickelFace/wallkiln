@@ -249,9 +249,9 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Problem:** Making a wallpaper that moves usually takes a programmer.
 - **How it works:** You put layers on top of each other: pictures, videos, texts, clocks, shapes, particles, sound bars, music, 3D models, lamps and paths. They get
   ready-made motions, effects and keyframes on a timeline.
-- **Use:** **Create**, or **Edit** on a wallpaper made there. [The editor](editor.md) explains all of it.
+- **Use:** **Create**, or **Edit** on any wallpaper of the library. [The editor](editor.md) explains all of it.
 - **Example:** Start from a sample and change it.
-- **Limits:** Scenes and web pages of other people cannot be edited. A picture or a video opens as a copy.
+- **Limits:** What was not made in the editor opens as a copy. A web page stays whole under your layers, and a scene becomes a video first (since 0.27.0).
 - **Linux and Windows:** It opens in your default browser on Linux and in Edge on Windows.
 
 ### Quick effects

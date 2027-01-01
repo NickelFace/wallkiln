@@ -109,18 +109,19 @@ function pasteKey(text) {
 // The picture for the library: the whole wallpaper at the present moment.
 async function previewPicture() {
     const was = { ...look }, still = player.options.still; stopBrush();
-    Object.assign(look, { zoom: 1, x: 0, y: 0 }); player.options.still = null; player.draw(performance.now());
+    Object.assign(look, { zoom: 1, x: 0, y: 0 }); player.options.still = null; player.options.pictured = true; player.draw(performance.now());
     const c = el('canvas', { width: 640, height: 360 });
     // A wallpaper of another shape fills the picture; its edges are cut.
     const k = player.scale, w = Math.min(design.width, design.height * 16 / 9) * k, h = Math.min(design.height, design.width * 9 / 16) * k;
     c.getContext('2d').drawImage(view, player.left + (design.width * k - w) / 2, player.top + (design.height * k - h) / 2, w, h, 0, 0, 640, 360);
-    Object.assign(look, was); player.options.still = still; looked();
+    Object.assign(look, was); player.options.still = still; player.options.pictured = false; looked();
     return new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
 }
 // Three seconds of the wallpaper as one long picture, a frame under the other; the server makes a GIF of it.
 const FRAMES = 36, TILE = 256;
 async function movingPicture() {
     const c = el('canvas', { width: TILE, height: TILE * FRAMES }), g = c.getContext('2d'), was = { ...look }, o = player.options, still = o.still, { start, last, at, playing } = player;
+    o.pictured = true;
     const real = design.layers.some(l => l.type === 'video' && l.visible !== false); // a video goes on by itself
     for (let i = 0; i < FRAMES; i++) {
         if (real) await new Promise(r => setTimeout(r, 80));
@@ -131,7 +132,7 @@ async function movingPicture() {
         g.drawImage(view, player.left + (w - s) / 2, player.top + (h - s) / 2, s, s, 0, i * TILE, TILE, TILE);
         Object.assign(look, was); o.still = still;
     }
-    Object.assign(player, { start, last, at, playing }); looked();
+    o.pictured = false; Object.assign(player, { start, last, at, playing }); looked();
     return new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
 }
 async function save(quiet) {

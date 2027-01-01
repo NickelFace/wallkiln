@@ -483,7 +483,7 @@ fn list(search: &str, kind: Option<&str>) -> Value {
             // Says more than Wallpaper Engine's word for it.
             let name = if own == "application" { "program" } else { own.as_str() };
             kind.is_none_or(|k| k == name)
-                .then(|| json!({"id": l.id, "title": l.title, "type": name, "editable": crate::editor::can_edit(&l.folder)}))
+                .then(|| json!({"id": l.id, "title": l.title, "type": name, "editable": crate::editor::can_take_apart(&l.folder)}))
         })
         .collect();
     json!({"count": found.len(), "wallpapers": found})

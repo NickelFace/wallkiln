@@ -175,6 +175,8 @@ struct LibEntry {
     texture: Option<TextureHandle>,
     /// The editor can open it.
     editable: bool,
+    /// Made in the editor: each object in it can be moved there.
+    layered: bool,
 }
 
 /// The columns of the list view.
@@ -282,6 +284,8 @@ pub struct WallkilnApp {
 enum Edited {
     Saved(PathBuf),
     Applied(PathBuf),
+    /// A scene becomes a video first.
+    Rendering,
     Failed(String),
 }
 
@@ -472,7 +476,8 @@ impl WallkilnApp {
         }
 
         let editable = crate::editor::can_edit(&path);
-        self.library.push(LibEntry { path, title, own_title, kind, status, preview_path, texture: None, editable });
+        let layered = crate::editor::is_design(&path);
+        self.library.push(LibEntry { path, title, own_title, kind, status, preview_path, texture: None, editable, layered });
     }
 
     fn listed_as(&self, path: &Path, own_title: &str) -> String {
@@ -538,6 +543,7 @@ impl WallkilnApp {
                         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                             let told = line.strip_prefix("saved ").map(|p| Edited::Saved(p.into()));
                             let told = told.or_else(|| line.strip_prefix("applied ").map(|p| Edited::Applied(p.into())));
+                            let told = told.or_else(|| line.starts_with("rendering ").then_some(Edited::Rendering));
                             if let Some(told) = told {
                                 let _ = send.send(told);
                                 ctx.request_repaint();
@@ -570,6 +576,10 @@ impl WallkilnApp {
                     self.state.last_applied = Some(folder);
                     save_gui_state(&self.state);
                     self.status_msg = t!("Wallpaper applied.").into();
+                }
+                Edited::Rendering => {
+                    self.status_msg =
+                        t!("A video of the scene is made for the editor, which opens then. This can take some minutes.").into();
                 }
                 Edited::Failed(why) => self.status_msg = why,
             }
@@ -1559,6 +1569,9 @@ impl WallkilnApp {
                                 theme::pill(ui, entry.status.badge_text(), entry.status.badge_color());
                             }
                         });
+                        if self.library[idx].layered {
+                            draw_mark(ui, card_response.rect);
+                        }
                         if card_response.hovered() {
                             now_hovered = Some(idx);
                         }
@@ -2161,6 +2174,9 @@ fn list_row(ui: &mut egui::Ui, entry: &LibEntry, columns: &[f32; 2], odd: bool, 
     pills.set_clip_rect(place.intersect(ui.clip_rect()));
     pills.spacing_mut().item_spacing.x = 6.0;
     theme::pill(&mut pills, &entry.kind, kind_color(&entry.kind));
+    if entry.layered {
+        theme::pill(&mut pills, MARK, theme::EMBER);
+    }
     // Only what does not fully work is worth a word.
     if !matches!(entry.status, WallpaperStatus::Works) {
         theme::pill(&mut pills, entry.status.badge_text(), entry.status.badge_color());
@@ -2865,6 +2881,17 @@ fn entry_menu(response: &egui::Response, editable: bool, lists: [bool; 2], night
     picked
 }
 
+/// Of a wallpaper made in the editor; a name, so the same in every language.
+const MARK: &str = "WallKiln";
+
+/// The mark in the corner of a card's picture.
+fn draw_mark(ui: &egui::Ui, card: egui::Rect) {
+    let text = ui.painter().layout_no_wrap(MARK.to_owned(), egui::FontId::proportional(10.5), Color32::WHITE);
+    let place = egui::Rect::from_min_size(card.min + Vec2::splat(12.0), text.size() + Vec2::new(12.0, 4.0));
+    ui.painter().rect_filled(place, 8.0, theme::EMBER.gamma_multiply(0.9));
+    ui.painter().galley(place.min + Vec2::new(6.0, 2.0), text, Color32::WHITE);
+}
+
 struct Card<'a> {
     texture: Option<&'a TextureHandle>,
     /// The picture is still to come.
@@ -2921,6 +2948,9 @@ fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> Asked {
     draw_picture(ui, entry.texture.as_ref());
     ui.add_space(6.0);
     ui.add(egui::Label::new(RichText::new(&entry.title).strong().size(15.0).color(theme::text(ui))).wrap());
+    if entry.layered {
+        ui.horizontal(|ui| theme::pill(ui, MARK, theme::EMBER));
+    }
     match &entry.status {
         WallpaperStatus::Works => {}
         WallpaperStatus::Partial(msgs) => {
@@ -2939,7 +2969,7 @@ fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> Asked {
             asked = Asked::Apply;
         }
         if entry.editable
-            && ui.button(t!("Edit")).on_hover_text(t!("Change it in the editor. A picture or video is opened as a copy")).clicked()
+            && ui.button(t!("Edit")).on_hover_text(t!("Change it in the editor. What was not made there is opened as a copy")).clicked()
         {
             asked = Asked::Edit;
         }

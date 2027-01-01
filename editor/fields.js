@@ -100,8 +100,8 @@ function drawFields() {
 
 function wallpaperFields() {
     const d = [design];
-    return [head(T('Wallpaper', 'Обои')), ...sizeFields(), color(d, 'background', T('Background', 'Фон')),
-        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) || design.loop === 'day' ? [hourField()] : []), ...settingFields(), ...codeFields(design), ...soundFields()];
+    return [head(T('Wallpaper', 'Обои')), ...sizeFields(), ...(design.page ? [] : [color(d, 'background', T('Background', 'Фон'))]),
+        choose(d, 'fps', T('Smoothness', 'Плавность'), [[30, T('30 fps, lighter', '30 к/с, легче')], [60, T('60 fps', '60 к/с')]]), ...(design.layers.some(l => l.dayOn) || design.loop === 'day' ? [hourField()] : []), ...pageFields(), ...settingFields(), ...codeFields(design), ...soundFields()];
 }
 // How large the wallpaper is. Everything in it grows or shrinks with it and keeps its place.
 const SIZES = [[1920, 1080], [2560, 1440], [3840, 2160], [1920, 1200], [2560, 1080], [3440, 1440], [1080, 1920]];
@@ -151,7 +151,7 @@ function settingFields() {
     const text = (o, key, label, then) => { const i = el('input', { type: 'text', value: o[key] ?? '', ariaLabel: label, maxLength: 200 }); i.oninput = () => { o[key] = i.value; if (then) then(); change(); }; i.onchange = () => drawFields(); return i; };
     const add = kind => {
         const first = T('First', 'Первый'), second = T('Second', 'Второй');
-        const s = { id: newId('s', all.map(x => x.id)), kind, label: SETTINGS.find(x => x[0] === kind)[1], ...{
+        const s = { id: newId('s', [...all.map(x => x.id), ...(pageUnder ? pageUnder.names : [])]), kind, label: SETTINGS.find(x => x[0] === kind)[1], ...{
             slider: { value: 50, min: 0, max: 100, step: 1 }, check: { value: true }, choice: { value: '1', options: [{ label: first, value: '1' }, { label: second, value: '2' }] }, color: { value: '#ffffff' }, text: { value: '' }, title: {} }[kind] };
         design.settings = [...all, s]; done();
     };
