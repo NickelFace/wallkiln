@@ -6,7 +6,7 @@
 //! A model file starts with `MDLV` and a four digit version, then a flags word
 //! that says what each vertex holds, the number of skins and the number of
 //! meshes. Every mesh names one material a skin, then gives its vertices (floats) and
-//! its triangles (16-bit indices), each preceded by its size in bytes.
+//! its triangles (16-bit indices, or 32-bit ones when there are too many points for them), each preceded by its size in bytes.
 //! Skeletons (`MDLS`) and animations (`MDLA`) may follow; `skeleton.rs` reads them.
 
 use anyhow::{bail, Context, Result};
@@ -198,9 +198,12 @@ fn read(data: &[u8], per_mesh_flags: bool) -> Result<(Vec<Mesh>, usize)> {
             bail!("vertices of {material} do not match the model's flags {flags:#x}");
         }
         let vertices: Vec<f32> = r.bytes(size)?.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
-        let size = r.u32()? as usize;
-        let indices: Vec<u32> = r.bytes(size)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c) as u32).collect();
         let n = vertices.len() / layout.stride;
+        let size = r.u32()? as usize;
+        let indices: Vec<u32> = match r.bytes(size)? {
+            long if n > 1 << 16 => long.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect(),
+            short => short.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c) as u32).collect(),
+        };
         if indices.iter().any(|&i| i as usize >= n) {
             bail!("triangles of {material} point past its vertices");
         }
@@ -361,6 +364,14 @@ mod tests {
         indices.iter().for_each(|i| d.extend(i.to_le_bytes()));
         d.push(0);
         d
+    }
+
+    #[test]
+    fn many_points_need_longer_numbers() {
+        let v: Vec<f32> = (0..65_540).flat_map(|i| [i as f32, 0.0, 0.0, 0.5, 1.0]).collect();
+        // 65539, 1 and 2, each as two halves.
+        let meshes = parse(&model(0x9, &v, &[3, 1, 1, 0, 2, 0])).unwrap();
+        assert_eq!(meshes[0].indices, [65_539, 1, 2]);
     }
 
     #[test]

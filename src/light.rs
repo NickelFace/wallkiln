@@ -7,7 +7,8 @@ use serde_json::Value;
 
 type Vec3 = [f32; 3];
 
-pub const MOST: usize = 32;
+/// So many lamps can shine on one thing.
+pub const MOST: usize = 64;
 /// So many lamps can throw a picture.
 pub const COOKIES: usize = 4;
 /// The shadow picture is a square of `ROW` by `ROW` tiles.
@@ -198,6 +199,39 @@ pub fn by_kind(kind: Kind, lamp: Option<&Lamp>) -> Vec<(&'static str, [f32; 4])>
     }
 }
 
+pub fn apart(a: Vec3, b: Vec3) -> f32 {
+    (0..3).map(|i| (a[i] - b[i]) * (a[i] - b[i])).sum::<f32>().sqrt()
+}
+
+/// Which lamps shaders hear of: all, or as many as they have room for. Then first those that reach what stands in
+/// `ball` (without one: all are as good), and of them those nearest to the viewer. In the order of the scene.
+pub fn nearest(lamps: &[Lamp], ball: Option<(Vec3, f32)>, eye: Vec3) -> Vec<usize> {
+    if lamps.len() <= MOST {
+        return (0..lamps.len()).collect();
+    }
+    let from = |l: &Lamp, p: Vec3| match l.kind {
+        Kind::Sun => 0.0,
+        Kind::Tube => {
+            let long: Vec3 = std::array::from_fn(|i| l.way[i] - l.at[i]);
+            let (square, along) = (0..3).fold((0.0, 0.0), |(s, a), i| (s + long[i] * long[i], a + long[i] * (p[i] - l.at[i])));
+            let part = (along / square.max(1e-6)).clamp(0.0, 1.0);
+            apart(p, std::array::from_fn(|i| l.at[i] + long[i] * part))
+        }
+        _ => apart(p, l.at),
+    };
+    let mut all: Vec<(f32, f32, usize)> = (lamps.iter().enumerate())
+        .filter(|(_, l)| !l.old)
+        .map(|(i, l)| {
+            let gap = ball.filter(|_| l.kind != Kind::Sun).map_or(0.0, |(middle, radius)| (from(l, middle) - radius - l.radius).max(0.0));
+            (gap, from(l, eye), i)
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut chosen: Vec<usize> = all.into_iter().take(MOST).map(|l| l.2).collect();
+    chosen.sort_unstable();
+    chosen
+}
+
 fn unit(v: Vec3) -> Vec3 {
     let long = v.iter().map(|x| x * x).sum::<f32>().sqrt();
     if long < 1e-9 {
@@ -270,10 +304,10 @@ pub fn tiles(lamps: &[Lamp], middle: Vec3, whole: Option<f32>) -> (Vec<Tile>, Ve
 /// What shaders know of lamps, and how to ask for shadows. `u_soft`: edges get softer with distance.
 pub const SHADOWS: &str = "
 uniform int u_lights;
-uniform vec4 u_lightAt[32];
-uniform vec4 u_lightColor[32];
-uniform vec4 u_lightWay[32];
-uniform vec4 u_lightCone[32];
+uniform vec4 u_lightAt[64];
+uniform vec4 u_lightColor[64];
+uniform vec4 u_lightWay[64];
+uniform vec4 u_lightCone[64];
 uniform mat4 u_shade[16];
 uniform float u_grain[16];
 uniform sampler2D u_shades;
@@ -374,7 +408,7 @@ vec3 ComputePBRLightShadow(vec3 N, vec3 L, vec3 V, vec3 albedo, vec3 lightColor,
 #endif
 vec3 PerformLighting_V1(vec3 at, vec3 albedo, vec3 normal, vec3 view, vec3 tint, vec3 f0, float roughness, float metallic) {
     vec3 sum = vec3(0.0);
-    for (int i = 0; i < 32 && i < u_lights; i++) {
+    for (int i = 0; i < 64 && i < u_lights; i++) {
         float kind = u_lightAt[i].w, radius = max(u_lightColor[i].w, 1e-4), exponent = u_lightWay[i].w;
         vec3 to = u_lightAt[i].xyz - at;
         if (kind > 2.5) {
@@ -565,6 +599,22 @@ mod tests {
 
     fn near(a: &[f32], b: &[f32]) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
+    }
+
+    #[test]
+    fn of_too_many_lamps_those_near_shine() {
+        let of = |x: f32, kind: &str| Lamp::of(&json!({"light": kind, "radius": 1}), &model::translate(x, 0.0, 0.0));
+        let few: Vec<Lamp> = (0..MOST).map(|i| of(i as f32, "lpoint")).collect();
+        assert_eq!(nearest(&few, None, [0.0; 3]), (0..MOST).collect::<Vec<_>>());
+        let mut many: Vec<Lamp> = (0..2 * MOST).map(|i| of(i as f32, "lpoint")).collect();
+        many.push(of(900.0, "ldirectional"));
+        // A thing at the far end is lit by the lamps there and by the sun.
+        let end = nearest(&many, Some(([2.0 * MOST as f32, 0.0, 0.0], 0.5)), [0.0; 3]);
+        assert_eq!(end.len(), MOST);
+        assert!(end.contains(&(2 * MOST)) && end.contains(&(2 * MOST - 1)) && !end.contains(&0));
+        // What is everywhere is lit by those near to the viewer.
+        let all = nearest(&many, Some(([0.0; 3], 1000.0)), [0.0; 3]);
+        assert!(all.contains(&0) && !all.contains(&(2 * MOST - 1)));
     }
 
     #[test]
