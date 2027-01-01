@@ -5660,6 +5660,28 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn time_of_scripts_keeps_up_with_the_clock() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut played = super::Played::new(start);
+        // Whatever the work of a frame costs, a second is a second.
+        let all: f32 = (1..=50).map(|i| played.step(at(i * 20))).sum();
+        assert!((all - 1.0).abs() < 1e-4 && (played.time - 1.0).abs() < 1e-4, "{all}");
+        // A pause does not count.
+        played.pause(at(5000));
+        assert!((played.step(at(5020)) - 0.02).abs() < 1e-4);
+        assert!((played.time - 1.02).abs() < 1e-4);
+        // Nor does more than a quarter of a second at once.
+        assert_eq!(played.step(at(9000)), 0.25);
+        // It goes on after a week as well.
+        played.time = 604_800.0;
+        (1..=50).for_each(|i| {
+            played.step(at(9000 + i * 20));
+        });
+        assert!((played.time - 604_801.0).abs() < 1e-3);
+    }
+
+    #[test]
     fn button_counts_become_presses_and_releases() {
         let mut known = [0, 0];
         assert_eq!(super::presses(&mut known, [1, 0]), [true]);
@@ -5975,28 +5997,6 @@ mod tests {
         }
         let still = camera(Value::Null);
         assert_eq!((still.view(99.0).1[0], still.covered(0.0)), (7.0, 0.0));
-    }
-
-    #[test]
-    fn time_of_scripts_keeps_up_with_the_clock() {
-        let start = std::time::Instant::now();
-        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
-        let mut played = super::Played::new(start);
-        // Whatever the work of a frame costs, a second is a second.
-        let all: f32 = (1..=50).map(|i| played.step(at(i * 20))).sum();
-        assert!((all - 1.0).abs() < 1e-4 && (played.time - 1.0).abs() < 1e-4, "{all}");
-        // A pause does not count.
-        played.pause(at(5000));
-        assert!((played.step(at(5020)) - 0.02).abs() < 1e-4);
-        assert!((played.time - 1.02).abs() < 1e-4);
-        // Nor does more than a quarter of a second at once.
-        assert_eq!(played.step(at(9000)), 0.25);
-        // It goes on after a week as well.
-        played.time = 604_800.0;
-        (1..=50).for_each(|i| {
-            played.step(at(9000 + i * 20));
-        });
-        assert!((played.time - 604_801.0).abs() < 1e-3);
     }
 
     #[test]
