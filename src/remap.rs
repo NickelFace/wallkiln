@@ -28,7 +28,7 @@ pub struct State {
     pub alpha: f32,
     pub color: Vec3,
     pub angle: f32,
-    pub mouse: Option<[f32; 2]>,
+    pub mouse: Option<[f32; 3]>,
 }
 
 /// How much of a step counts at `done`: it may come in and go out over the life.

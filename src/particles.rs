@@ -243,7 +243,7 @@ struct Ring {
 }
 
 impl Vortex {
-    fn push(&self, pos: [f32; 3], mouse: Option<[f32; 2]>) -> [f32; 3] {
+    fn push(&self, pos: [f32; 3], mouse: Option<[f32; 3]>) -> [f32; 3] {
         let Some(centre) = self.centre.now(mouse) else { return [0.0; 3] };
         let mut r: [f32; 3] = std::array::from_fn(|i| pos[i] - centre[i]);
         if self.endless {
@@ -311,11 +311,11 @@ impl Point {
     }
 
     /// `None` for the mouse while it is not known.
-    pub fn now(&self, mouse: Option<[f32; 2]>) -> Option<[f32; 3]> {
+    pub fn now(&self, mouse: Option<[f32; 3]>) -> Option<[f32; 3]> {
         if !self.mouse {
             return Some(self.at);
         }
-        mouse.map(|m| [m[0] + self.at[0], m[1] + self.at[1], self.at[2]])
+        mouse.map(|m| std::array::from_fn(|i| m[i] + self.at[i]))
     }
 }
 
@@ -461,7 +461,7 @@ pub struct System {
     /// Stepped paths by particle number: position and velocity every `STEP`.
     paths: RefCell<HashMap<i64, Vec<[f32; 6]>>>,
     /// The mouse in the system's own units, while a live scene knows it.
-    mouse: Cell<Option<[f32; 2]>>,
+    mouse: Cell<Option<[f32; 3]>>,
     /// What the others do to each particle of a flock, and up to which step of the system's time.
     pushed: RefCell<HashMap<i64, [f32; 3]>>,
     flown: Cell<Option<i64>>,
@@ -657,7 +657,7 @@ impl Field {
     }
 
     /// Acceleration at `pos` and system time `time`, besides gravity and drag. `deep`: in a 3D scene.
-    fn push(&self, pos: [f32; 3], time: f32, mouse: Option<[f32; 2]>, deep: bool) -> [f32; 3] {
+    fn push(&self, pos: [f32; 3], time: f32, mouse: Option<[f32; 3]>, deep: bool) -> [f32; 3] {
         let mut a = [0.0f32; 3];
         let depth = |z: f32| if deep { z } else { 0.0 };
         if let Some(t) = &self.turbulence {
@@ -676,7 +676,7 @@ impl Field {
         for c in &self.attract {
             let at = match (c.mouse, mouse) {
                 (false, _) => c.at,
-                (true, Some(m)) => [m[0] + c.at[0], m[1] + c.at[1], c.at[2]],
+                (true, Some(m)) => std::array::from_fn(|i| m[i] + c.at[i]),
                 (true, None) => continue,
             };
             let d = [at[0] - pos[0], at[1] - pos[1], depth(at[2] - pos[2])];
@@ -784,10 +784,10 @@ impl System {
     }
 
     /// Tell the system (and those attached to it) where the mouse is, in its own units.
-    pub fn set_mouse(&self, at: Option<[f32; 2]>) {
+    pub fn set_mouse(&self, at: Option<[f32; 3]>) {
         self.mouse.set(at);
         for c in &self.children {
-            c.system.set_mouse(at.map(|m| [m[0] - c.origin[0], m[1] - c.origin[1]]));
+            c.system.set_mouse(at.map(|m| std::array::from_fn(|i| m[i] - c.origin[i])));
         }
     }
 
@@ -1168,10 +1168,9 @@ impl System {
         let emitter = &self.def["emitter"][0];
         let mut pos = vec3(&emitter["origin"], 0.0);
         if self.follows_mouse {
-            let here = self.mouse.get().unwrap_or([0.0; 2]);
-            let (at, _) = *self.starts.borrow_mut().entry(n).or_insert(([here[0], here[1], 0.0], [1.0; 3]));
-            pos[0] += at[0];
-            pos[1] += at[1];
+            let here = self.mouse.get().unwrap_or([0.0; 3]);
+            let (at, _) = *self.starts.borrow_mut().entry(n).or_insert((here, [1.0; 3]));
+            pos = std::array::from_fn(|i| pos[i] + at[i]);
         }
         // Direction of the push away from the emitter.
         let mut away = [(r(10) * TAU).cos(), (r(10) * TAU).sin(), 0.0];
@@ -1904,7 +1903,7 @@ mod tests {
         // Without a mouse it does not pull; with one, towards it.
         assert!(s.position(0, 1.0)[0].abs() < 0.01);
         let s2 = System::new(s.def.clone(), &json!({}), 3, true).unwrap();
-        s2.set_mouse(Some([100.0, 0.0]));
+        s2.set_mouse(Some([100.0, 0.0, 0.0]));
         let x = s2.position(0, 1.0)[0];
         assert!((x - 50.0).abs() < 1.0, "{x}");
     }
@@ -1913,17 +1912,20 @@ mod tests {
     fn an_emitter_under_the_mouse_leaves_its_particles_where_they_were_born() {
         let def = json!({"maxcount": 50, "emitter": [{"rate": 10, "distancemax": 0, "flags": 2}], "renderer": [{"name": "sprite"}],
             "initializer": [{"name": "lifetimerandom", "min": 5, "max": 5}], "operator": []});
-        let s = System::new(def.clone(), &json!({}), 3, true).unwrap();
-        s.set_mouse(Some([100.0, 0.0]));
+        let mut s = System::new(def.clone(), &json!({}), 3, true).unwrap();
+        s.deep = true;
+        s.set_mouse(Some([100.0, 0.0, 0.0]));
         let mut out = Vec::new();
         s.sprites(1.0, &mut out);
-        s.set_mouse(Some([-100.0, 0.0]));
+        s.set_mouse(Some([-100.0, 0.0, 30.0]));
         s.sprites(2.0, &mut out);
+        // As deep as the mouse is.
+        assert!(out.iter().all(|p| p.pos[2] == if p.pos[0] > 0.0 { 0.0 } else { 30.0 }));
         let (old, new): (Vec<_>, Vec<_>) = out.iter().map(|p| p.pos[0]).partition(|x| *x > 0.0);
         assert!(old.len() >= 9 && new.len() >= 9 && old.iter().all(|x| (x - 100.0).abs() < 0.1), "{old:?} {new:?}");
         // A video keeps it at its origin.
         let video = System::new(def, &json!({}), 3, false).unwrap();
-        video.set_mouse(Some([100.0, 0.0]));
+        video.set_mouse(Some([100.0, 0.0, 0.0]));
         video.sprites(1.0, &mut out);
         assert!(out.iter().all(|p| p.pos[0].abs() < 0.01));
     }

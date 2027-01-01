@@ -2175,7 +2175,7 @@ impl Renderer {
             let [mx, my] = window.map_or(at, |w| w.back(at));
             let (dx, dy) = (mx - origin[0], origin[1] - my);
             let (x, y) = (dx * cos + dy * sin, -dx * sin + dy * cos);
-            [x / c.scale[0].abs().max(1e-6) * c.scale[0].signum(), y / c.scale[1].abs().max(1e-6) * c.scale[1].signum()]
+            [x / c.scale[0].abs().max(1e-6) * c.scale[0].signum(), y / c.scale[1].abs().max(1e-6) * c.scale[1].signum(), 0.0]
         });
         c.system.set_mouse(mouse);
         // The edges of the scene in those units; around them when the system is turned.
@@ -2246,15 +2246,7 @@ impl Renderer {
         let (gpu, program) = (&self.gpu, *program);
         let Sight { view, proj, eye, right: see_right, up: see_up } = self.sight(cam, false, time);
         let see = model::mul(&proj, &view);
-        // The mouse is as far away as the system stands.
-        let mouse = self.has_pointer.get().then(|| {
-            let whole = |m: &Mat, p: [f32; 4]| -> [f32; 4] { std::array::from_fn(|r| (0..4).map(|i| m[i * 4 + r] * p[i]).sum()) };
-            let [_, _, z, w] = whole(&see, [world[12], world[13], world[14], 1.0]);
-            let [x, y] = self.pointer.get().map(|p| (p * 2.0 - 1.0) * w);
-            let [x, y, z, w] = whole(&model::inverse(&see), [x, y, z, w]);
-            let [x, y, _] = model::put(&model::inverse(world), [x / w, y / w, z / w]);
-            [x, y]
-        });
+        let mouse = self.has_pointer.get().then(|| under_mouse(&see, world, self.pointer.get()));
         c.system.set_mouse(mouse.filter(|m| m.iter().all(|x| x.is_finite())));
         c.system.sprites(c.age(time), sprites);
         gpu.set(program, "u_see", &see);
@@ -4670,6 +4662,16 @@ fn moved_by(m: &Mat, p: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r])
 }
 
+/// The mouse at `pointer` (0..1 over the picture) in the units of something that stands at `world` and is
+/// seen through `see`: as far away as it stands, so not in its plane when that is seen from above or aside.
+fn under_mouse(see: &Mat, world: &Mat, pointer: [f32; 2]) -> [f32; 3] {
+    let whole = |m: &Mat, p: [f32; 4]| -> [f32; 4] { std::array::from_fn(|r| (0..4).map(|i| m[i * 4 + r] * p[i]).sum()) };
+    let [_, _, z, w] = whole(see, [world[12], world[13], world[14], 1.0]);
+    let [x, y] = pointer.map(|p| (p * 2.0 - 1.0) * w);
+    let [x, y, z, w] = whole(&model::inverse(see), [x, y, z, w]);
+    model::put(&model::inverse(world), [x / w, y / w, z / w])
+}
+
 /// A direction, without the place of the matrix.
 fn turned_by(m: &Mat, p: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2])
@@ -5187,6 +5189,8 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         }
         stored.write(false);
         r.frame(time);
+        // Plasma takes the picture as solid, and a picture of the desktop is too bright where it is not.
+        r.gpu.make_solid(r.canvas);
         r.gpu.read(r.canvas, &mut px);
         seq += 1;
         file.write_all_at(&px, shared::DATA_AT + (seq % 2) * frame_len)?;
@@ -5878,6 +5882,24 @@ mod tests {
         let key = |q| super::settings_key(&crate::we::Settings::from_project(&serde_json::json!({})), q);
         assert_ne!(key(q), key(super::Quality { ultra: true, ..q }));
         assert_ne!(of(zoom(1.0)), super::settings_key(&crate::we::Settings::from_project(&zoom(1.0)), smooth));
+    }
+
+    #[test]
+    fn particles_in_3d_are_seen_under_the_mouse() {
+        use crate::model::{look_at, mul, perspective, rotate, scale, translate};
+        // From above, and a system that is turned and small: what it makes at the mouse must be seen there.
+        let (view, ..) = look_at([-2.3, 2.5, 4.7], [-2.4, 1.7, 4.0], [-0.2, 1.0, 0.0]);
+        let see = mul(&super::upside_down(&perspective(50.0, 16.0 / 9.0, 0.01, 10000.0)), &view);
+        for turn in [[0.0; 3], [0.4, 0.9, 0.5]] {
+            let world = mul(&translate(-1.1, 1.6, -0.2), &mul(&rotate(turn[0], turn[1], turn[2]), &scale(0.5, 0.5, 0.5)));
+            for pointer in [[0.5, 0.5], [0.25, 0.3], [0.75, 0.8]] {
+                let [x, y, z] = super::under_mouse(&see, &world, pointer);
+                let m = mul(&see, &world);
+                let row = |r: usize| m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r];
+                let seen = [0, 1].map(|r| (row(r) / row(3) + 1.0) / 2.0);
+                assert!((0..2).all(|i| (seen[i] - pointer[i]).abs() < 1e-3), "{seen:?} {pointer:?}");
+            }
+        }
     }
 
     #[test]
