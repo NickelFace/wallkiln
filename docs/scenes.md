@@ -54,7 +54,10 @@ wallkiln screenshot --wallpaper ~/Downloads/some-scene --time 5 picture.png
 Layers with their places, groups, blending and opacity, and the effects that come with Wallpaper Engine, such as waves, blur, shimmer,
 water caustics and cloud motion. Effects that remember the last picture work too: motion blur and the fluid simulation, which the
 mouse stirs in a live scene. Pictures with the shader `genericimage2` take colour, brightness and opacity from the layer only if their material has the
-combo `VERSION`. Without it the `Alpha` and `Brightness` of the material count, as in Wallpaper Engine (after 0.24.0). Shaders that an author wrote are compiled as they are. A layer whose shader cannot be compiled is shown without
+combo `VERSION`. Without it the `Alpha` and `Brightness` of the material count, as in Wallpaper Engine (after 0.24.0). The older
+`genericimage` never asks the layer: its `Alpha` and `Bright` count (after 0.25.0). The `brightness` of a layer does something only when the scene is
+drawn in HDR, that is, when it has `hdr` and bloom and the wide glow is switched on in Settings. Wallpaper Engine forgets it otherwise, and since 0.25.0
+so do we. Shaders that an author wrote are compiled as they are. A layer whose shader cannot be compiled is shown without
 that effect.
 
 ### Glow (bloom)
@@ -93,6 +96,9 @@ A layer can go along a curve at an even speed and turn with it. A picture or a t
 letter or word by word. Particles can come out of a curve, travel along it or be drawn to it.
 The points of a curve and their handles can move by an animation or a script, and everything on the curve follows. In 3D scenes a picture or
 a text bends along the curve among the models, in the plane of the curve or turned to the camera, and particles use its depth too.
+After 0.25.0 a layer on a curve is placed as in Wallpaper Engine: its place, angle and scale are counted from the curve, as if it were the curve's child,
+and a parent of its own does not count. Without `pathdeformsource` nothing of it is seen. A picture longer than an open curve is cut off and not squeezed.
+Letters and words keep their size, and one that does not quite fit on the curve is not seen. Automatic points are joined by arcs of circles.
 
 ### Animations
 
@@ -145,10 +151,11 @@ Since 0.24.0 pictures are lit in 3D scenes as well, where they stand among the m
 each other and from models, in both kinds of scenes. The shadow has the outline of the picture, cut where it is half transparent. Pictures with the
 older shaders do neither.
 
-After 0.24.0 the fog of a 3D scene also covers pictures and texts, as Wallpaper Engine does it: only in scenes of its format 3 or newer
+After 0.24.0 the fog of a 3D scene, and after 0.25.0 that of a flat one, also covers pictures and texts, as Wallpaper Engine does it: only in scenes of its format 3 or newer
 (`version` in `scene.json`), and in older ones only on what lies along a path. Pictures with `genericimage4` have it unless their material says `FOG: 0`,
 those with other shaders when it says `FOG: 1`. It changes the colour and not the opacity, so a picture whose light is added glows in the colour of the
-fog. Layers of one plain colour have none.
+fog. Layers of one plain colour have none. In a flat scene height is counted from its lower edge, and distance
+from a viewer 2000 units in front of the middle of the scene.
 
 Since 0.23.0 the lamps also shine on the fluid simulation when its "Lighting" is switched on. Before, such a fluid was drawn without light.
 In older scenes the fluid takes every lamp for a bulb, knows four of them and gets no shadows.
@@ -200,13 +207,13 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Linked animations | That a script which stops or moves one of them means all; that points of a path follow the one that leads them when its name is not found; that an animation goes by itself when the other one is missing |
 | Flights of the scene's own camera | That they name a shared clock as the paths of cameras that are layers do; that a flight by a clock which repeats never gives way to the next one |
 | Events of animations | That every script of the layer hears them; that frames skipped by a script are silent |
-| Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles; that particles which only came out of a path stay behind when it moves; that models hide what is bent along a path in a 3D scene |
+| Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles; that particles which only came out of a path stay behind when it moves; that models hide what is bent along a path in a 3D scene; what an automatic end does next to a point that is not automatic, and letters on a closed path. Place, length, soft edge and shape were compared with Wallpaper Engine under Proton on scenes of our own |
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
 | Camera fade | One second each way |
 | Cameras that are layers | How a scene stores them and their paths; that they look along -z; that the front one is used when several are shown; that in a flat scene the place 0 0 shows the whole scene |
 | Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes |
 | Lit pictures | How much roughness blurs a reflection, matched on frames of one scene with `genericimage2`. `genericimage3` and `genericimage4` were seen only on copies of it that we changed, without frames to compare. That pictures throw shadows unless the file says no, and that a shadow is cut at half opacity |
-| Fog on pictures and texts | Compared with frames of Wallpaper Engine under Proton on scenes of our own, not with a wallpaper. Not compared: pictures with bones, which have it, and shapes of four corners (`quad`), which have none here |
+| Fog on pictures and texts | Compared with frames of Wallpaper Engine under Proton on scenes of our own, not with a wallpaper. In flat scenes also not compared: fog on what moves with the mouse. Not compared: pictures with bones, which have it, and shapes of four corners (`quad`), which have none here |
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
 We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, with pictures
