@@ -69,6 +69,8 @@ const SWINGS_VERSION: u32 = 24;
 const GRADE_VERSION: u32 = 25;
 /// Scripts change values over time, copy layers and make shapes of their own.
 const CALLS_VERSION: u32 = 26;
+/// Pictures were not lit before this version.
+const LATER_VERSION: u32 = 27;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -127,6 +129,7 @@ const PRELUDE: &str = "#version 130
 #define CAST3(x) (vec3(x))
 #define CAST4(x) (vec4(x))
 #define CAST3X3(x) (mat3(x))
+#define CASTU(x) (uint(x))
 #define saturate(x) (clamp(x, 0.0, 1.0))
 #define frac fract
 #define lerp mix
@@ -310,6 +313,29 @@ fn moving_corners(vert: &str) -> Option<String> {
     let after = after.replace("a_Position", "we_Corner");
     let corner = "uniform vec2 we_Half;\n#define we_Corner (a_Position * vec3(we_Half.x, -we_Half.y, 1.0))";
     Some(format!("{before}{declared}\n{corner}{after}"))
+}
+
+/// The shaders of pictures take it that all of a picture looks the same way. Bones turn its parts, each point by
+/// its own `we_Turn`.
+fn turning(vert: &str) -> String {
+    vert.replacen(
+        "uniform mat3 g_AltNormalModelMatrix;",
+        "uniform mat3 we_Normals;
+attribute vec2 we_Turn;
+#define g_AltNormalModelMatrix (we_Normals * mat3(1.0 + we_Turn.x, we_Turn.y, 0.0, -we_Turn.y, 1.0 + we_Turn.x, 0.0, 0.0, 0.0, 1.0))",
+        1,
+    )
+}
+
+/// Whether the lamps of the scene, or what it reflects, change how a picture with this material looks.
+fn is_lit(pass: &Value, instance: &Value) -> bool {
+    let on = |name: &str| {
+        let combos = [instance, pass].into_iter().filter_map(|v| v["combos"].as_object());
+        combos.flatten().find(|(k, _)| k.eq_ignore_ascii_case(name)).is_some_and(|(_, v)| plain(v).as_i64().unwrap_or(0) != 0)
+    };
+    let shader = pass["shader"].as_str().unwrap_or("");
+    // The first of these shaders knew no light.
+    shader.strip_prefix("genericimage").is_some_and(|n| !n.is_empty()) && (on("LIGHTING") || on("REFLECTION"))
 }
 
 /// `// {...}` annotation of a shader line, if it is valid JSON.
@@ -534,6 +560,7 @@ struct Layer {
     hidden: bool,
     text: Option<Writing>,
     source: Source,
+    shine: Option<Shine>,
     puppet: Option<Moving>,
     /// Triangles for lying along a path, once it does.
     ribbon: std::cell::Cell<Option<MeshBuf>>,
@@ -549,6 +576,16 @@ struct Layer {
     additive: bool,
     /// How far the layer moves with the mouse (`parallaxDepth`).
     depth: [f32; 2],
+}
+
+/// What the lamps do to a picture before its effects.
+struct Shine {
+    pass: Pass,
+    out: Target,
+    /// It shows what was around it in the last picture.
+    reflects: bool,
+    /// How many lamps the older shaders were made for.
+    bulbs: usize,
 }
 
 /// A picture on triangles that bones move.
@@ -1005,10 +1042,13 @@ impl Loader {
             let d = self.files.get(&format!("shaders/{shader}.{ext}")).with_context(|| format!("no {shader}.{ext}"))?;
             self.files.expand(&String::from_utf8_lossy(&d), &mut HashSet::new(), false)
         };
-        let (mut vert, frag) = (source("vert")?, source("frag")?);
+        let (mut vert, mut frag) = (source("vert")?, source("frag")?);
         let corners = if shader.contains("effects/") { moving_corners(&vert) } else { None };
         let moves_corners = corners.is_some();
         vert = corners.unwrap_or(vert);
+        if instance["combos"]["PRELIGHTING"] == 1 {
+            vert = turning(&vert);
+        }
 
         let mut combos: HashMap<String, i64> = HashMap::new();
         let mut samplers: HashMap<usize, (Option<String>, Option<String>)> = HashMap::new();
@@ -1117,6 +1157,8 @@ impl Loader {
         let lamps = if !combos.contains_key(LIT) {
             String::new()
         } else {
+            // They bring this one, and some drivers do not take it twice.
+            frag = frag.replace("uniform vec3 g_LightAmbientColor;", "");
             let own = if frag.contains("vec3 ComputePBRLightShadow(") { "" } else { "#define WALLKILN_OWN\n" };
             [light::SHADOWS, own, light::LIGHTING].concat()
         };
@@ -1130,6 +1172,66 @@ impl Loader {
             })
         })?;
         Ok(Pass { program, inputs, target: None, uniforms, names, combos, moves_corners })
+    }
+
+    /// The pass that lights a picture, and whether it reflects the last picture.
+    fn shine(&mut self, material: &Value, instance: &Value, bulbs: usize) -> Result<(Pass, bool)> {
+        let mut instance = instance.clone();
+        let named = |i: usize| [&instance, material].into_iter().find_map(|v| v["textures"][i].as_str()).map(str::to_owned);
+        let (normal, mask) = (named(1), named(2));
+        let mut combos = serde_json::json!({
+            LIT: 1,
+            // Drawn into a picture of its own, where its texture has it, and not where it is in the scene.
+            "PRELIGHTING": 1,
+            "PRELIGHTINGSHEETUV": 1,
+            // The colour comes as one value.
+            "VERSION": 2,
+            "SCENE_ORTHO": 1,
+            "HDR": self.gpu.hdr.get() as i64,
+            "LIGHTS_POINT": bulbs,
+            // Done elsewhere.
+            "BLENDMODE": 0,
+            "SPRITESHEET": 0,
+            "SKINNING": 0,
+        });
+        // The mask itself says what is in it.
+        let channels = mask.and_then(|m| self.files.get(&format!("materials/{m}.tex"))).map_or(0, |d| tex::channels(&d));
+        for (i, name) in ["METALLIC_MAP", "ROUGHNESS_MAP", "REFLECTION_MAP", "EMISSIVE_MAP"].into_iter().enumerate() {
+            if channels >> i & 1 == 1 {
+                combos[name] = 1.into();
+            }
+        }
+        if let (Some(all), Some(given)) = (combos.as_object_mut(), instance["combos"].as_object()) {
+            given.iter().for_each(|(k, v)| {
+                all.entry(k.to_uppercase()).or_insert_with(|| v.clone());
+            });
+        }
+        instance["combos"] = combos;
+        let mut pass = self.pass(material, &instance, &[], -1)?;
+        if let (Some(name), Some(input)) = (normal, pass.inputs.get_mut(1)) {
+            if let Some(t) = self.bumps(&name) {
+                *input = Input::Fixed(t);
+            }
+        }
+        let reflects = pass.combos.get("REFLECTION").is_some_and(|r| *r != 0) && pass.inputs.len() > 3;
+        Ok((pass, reflects))
+    }
+
+    /// A normal map of two channels with them in red and green, where the shaders of pictures look for them.
+    fn bumps(&mut self, name: &str) -> Option<Tex> {
+        let key = format!("{name}#bumps");
+        if let Some(t) = self.textures.get(&key) {
+            return Some(*t);
+        }
+        let data = self.files.get(&format!("materials/{name}.tex"))?;
+        if data.get(18..22) != Some(&8u32.to_le_bytes()) {
+            return None;
+        }
+        let mut img = tex::decode_tex_bytes(&data).ok()?.to_rgba8();
+        img.pixels_mut().for_each(|p| p.0 = [p[0], p[3], 0, 255]);
+        let t = self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), true).ok()?;
+        self.textures.insert(key, t);
+        Some(t)
     }
 
     /// A mesh of a model, ready to draw with its material.
@@ -1665,6 +1767,8 @@ struct Renderer {
     ultra: bool,
     /// Objects that follow a path, and how they were turned before.
     followers: Vec<(i64, [f32; 3])>,
+    /// The last picture for those that reflect it, and how many smaller copies it has.
+    glass: Option<(Target, u32)>,
     /// The reflected models seen in a mirror at the floor (height 0).
     reflection: Option<Target>,
     bloom: Option<Bloom>,
@@ -1973,6 +2077,95 @@ impl Renderer {
         gpu.lend(program, "u_shades", 15, self.shades.as_ref().and_then(|s| s.map).map_or(self.stage.loader.white, |m| m.tex));
     }
 
+    /// Tell a shader of the older kinds, which know only bulbs, of the first `count` lamps.
+    fn tell_bulbs(&self, program: glow::Program, count: usize) {
+        // The second kind has room for four: three colours, and the last one spread over what is left of them.
+        let mut spread = [[0.0; 4]; 3];
+        for i in 0..count.max(4) {
+            let (at, [r, g, b], radius) = self.lamps.get(i).map_or(([0.0, 0.0, 1e6], [0.0; 3], 1.0), |l| (l.at, l.color, l.radius));
+            self.gpu.set(program, &format!("g_LightsPosition[{i}]"), &at);
+            self.gpu.set(program, &format!("g_LPoint_Origin[{i}]"), &at);
+            self.gpu.set(program, &format!("g_LPoint_Color[{i}]"), &[r, g, b, radius]);
+            for (k, c) in [r, g, b].into_iter().enumerate() {
+                match i {
+                    0..3 => spread[i][k] = c * radius * radius,
+                    3 => spread[k][3] = c * radius * radius,
+                    _ => {}
+                }
+            }
+        }
+        for (i, four) in spread.iter().enumerate() {
+            self.gpu.set(program, &format!("g_LightsColorPremultiplied[{i}]"), four);
+        }
+    }
+
+    /// Where a layer is in the scene, from its own units.
+    fn in_scene(&self, l: &Layer) -> Mat {
+        let k = self.stage.k;
+        let at = model::translate(l.center[0] / k, self.stage.ch - l.center[1] / k, 0.0);
+        let scale = model::scale(l.size[0] / k / l.own.0.max(1e-3), l.size[1] / k / l.own.1.max(1e-3), 1.0);
+        model::mul(&at, &model::mul(&model::rotate(0.0, 0.0, l.angle), &scale))
+    }
+
+    /// The picture of a layer as the lamps of the scene light it, laid out like the picture itself.
+    fn lit(&self, l: &Layer, shine: &Shine, picture: Tex, time: f32) -> Tex {
+        let (gpu, program) = (&self.gpu, shine.pass.program);
+        for (name, value) in &shine.pass.uniforms {
+            gpu.set(program, name, value);
+        }
+        if let Some((_, sizes)) = self.glass {
+            // How blurred the roughest surface is: matched on frames of one scene.
+            gpu.set(program, "g_Texture3MipMapInfo", &[sizes.saturating_sub(3) as f32]);
+        }
+        let loader = &self.stage.loader;
+        let inputs = shine.pass.inputs.iter().enumerate().map(|(i, input)| match input {
+            _ if i == 0 => picture,
+            Input::Fixed(t) => *t,
+            Input::Buffer(_) => self.glass.map_or(loader.black, |g| g.0.tex),
+            _ => loader.black,
+        });
+        let inputs: Vec<Tex> = inputs.collect();
+        for (i, t) in inputs.iter().enumerate() {
+            let (w, h) = (t.w as f32, t.h as f32);
+            gpu.set(program, &format!("g_Texture{i}Resolution"), &[w, h, w, h]);
+        }
+        let deep = self.stage.objects.get(&l.id).map_or(0.0, |o| place_of(&self.stage.objects, o)[14]);
+        let world = model::mul(&model::translate(0.0, 0.0, deep), &self.in_scene(l));
+        let side = |size: f32| if size < 0.0 { -1.0 } else { 1.0 };
+        let normals = model::mul(&model::rotate(0.0, 0.0, l.angle), &model::scale(side(l.size[0]), side(l.size[1]), 1.0));
+        gpu.set(program, "we_Normals", &normals);
+        gpu.set(program, "g_AltNormalModelMatrix", &normals);
+        // Not upside down as for models: these shaders turn it around themselves.
+        let see = model::ortho(0.0, self.stage.cw, 0.0, self.stage.ch, -10000.0, 10000.0);
+        gpu.set(program, "g_AltViewProjectionMatrix", &see);
+        gpu.set(program, "g_ViewProjectionMatrix", &see);
+        // From the places in the picture, which go from 0 to 1, to the whole target.
+        gpu.set(program, "g_ModelViewProjectionMatrix", &model::mul(&model::translate(-1.0, -1.0, 0.0), &model::scale(2.0, 2.0, 1.0)));
+        let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
+        gpu.set(program, "g_Screen", &[w, h, w / h]);
+        gpu.set(program, "g_EyePosition", &[self.stage.cw / 2.0, self.stage.ch / 2.0, 1000.0]);
+        gpu.set(program, "g_Time", &[time]);
+        gpu.set(program, "g_Color4", &[l.tint[0], l.tint[1], l.tint[2], 1.0]);
+        gpu.set(program, "g_LightAmbientColor", &vec3(&self.general["ambientcolor"], [0.3; 3]));
+        self.tell_bulbs(program, shine.bulbs);
+        self.tell_lamps(program);
+        gpu.set(program, "u_cornerSize", &[1.0, 1.0, 0.0]);
+        gpu.lend(program, "u_corners", 14, loader.white);
+
+        gpu.clear(shine.out, [0.0; 4]);
+        let (w, h) = l.own;
+        gpu.set(program, "g_AltModelMatrix", &model::mul(&world, &model::scale(w / 2.0, -h / 2.0, 1.0)));
+        gpu.draw(program, shine.out, &inputs, Blend::Replace);
+        if let Some(p) = &l.puppet {
+            // Over the picture at rest, so that the edges of the triangles have something beside them.
+            gpu.refill(p.mesh, &p.vertices(l, time, &self.general));
+            let parts = model::mul(&model::scale(w, -h, 1.0), &model::translate(-0.5, -0.5, 0.0));
+            gpu.set(program, "g_AltModelMatrix", &model::mul(&world, &parts));
+            gpu.draw_mesh(program, shine.out, &inputs, Blend::Replace, p.mesh, Depth::NONE);
+        }
+        shine.out.tex
+    }
+
     /// Make what the lamps of the scene need, once one of them needs it.
     fn need_shades(&mut self) {
         let lit =
@@ -1988,6 +2181,21 @@ impl Renderer {
         }
         if let Err(e) = self.make_shades(shadows, air, corners) {
             log::warn!("no room for shadows: {e:#}");
+        }
+    }
+
+    /// Keep a copy of every picture from now on, once something reflects it.
+    fn need_glass(&mut self) {
+        let wanted = self.items.iter().any(|i| matches!(i, Item::Layer(l) if l.shine.as_ref().is_some_and(|s| s.reflects)));
+        if !wanted || self.glass.is_some() {
+            return;
+        }
+        match self.gpu.target(self.canvas.tex.w, self.canvas.tex.h) {
+            Ok(t) => {
+                self.gpu.clear(t, [0.0, 0.0, 0.0, 1.0]);
+                self.glass = Some((t, self.gpu.shrink(t.tex)));
+            }
+            Err(e) => log::warn!("no room for reflections: {e:#}"),
         }
     }
 
@@ -2205,7 +2413,8 @@ impl Renderer {
                         (false, 0) => self.put,
                         (false, _) => self.mix,
                     };
-                    if let Some(p) = &l.puppet {
+                    // A lit one has been bent already, to see how the light falls on it.
+                    if let Some(p) = l.puppet.as_ref().filter(|_| l.shine.is_none()) {
                         gpu.refill(p.mesh, &p.vertices(l, time, &self.general));
                     }
                     let draw = |textures: &[Tex], blend: Blend| match ribbon.or(l.puppet.as_ref().map(|p| p.mesh)) {
@@ -2213,7 +2422,9 @@ impl Renderer {
                         None => gpu.draw(program, self.canvas, textures, blend),
                     };
                     self.place(program, l);
-                    gpu.set(program, "u_tint", &l.tint);
+                    // The light has its colour already.
+                    let tint = if l.shine.is_some() { [1.0, 1.0, 1.0, l.tint[3]] } else { l.tint };
+                    gpu.set(program, "u_tint", &tint);
                     gpu.set(program, "u_uv", &[0.0, 1.0]);
                     if l.mode == 0 {
                         draw(&[picture], if l.additive { Blend::Additive } else { Blend::Alpha });
@@ -2232,6 +2443,10 @@ impl Renderer {
             }
         }
         self.light_the_air(time);
+        if let Some((glass, _)) = self.glass {
+            gpu.draw(self.same, glass, &[self.canvas.tex], Blend::Replace);
+            gpu.shrink(glass.tex);
+        }
         if let Some(bloom) = self.bloom.as_ref().filter(|b| b.on) {
             bloom.draw(gpu, self.canvas);
         }
@@ -2293,6 +2508,10 @@ impl Renderer {
     }
 
     fn warm_up(&self) {
+        if self.glass.is_some() {
+            // Reflections need a picture before the first.
+            self.frame(0.0);
+        }
         if self.remembers() {
             (0..WARM_SECONDS * self.fps).for_each(|_| self.frame(0.0));
         }
@@ -2338,12 +2557,10 @@ impl Renderer {
             }
         };
         // Where the layer is in the scene, for shaders that keep their shape when it is stretched.
-        let in_scene = {
-            let k = self.stage.k;
-            let at = model::translate(l.center[0] / k, self.stage.ch - l.center[1] / k, 0.0);
-            let scale = model::scale(l.size[0] / k / l.own.0.max(1e-3), l.size[1] / k / l.own.1.max(1e-3), 1.0);
-            model::mul(&at, &model::mul(&model::rotate(0.0, 0.0, l.angle), &scale))
-        };
+        let in_scene = self.in_scene(l);
+        if let Some(shine) = &l.shine {
+            current = self.lit(l, shine, current, time);
+        }
         let mut next = 0;
         for effect in l.effects.iter().filter(|e| e.visible) {
             let previous = current;
@@ -2616,6 +2833,7 @@ impl Renderer {
             }
             self.lamps = lights_of(&self.stage.objects);
             self.need_shades();
+            self.need_glass();
         }
         rest
     }
@@ -3013,10 +3231,40 @@ impl Stage {
         made.anchor = alignment(&layer.alignment, size);
         if !on_canvas && !solid {
             made.puppet = self.puppet(&model, object, &layer.name);
+            made.shine = self.shine(&model, instance, &layer.name, buffer);
         }
         made.full = fullscreen || layer.model.contains("fullscreenlayer");
         self.place(&mut made);
         Ok(Some(made))
+    }
+
+    /// What lights a picture, if its material asks for that.
+    fn shine(&mut self, model: &Value, instance: &Value, name: &str, (w, h): (u32, u32)) -> Option<Shine> {
+        let material = model["material"].as_str().and_then(|m| self.loader.files.json(m))?;
+        let pass = &material["passes"][0];
+        // In a 3D scene pictures have no place among the lamps.
+        if !is_lit(pass, instance) || self.scene.canvas_width == 0 || self.scene.canvas_height == 0 {
+            return None;
+        }
+        let bulbs = self.objects.values().filter(|o| o["light"].is_string()).count().min(light::MOST);
+        let made = self
+            .loader
+            .shine(pass, instance, bulbs)
+            .and_then(|(pass, reflects)| Ok(Shine { pass, out: self.gpu.target(w, h)?, reflects, bulbs }));
+        match made {
+            Ok(s) => {
+                // Even one that stands still needs the video: the still picture is not lit.
+                self.animated += 1;
+                Some(s)
+            }
+            Err(err) => {
+                self.skipped.push(format!(
+                    "{name}: light: {}",
+                    format!("{err:#}").lines().find(|l| l.contains("error")).unwrap_or("does not work")
+                ));
+                None
+            }
+        }
     }
 
     /// The bones of a picture, if it has any.
@@ -3026,7 +3274,7 @@ impl Stage {
         let made = data.and_then(|d| Puppet::read(&d)).and_then(|puppet| {
             let plays = Play::all(object);
             let vertices = puppet.vertices(&plays, 0.0, (1.0, 1.0), None);
-            let mesh = self.gpu.mesh(&vertices, 5, &[(0, 3, 0), (1, 2, 3)], &puppet.indices)?;
+            let mesh = self.gpu.mesh(&vertices, 7, &[(0, 3, 0), (1, 2, 3), (crate::fx::TURN, 2, 5)], &puppet.indices)?;
             Ok(Moving { puppet, plays, mesh, swinging: RefCell::default() })
         });
         match made {
@@ -3087,6 +3335,7 @@ impl Stage {
             hidden: false,
             text: None,
             source,
+            shine: None,
             puppet: None,
             ribbon: Default::default(),
             letters: Vec::new(),
@@ -3394,9 +3643,10 @@ impl Stage {
             .flatten()
             .chain(l.effects.iter().flat_map(|e| e.buffers.borrow().values().copied().collect::<Vec<_>>()))
             .for_each(|t| self.gpu.forget_target(t));
-        for p in l.effects.iter().flat_map(|e| &e.passes) {
+        for p in l.effects.iter().flat_map(|e| &e.passes).chain(l.shine.as_ref().map(|s| &s.pass)) {
             self.gpu.forget_program(p.program);
         }
+        l.shine.iter().for_each(|s| self.gpu.forget_target(s.out));
     }
 
     /// A particle system. `start` is the moment it is made.
@@ -3758,6 +4008,7 @@ void main() {
             shades: None,
             ultra: false,
             followers,
+            glass: None,
             reflection,
             bloom,
             colours,
@@ -3770,6 +4021,7 @@ void main() {
     };
     built.renderer.ultra = ultra;
     built.renderer.need_shades();
+    built.renderer.need_glass();
     if !built.renderer.followers.is_empty() {
         built.renderer.go_along_paths();
         let r = &mut built.renderer;
@@ -4490,6 +4742,10 @@ pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
             r.frame(i as f32 * dt);
         }
     }
+    if r.glass.is_some() && !r.remembers() && !r.swings() {
+        // What is reflected is the picture before.
+        r.frame(time);
+    }
     r.frame(time);
     let mut px = vec![0u8; (w * h * 4) as usize];
     r.gpu.read(r.canvas, &mut px);
@@ -4593,12 +4849,12 @@ fn looks_around(files: &Files, file: &Value, depth: u32) -> bool {
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
-/// whether bones swing, and whether scripts have calls of `CALLS_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
+/// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether pictures are lit.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 14] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 13] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 14] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 13] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 14] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -4645,6 +4901,11 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
                 .any(|o| looks_around(&files, &o["particle"], 0) || !o["pathfollow"].is_null() || !o["pathdeform"].is_null())
             || models && root["objects"].as_array().into_iter().flatten().any(|o| o["light"].is_string())
             || models && FOGS.iter().any(|f| f.is_on(&root["general"])),
+        root["objects"].as_array().into_iter().flatten().any(|o| {
+            let model = o["image"].as_str().and_then(|m| files.json(m));
+            let material = model.and_then(|m| files.json(m["material"].as_str()?));
+            material.is_some_and(|m| is_lit(&m["passes"][0], &o["instance"]))
+        }),
     ]
 }
 
@@ -4656,7 +4917,8 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, lit] =
+        uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -4693,6 +4955,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if calls {
         version = version.max(CALLS_VERSION);
+    }
+    if lit {
+        version = version.max(LATER_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);
@@ -4804,6 +5069,30 @@ mod tests {
         assert!(out.contains("vec3 position = we_Corner;"));
         assert_eq!(out.matches("a_Position").count(), 2, "{out}");
         assert!(super::moving_corners("attribute vec3 a_Position;\n").is_none());
+    }
+
+    #[test]
+    fn some_pictures_are_lit() {
+        let lit = |shader: &str, combos: serde_json::Value, own: serde_json::Value| {
+            super::is_lit(&serde_json::json!({"shader": shader, "combos": combos}), &serde_json::json!({"combos": own}))
+        };
+        let none = serde_json::Value::Null;
+        assert!(lit("genericimage2", serde_json::json!({"lighting": 1}), none.clone()));
+        assert!(lit("genericimage4", serde_json::json!({"LIGHTING": 0, "REFLECTION": 1}), none.clone()));
+        assert!(!lit("genericimage4", serde_json::json!({"LIGHTING": 0}), none.clone()));
+        assert!(!lit("genericimage", serde_json::json!({"LIGHTING": 1}), none.clone()));
+        assert!(!lit("effects/fluid", serde_json::json!({"LIGHTING": 1}), none));
+        // What the object says goes before its material.
+        assert!(!lit("genericimage4", serde_json::json!({"LIGHTING": 1}), serde_json::json!({"LIGHTING": 0})));
+    }
+
+    #[test]
+    fn bones_turn_the_light_too() {
+        let vert = "uniform mat3 g_NormalModelMatrix;\nuniform mat3 g_AltNormalModelMatrix;\n#define M g_AltNormalModelMatrix\n";
+        let out = super::turning(vert);
+        assert!(out.contains("attribute vec2 we_Turn;") && !out.contains("uniform mat3 g_AltNormalModelMatrix;"));
+        assert!(out.contains("uniform mat3 g_NormalModelMatrix;") && out.ends_with("#define M g_AltNormalModelMatrix\n"));
+        assert_eq!(super::turning("void main() {}"), "void main() {}");
     }
 
     #[test]
@@ -4932,28 +5221,34 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [true, false, false, false, false, false, false, false, false, false, false, false, false]
+            [true, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
+        std::fs::create_dir_all(dir.join("materials")).unwrap();
+        std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "car.model"}]}"#).unwrap();
+        std::fs::write(dir.join("car.model"), r#"{"material": "materials/car.json"}"#).unwrap();
+        let material = r#"{"passes": [{"shader": "genericimage4", "combos": {"LIGHTING": 1}}]}"#;
+        std::fs::write(dir.join("materials/car.json"), material).unwrap();
+        assert!(uses(&dir, &Default::default())[13], "a lit picture");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

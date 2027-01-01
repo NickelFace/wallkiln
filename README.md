@@ -70,6 +70,7 @@ In scenes made for Wallpaper Engine:
 - Wind and gravity of a scene, and the zoom of a flat scene's camera, set from a script.
 - In 3D scenes shadows of tubes, pictures that a lamp throws, and fog on particles. Models with Wallpaper Engine's older
   shaders take every lamp for a bulb and have no shadows. Lamps do not shine on the fluid effect.
+- Shadows on lit pictures, and light on pictures in 3D scenes.
 
 Wallpapers that are programs (`.exe`, Wallpaper Engine's type "application") are not run on either system: a program can do
 anything on the computer. The library shows them as not supported.
