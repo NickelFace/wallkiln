@@ -2149,7 +2149,7 @@ fn from_hsv([hue, saturation, value]: [f32; 3]) -> [f32; 3] {
 }
 
 /// The middle of the colours a system gives its particles, as hue, saturation and value.
-fn middle_color(def: &Value) -> Option<[f32; 3]> {
+pub fn middle_color(def: &Value) -> Option<[f32; 3]> {
     let steps = def["initializer"].as_array()?;
     let step = steps.iter().rfind(|s| matches!(s["name"].as_str(), Some("hsvcolorrandom" | "colorlist" | "colorrandom")))?;
     let mean = |all: &[[f32; 3]]| to_hsv(std::array::from_fn(|i| all.iter().map(|c| c[i]).sum::<f32>() / all.len().max(1) as f32));

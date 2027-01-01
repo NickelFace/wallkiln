@@ -121,6 +121,9 @@ const USER_FILMS_VERSION: u32 = 37;
 /// particles, BC7 was not read, letters of other scripts could be empty boxes, fog did not dim light in the air, parallax
 /// did not lay layers apart, and in 3D things lay on their side on paths that run over the ground.
 const SWEEP_VERSION: u32 = 38;
+/// Before this version letters stood one by one, without joining, kerning as in newer fonts, or colours, the colour a layer
+/// gives its particles tinted them, shaders whose halves disagree were left out, and so were triangles without bones.
+const LETTERS_VERSION: u32 = 39;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -7282,12 +7285,12 @@ fn has_new_grains(files: &Files, name: &Value, depth: u32) -> bool {
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
 /// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION`, of `THROWS_VERSION`, of
 /// `SCRIPT_CALLS_VERSION` or of `BONES_VERSION`, whether a texture has variants, and whether there is something of
-/// `POINTS_VERSION`, of `MATERIALS_VERSION`, of `PARTS_VERSION` or of `SWEEP_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 25] {
+/// `POINTS_VERSION`, of `MATERIALS_VERSION`, of `PARTS_VERSION`, of `SWEEP_VERSION` or of `LETTERS_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 26] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 25] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 26] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 25] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 26] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -7419,9 +7422,36 @@ fn has_swept(files: &Files, root: &Value) -> bool {
                 || is("castvolumetrics")
                 || is("pathalign")
                 // Beyond Latin.
+        has_new_letters(&files, &root),
                 || plain(&o["text"]).as_str().is_some_and(|t| t.chars().any(|c| c > '\u{24f}'))
                 || o["effects"].as_array().is_some_and(|e| !e.is_empty()) && stretched() == Some(true)
         })
+/// Whether there is something of `LETTERS_VERSION` in a scene. Any text may stand a little otherwise.
+fn has_new_letters(files: &Files, root: &Value) -> bool {
+    let mended = |(name, frag): (&String, &Vec<u8>)| {
+        let Some(bare) = name.strip_prefix("shaders/").and_then(|n| n.strip_suffix(".frag")) else { return false };
+        let Some(vert) = files.get(&format!("shaders/{bare}.vert")) else { return false };
+        let (vert, frag) = (String::from_utf8_lossy(&vert), String::from_utf8_lossy(frag));
+        let (v, f) = varyings_agreed(&vert, &frag);
+        v != *vert || !f.lines().eq(frag.lines())
+    };
+    files.pkg.iter().any(mended)
+        || root["objects"].as_array().into_iter().flatten().any(|o| {
+            let colored = &o["instanceoverride"]["colorn"];
+            let puppet = || files.get(files.json(o["image"].as_str()?)?["puppet"].as_str()?);
+            !o["text"].is_null()
+                || !colored.is_null() && has_own_colors(files, &o["particle"], 0)
+                || puppet().is_some_and(|d| Puppet::read(&d).is_ok_and(|p| p.still))
+        })
+}
+
+/// Whether particles, or those that come out of them, have colours other than white.
+fn has_own_colors(files: &Files, name: &Value, depth: u32) -> bool {
+    let Some(system) = name.as_str().filter(|_| depth < 8).and_then(|n| files.json(n)) else { return false };
+    crate::particles::middle_color(&system).is_some_and(|m| m != [0.0, 0.0, 1.0])
+        || system["children"].as_array().into_iter().flatten().any(|c| has_own_colors(files, &c["name"], depth + 1))
+}
+
 }
 
 /// Whether bones move something in a scene that they did not move before `BONES_VERSION`.
@@ -7502,7 +7532,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, variants, points, materials, parts, swept] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, variants, points, materials, parts, swept, letters] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -7606,6 +7636,9 @@ pub fn prepare(folder: &Path) -> Result<Option<PathBuf>> {
     let (out, old) = video_paths(folder)?;
     video_cache::remove_leftovers(&dir);
     if !out.exists() && !video_cache::take_over(&old, &out) {
+    if letters {
+        version = version.max(LETTERS_VERSION);
+    }
         println!("rendering {SECONDS} s of video, this takes a while…");
         let Some(report) = render(folder, &out, SECONDS)? else { return Ok(None) };
         println!("effects: {}, skipped: {}", report.effects, report.skipped.len());
@@ -7934,7 +7967,7 @@ mod tests {
 
     #[test]
     fn finds_models_in_an_unpacked_scene() {
-        let only = |on: &[usize]| -> [bool; 25] { std::array::from_fn(|i| on.contains(&i)) };
+        let only = |on: &[usize]| -> [bool; 26] { std::array::from_fn(|i| on.contains(&i)) };
         let dir = std::env::temp_dir().join(format!("wallkiln-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
@@ -8306,3 +8339,36 @@ mod tests {
         assert_eq!(at(1.0, 1.0), [120.0, 40.0, 7.0]);
     }
 }
+    #[test]
+    fn new_letters_and_colours_make_a_new_video() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-letters-{}", std::process::id()));
+        for d in ["particles", "shaders"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("project.json"), r#"{"file": "scene.json", "type": "scene"}"#).unwrap();
+        let of = |object: &str| {
+            std::fs::write(dir.join("scene.json"), format!(r#"{{"general": {{}}, "objects": [{{"id": 1, {object}}}]}}"#)).unwrap();
+            uses(&dir, &Default::default())[25]
+        };
+        let grains = |color: &str| {
+            let step = format!(r#"{{"initializer": [{{"name": "colorrandom", "min": "{color}", "max": "{color}"}}]}}"#);
+            std::fs::write(dir.join("particles/a.json"), step).unwrap();
+        };
+        let plain = r#""particle": "particles/a.json""#;
+        let chosen = r#""particle": "particles/a.json", "instanceoverride": {"colorn": "1 0 0"}"#;
+        grains("255 255 255");
+        assert!(!of(plain) && !of(chosen) && of(r#""text": "12:34""#));
+        grains("0 0 255");
+        assert!(!of(plain) && of(chosen));
+        let shaders = |ours: &str| {
+            std::fs::write(dir.join("shaders/a.vert"), "varying vec4 v;\nvoid main() { v = vec4(1.0); }\n").unwrap();
+            std::fs::write(dir.join("shaders/a.frag"), format!("varying {ours} v;\r\nvoid main() {{ gl_FragColor = vec4(v.z); }}\r\n"))
+                .unwrap();
+        };
+        shaders("vec4");
+        assert!(!of(plain));
+        shaders("vec2");
+        assert!(of(plain));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
