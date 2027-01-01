@@ -1641,6 +1641,8 @@ impl Loader {
                 }
             }
             let bound = binds.iter().find(|b| b.0 == i).map(|b| b.1.clone());
+            // What a pass binds is a buffer, whatever its name begins with.
+            let buffer = bound.is_some();
             let name = bound.or(explicit).or_else(|| samplers.get(&i).and_then(|s| s.0.clone()));
             let another = name.as_deref().and_then(composite).filter(|id| *id != own && own >= 0);
             let input = match name {
@@ -1650,7 +1652,7 @@ impl Loader {
                 Some(n) if n == "previous" || n == "prev" || n.starts_with("_rt_imageLayerComposite") || n == "_rt_FullFrameBuffer" => {
                     Input::Previous
                 }
-                Some(n) if n.starts_with("_rt_") => Input::Buffer(n),
+                Some(n) if buffer || n.starts_with("_rt_") => Input::Buffer(n),
                 Some(n) => Input::Fixed(self.texture(&n)),
             };
             let chosen_by_user = [instance, material].into_iter().find_map(|v| v["usertextures"].get(i).filter(|e| !e.is_null()));
@@ -4760,7 +4762,13 @@ impl Stage {
             let size = layer.size.unwrap_or((w as f32, h as f32));
             // A layer with its own shader is drawn at its size, not its first texture's.
             let custom = layer.shader.as_deref().is_some_and(|s| !s.starts_with("genericimage"));
-            let buffer = if custom { (even(size.0 * k), even(size.1 * k)) } else { (t.w, t.h) };
+            // So is one that is larger than its picture (one point for a whole layer): effects draw in its own points.
+            let stretched = film.is_none() && (size.0 > t.w as f32 + 1.0 || size.1 > t.h as f32 + 1.0);
+            let buffer = match k.min(1.0) {
+                _ if custom => (even(size.0 * k), even(size.1 * k)),
+                k if stretched => (even(size.0 * k).max(t.w), even(size.1 * k).max(t.h)),
+                _ => (t.w, t.h),
+            };
             let material = model["material"].as_str().and_then(|m| self.loader.files.json(m)).unwrap_or(Value::Null);
             let chosen = [&instance["usertextures"][0], &material["passes"][0]["usertextures"][0]].into_iter().find(|v| !v.is_null());
             let source = match chosen.and_then(|e| self.loader.user_texture(e, &Input::Fixed(t))) {
