@@ -17,6 +17,8 @@ pub struct Layout {
     pub stride: usize,
     pub normal: Option<usize>,
     pub tangent: Option<usize>,
+    /// The number of its place in the blend shapes, 0 when none moves it.
+    pub morph: Option<usize>,
     /// The numbers of four bones (whole numbers), then how much each one pulls.
     pub bones: Option<usize>,
     pub uv: Option<usize>,
@@ -27,7 +29,8 @@ pub struct Layout {
 impl Layout {
     fn from_flags(flags: u32) -> Layout {
         // With blend shapes the position has a fourth number.
-        let mut at = if flags & 0x1_0000 != 0 { 4 } else { 3 };
+        let morph = (flags & 0x1_0000 != 0).then_some(3);
+        let mut at = if morph.is_some() { 4 } else { 3 };
         let mut take = |bit: u32, n: usize| {
             (flags & bit != 0).then(|| {
                 at += n;
@@ -40,12 +43,12 @@ impl Layout {
         // 0x20 brings a second pair of texture coordinates, and the first with it.
         let uv = take(8 | 0x20, 2);
         let uv2 = take(0x20, 2);
-        Layout { stride: at, normal, tangent, bones, uv, uv2, color: None }
+        Layout { stride: at, morph, normal, tangent, bones, uv, uv2, color: None }
     }
 
     /// The parts as scripts name them (`IModelData.POSITION` and the others), in their order.
     pub fn named(format: &[&str]) -> Result<Layout> {
-        let mut l = Layout { stride: 0, normal: None, tangent: None, bones: None, uv: None, uv2: None, color: None };
+        let mut l = Layout { stride: 0, morph: None, normal: None, tangent: None, bones: None, uv: None, uv2: None, color: None };
         for (i, part) in format.iter().enumerate() {
             let at = l.stride;
             l.stride += match *part {
@@ -121,6 +124,15 @@ impl Reader<'_> {
         Ok(u32::from_le_bytes(self.bytes(4)?.try_into()?))
     }
 
+    pub fn u16(&mut self) -> Result<u16> {
+        Ok(u16::from_le_bytes(self.bytes(2)?.try_into()?))
+    }
+
+    /// One byte that says whether something follows.
+    pub fn flag(&mut self) -> Result<bool> {
+        Ok(self.bytes(1)?[0] != 0)
+    }
+
     pub fn text(&mut self) -> Result<String> {
         let rest = &self.data[self.at..];
         let end = rest.iter().position(|&b| b == 0).context("unterminated name in the model file")?;
@@ -142,13 +154,18 @@ pub fn has_animations(data: &[u8]) -> bool {
 /// own before the vertices of every mesh. Which form a file has is told by
 /// whether its vertices come out whole, so the older form is tried first.
 pub fn parse(data: &[u8]) -> Result<Vec<Mesh>> {
+    parse_to_end(data).map(|(meshes, _)| meshes)
+}
+
+/// The meshes, and where the last triangle ends in the file.
+pub fn parse_to_end(data: &[u8]) -> Result<(Vec<Mesh>, usize)> {
     if data.len() < 9 || &data[..4] != b"MDLV" {
         bail!("not a model file");
     }
     read(data, false).or_else(|first| read(data, true).map_err(|_| first))
 }
 
-fn read(data: &[u8], per_mesh_flags: bool) -> Result<Vec<Mesh>> {
+fn read(data: &[u8], per_mesh_flags: bool) -> Result<(Vec<Mesh>, usize)> {
     let mut r = Reader { data, at: 9 };
     let flags = r.u32()?;
     let skins = r.u32()?.max(1);
@@ -196,7 +213,7 @@ fn read(data: &[u8], per_mesh_flags: bool) -> Result<Vec<Mesh>> {
             r.bytes(6)?;
         }
     }
-    Ok(meshes)
+    Ok((meshes, r.at))
 }
 
 /// A 4×4 matrix, column after column, as OpenGL wants it.
@@ -363,7 +380,10 @@ mod tests {
         let meshes = parse(&model(0x9, &v, &[0, 1, 2, 0, 2, 3])).unwrap();
         assert_eq!(meshes.len(), 1);
         assert_eq!(meshes[0].material, "materials/a.json");
-        assert_eq!(meshes[0].layout, Layout { stride: 5, normal: None, tangent: None, bones: None, uv: Some(3), uv2: None, color: None });
+        assert_eq!(
+            meshes[0].layout,
+            Layout { stride: 5, morph: None, normal: None, tangent: None, bones: None, uv: Some(3), uv2: None, color: None }
+        );
         assert_eq!(meshes[0].vertices.len(), 20);
         assert_eq!(meshes[0].indices, [0, 1, 2, 0, 2, 3]);
     }
@@ -448,7 +468,7 @@ mod tests {
         assert_eq!(Layout::from_flags(0xb).stride, 8);
         assert_eq!(
             Layout::from_flags(0xf),
-            Layout { stride: 12, normal: Some(3), tangent: Some(6), bones: None, uv: Some(10), uv2: None, color: None }
+            Layout { stride: 12, morph: None, normal: Some(3), tangent: Some(6), bones: None, uv: Some(10), uv2: None, color: None }
         );
         assert_eq!(Layout::from_flags(0x27).stride, 14);
         assert_eq!(Layout::from_flags(0x27).uv2, Some(12));
@@ -457,7 +477,7 @@ mod tests {
         assert_eq!((eye.stride, eye.normal, eye.tangent, eye.bones, eye.uv), (21, Some(4), Some(7), Some(11), Some(19)));
         assert_eq!(
             Layout::from_flags(0x0180_0009),
-            Layout { stride: 13, normal: None, tangent: None, bones: Some(3), uv: Some(11), uv2: None, color: None }
+            Layout { stride: 13, morph: None, normal: None, tangent: None, bones: Some(3), uv: Some(11), uv2: None, color: None }
         );
     }
 
