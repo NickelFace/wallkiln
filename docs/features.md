@@ -129,11 +129,12 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **How it works:** For another window in front, a maximized one, a full-screen one, the battery and displays that are switched off you choose what
   the wallpaper does: keeps playing, falls silent, pauses, or stops and frees its memory (its last picture stays). A window counts for its own screen or
   for all of them. It can also fall silent while another program plays sound. The sound fades out and in.
-- **Use:** **Settings → Playback, rules and shortcuts…**. At first it pauses under maximized and full-screen windows, on battery, on the lock screen and
-  with the displays off. **Pause wallpapers** in the tray stops all.
+- **Use:** **Settings → Playback, rules and shortcuts…**. At first it pauses under maximized and full-screen windows, on battery and on the lock screen,
+  and plays on with the displays off. **Pause wallpapers** in the tray stops all.
 - **Example:** **Mute** when another window is in front, **Stop and free memory** when one is full screen.
 - **Limits:** Silence for other sounds needs the tray icon. It goes by the streams that play, so a program that keeps a silent stream open counts; name it
-  in the exceptions. Displays off are noticed within five seconds, where the graphics driver reports it. One wallpaper across all displays is paused, not stopped.
+  in the exceptions. **When the displays are off** has not
+  been tried on real hardware: they should be noticed within five seconds where the graphics driver reports it. One wallpaper across all displays is paused, not stopped.
 - **Linux and Windows:** On Windows a stopped wallpaper leaves the desktop's own picture in place of its last one, a live scene falls silent without a fade,
   and none of this has been tried by a person there.
 

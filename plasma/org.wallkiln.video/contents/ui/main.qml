@@ -99,7 +99,7 @@ WallpaperItem {
         }
         return Object.assign({
             focused: "keep", maximized: "pause", fullscreen: "pause",
-            battery: root.configuration.PauseOnBattery !== "0" ? "pause" : "keep", asleep: "pause",
+            battery: root.configuration.PauseOnBattery !== "0" ? "pause" : "keep", asleep: "keep",
             all: false, fade: 500, watch: false
         }, told)
     }

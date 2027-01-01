@@ -54,8 +54,7 @@ pub struct Playback {
     /// On battery. Not written: as `pause_on_battery` says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub battery: Option<Action>,
-    /// The displays are switched off to save power.
-    #[serde(default = "pause")]
+    /// The displays are switched off to save power. `Keep` unless chosen: noticing it has not been tried live.
     pub asleep: Action,
     /// A window counts for every screen, not only for the one it is on.
     pub all_screens: bool,
@@ -76,7 +75,7 @@ impl Default for Playback {
             maximized: Action::Pause,
             fullscreen: Action::Pause,
             battery: None,
-            asleep: Action::Pause,
+            asleep: Action::Keep,
             all_screens: false,
             mute_for_audio: false,
             audio_except: Vec::new(),
@@ -163,6 +162,8 @@ mod tests {
         assert_eq!((set.maximized, set.fullscreen, set.focused), (Action::Pause, Action::Pause, Action::Keep));
         assert_eq!(set.on_battery(config.pause_on_battery), Action::Keep);
         assert_eq!(set.on_battery(true), Action::Pause);
+        // Switched off displays change nothing until the user says so.
+        assert_eq!(set.asleep, Action::Keep);
         // And nothing of it is written into a file that had nothing.
         assert!(!toml::to_string_pretty(&config).unwrap().contains("playback"));
     }
@@ -197,6 +198,7 @@ mod tests {
         let told: serde_json::Value = serde_json::from_str(&Playback::default().told(false, true)).unwrap();
         assert_eq!(told["battery"], "keep");
         assert_eq!(told["maximized"], "pause");
+        assert_eq!(told["asleep"], "keep");
         assert_eq!(told["watch"], true);
     }
 }
