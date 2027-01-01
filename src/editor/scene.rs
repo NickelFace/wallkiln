@@ -241,7 +241,8 @@ fn write(request: &Value, from: &Path, to: &Path) -> Result<()> {
             save(format!("particles/{name}.json"), &particles(name, o))?;
             object["particle"] = format!("particles/{name}.json").into();
         } else {
-            save(format!("materials/{name}.json"), &material(name, "genericimage2", o))?;
+            // Wallpaper Engine draws a layer with genericimage2 opaque, whatever its `alpha` says.
+            save(format!("materials/{name}.json"), &material(name, "genericimage4", o))?;
             save(format!("models/{name}.json"), &json!({"autosize": true, "material": format!("materials/{name}.json")}))?;
             object["image"] = format!("models/{name}.json").into();
             object["size"] = format!("{:.5} {:.5}", size.0 as f64, size.1 as f64).into();
@@ -366,6 +367,9 @@ mod tests {
         let moon = &scene.layers[0];
         assert_eq!((moon.x, moon.y, moon.size, moon.scale_x, moon.opacity), (50.0, 70.0, Some((40.0, 20.0)), 0.5, 0.5), "y counts up");
         assert!((moon.angle_z + std::f32::consts::FRAC_PI_2).abs() < 1e-4, "turned with the clock");
+        // Another shader of Wallpaper Engine would ignore the opacity.
+        let material: Value = serde_json::from_slice(&std::fs::read(folder.join("materials/p1.json")).unwrap()).unwrap();
+        assert_eq!(material["passes"][0]["shader"], "genericimage4");
         let picture = crate::tex::decode_tex(&folder.join("materials/p1.tex")).unwrap().to_rgba8();
         assert_eq!((picture.dimensions(), picture.get_pixel(3, 3).0), ((40, 20), [255, 0, 0, 255]));
         assert!(crate::support::scene_gaps(&folder).is_empty(), "{:?}", crate::support::scene_gaps(&folder));

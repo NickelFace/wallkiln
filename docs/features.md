@@ -262,7 +262,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Use:** **Export as a scene…** at the top of the editor. See [what goes along](editor.md#as-a-scene-of-wallpaper-engine).
 - **Example:** A photo with **Snow** and a title that floats.
 - **Limits:** Clocks, videos, music, 3D models and layers drawn by code stay out, keyframes and moving effects stand still. A list says so before anything is
-  written. The scenes have not been opened in Wallpaper Engine itself yet.
+  written. In Wallpaper Engine itself they were tried under Proton, not on Windows.
 - **Linux and Windows:** The same.
 
 ### Puppets in the editor
