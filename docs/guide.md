@@ -46,6 +46,15 @@ An archive or folder may have up to 4 GB and 20,000 files.
 The panel on the right shows what a wallpaper lets you change: switches, sliders, colours, texts, files. A change is seen
 on the desktop at once, except in rendered scenes, which are rendered again. **Reset** brings the original values back. Only what you changed is kept.
 
+The panel is laid out as its author made it for Wallpaper Engine: groups that fold (closed until you open them), titles, lines, pictures and
+notes in coloured boxes. A link in it asks first and shows its address, then opens in your browser. Pictures that a text loads from the
+internet are not fetched.
+
+**Save preset…** keeps the present values under a name of your own, for this wallpaper; pick the name in the list to bring them back, and
+**Delete preset** forgets it.
+
+A setting that is a picture in a scene also takes a video or an animated GIF, which then moves in the scene (without sound).
+
 ## How a wallpaper is shown
 
 **Display**, in the panel on the right, says how the picked wallpaper is shown: fill, fit, stretch or centre and a shift, its volume, the speed of a

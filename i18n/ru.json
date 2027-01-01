@@ -1082,5 +1082,14 @@
  "Part {part}": "Часть {part}",
  "Additional:": "Дополнительно:",
  "Split display {n}": "Разделить экран {n}",
- "Split the display": "Разделить экран"
+ "Split the display": "Разделить экран",
+ "Presets": "Пресеты",
+ "Save preset…": "Сохранить пресет…",
+ "Delete preset": "Удалить пресет",
+ "Keep these values under a name of your own": "Сохранить эти значения под своим названием",
+ "Name of the preset": "Название пресета",
+ "Open": "Открыть",
+ "Open this link?": "Открыть эту ссылку?",
+ "The link comes from the wallpaper's author and opens in your browser:": "Ссылку оставил автор обоев, она откроется в вашем браузере:",
+ "Choose a picture or video": "Выберите картинку или видео"
 }

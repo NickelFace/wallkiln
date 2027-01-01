@@ -1082,5 +1082,14 @@
  "Part {part}": "Частина {part}",
  "Additional:": "Додатково:",
  "Split display {n}": "Розділити екран {n}",
- "Split the display": "Розділити екран"
+ "Split the display": "Розділити екран",
+ "Presets": "Пресети",
+ "Save preset…": "Зберегти пресет…",
+ "Delete preset": "Видалити пресет",
+ "Keep these values under a name of your own": "Зберегти ці значення під власною назвою",
+ "Name of the preset": "Назва пресета",
+ "Open": "Відкрити",
+ "Open this link?": "Відкрити це посилання?",
+ "The link comes from the wallpaper's author and opens in your browser:": "Посилання залишив автор шпалер, воно відкриється у вашому браузері:",
+ "Choose a picture or video": "Виберіть зображення або відео"
 }

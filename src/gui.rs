@@ -23,9 +23,11 @@ mod assistants;
 mod daynight;
 mod discover;
 mod displays;
+pub(crate) use displays::profile;
 mod programs;
 mod progress;
 pub mod properties;
+mod rich;
 mod showing;
 mod storage;
 mod theme;
@@ -2345,6 +2347,8 @@ enum Pick {
     Folder,
     OpenWallpaper,
     OpenPicture,
+    /// A picture, a GIF or a video for a texture of a scene.
+    OpenTexture,
     OpenFile,
     SaveZip,
 }
@@ -2355,6 +2359,8 @@ const WALLPAPER_FILES: [&str; 15] =
 /// Ask for a file or folder. An empty answer means the user cancelled;
 /// `Err` that there is no dialog.
 const PICTURE_FILES: [&str; 5] = ["png", "jpg", "jpeg", "bmp", "webp"];
+/// What moves and can be a texture too (`film.rs`).
+const MOVING_FILES: [&str; 6] = ["gif", "mp4", "webm", "mkv", "mov", "avi"];
 
 #[cfg(target_os = "linux")]
 fn ask_path(title: &str, pick: Pick, start: &Path) -> Result<String, ()> {
@@ -2371,6 +2377,10 @@ fn ask_path(title: &str, pick: Pick, start: &Path) -> Result<String, ()> {
             let patterns: Vec<String> = PICTURE_FILES.iter().map(|e| format!("*.{e}")).collect();
             dialog.arg("--getopenfilename").arg(start).arg(format!("Pictures ({})", patterns.join(" ")))
         }
+        Pick::OpenTexture => {
+            let patterns: Vec<String> = PICTURE_FILES.iter().chain(&MOVING_FILES).map(|e| format!("*.{e}")).collect();
+            dialog.arg("--getopenfilename").arg(start).arg(format!("Pictures and videos ({})", patterns.join(" ")))
+        }
         Pick::OpenFile => dialog.arg("--getopenfilename").arg(start),
     };
     match dialog.output() {
@@ -2386,6 +2396,10 @@ fn ask_path(title: &str, pick: Pick, start: &Path) -> Result<String, ()> {
         Pick::Folder => dialog.set_directory(start).pick_folder(),
         Pick::OpenWallpaper => dialog.set_directory(start).add_filter(t!("Wallpapers"), &WALLPAPER_FILES).pick_file(),
         Pick::OpenPicture => dialog.set_directory(start).add_filter(t!("Pictures"), &PICTURE_FILES).pick_file(),
+        Pick::OpenTexture => {
+            let all: Vec<&str> = PICTURE_FILES.iter().chain(&MOVING_FILES).copied().collect();
+            dialog.set_directory(start).add_filter(t!("Pictures"), &all).pick_file()
+        }
         Pick::OpenFile => dialog.set_directory(start).pick_file(),
         Pick::SaveZip => {
             let dialog = dialog.add_filter("ZIP archive", &["zip"]);

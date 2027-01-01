@@ -51,6 +51,81 @@ fn grids(places: &[Screen]) -> BTreeMap<u32, Grid> {
     sides.into_iter().map(|(n, (x, y))| (n, Grid { columns: x.len() as u32, rows: y.len() as u32 })).collect()
 }
 
+/// Divide the displays of `places` as they were when the profile was kept. Says whether any was changed, and
+/// why one could not be.
+fn divide(profile: &Profile, places: &[Screen]) -> (bool, Option<anyhow::Error>) {
+    let (mut changed, mut failed) = (false, None);
+    // Dividing forgets what was silent or mirrored in parts that are gone; these come back.
+    let before = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+    for (n, now) in grids(places) {
+        let shows = profile.wallpapers.keys().any(|p| place::screen(*p) == n);
+        let wanted = profile.splits.get(&n).filter(|_| shows).map_or(Grid::WHOLE, |key| Grid::read(key));
+        if wanted != now {
+            changed = true;
+            if let Err(e) = crate::plasma::split(n, wanted) {
+                failed = Some(e);
+            }
+        }
+    }
+    if changed {
+        if let Err(e) = crate::playlist::keep_looks(&before, &crate::plasma::places().iter().map(|s| s.index).collect::<Vec<_>>()) {
+            log::warn!("the sound and the mirrors of the parts: {e:#}");
+        }
+    }
+    (changed, failed)
+}
+
+/// Displays that were empty in the profile are emptied: of `places`, those in `showing` that it does not name.
+fn empty_others(profile: &Profile, places: &[u32], showing: impl Fn(u32) -> bool) {
+    for n in places.iter().filter(|n| !profile.wallpapers.contains_key(n) && showing(**n)) {
+        // The other parts get theirs next, so their display stays divided.
+        let done = match place::part(*n) {
+            Some(_) => crate::plasma::empty_part(*n),
+            None => crate::plasma::restore_previous(Some(*n)),
+        };
+        if let Err(e) = done {
+            log::warn!("{}: {e:#}", place_name(*n));
+        }
+    }
+}
+
+/// `wallkiln profile`: put back the profile of that name, without the window; without a name, list them.
+pub(crate) fn profile(name: Option<&str>) -> anyhow::Result<()> {
+    let profiles = load_gui_state().profiles;
+    let Some(name) = name else {
+        profiles.keys().for_each(|name| println!("{name}"));
+        return Ok(());
+    };
+    let known = profiles.keys().cloned().collect::<Vec<_>>().join(", ");
+    let profile = profiles.get(name);
+    let profile = profile.ok_or_else(|| anyhow::anyhow!("there is no profile \"{name}\"; there are: {known}"))?;
+    send_socket_cmd("stop");
+    if !profile.span {
+        if let (_, Some(e)) = divide(profile, &crate::plasma::places()) {
+            log::warn!("a display could not be divided: {e:#}");
+        }
+    }
+    let shown = crate::plasma::shown();
+    let places: Vec<u32> = shown.iter().map(|(s, _)| s.index).collect();
+    let there: Vec<u32> = crate::plasma::screens().iter().map(|s| s.index).collect();
+    anyhow::ensure!(!there.is_empty(), "no screens: is the desktop running?");
+    let (steps, gone) = profile.steps(&there, |p| p.exists());
+    if !profile.span && !steps.is_empty() {
+        empty_others(profile, &places, |n| shown.iter().any(|(s, what)| s.index == n && what.is_some()));
+    }
+    let mut failed = 0;
+    for (wallpaper, screen, span) in steps {
+        let mut command = std::process::Command::new(crate::desktop::executable());
+        command.arg("run").arg(&wallpaper).args(screen.map(place::arguments).unwrap_or_default()).args(span.then_some("--span"));
+        // One that fails must not keep the others from their displays.
+        if !command.status().is_ok_and(|s| s.success()) {
+            failed += 1;
+        }
+    }
+    anyhow::ensure!(gone == 0 && failed == 0, "{gone} wallpapers of this profile are gone, {failed} could not be shown");
+    Ok(())
+}
+
 /// How the displays share wallpapers.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Layout {
@@ -665,24 +740,11 @@ impl WallkilnApp {
 
     /// Divide the displays as they were when the profile was kept.
     fn divide_as(&mut self, profile: &Profile) {
-        let now = grids(&self.places);
-        // Dividing forgets what was silent or mirrored in parts that are gone; these come back.
-        let before = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
-        let mut changed = false;
-        for (n, now) in now {
-            let shows = profile.wallpapers.keys().any(|p| place::screen(*p) == n);
-            let wanted = profile.splits.get(&n).filter(|_| shows).map_or(Grid::WHOLE, |key| Grid::read(key));
-            if wanted != now {
-                changed = true;
-                if let Err(e) = crate::plasma::split(n, wanted) {
-                    self.status_msg = tf!("The display could not be divided: {e}", e = format!("{e:#}"));
-                }
-            }
+        let (changed, failed) = divide(profile, &self.places);
+        if let Some(e) = failed {
+            self.status_msg = tf!("The display could not be divided: {e}", e = format!("{e:#}"));
         }
         if changed {
-            if let Err(e) = crate::playlist::keep_looks(&before, &crate::plasma::places().iter().map(|s| s.index).collect::<Vec<_>>()) {
-                log::warn!("the sound and the mirrors of the parts: {e:#}");
-            }
             self.read_displays();
         }
     }
@@ -789,17 +851,7 @@ impl WallkilnApp {
                 let (steps, gone) = profile.steps(&there, |p| p.exists());
                 self.set_target(if profile.span { None } else { all.first().copied() }, profile.span);
                 if !steps.is_empty() && !profile.span {
-                    // Displays that were empty in it are emptied.
-                    for n in all.iter().filter(|n| !profile.wallpapers.contains_key(n) && self.displays.shows.contains_key(n)) {
-                        // The other parts get theirs next, so their display stays divided.
-                        let done = match place::part(*n) {
-                            Some(_) => crate::plasma::empty_part(*n),
-                            None => crate::plasma::restore_previous(Some(*n)),
-                        };
-                        if let Err(e) = done {
-                            log::warn!("{}: {e:#}", place_name(*n));
-                        }
-                    }
+                    empty_others(&profile, &all, |n| self.displays.shows.contains_key(&n));
                 }
                 self.displays.queue = steps.into();
                 self.apply_waiting(true);

@@ -1082,5 +1082,14 @@
  "Part {part}": "第 {part} 部分",
  "Additional:": "其他：",
  "Split display {n}": "分割显示器 {n}",
- "Split the display": "分割显示器"
+ "Split the display": "分割显示器",
+ "Presets": "预设",
+ "Save preset…": "保存预设…",
+ "Delete preset": "删除预设",
+ "Keep these values under a name of your own": "以自定义名称保存这些数值",
+ "Name of the preset": "预设名称",
+ "Open": "打开",
+ "Open this link?": "打开此链接？",
+ "The link comes from the wallpaper's author and opens in your browser:": "此链接由壁纸作者提供，将在浏览器中打开：",
+ "Choose a picture or video": "选择图片或视频"
 }

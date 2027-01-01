@@ -8,6 +8,9 @@
 //! one picture after the other. Each picture goes into the same texture of the
 //! graphics card: a layer, an effect, a particle or a model that has the texture
 //! shows the video without knowing of it. There is no sound.
+//!
+//! A video or an animated GIF that the user chose for a setting of the kind `scenetexture`
+//! is shown the same way, read from its own file.
 
 use crate::fx::{Gpu, Tex};
 use crate::we::Settings;
@@ -39,18 +42,58 @@ pub struct Place {
 }
 
 impl Place {
-    fn input(&self) -> std::ffi::OsString {
-        let mut s = std::ffi::OsString::from(format!("subfile,,start,{},end,{},,:", self.start, self.start + self.len));
+    /// `format`: `None` for a part of a texture file, which is MP4; a file of the
+    /// user is read whole, by the reader of what it begins like.
+    fn input(&self, format: Option<&str>) -> std::ffi::OsString {
+        let mut s = std::ffi::OsString::from(match format {
+            None => format!("subfile,,start,{},end,{},,:", self.start, self.start + self.len),
+            Some(_) => "file:".to_owned(),
+        });
         s.push(&self.file);
         s
     }
 
-    fn ffmpeg(&self, level: &str) -> std::process::Command {
+    fn ffmpeg(&self, format: Option<&str>, level: &str) -> std::process::Command {
         let mut c = crate::desktop::tool("ffmpeg");
-        // Only that part of that file: a film names no others to be opened.
-        c.args(["-nostdin", "-hide_banner", "-loglevel", level, "-protocol_whitelist", "subfile,file", "-f", "mov"]);
+        // Only that file, or that part of it: a film names no others to be opened. The reader
+        // is named, so that a list of files that calls itself a video is not followed.
+        let protocols = if format.is_none() { "subfile,file" } else { "file" };
+        c.args(["-nostdin", "-hide_banner", "-loglevel", level, "-protocol_whitelist", protocols, "-f", format.unwrap_or("mov")]);
         c
     }
+}
+
+/// The ffmpeg reader of a file of the user that may move, by how it begins.
+fn reader(head: &[u8]) -> Option<&'static str> {
+    match head {
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] | [_, _, _, _, b'm', b'o', b'o', b'v', ..] => Some("mov"),
+        [_, _, _, _, b'm', b'd', b'a', b't', ..] | [_, _, _, _, b'w', b'i', b'd', b'e', ..] => Some("mov"),
+        [0x1a, 0x45, 0xdf, 0xa3, ..] => Some("matroska"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'A', b'V', b'I', b' ', ..] => Some("avi"),
+        [b'G', b'I', b'F', b'8', ..] => Some("gif"),
+        _ => None,
+    }
+}
+
+/// The reader of a file that moves: a video, or a GIF of more than one picture.
+fn moving(file: &Path) -> Option<&'static str> {
+    let mut head = [0; 12];
+    std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut head)).ok()?;
+    let found = reader(&head)?;
+    if found == "gif" {
+        use image::AnimationDecoder;
+        let read = std::io::BufReader::new(std::fs::File::open(file).ok()?);
+        if image::codecs::gif::GifDecoder::new(read).ok()?.into_frames().take(2).count() < 2 {
+            return None;
+        }
+    }
+    Some(found)
+}
+
+/// Whether the name is that of a file that may move: such a choice of the user is shown as a film.
+pub fn names_a_film(name: &str) -> bool {
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or_default();
+    ["gif", "mp4", "webm", "mkv", "mov", "avi", "m4v"].iter().any(|k| ext.eq_ignore_ascii_case(k))
 }
 
 /// What ffmpeg says of a film.
@@ -77,6 +120,16 @@ fn facts(said: &str) -> Option<Facts> {
     })?;
     let told = ["bt709", "bt470", "bt2020", "smpte"].iter().any(|c| video.contains(c));
     (seconds > 0.0).then_some(Facts { size, seconds, hd_colours: size.1 >= 720 && !told })
+}
+
+/// Whether ffmpeg says that the pictures are shown a quarter turned.
+fn turned(said: &str) -> bool {
+    let quarter = |l: &str| {
+        let degrees = l.split_once("rotation of ").map(|(_, r)| r).or_else(|| l.split_once("rotate          :").map(|(_, r)| r));
+        let degrees = degrees.and_then(|r| r.split_whitespace().next()?.parse::<f64>().ok());
+        degrees.is_some_and(|d| (d.abs() % 180.0 - 90.0).abs() < 1.0)
+    };
+    said.lines().any(quarter)
 }
 
 /// The boxes an MP4 file is made of: kind and content.
@@ -145,6 +198,7 @@ impl Drop for Run {
 
 struct Film {
     place: Place,
+    format: Option<&'static str>,
     tex: Tex,
     /// Its own size; the texture may be smaller.
     size: (u32, u32),
@@ -168,18 +222,27 @@ struct Film {
 }
 
 impl Film {
-    fn open(gpu: &Gpu, place: Place, mp4: &[u8], fps: u32, most: (u32, u32)) -> Result<Self> {
-        let out = place.ffmpeg("info").arg("-i").arg(place.input()).stdin(Stdio::null()).output().context("starting ffmpeg")?;
-        let Facts { size, seconds, hd_colours } = facts(&String::from_utf8_lossy(&out.stderr)).context("ffmpeg cannot read the video")?;
-        let seconds = pictures_last(mp4).map_or(seconds, |s| s.min(seconds));
+    /// `mp4`: the bytes of a film that lies in a texture file.
+    fn open(gpu: &Gpu, place: Place, format: Option<&'static str>, mp4: Option<&[u8]>, fps: u32, most: (u32, u32)) -> Result<Self> {
+        let mut ask = place.ffmpeg(format, "info");
+        let out = ask.arg("-i").arg(place.input(format)).stdin(Stdio::null()).output().context("starting ffmpeg")?;
+        let said = String::from_utf8_lossy(&out.stderr);
+        let Facts { mut size, seconds, hd_colours } = facts(&said).context("ffmpeg cannot read the video")?;
+        // A phone's video may lie on its side; ffmpeg stands it up.
+        if format.is_some() && turned(&said) {
+            size = (size.1, size.0);
+        }
+        let seconds = mp4.and_then(pictures_last).map_or(seconds, |s| s.min(seconds));
         // More points than the picture of the scene has are of no use.
         let part = (most.0 as f32 / size.0 as f32).max(most.1 as f32 / size.1 as f32).min(1.0);
         let small = |v: u32| ((v as f32 * part).round() as u32).max(1);
         let (w, h) = (small(size.0), small(size.1));
         let bytes = (w * h * 4) as usize;
-        let tex = gpu.texture(w, h, Some(&vec![0; bytes]), true)?;
+        // A picture of the user is not repeated past its edges, as a still one is not.
+        let tex = gpu.texture(w, h, Some(&vec![0; bytes]), format.is_none())?;
         Ok(Self {
             place,
+            format,
             tex,
             size,
             seconds,
@@ -200,7 +263,7 @@ impl Film {
     }
 
     fn start(&self, from: f64) -> Result<Run> {
-        let mut c = self.place.ffmpeg("error");
+        let mut c = self.place.ffmpeg(self.format, "error");
         if from > 0.0 {
             c.args(["-ss", &format!("{from:.3}")]);
         }
@@ -208,7 +271,7 @@ impl Film {
         let colours = if self.hd_colours { ":in_color_matrix=bt709" } else { "" };
         let mut child = c
             .arg("-i")
-            .arg(self.place.input())
+            .arg(self.place.input(self.format))
             .args(["-map", "0:v:0", "-vf", &format!("fps={},scale={w}:{h}{colours},format=rgba", self.fps)])
             .args(["-f", "rawvideo", "-"])
             .stdin(Stdio::null())
@@ -382,7 +445,28 @@ impl Films {
         ensure!(place.len == data.len() as u64, "its file has changed");
         place.start += start as u64;
         place.len = len as u64;
-        Film::open(&self.gpu, place, &data[start..start + len], self.fps, self.most)
+        Film::open(&self.gpu, place, None, Some(&data[start..start + len]), self.fps, self.most)
+    }
+
+    /// The texture a file of the user is shown in, when it moves; `name` must be no name of the scene's.
+    pub fn file(&self, name: &str, path: &Path) -> Option<Tex> {
+        if let Some(f) = self.all.borrow().get(name) {
+            return Some(f.tex);
+        }
+        let format = moving(path)?;
+        let len = std::fs::metadata(path).ok()?.len();
+        let place = Place { file: path.to_owned(), start: 0, len };
+        match Film::open(&self.gpu, place, Some(format), None, self.fps, self.most) {
+            Ok(film) => {
+                let tex = film.tex;
+                self.all.borrow_mut().insert(name.to_owned(), film);
+                Some(tex)
+            }
+            Err(e) => {
+                log::warn!("the video {} is not shown: {e:#}", path.display());
+                None
+            }
+        }
     }
 
     /// The size of a film before it was made to fit the scene, and its length.
@@ -439,6 +523,19 @@ mod tests {
         // Cut off, or no such file: nothing is read past the end.
         assert_eq!(pictures_last(&film[..film.len() - 1]), None);
         assert_eq!(pictures_last(b"\0\0\0\x01moov"), None);
+    }
+
+    #[test]
+    fn a_file_of_the_user_is_read_by_what_it_begins_like() {
+        assert_eq!(reader(b"\0\0\0\x20ftypisom...."), Some("mov"));
+        assert_eq!(reader(b"GIF89a......"), Some("gif"));
+        assert_eq!(reader(b"RIFF\0\0\0\0AVI LIST"), Some("avi"));
+        // A list of files that calls itself a video is no video.
+        for other in [&b"#EXTM3U\n#EXT-"[..], b"ffconcat version 1.0", b"\x89PNG\r\n\x1a\n....", b""] {
+            assert_eq!(reader(other), None);
+        }
+        assert!(names_a_film("/a/b.GIF") && names_a_film("c.webm") && !names_a_film("d.png") && !names_a_film("gif"));
+        assert!(turned("      displaymatrix: rotation of -90.00 degrees") && !turned("rotation of 180.00 degrees"));
     }
 
     #[test]

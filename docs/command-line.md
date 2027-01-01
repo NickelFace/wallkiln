@@ -15,6 +15,11 @@
 | `wallkiln pause`, `wallkiln resume` | Pauses every wallpaper, and lets them play again. `pause --toggle` does the one or the other, for a keyboard shortcut |
 | `wallkiln mute`, `wallkiln unmute` | Turns the sound of wallpapers off and on. `mute --toggle` for a keyboard shortcut |
 | `wallkiln split <grid>` | Divides a screen into parts, each with a wallpaper of its own: `2x1`, `1x2`, `3x1`, `1x3`, `2x2` (columns x rows), and `1x1` makes it whole again. `--screen <n>`, the first one when left out. Plasma only |
+| `wallkiln stop` | Takes the wallpapers off and puts back what the desktop showed before. `--screen <n>` for one screen |
+| `wallkiln current` | Says which wallpaper every screen shows, screens counted from 0. `--json` for scripts |
+| `wallkiln property get <wallpaper> [name]` | Prints a setting of a wallpaper, or all of them as JSON. The wallpaper is its folder, or its name or title in the library |
+| `wallkiln property set <wallpaper> <name> <value>` | Changes a setting: `true` or `false`, a number, a colour (`#ff8800`), a choice, a text or the path of a file. A wallpaper on the desktop takes it at once; a scene is rendered again |
+| `wallkiln profile [name]` | Puts back a profile kept in the window (**Displays**): which wallpaper was on which screen. Without a name: lists them |
 | `wallkiln next` | Shows the next wallpaper of the [playlist](guide.md#playlist). `--screen <n>` for one screen |
 | `wallkiln add <file or folder>` | Imports into the library. A wallpaper folder is copied there; added again, the copy is replaced |
 | `wallkiln import-wallpaper-engine` | Copies what the library does not have yet |

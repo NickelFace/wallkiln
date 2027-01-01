@@ -1082,5 +1082,14 @@
  "Part {part}": "Parte {part}",
  "Additional:": "Adicional:",
  "Split display {n}": "Dividir la pantalla {n}",
- "Split the display": "Dividir la pantalla"
+ "Split the display": "Dividir la pantalla",
+ "Presets": "Ajustes guardados",
+ "Save preset…": "Guardar ajustes…",
+ "Delete preset": "Eliminar ajustes",
+ "Keep these values under a name of your own": "Guarda estos valores con un nombre tuyo",
+ "Name of the preset": "Nombre de los ajustes",
+ "Open": "Abrir",
+ "Open this link?": "¿Abrir este enlace?",
+ "The link comes from the wallpaper's author and opens in your browser:": "El enlace es del autor del fondo y se abre en tu navegador:",
+ "Choose a picture or video": "Elegir una imagen o un vídeo"
 }
