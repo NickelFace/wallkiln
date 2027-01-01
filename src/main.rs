@@ -17,6 +17,7 @@
 
 #[macro_use]
 mod i18n;
+mod address;
 mod animate;
 mod audio;
 mod cast;
@@ -796,6 +797,14 @@ fn run_we_wallpaper(original: &std::path::Path, allow_internet: bool) -> Result<
             anyhow::bail!("{}", NEEDS_PLASMA)
         }
         "web" => {
+            // A page from the internet, which the user has to have agreed to.
+            let address = address::of(path);
+            if let Some(address) = &address {
+                anyhow::ensure!(
+                    address::allowed(path, address),
+                    "this wallpaper loads {address} from the internet: apply it in the WallKiln window, which asks first"
+                );
+            }
             let properties = web::properties(original)?;
             let root = dirs::data_dir().context("no data directory")?.join("wallkiln/web");
             #[cfg(windows)]
@@ -803,7 +812,7 @@ fn run_we_wallpaper(original: &std::path::Path, allow_internet: bool) -> Result<
                 if allow_internet {
                     win::allow_internet(original, true)?;
                 }
-                win::internet_allowed(original)
+                address.is_some() || win::internet_allowed(original)
             };
             // In Plasma the guard decides it, for every page.
             #[cfg(not(windows))]

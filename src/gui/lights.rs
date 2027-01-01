@@ -138,7 +138,8 @@ impl WallkilnApp {
 
     /// For the menu of a wallpaper: whether it colours the lights; `None` while they are off.
     pub(super) fn lights_of(&self, idx: usize, ui: &egui::Ui) -> Option<bool> {
-        if !self.state.settings.lights {
+        // A site colours no lights.
+        if !self.state.settings.lights || self.library[idx].online.is_some() {
             return None;
         }
         // Not read from the disk for every picture of the window.
