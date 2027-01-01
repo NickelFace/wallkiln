@@ -573,6 +573,8 @@ pub fn over_desktop(at: POINT) -> bool {
 pub const PAUSE_PROPERTY: &str = "WallKilnPause";
 /// The same for its sounds.
 pub const MUTE_PROPERTY: &str = "WallKilnMute";
+/// Set while the window is shown as the screensaver.
+pub const SAVER_PROPERTY: &str = "WallKilnSaver";
 
 fn class_name(window: HWND) -> String {
     let mut class = [0u16; 64];
@@ -1377,11 +1379,16 @@ impl Host {
         let minutes = self.settings.config.screensaver_minutes;
         let rested = minutes > 0 && resting() >= Duration::from_secs(u64::from(minutes) * 60);
         if rested == self.front.is_some() {
+            // One that began meanwhile learns of it too.
+            if rested {
+                self.tell_saving(true);
+            }
             return;
         }
         let Some(worker) = self.worker else { return };
         if !rested {
             if let Some(front) = self.front.take() {
+                self.tell_saving(false);
                 self.move_to(worker);
                 // SAFETY: our own window, whose mouse pointer was hidden with it.
                 unsafe { ShowCursor(1) };
@@ -1415,12 +1422,23 @@ impl Host {
         }
         log::info!("tray: nobody uses the computer, the wallpapers come to the front");
         self.move_to(front);
+        self.tell_saving(true);
         // SAFETY: as above.
         unsafe {
             ShowWindow(front, SW_SHOWNOACTIVATE);
             ShowCursor(0);
         }
         self.front = Some(OwnedWindow(front));
+    }
+
+    /// Tell the wallpapers whether they are shown as the screensaver: scripts and pages may ask.
+    fn tell_saving(&mut self, on: bool) {
+        for slot in self.slots.iter_mut().flatten() {
+            flag(slot.window.0, SAVER_PROPERTY, on);
+            if let View::Web(web) = &mut slot.view {
+                web.screensaver(on);
+            }
+        }
     }
 
     /// Put the windows of all wallpapers into another one, each at its place on the screen.

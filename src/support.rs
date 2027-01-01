@@ -207,6 +207,16 @@ pub fn scripts_need_live(folder: &Path) -> bool {
     analyse(folder).0.iter().any(|g| g.starts_with(SCRIPTS))
 }
 
+/// Whether the scene has sounds that are heard from their places, which a video with sounds beside it
+/// cannot do.
+#[cfg(windows)]
+pub fn places_sounds(folder: &Path) -> bool {
+    let root = crate::pkg::read_entries_where(&package_path(folder), |n| n.ends_with("scene.json")).ok();
+    let files = root.map(|pkg| Files { pkg, assets: None, settings: Default::default() });
+    let root = files.and_then(|f| f.json("scene.json").or_else(|| f.json("gifscene.json")));
+    root.is_some_and(|r| !crate::sound::spatial(&r).is_empty())
+}
+
 const SOUND: &str = "reacts to sound";
 const MOUSE: &str = "follows the mouse:";
 const SCRIPTS: &str = "scripts that need the live scene:";
@@ -272,6 +282,8 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
     if plain(&root["general"]["cameraparallax"]).as_bool() == Some(true) {
         mouse.insert("camera parallax".to_owned());
     }
+    // What scripts give the scene themselves is not missing when others read it.
+    let given = crate::script::given_by_scripts(&root);
 
     // Scripts may sit on the scene's own settings, such as the strength of its bloom.
     let mut found = Vec::new();
@@ -405,7 +417,14 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
             let paths = crate::animate::camera_paths(&files, o);
             paths.len() > 1 || paths.iter().any(|p| p.to_string().contains("timeofday"))
         });
-    let reacts = !sound.is_empty() || !mouse.is_empty() || !scripts.is_empty() || tours || crate::script::follows_the_day(&root);
+    let reacts = !sound.is_empty()
+        || !mouse.is_empty()
+        || !scripts.is_empty()
+        || tours
+        || crate::script::follows_the_day(&root)
+        // Sounds heard from their places need the places as they are.
+        || crate::sound::can_place() && !crate::sound::spatial(&root).is_empty();
+    missing.retain(|name| !given.contains(name));
     let mut gaps = Vec::new();
     let mut line = |what: &str, names: BTreeSet<String>| {
         if !names.is_empty() {

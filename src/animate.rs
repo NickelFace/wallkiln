@@ -89,10 +89,13 @@ const FLAT_VERSION: u32 = 30;
 /// Before this version spotlights and suns shone another way until they were turned, no lamp threw a picture, older
 /// shaders of models took every lamp for a bulb, and newer ones saw the oldest lamps.
 const THROWS_VERSION: u32 = 30;
+/// Before this version scripts had no `clamp`, `fract`, `mod` and other methods of vectors, no end of an animation,
+/// heard no general settings, and `conditions` of the buffers of an effect were not minded.
+const SCRIPT_CALLS_VERSION: u32 = 31;
 /// Before this version the emitter did not sit on its control point, control points went by their `id`, ropes had
 /// another picture and no curves, trails faded, and particles knew no audio, no fog in flat scenes, no perspective
 /// there, and fewer settings.
-const POINTS_VERSION: u32 = 31;
+const POINTS_VERSION: u32 = 34;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -416,7 +419,12 @@ struct Effect {
     steps: Vec<Step>,
     /// Those of commands change places and keep what they hold until the next frame.
     buffers: RefCell<HashMap<String, Target>>,
+    /// What scripts may ask of it by name (`executeMaterialFunction`).
+    functions: Functions,
 }
+
+/// The `functions` of an effect that WallKiln knows, those that clear buffers: which ones, and to what colour.
+type Functions = HashMap<String, Vec<(String, [f32; 4])>>;
 
 impl Effect {
     /// Whether it goes on from what it drew in the last frame.
@@ -1469,8 +1477,39 @@ impl Loader {
     fn effect(&mut self, object: &Value, index: usize, own: i64, w: u32, h: u32) -> Result<Effect> {
         let file = object["file"].as_str().context("effect without file")?;
         let def = self.files.json(file).with_context(|| format!("missing {file}"))?;
+        let mut passes = Vec::new();
+        let mut conditional = Vec::new();
+        for (i, p) in def["passes"].as_array().context("effect without passes")?.iter().filter(|p| p["material"].is_string()).enumerate() {
+            let material = p["material"].as_str().unwrap_or_default();
+            let material = self.files.json(material).with_context(|| format!("missing {material}"))?;
+            let mut chosen = object["passes"][i].clone();
+            if is_lit_effect(&chosen) {
+                chosen["combos"][LIT] = 1.into();
+            }
+            // A binding with `conditions` waits until the combos of all passes are known.
+            let mut pass = self.pass(&material["passes"][0], &chosen, &bound(&p["bind"], None), own)?;
+            pass.target = p["target"].as_str().map(str::to_owned);
+            if p["bind"].as_array().into_iter().flatten().any(|b| !b["conditions"].is_null()) {
+                conditional.push((passes.len(), material, chosen, &p["bind"]));
+            }
+            passes.push(pass);
+        }
+        // A condition may ask for what another pass was made with.
+        let mut combos = HashMap::new();
+        for (k, v) in passes.iter().flat_map(|p: &Pass| &p.combos) {
+            let had = combos.entry(k.clone()).or_insert(*v);
+            if *had == 0 {
+                *had = *v;
+            }
+        }
+        for (i, material, chosen, binds) in conditional {
+            let mut pass = self.pass(&material["passes"][0], &chosen, &bound(binds, Some(&combos)), own)?;
+            pass.target = passes[i].target.take();
+            passes[i] = pass;
+        }
         let mut buffers = HashMap::new();
-        for f in def["fbos"].as_array().into_iter().flatten() {
+        let mut cleared = HashMap::new();
+        for f in def["fbos"].as_array().into_iter().flatten().filter(|f| conditions_met(&f["conditions"], &combos)) {
             let name = f["name"].as_str().unwrap_or_default().to_owned();
             let (w, h) = match f["fit"].as_u64() {
                 // The longer side gets this size.
@@ -1488,33 +1527,8 @@ impl Loader {
             let target = self.gpu.target_of(w, h, fine)?;
             let clear = numbers(&f["clear"]);
             self.gpu.clear(target, [0, 1, 2, 3].map(|i| clear.get(i).copied().unwrap_or(0.0)));
+            cleared.insert(name.clone(), [0, 1, 2, 3].map(|i| clear.get(i).copied().unwrap_or(0.0)));
             buffers.insert(name, target);
-        }
-        let mut passes = Vec::new();
-        for (i, p) in def["passes"].as_array().context("effect without passes")?.iter().filter(|p| p["material"].is_string()).enumerate() {
-            let material = p["material"].as_str().unwrap_or_default();
-            let material = self.files.json(material).with_context(|| format!("missing {material}"))?;
-            let binds: Vec<(usize, String)> = p["bind"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|b| Some((b["index"].as_u64()? as usize, b["name"].as_str()?.to_owned())))
-                .collect();
-            let mut chosen = object["passes"][i].clone();
-            if is_lit_effect(&chosen) {
-                chosen["combos"][LIT] = 1.into();
-            }
-            let mut pass = self.pass(&material["passes"][0], &chosen, &binds, own)?;
-            pass.target = p["target"].as_str().map(str::to_owned);
-            passes.push(pass);
-        }
-        // A condition may ask for what another pass was made with.
-        let mut combos = HashMap::new();
-        for (k, v) in passes.iter().flat_map(|p: &Pass| &p.combos) {
-            let had = combos.entry(k.clone()).or_insert(*v);
-            if *had == 0 {
-                *had = *v;
-            }
         }
         let steps = steps(&def, &combos)?;
         for step in &steps {
@@ -1525,8 +1539,32 @@ impl Loader {
             }
         }
         let visible = plain(&object["visible"]).as_bool().unwrap_or(true);
-        Ok(Effect { index: Some(index), visible, passes, steps, buffers: RefCell::new(buffers) })
+        let functions = functions(&def, &cleared);
+        Ok(Effect { index: Some(index), visible, passes, steps, buffers: RefCell::new(buffers), functions })
     }
+}
+
+/// The textures of a pass of an effect that are its buffers: their places and names. Without `combos`
+/// those with `conditions` are left out.
+fn bound(bind: &Value, combos: Option<&HashMap<String, i64>>) -> Vec<(usize, String)> {
+    bind.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| combos.map_or(b["conditions"].is_null(), |c| conditions_met(&b["conditions"], c)))
+        .filter_map(|b| Some((b["index"].as_u64()? as usize, b["name"].as_str()?.to_owned())))
+        .collect()
+}
+
+/// `{"clearDye": {"action": "clear", "fbos": [...]}}`; `cleared` has the colour each buffer starts with.
+fn functions(def: &Value, cleared: &HashMap<String, [f32; 4]>) -> Functions {
+    let named = def["functions"].as_object().into_iter().flatten();
+    named
+        .filter(|(_, f)| f["action"] == "clear")
+        .map(|(name, f)| {
+            let buffers = f["fbos"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            (name.clone(), buffers.filter_map(|b| Some((b.to_owned(), *cleared.get(b)?))).collect())
+        })
+        .collect()
 }
 
 /// Whether a pass of an effect is to be lit by the lamps of the scene.
@@ -2004,6 +2042,10 @@ struct Renderer {
     colours: Option<Colours>,
     /// What is playing, as `audio::Spectrum` gives it; silence in a video.
     audio: RefCell<Vec<f32>>,
+    /// Spatialised sound layers, by their ids.
+    sounds: Vec<i64>,
+    /// The camera they are heard from, in a scene whose picture needs none.
+    ear: Option<Camera>,
 }
 
 impl Renderer {
@@ -3302,6 +3344,7 @@ impl Renderer {
                         self.stage.loader.films.order(name, &order, time);
                     }
                 }
+                Change::Function(id, index, name) => self.run_function(id, index, &name),
                 Change::Bones(id, order) => {
                     use crate::puppet::Order;
                     let layers = self.items.iter_mut().filter_map(|i| match i {
@@ -3429,6 +3472,42 @@ impl Renderer {
             self.need_glass();
         }
         rest
+    }
+
+    /// `executeMaterialFunction` of an effect of a layer.
+    fn run_function(&self, id: i64, index: usize, name: &str) {
+        for item in &self.items {
+            let Item::Layer(l) = item else { continue };
+            if l.id != id {
+                continue;
+            }
+            for effect in l.effects.iter().filter(|e| e.index == Some(index)) {
+                let buffers = effect.buffers.borrow();
+                for (buffer, colour) in effect.functions.get(name).into_iter().flatten() {
+                    if let Some(target) = buffers.get(buffer) {
+                        self.gpu.clear(*target, *colour);
+                    }
+                }
+            }
+        }
+    }
+
+    /// How loud the left and the right channel of each spatialised sound layer are now, by where it is
+    /// as seen from the camera.
+    fn hearing(&self, time: f32) -> Vec<(i64, [f32; 2])> {
+        let Some(camera) = self.camera.as_ref().or(self.ear.as_ref()) else { return Vec::new() };
+        let view = self.sight(camera, false, time).view;
+        let objects = &self.stage.objects;
+        self.sounds
+            .iter()
+            .filter_map(|id| {
+                let object = objects.get(id)?;
+                let world = place_of(objects, object);
+                let at = model::put(&view, [world[12], world[13], world[14]]);
+                let number = |k: &str| numbers(&object[k]).first().copied().unwrap_or(1.0);
+                Some((*id, crate::sound::heard(at, number("attenuation"), number("mindistance"))))
+            })
+            .collect()
     }
 
     fn set_layer(&mut self, id: i64, name: &str, value: &Value) {
@@ -3656,6 +3735,8 @@ impl Renderer {
             "sizes": made,
             "stored": stored,
             "clock": clock,
+            "language": crate::i18n::current().to_lowercase(),
+            "screensaver": is_screensaver(),
         });
         match Scripts::start(&host) {
             Ok((scripts, changes)) => {
@@ -3838,6 +3919,7 @@ impl Stage {
                         passes: vec![pass],
                         steps: vec![Step::Pass(0)],
                         buffers: Default::default(),
+                        functions: Default::default(),
                     });
                     if moves {
                         self.animated += 1;
@@ -4147,7 +4229,9 @@ impl Stage {
         }
         // Models read the object itself.
         if let Some(o) = self.objects.get_mut(&id).filter(|o| {
-            name.starts_with("path") || o["light"].is_string() || ["origin", "scale", "angles", "visible", "parent"].contains(&name)
+            name.starts_with("path")
+                || o["light"].is_string()
+                || ["origin", "scale", "angles", "visible", "parent", "attenuation", "mindistance"].contains(&name)
         }) {
             o[name] = if list.is_empty() { value.clone() } else { list.iter().map(f32::to_string).collect::<Vec<_>>().join(" ").into() };
         }
@@ -4685,6 +4769,9 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
         stage.loop_period.max(stage.loader.films.period()),
         std::mem::take(&mut stage.skipped),
     );
+    // Only a scene drawn live can be heard from its places.
+    let sounds = if live { crate::sound::spatial(&root) } else { Vec::new() };
+    let ear = (!sounds.is_empty() && camera.is_none()).then(|| scene_camera(&root, &stage.loader.files, &stage.scene, cw, ch));
     if !scripted {
         // Nothing more will be made from the files.
         stage.scene.texture_data.clear();
@@ -4740,6 +4827,8 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
             bloom,
             colours,
             audio: RefCell::new(vec![0.0; crate::audio::VALUES]),
+            sounds,
+            ear,
         },
         animated,
         loop_period,
@@ -4774,6 +4863,11 @@ fn stored_file(original: &Path) -> Option<PathBuf> {
 
 fn read_stored(original: &Path) -> Value {
     stored_file(original).and_then(|f| std::fs::read(f).ok()).and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or(Value::Null)
+}
+
+/// Whether this process draws for the screensaver of Plasma (`wallkiln-play` starts it so).
+fn is_screensaver() -> bool {
+    std::env::var_os("WALLKILN_PLAY_KIND").is_some_and(|k| k == "saver")
 }
 
 /// Where an object of the scene sits in the 3D world, through its parents;
@@ -5139,7 +5233,68 @@ pub mod shared {
     /// Written by the viewer: how often the left button went down, and up.
     pub const PRESSES_AT: u64 = 32;
     pub const RELEASES_AT: u64 = 36;
+    /// Written by the viewer: how loud spatialised sounds are to be, an f32 of 0..1. Only a viewer that
+    /// leaves them to this process writes more than 0.
+    pub const VOLUME_AT: u64 = 40;
     pub const DATA_AT: u64 = 64;
+}
+
+/// The spatialised sounds of a scene, which Plasma leaves to the process that draws it: only this one
+/// knows where they are. Nothing plays until the viewer says how loud.
+#[cfg(unix)]
+struct Placed {
+    /// The description by `sound::tracks` of these sounds alone; empty without one, or without mpv.
+    tracks: String,
+    output: String,
+    jukebox: Option<crate::jukebox::Jukebox>,
+}
+
+#[cfg(unix)]
+impl Placed {
+    /// Without a `folder` there are none.
+    fn of(folder: Option<&Path>) -> Placed {
+        let all = folder.map_or(Ok(None), |f| sounds_dir().and_then(|d| crate::sound::tracks(f, &d.join(scene_id(f)))));
+        let all: Vec<Value> = match all {
+            Ok(text) => text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
+            Err(e) => {
+                log::warn!("the sounds cannot be played: {e:#}");
+                Vec::new()
+            }
+        };
+        let placed: Vec<Value> = all.into_iter().filter(|t| t["spatial"] == true).collect();
+        let tracks = if placed.is_empty() { String::new() } else { Value::Array(placed).to_string() };
+        // The settings name the output as PulseAudio does.
+        let output = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().sound_output;
+        let output = if output.is_empty() { output } else { format!("pulse/{output}") };
+        Placed { tracks, output, jukebox: None }
+    }
+
+    /// `volume` of the viewer; `heard`: where the sounds are heard from now.
+    fn keep(&mut self, volume: f32, heard: impl FnOnce() -> Vec<(i64, [f32; 2])>) {
+        if self.tracks.is_empty() || volume.is_nan() || volume <= 0.0 {
+            // As in Plasma the sounds begin anew when sound is turned on.
+            self.jukebox = None;
+            return;
+        }
+        if self.jukebox.is_none() {
+            self.jukebox = crate::jukebox::Jukebox::start(&self.tracks, &self.output);
+        }
+        if let Some(j) = &self.jukebox {
+            j.heard(heard().into_iter().map(|(id, both)| (id, both.map(|c| c * volume.min(1.0)))).collect());
+        }
+    }
+
+    fn rest(&mut self, rests: bool) {
+        if let Some(j) = &self.jukebox {
+            j.rest(rests);
+        }
+    }
+
+    fn command(&self, layer: i64, what: &str) {
+        if let Some(j) = &self.jukebox {
+            j.command(layer, what);
+        }
+    }
 }
 
 /// How long a live scene was drawn, without pauses.
@@ -5227,8 +5382,8 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
     anyhow::ensure!(!window.is_null(), "no window to draw the scene into");
     let screen = r.gpu.screen(window)?;
     let mut spectrum = crate::audio::Spectrum::start();
-    let [property, muted] =
-        [crate::win::PAUSE_PROPERTY, crate::win::MUTE_PROPERTY].map(|p| format!("{p}\0").encode_utf16().collect::<Vec<u16>>());
+    let [property, muted, saving] = [crate::win::PAUSE_PROPERTY, crate::win::MUTE_PROPERTY, crate::win::SAVER_PROPERTY]
+        .map(|p| format!("{p}\0").encode_utf16().collect::<Vec<u16>>());
     let tracks = sounds_dir().and_then(|d| crate::sound::tracks(folder, &d.join(scene_id(folder)))).unwrap_or_else(|e| {
         log::warn!("the sounds cannot be played: {e:#}");
         None
@@ -5291,6 +5446,8 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
         if let Some(s) = &spectrum {
             *r.audio.borrow_mut() = s.now();
         }
+        // SAFETY: only asks for a property of a window.
+        let screensaver = unsafe { !GetPropW(parent, saving.as_ptr()).is_null() };
         // The mouse, as a point of the canvas: the window shows its middle.
         let mut at = POINT { x: 0, y: 0 };
         let mut corner = POINT { x: 0, y: 0 };
@@ -5314,7 +5471,7 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
         // about an hour of a busy system: start over every half hour.
         let time = start.elapsed().as_secs_f32() % WRAP;
         if let Some(scripts) = &r.scripts {
-            let mut input = crate::script::Input { dt: played.step(Instant::now()), ..Default::default() };
+            let mut input = crate::script::Input { dt: played.step(Instant::now()), screensaver, ..Default::default() };
             input.time = played.time as f32;
             input.mouse = pointer.map(|[x, y]| [x * r.stage.cw, (1.0 - y) * r.stage.ch]);
             // A press counts on the desktop only; its release anywhere.
@@ -5349,6 +5506,12 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
                 Change::Open(name) => open_chosen(folder, &name),
                 Change::Store(all) => stored.waiting = Some(all),
                 _ => {}
+            }
+        }
+        if let Some(j) = &jukebox {
+            let heard = r.hearing(time);
+            if !heard.is_empty() {
+                j.heard(heard);
             }
         }
         stored.write(false);
@@ -5403,6 +5566,9 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
     // What scripts count: how long the scene was drawn, without pauses.
     let mut played = Played::new(start);
     let mut clicks = [0u32; 2];
+    // Reading the sounds takes the whole package: only where some are heard from their places.
+    let mut sounds = Placed::of((!r.sounds.is_empty()).then_some(folder));
+    let screensaver = is_screensaver();
     loop {
         let began = std::time::Instant::now();
         if std::os::unix::process::parent_id() != parent {
@@ -5412,12 +5578,16 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         match u32::from_le_bytes(word) {
             2 => break,
             1 => {
+                sounds.rest(true);
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 played.pause(std::time::Instant::now());
                 continue;
             }
             _ => {}
         }
+        sounds.rest(false);
+        file.read_exact_at(&mut word, shared::VOLUME_AT)?;
+        let volume = f32::from_le_bytes(word);
         if let Some(s) = &spectrum {
             *r.audio.borrow_mut() = s.now();
         }
@@ -5428,7 +5598,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         r.set_pointer(mouse, 1.0 / quality.fps as f32);
         let time = start.elapsed().as_secs_f32() % WRAP;
         if let Some(scripts) = &r.scripts {
-            let mut input = crate::script::Input { dt: played.step(std::time::Instant::now()), ..Default::default() };
+            let mut input = crate::script::Input { dt: played.step(std::time::Instant::now()), screensaver, ..Default::default() };
             input.time = played.time as f32;
             input.mouse = mouse.map(|[x, y]| [x * r.stage.cw, (1.0 - y) * r.stage.ch]);
             let mut counts = [0u32; 2];
@@ -5455,6 +5625,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         for a in asked.drain(..) {
             match a {
                 Change::Sound(layer, what) => {
+                    sounds.command(layer, &what);
                     // Nobody may be listening.
                     let mut out = std::io::stdout();
                     let _ = writeln!(out, "{}", serde_json::json!({"sound": layer, "do": what})).and_then(|()| out.flush());
@@ -5464,6 +5635,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
                 _ => {}
             }
         }
+        sounds.keep(volume, || r.hearing(time));
         stored.write(false);
         r.frame(time);
         // Plasma takes the picture as solid, and a picture of the desktop is too bright where it is not.
@@ -5728,6 +5900,16 @@ fn has_own_look(files: &Files, root: &Value, shader: &str) -> bool {
     })
 }
 
+/// Whether an effect of the scene has buffers, or bindings of them, that count only on some conditions.
+fn has_conditional_buffers(files: &Files, root: &Value) -> bool {
+    let objects = root["objects"].as_array().into_iter().flatten();
+    let effects = objects.flat_map(|o| o["effects"].as_array().into_iter().flatten()).filter_map(|e| e["file"].as_str());
+    effects.filter_map(|f| files.json(f)).any(|d| {
+        let conditional = |list: &Value| list.as_array().into_iter().flatten().any(|x| !x["conditions"].is_null());
+        conditional(&d["fbos"]) || d["passes"].as_array().into_iter().flatten().any(|p| conditional(&p["bind"]))
+    })
+}
+
 /// Whether lamps shine otherwise since `THROWS_VERSION`: all but the oldest, and these on what has newer shaders.
 fn has_new_light(files: &Files, root: &Value) -> bool {
     let lamps = || root["objects"].as_array().into_iter().flatten().filter(|o| o["light"].is_string()).map(Lamp::kind_of);
@@ -5751,12 +5933,13 @@ fn has_new_light(files: &Files, root: &Value) -> bool {
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
-/// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION` or of `THROWS_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 19] {
+/// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION`, of `THROWS_VERSION`, of
+/// `SCRIPT_CALLS_VERSION` or of `POINTS_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 20] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 19] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 20] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 19] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 20] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -5836,6 +6019,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 19] {
         crate::script::has_links(&root) || shared_flights(&files, &root).is_some() || has_new_pictures(&files, &root),
         has_flat_pictures(&files, &root),
         has_new_light(&files, &root),
+        crate::script::has_added_calls(&root) || has_conditional_buffers(&files, &root),
         root["objects"].as_array().into_iter().flatten().any(|o| {
             has_new_particles(&files, o, &o["particle"], 0)
                 || o["particle"].is_string() && flat && FOGS.iter().any(|f| f.is_on(&root["general"]))
@@ -5884,7 +6068,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, points] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, points] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -5937,6 +6121,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if throws {
         version = version.max(THROWS_VERSION);
+    }
+    if calls_of_31 {
+        version = version.max(SCRIPT_CALLS_VERSION);
     }
     if points {
         version = version.max(POINTS_VERSION);
@@ -6187,6 +6374,19 @@ mod tests {
     }
 
     #[test]
+    fn buffers_of_an_effect_may_be_cleared_and_count_on_conditions() {
+        let def = serde_json::json!({"functions": {"clearDye": {"action": "clear", "fbos": ["a", "gone"]}, "odd": {"action": "fill"}}});
+        let cleared = HashMap::from([("a".to_owned(), [0.5, 0.0, 0.0, 1.0])]);
+        let out = super::functions(&def, &cleared);
+        assert_eq!((out.len(), &out["clearDye"]), (1, &vec![("a".to_owned(), [0.5, 0.0, 0.0, 1.0])]));
+        let bind = serde_json::json!([{"index": 0, "name": "a"}, {"index": 2, "name": "b", "conditions": [{"LIGHTING": 1}]}]);
+        let names = |c: Option<&HashMap<String, i64>>| super::bound(&bind, c).len();
+        assert_eq!(names(None), 1);
+        assert_eq!(names(Some(&HashMap::new())), 1);
+        assert_eq!(names(Some(&HashMap::from([("LIGHTING".to_owned(), 1)]))), 2);
+    }
+
+    #[test]
     fn a_fragment_shader_may_take_part_of_a_varying() {
         let (vert, frag) = narrow_varyings("varying vec4 v_A;\nvarying vec2 v_B;\n", "varying vec2 v_A; // two\nvarying vec2 v_B;\n");
         assert_eq!(vert, "#define v_A we_v_A\nvarying vec4 v_A;\nvarying vec2 v_B;\n");
@@ -6238,12 +6438,12 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
         for (general, object, new) in [
@@ -6258,17 +6458,17 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::create_dir_all(dir.join("materials")).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "car.model"}]}"#).unwrap();
