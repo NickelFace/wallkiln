@@ -23,6 +23,7 @@ const PARTICLE_STEPS: &[&str] = &[
     "sphererandom",
     "boxrandom",
     "layerimage",
+    "layerpath",
     // initializers
     "lifetimerandom",
     "sizerandom",
@@ -66,6 +67,8 @@ const PARTICLE_STEPS: &[&str] = &[
     "collisionmodel",
     "collisionmodelstatic",
     "boids",
+    "movementpath",
+    "forcepath",
     // renderers
     "sprite",
     "spritetrail",

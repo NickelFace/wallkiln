@@ -11,6 +11,7 @@ use crate::fx::{Blend, Depth, Gpu, MeshBuf, Target, Tex};
 use crate::grade::Grade;
 use crate::model::{self, Mat};
 use crate::particles::{Spawn, Sprite, System};
+use crate::path::{Bend, Lie, Path as Curve};
 use crate::pkg::{Node, PkgLayer, ScenePkg};
 use crate::puppet::{Play, Puppet};
 use crate::script::{Change, Scripts};
@@ -552,6 +553,10 @@ struct Layer {
     text: Option<Writing>,
     source: Source,
     puppet: Option<Moving>,
+    /// Triangles for lying along a path, once it does.
+    ribbon: std::cell::Cell<Option<MeshBuf>>,
+    /// The letters of its text.
+    letters: Vec<text::Letter>,
     effects: Vec<Effect>,
     /// Made only for layers that need them.
     ping: Option<[Target; 2]>,
@@ -1637,6 +1642,8 @@ struct Renderer {
     camera: Option<Camera>,
     /// The lights of the scene, for particles.
     lamps: Vec<([f32; 3], [f32; 4])>,
+    /// Objects that follow a path, and how they were turned before.
+    followers: Vec<(i64, [f32; 3])>,
     /// The reflected models seen in a mirror at the floor (height 0).
     reflection: Option<Target>,
     bloom: Option<Bloom>,
@@ -1748,13 +1755,23 @@ impl Renderer {
     /// Tell a particle system of the picture it comes out of and the models in its way.
     fn surround(&self, c: &Cloud, time: f32, done: &mut HashMap<i64, Tex>) {
         let (pictured, solid) = c.system.needs();
-        if !pictured && !solid || !self.is_flat() {
+        let pathed = c.system.needs_path();
+        if !pictured && !solid && !pathed || !self.is_flat() {
             return;
         }
         let (sin, cos) = c.angle.sin_cos();
         let unit = |x: f32, scale: f32| x / if scale.abs() < 1e-6 { 1e-6 } else { scale };
         // A way on the canvas in the system's own units.
         let way = |dx: f32, dy: f32| [unit(dx * cos - dy * sin, c.scale[0]), unit(-dx * sin - dy * cos, c.scale[1])];
+        if pathed {
+            let curve = c.hits.iter().find_map(|id| curve_of(&self.stage.objects, *id));
+            let k = self.stage.k;
+            let own = |[x, y, z]: [f32; 3]| {
+                let [x, y] = way(x * k - c.origin[0], (self.stage.ch - y) * k - c.origin[1]);
+                [x, y, unit(z * k, c.scale[0].abs())]
+            };
+            c.system.set_path(curve.and_then(|p| p.map(own)));
+        }
         let layer = c.source.filter(|_| pictured).and_then(|id| self.layer(id));
         // Texts change; other pictures are looked at once.
         let old = |l: &Layer| c.looked.get().is_none_or(|t| l.text.is_some() && !(0.0..1.0).contains(&(time - t)));
@@ -1998,16 +2015,21 @@ impl Renderer {
                 }
                 Item::Layer(l) => {
                     let Some(picture) = self.picture(l, time, &mut done, 0) else { continue };
-                    let program = match (&l.puppet, l.mode) {
-                        (Some(_), mode) => self.warped[(mode != 0) as usize],
-                        (None, 0) => self.put,
-                        (None, _) => self.mix,
+                    let ribbon = match self.bent(l) {
+                        Bent::No => None,
+                        Bent::Along(mesh) => Some(mesh),
+                        Bent::Gone => continue,
+                    };
+                    let program = match (ribbon.is_some() || l.puppet.is_some(), l.mode) {
+                        (true, mode) => self.warped[(mode != 0) as usize],
+                        (false, 0) => self.put,
+                        (false, _) => self.mix,
                     };
                     if let Some(p) = &l.puppet {
                         gpu.refill(p.mesh, &p.vertices(l, time, &self.general));
                     }
-                    let draw = |textures: &[Tex], blend: Blend| match &l.puppet {
-                        Some(p) => gpu.draw_mesh(program, self.canvas, textures, blend, p.mesh, Depth::NONE),
+                    let draw = |textures: &[Tex], blend: Blend| match ribbon.or(l.puppet.as_ref().map(|p| p.mesh)) {
+                        Some(mesh) => gpu.draw_mesh(program, self.canvas, textures, blend, mesh, Depth::NONE),
                         None => gpu.draw(program, self.canvas, textures, blend),
                     };
                     self.place(program, l);
@@ -2278,20 +2300,7 @@ impl Renderer {
             match c {
                 Change::Layer(id, name, value) => {
                     moved = true;
-                    self.stage.change(id, &name, &value);
-                    let Some(item) = self.items.iter_mut().find(|i| i.id() == id) else { continue };
-                    let place = match item {
-                        Item::Layer(l) => &mut l.at,
-                        Item::Cloud(c) => &mut c.at,
-                        Item::Model(_) => continue,
-                    };
-                    if let Some(n) = self.stage.scene.nodes.get(&id) {
-                        (place.x, place.y, place.scale_x, place.scale_y) = (n.x, n.y, n.scale_x, n.scale_y);
-                        (place.angle_z, place.visible, place.parent) = (n.angle, n.visible, n.parent);
-                    }
-                    if let Item::Layer(l) = item {
-                        self.stage.restyle(l, &name, &value);
-                    }
+                    self.set_layer(id, &name, &value);
                 }
                 Change::Scene(name, value) => self.set_general(&name, value),
                 Change::Gif(id, Some(n)) => {
@@ -2420,11 +2429,127 @@ impl Renderer {
             }
         }
         if moved {
+            self.go_along_paths();
             for item in &mut self.items {
                 self.stage.arrange(item);
             }
         }
         rest
+    }
+
+    fn set_layer(&mut self, id: i64, name: &str, value: &Value) {
+        self.stage.change(id, name, value);
+        if name == "pathfollow" && !self.followers.iter().any(|f| f.0 == id) {
+            self.followers.extend(self.stage.objects.get(&id).map(|o| (id, vec3(&o["angles"], [0.0; 3]))));
+        }
+        let Some(item) = self.items.iter_mut().find(|i| i.id() == id) else { return };
+        let place = match item {
+            Item::Layer(l) => &mut l.at,
+            Item::Cloud(c) => &mut c.at,
+            Item::Model(_) => return,
+        };
+        if let Some(n) = self.stage.scene.nodes.get(&id) {
+            (place.x, place.y, place.scale_x, place.scale_y) = (n.x, n.y, n.scale_x, n.scale_y);
+            (place.angle_z, place.visible, place.parent) = (n.angle, n.visible, n.parent);
+        }
+        if let Item::Layer(l) = item {
+            self.stage.restyle(l, name, value);
+        }
+    }
+
+    /// Put what follows a path where it has to be by now.
+    fn go_along_paths(&mut self) {
+        // One may follow a path that follows another.
+        for _ in 0..4 {
+            let steps = self.along_paths();
+            if steps.is_empty() {
+                break;
+            }
+            for (id, name, value) in steps {
+                self.set_layer(id, name, &value);
+            }
+        }
+    }
+
+    /// Changes that put what follows a path where it has to be by now; none when all is in place.
+    fn along_paths(&self) -> Vec<(i64, &'static str, Value)> {
+        let objects = &self.stage.objects;
+        let mut out = Vec::new();
+        for (id, turned) in &self.followers {
+            let Some(o) = objects.get(id).filter(|o| plain(&o["pathfollow"]).as_bool() == Some(true)) else { continue };
+            // Without a path of its own (0) it follows the one it belongs to.
+            let source = numbers(&o["pathsource"]).first().map(|n| *n as i64).filter(|n| *n != 0).or(o["parent"].as_i64());
+            let Some(curve) = source.and_then(|s| curve_of(objects, s)) else { continue };
+            let over = o["parent"].as_i64().and_then(|p| objects.get(&p)).map_or(model::IDENTITY, |p| place_of(objects, p));
+            let Some(curve) = curve.map(|p| moved_by(&model::inverse(&over), p)) else { continue };
+            let progress = numbers(&o["pathprogress"]).first().copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            // A closed path ends where it starts; taking its very end keeps the way right.
+            let (at, way) = curve.at((progress * curve.length()).min(curve.length() * 0.99999));
+            let mut put = |name: &'static str, now: [f32; 3], to: [f32; 3]| {
+                if (0..3).any(|i| (now[i] - to[i]).abs() > 1e-3) {
+                    out.push((*id, name, serde_json::json!(to)));
+                }
+            };
+            put("origin", vec3(&o["origin"], [0.0; 3]), at);
+            if plain(&o["pathalign"]).as_bool() == Some(true) {
+                put("angles", vec3(&o["angles"], [0.0; 3]), [turned[0], turned[1], turned[2] + way[1].atan2(way[0])]);
+            }
+        }
+        out
+    }
+
+    /// The triangles of a layer that lies along a path.
+    fn bent(&self, l: &Layer) -> Bent {
+        let objects = &self.stage.objects;
+        let Some(o) = objects.get(&l.id).filter(|o| plain(&o["pathdeform"]).as_bool() == Some(true)) else { return Bent::No };
+        let source = numbers(&o["pathdeformsource"]).first().map(|n| *n as i64).filter(|n| *n != 0).or(o["parent"].as_i64());
+        let (k, ch) = (self.stage.k, self.stage.ch);
+        let Some(curve) = source.and_then(|s| curve_of(objects, s)) else { return Bent::No };
+        let number = |name: &str| numbers(&o[name]).first().copied().unwrap_or(0.0);
+        let or = |n: f32, usual: f32| if n > 0.0 { n } else { usual / k };
+        let mode = number("pathdeformmode") as i64;
+        let bend = Bend {
+            lie: match mode {
+                1 => Lie::Stretch,
+                2 => Lie::Reveal,
+                3 | 4 if !l.letters.is_empty() => Lie::Pieces,
+                _ => Lie::Fixed,
+            },
+            progress: number("pathdeformprogress"),
+            wide: or(number("pathdeformwidth"), l.size[1].abs()),
+            long: or(number("pathdeformlength"), l.size[0].abs()),
+            feather: number("pathdeformfeather"),
+        };
+        let (corners, triangles) = bend.mesh(&curve, &text::pieces(&l.letters, mode == 4));
+        if triangles.is_empty() {
+            return Bent::Gone;
+        }
+        // Into parts of the picture where it would lie unbent, which is how `place` takes them.
+        let (sin, cos) = l.angle.sin_cos();
+        let size = l.size.map(|s| if s.abs() < 1e-3 { 1e-3 } else { s });
+        let vertices: Vec<f32> = corners
+            .iter()
+            .flat_map(|(p, uv, gone)| {
+                let (dx, dy) = (p[0] * k - l.center[0], l.center[1] - (ch - p[1]) * k);
+                [(dx * cos + dy * sin) / size[0] + 0.5, 0.5 - (-dx * sin + dy * cos) / size[1], *gone, uv[0], uv[1]]
+            })
+            .collect();
+        let mesh = match l.ribbon.get() {
+            Some(mut mesh) => {
+                self.gpu.refill(mesh, &vertices);
+                self.gpu.reindex(&mut mesh, &triangles);
+                mesh
+            }
+            None => match self.gpu.mesh(&vertices, 5, &[(0, 3, 0), (1, 2, 3)], &triangles) {
+                Ok(mesh) => mesh,
+                Err(e) => {
+                    log::warn!("a layer cannot lie along its path: {e:#}");
+                    return Bent::No;
+                }
+            },
+        };
+        l.ribbon.set(Some(mesh));
+        Bent::Along(mesh)
     }
 
     /// The first model of a scene needs its camera, and depth.
@@ -2780,6 +2905,8 @@ impl Stage {
             text: None,
             source,
             puppet: None,
+            ribbon: Default::default(),
+            letters: Vec::new(),
             effects,
             ping,
             center: [0.0; 2],
@@ -2841,19 +2968,20 @@ impl Stage {
             return Ok(None);
         }
         let text = Writing::of(object);
-        let Some((picture, own)) = self.write(&text, &at)? else { return Ok(None) };
+        let Some((picture, own, letters)) = self.write(&text, &at)? else { return Ok(None) };
         let buffer = (picture.w, picture.h);
         let mut effects = Vec::new();
         self.add_effects(object, &at.name, buffer, &mut effects, &|e| plain(&e["visible"]).as_bool().unwrap_or(true));
         let mut made = self.layer(object, at, Source::Picture(picture), effects, own, buffer)?;
         made.anchor = text_alignment(&text, own);
         made.text = Some(text);
+        made.letters = letters;
         self.place(&mut made);
         Ok(Some(made))
     }
 
     /// The picture of a text and its size in scene units.
-    fn write(&mut self, w: &Writing, at: &PkgLayer) -> Result<Option<(Tex, (f32, f32))>> {
+    fn write(&mut self, w: &Writing, at: &PkgLayer) -> Result<Option<Written>> {
         let name = &w.style.font;
         if !self.fonts.contains_key(name) {
             let font = self.loader.files.get(name).and_then(|d| FontVec::try_from_vec(d).ok());
@@ -2869,7 +2997,7 @@ impl Stage {
         let fonts = text::Fonts(own.into_iter().chain(spare).collect());
         let scale = transform(&self.scene, at);
         let zoom = (self.k * scale.scale_x.abs().max(scale.scale_y.abs())).clamp(if w.worked { 1.0 } else { 0.01 }, 4.0);
-        let Some((mut picture, size)) = text::draw(&w.style, &fonts, zoom, w.room()) else { return Ok(None) };
+        let Some((mut picture, size, letters)) = text::draw(&w.style, &fonts, zoom, w.room()) else { return Ok(None) };
         if !w.looks.is_plain() {
             let zoom = picture.width() as f32 / size[0].max(1.0);
             text::dress(&mut picture, &w.looks, w.color, w.style.points * text::PIXELS_PER_POINT * zoom, w.extra() * zoom);
@@ -2881,7 +3009,7 @@ impl Stage {
             }
         }
         let t = self.gpu.texture(picture.width(), picture.height(), Some(picture.as_raw()), false)?;
-        Ok(Some((t, (size[0], size[1]))))
+        Ok(Some((t, (size[0], size[1]), letters)))
     }
 
     /// Put a layer where it, its parents and the scene's size say.
@@ -2932,7 +3060,11 @@ impl Stage {
             }
         }
         // Models read the object itself.
-        if let Some(o) = self.objects.get_mut(&id).filter(|_| ["origin", "scale", "angles", "visible", "parent"].contains(&name)) {
+        if let Some(o) = self
+            .objects
+            .get_mut(&id)
+            .filter(|_| name.starts_with("path") || ["origin", "scale", "angles", "visible", "parent"].contains(&name))
+        {
             o[name] = if list.is_empty() { value.clone() } else { list.iter().map(f32::to_string).collect::<Vec<_>>().join(" ").into() };
         }
     }
@@ -2971,7 +3103,8 @@ impl Stage {
         text = new;
         if again {
             match self.write(&text, &l.at) {
-                Ok(Some((t, own))) => {
+                Ok(Some((t, own, letters))) => {
+                    l.letters = letters;
                     let old = std::mem::replace(&mut l.source, Source::Picture(t));
                     if let Source::Picture(old) = old {
                         self.gpu.forget(old);
@@ -3072,8 +3205,8 @@ impl Stage {
         if let (true, Source::Picture(t)) = (l.text.is_some(), &l.source) {
             self.gpu.forget(*t);
         }
-        if let Some(p) = &l.puppet {
-            self.gpu.forget_mesh(p.mesh);
+        if let Some(mesh) = l.ribbon.get().into_iter().chain(l.puppet.as_ref().map(|p| p.mesh)).next() {
+            self.gpu.forget_mesh(mesh);
         }
         l.ping
             .into_iter()
@@ -3268,8 +3401,16 @@ void main() {
         &format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; uniform vec2 u_uv;\n{PLACE}void main() {{ v_uv = a_TexCoord; gl_Position = vec4(place(a_TexCoord) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}"),
         MIX,
     )?;
-    let warp = format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv;\n{PLACE}void main() {{ v_uv = a_TexCoord; gl_Position = vec4(place(a_Position.xy) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}");
-    let warped = [gpu.program(&warp, PUT)?, gpu.program(&warp, MIX)?];
+    let warp = format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; out float v_gone;\n{PLACE}void main() {{ v_uv = a_TexCoord; v_gone = a_Position.z; gl_Position = vec4(place(a_Position.xy) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}");
+    // What bends along a path may fade at its end.
+    let fading = |s: &str| {
+        s.replacen("in vec2 v_uv;", "in vec2 v_uv; in float v_gone;", 1).replacen(
+            "texture2D(g_Texture0, v_uv) * u_tint;",
+            "texture2D(g_Texture0, v_uv) * u_tint; if (v_gone > 0.0) c.a *= 1.0 - v_gone;",
+            1,
+        )
+    };
+    let warped = [gpu.program(&warp, &fading(PUT))?, gpu.program(&warp, &fading(MIX))?];
     let loader = Loader {
         gpu: gpu.clone(),
         files,
@@ -3283,7 +3424,7 @@ void main() {
         empty: gpu.texture(1, 1, Some(&[0; 4]), false)?,
     };
     let dot = soft_dot(&gpu)?;
-    let scripted = root["objects"].as_array().into_iter().flatten().any(|o| !crate::clock::is_clock(o) && crate::script::has_scripts(o))
+    let scripted = root["objects"].as_array().into_iter().flatten().any(|o| !crate::clock::is_clock(o) && moves(o))
         || live && crate::script::has_scripts(&root["objects"])
         || moves(&root["general"]);
     let mut stage = Stage {
@@ -3383,6 +3524,8 @@ void main() {
     let background = [bg[0], bg[1], bg[2], 1.0];
     let shake = Shake::of(&root["general"]);
     let lamps = lights_of(&root["objects"], &stage.objects);
+    let all = root["objects"].as_array().into_iter().flatten().filter(|o| !o["pathfollow"].is_null());
+    let followers: Vec<(i64, [f32; 3])> = all.filter_map(|o| Some((o["id"].as_i64()?, vec3(&o["angles"], [0.0; 3])))).collect();
     let (animated, loop_period, skipped) = (
         stage.animated + stage.loader.films.count() + shake.is_some() as usize + moves(&root["general"]) as usize
             // The still picture of a scene is made elsewhere, without them.
@@ -3428,6 +3571,7 @@ void main() {
             behind,
             camera,
             lamps,
+            followers,
             reflection,
             bloom,
             colours,
@@ -3438,6 +3582,11 @@ void main() {
         skipped,
         started: Vec::new(),
     };
+    if !built.renderer.followers.is_empty() {
+        built.renderer.go_along_paths();
+        let r = &mut built.renderer;
+        r.items.iter_mut().for_each(|i| r.stage.arrange(i));
+    }
     if scripted {
         // A video starts at a whole second, so what follows the seconds joins up in its loop.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -3463,13 +3612,17 @@ fn read_stored(original: &Path) -> Value {
 /// Where an object of the scene sits in the 3D world, through its parents;
 /// `None` when it or a parent is hidden.
 fn object_matrix(objects: &HashMap<i64, Value>, object: &Value) -> Option<Mat> {
+    let parent = |o: &Value| o["parent"].as_i64().and_then(|p| objects.get(&p));
+    let seen = |o: &Value| o["visible"].as_bool().or_else(|| o["visible"]["value"].as_bool()).unwrap_or(true);
+    let hidden = std::iter::successors(Some(object), |o| parent(o)).take(16).any(|o| !seen(o));
+    (!hidden).then(|| place_of(objects, object))
+}
+
+/// The same for what may be hidden.
+fn place_of(objects: &HashMap<i64, Value>, object: &Value) -> Mat {
     let mut m = model::IDENTITY;
     let mut current = object;
     for _ in 0..16 {
-        let v = &current["visible"];
-        if !v.as_bool().or_else(|| v["value"].as_bool()).unwrap_or(true) {
-            return None;
-        }
         let [x, y, z] = vec3(&current["origin"], [0.0; 3]);
         let [sx, sy, sz] = vec3(&current["scale"], [1.0; 3]);
         let [ax, ay, az] = vec3(&current["angles"], [0.0; 3]);
@@ -3480,7 +3633,7 @@ fn object_matrix(objects: &HashMap<i64, Value>, object: &Value) -> Option<Mat> {
             None => break,
         }
     }
-    Some(m)
+    m
 }
 
 impl Camera {
@@ -3535,6 +3688,28 @@ impl Camera {
 /// How many flights of the camera a scene has: with more than one it is drawn live, as no video lasts that long.
 pub fn flights(files: &Files, camera: &Value) -> usize {
     camera_path(files, camera).len()
+}
+
+/// The picture of a text, its size in units of the scene, and its letters.
+type Written = (Tex, (f32, f32), Vec<text::Letter>);
+
+/// How a layer is drawn that may lie along a path.
+enum Bent {
+    No,
+    Along(MeshBuf),
+    /// Nothing of it is on the path yet.
+    Gone,
+}
+
+fn moved_by(m: &Mat, p: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r])
+}
+
+/// The path of an object, in units of the scene.
+fn curve_of(objects: &HashMap<i64, Value>, id: i64) -> Option<Curve> {
+    let o = objects.get(&id)?;
+    let m = place_of(objects, o);
+    Curve::of(&o["path"])?.map(|p| moved_by(&m, p))
 }
 
 /// What particle systems among `objects` depend on: layers they come out of, or anything else (models they hit).
@@ -4229,8 +4404,9 @@ fn looks_around(files: &Files, file: &Value, depth: u32) -> bool {
     let steps = def["operator"].as_array().into_iter().flatten().filter_map(|s| s["name"].as_str());
     let emitter = &def["emitter"][0];
     let lit = || files.json(def["material"].as_str()?).map(|m| m["passes"][0]["combos"]["LIGHTING"] == 1);
-    steps.into_iter().any(|n| n == "boids" || n.starts_with("collisionmodel"))
+    steps.into_iter().any(|n| ["boids", "movementpath", "forcepath"].contains(&n) || n.starts_with("collisionmodel"))
         || emitter["name"] == "layerimage"
+        || emitter["name"] == "layerpath"
         || emitter["flags"].as_i64().unwrap_or(0) & 4 != 0
         || lit() == Some(true)
         || def["children"].as_array().into_iter().flatten().any(|c| looks_around(files, &c["name"], depth + 1))
@@ -4283,7 +4459,13 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
         swings,
         // Or more lights than were drawn before that version.
         crate::script::has_new_calls(&root)
-            || root["objects"].as_array().into_iter().flatten().any(|o| looks_around(&files, &o["particle"], 0))
+            // Without any script, animations of layers stood still.
+            || crate::script::has_animations(&root["objects"]) && !crate::script::has_scripts(&root["objects"])
+            || root["objects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|o| looks_around(&files, &o["particle"], 0) || !o["pathfollow"].is_null() || !o["pathdeform"].is_null())
             || root["objects"].as_array().into_iter().flatten().filter(|o| o["light"].is_string()).count() > 4,
     ]
 }

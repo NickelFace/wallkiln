@@ -536,8 +536,17 @@
         verticalalign: (v) => (typeof v === "string" ? v : undefined),
         volume: (v) => (Number.isFinite(v) ? +v : undefined),
         solid: (v) => (typeof v === "boolean" ? v : undefined),
+        // Curves it follows or lies along.
+        pathfollow: (v) => (typeof v === "boolean" ? v : undefined),
+        pathalign: (v) => (typeof v === "boolean" ? v : undefined),
+        pathprogress: (v) => (Number.isFinite(v) ? +v : undefined),
+        pathdeform: (v) => (typeof v === "boolean" ? v : undefined),
+        ...Object.fromEntries(["mode", "orientation", "progress", "width", "length", "feather"]
+            .map((k) => [`pathdeform${k}`, (v) => (Number.isFinite(v) ? +v : undefined)])),
     };
-    const DEFAULTS = { visible: true, alpha: 1, brightness: 1, pointsize: 32, colorBlendMode: 0, text: "", font: "",
+    const DEFAULTS = { pathfollow: false, pathalign: false, pathprogress: 0, pathdeform: false, pathdeformmode: 0, pathdeformorientation: 0,
+        pathdeformprogress: 0, pathdeformwidth: 0, pathdeformlength: 0, pathdeformfeather: 0,
+        visible: true, alpha: 1, brightness: 1, pointsize: 32, colorBlendMode: 0, text: "", font: "",
         alignment: "center", horizontalalign: "center", verticalalign: "center", volume: 1, solid: true };
 
     // What only texts have. The usual values are those of `text::Looks`.

@@ -39,6 +39,7 @@ mod journal;
 mod jukebox;
 mod led;
 mod particles;
+mod path;
 mod pkg;
 #[cfg(target_os = "linux")]
 mod plasma;

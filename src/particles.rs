@@ -8,6 +8,7 @@
 //! Forces that depend on where a particle is (turbulence, control points)
 //! have no closed form: such paths are stepped from birth and remembered.
 
+use crate::path::{Path, Pull, Travel};
 use crate::remap::{Inherit, Remap, Rule, State};
 use crate::swarm::{Flock, Pulses, Shell, Spots};
 use crate::we::numbers;
@@ -387,6 +388,8 @@ struct Field {
     vortices: Vec<Vortex>,
     rules: Vec<Rule>,
     flock: Option<Flock>,
+    /// Forces of a path.
+    pulls: Vec<Pull>,
 }
 
 pub struct System {
@@ -440,6 +443,9 @@ pub struct System {
     shell: RefCell<Rc<Shell>>,
     /// The picture its particles come out of.
     spots: RefCell<Option<Spots>>,
+    /// The path they come out of or follow, in its own units, and how they go along it.
+    path: RefCell<Option<Path>>,
+    travel: Option<Travel>,
     /// The emitter sits under the mouse (live scenes only).
     follows_mouse: bool,
     /// Where the mouse was when each particle of such an emitter was born, or its place in the picture.
@@ -453,6 +459,11 @@ pub fn num(v: &Value, or: f32) -> f32 {
 /// Three numbers; one number stands for all three.
 pub fn vec3(v: &Value, or: f32) -> [f32; 3] {
     crate::we::vec3(v, [or; 3])
+}
+
+/// What moves particles: only the first such step counts.
+fn first_movement(def: &Value) -> Option<&Value> {
+    def["operator"].as_array()?.iter().find(|o| o["name"] == "movement" || o["name"] == "movementpath")
 }
 
 fn named<'a>(def: &'a Value, group: &str, name: &str) -> Option<&'a Value> {
@@ -593,10 +604,12 @@ impl Field {
             .collect();
         let rules = Rule::all(def, object, seed, live);
         let flock = op("boids").map(Flock::of);
-        if turbulence.is_none() && attract.is_empty() && vortices.is_empty() && rules.is_empty() && flock.is_none() {
+        let pulls: Vec<Pull> =
+            def["operator"].as_array().into_iter().flatten().filter(|o| o["name"] == "forcepath").map(Pull::of).collect();
+        if turbulence.is_none() && attract.is_empty() && vortices.is_empty() && rules.is_empty() && flock.is_none() && pulls.is_empty() {
             return None;
         }
-        let movement = op("movement");
+        let movement = first_movement(def);
         Some(Field {
             gravity: movement.map_or([0.0; 2], |m| {
                 let g = vec3(&m["gravity"], 0.0);
@@ -608,6 +621,7 @@ impl Field {
             vortices,
             rules,
             flock,
+            pulls,
         })
     }
 
@@ -723,6 +737,8 @@ impl System {
             pulses,
             shell: RefCell::default(),
             spots: RefCell::new(None),
+            path: RefCell::new(None),
+            travel: first_movement(&def).filter(|m| m["name"] == "movementpath").map(Travel::of),
             follows_mouse: live && def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0,
             starts: RefCell::new(HashMap::new()),
             def,
@@ -759,6 +775,39 @@ impl System {
     /// The picture the particles come out of.
     pub fn set_spots(&self, spots: Spots) {
         *self.spots.borrow_mut() = Some(spots);
+    }
+
+    /// Whether its particles, or those of a system beside it, have to do with a path.
+    pub fn needs_path(&self) -> bool {
+        self.travel.is_some()
+            || self.def["emitter"][0]["name"] == "layerpath"
+            || self.field.as_ref().is_some_and(|f| !f.pulls.is_empty())
+            || self.children.iter().any(|c| c.spawn == Spawn::Static && c.system.needs_path())
+    }
+
+    pub fn set_path(&self, path: Option<Path>) {
+        for c in self.children.iter().filter(|c| c.spawn == Spawn::Static) {
+            let [x, y] = c.origin;
+            c.system.set_path(path.as_ref().and_then(|p| p.map(|[a, b, z]| [a - x, b - y, z])));
+        }
+        *self.path.borrow_mut() = path;
+    }
+
+    /// Where on the path (0..1) an emitter on one puts out a particle.
+    fn on_path(&self, n: i64) -> Option<f32> {
+        let e = &self.def["emitter"][0];
+        if e["name"] != "layerpath" {
+            return None;
+        }
+        let (start, end) = (num(&e["start"], 0.0), num(&e["end"], 1.0));
+        let in_turn = e["sequential"] == true || num(&e["distribution"], 0.0) != 0.0;
+        let part = if in_turn {
+            let count = num(&e["sequencecount"], 10.0).max(1.0);
+            (self.turn(n).1 as f32).rem_euclid(count) / (count - 1.0).max(1.0)
+        } else {
+            self.random(n, 11)
+        };
+        Some(mix(start, end, part))
     }
 
     /// Models in the way of particles. Children that stand elsewhere than this system do not meet them.
@@ -1075,6 +1124,16 @@ impl System {
             starts.insert(n, at);
             pos[0] += at[0];
             pos[1] += at[1];
+        } else if emitter["name"] == "layerpath" {
+            let path = self.path.borrow();
+            let (Some(path), Some(part)) = (path.as_ref(), self.on_path(n)) else { return [f32::NAN; 2] };
+            let (at, way) = path.at(part * path.length());
+            let (lo, hi) = (vec3(&emitter["offsetmin"], 0.0), vec3(&emitter["offsetmax"], 0.0));
+            // Along the path, beside it, and in depth.
+            let off: [f32; 3] = std::array::from_fn(|i| mix(lo[i], hi[i], r(13 + i as u64)));
+            pos[0] += at[0] + way[0] * off[0] - way[1] * off[1];
+            pos[1] += at[1] + way[1] * off[0] + way[0] * off[1];
+            pos[2] += at[2] + off[2];
         } else if emitter["name"] == "boxrandom" {
             // Without a distance the emitter spreads 256 units each way.
             let (lo, hi) = (vec3(&emitter["distancemin"], 0.0), vec3(&emitter["distancemax"], 256.0));
@@ -1181,12 +1240,20 @@ impl System {
             pos[0] = at[0];
             pos[1] = at[1];
         } else {
-            let (gravity, drag) = op("movement").map_or(([0.0; 3], 0.0), |m| (vec3(&m["gravity"], 0.0), num(&m["drag"], 0.0)));
+            let (gravity, drag) = first_movement(&self.def).map_or(([0.0; 3], 0.0), |m| (vec3(&m["gravity"], 0.0), num(&m["drag"], 0.0)));
             // Time travelled, shortened by drag.
             let travelled = if drag > 0.001 { (1.0 - (-drag * age).exp()) / drag } else { age };
             for i in 0..2 {
                 pos[i] += (velocity[i] * travelled + 0.5 * gravity[i] * age * age) * self.speed_scale;
             }
+        }
+        if let (Some(travel), Some(path)) = (&self.travel, self.path.borrow().as_ref()) {
+            // What moved it so far is how far it is beside the path.
+            let first = self.on_path(n);
+            let from = first.map_or([0.0; 3], |f| path.at(f * path.length()).0);
+            let Some(to) = travel.at(path, first, age, age / self.lifetime(n).max(1e-3)) else { return [f32::NAN; 2] };
+            pos[0] += to[0] - from[0];
+            pos[1] += to[1] - from[1];
         }
         if let Some(o) = op("oscillateposition") {
             let mask = vec3(&o["mask"], 1.0);
@@ -1232,6 +1299,13 @@ impl System {
                 [vx, vy, vz] = state.velocity;
             }
             let push = field.push([x, y, z], born + since, self.mouse.get());
+            let mut push = push;
+            if let Some(path) = self.path.borrow().as_ref().filter(|_| !field.pulls.is_empty()) {
+                for p in &field.pulls {
+                    let more = p.push(path, [x, y, z], [vx, vy]);
+                    (push[0], push[1]) = (push[0] + more[0], push[1] + more[1]);
+                }
+            }
             let others = self.pushed.borrow().get(&n).copied().unwrap_or([0.0; 2]);
             let a = [gravity[0] + push[0] + others[0], gravity[1] + push[1] + others[1]];
             // Exact for a constant push over the step, so strong drag stays stable.
