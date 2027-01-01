@@ -26,7 +26,7 @@ use crate::we::{numbers, plain, vec3, Files};
 use ab_glyph::{Font, FontVec};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -3484,8 +3484,7 @@ impl Renderer {
         let view_proj = model::mul(&proj, &view);
         let world = if mirror { model::mul(&model::scale(1.0, -1.0, 1.0), &m.world) } else { m.world };
         let mvp = model::mul(&view_proj, &world);
-        let back = model::inverse(&world);
-        let normals: Mat = std::array::from_fn(|i| back[i % 4 * 4 + i / 4]);
+        let normals = model::normals(&world);
         let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
         // Solid parts first, so see-through ones (glass) lie over them.
         let pieces = |which: Part| m.pieces.iter().filter(move |p| p.is(which) && p.is(part));
@@ -4677,7 +4676,9 @@ struct Stage {
     /// Bones of models already read, by their files.
     skeletons: HashMap<String, Option<Rc<Skeleton>>>,
     fonts: HashMap<String, Option<FontVec>>,
-    spare_font: OnceCell<Option<FontVec>>,
+    /// Fonts of this computer, for the letters in `asked_for`.
+    spare_fonts: Vec<FontVec>,
+    asked_for: HashSet<char>,
     skipped: Vec<String>,
     animated: usize,
     /// Length of the longest animated texture, 0 when there is none.
@@ -5083,10 +5084,18 @@ impl Stage {
             self.fonts.insert(name.clone(), font);
         }
         let own = self.fonts[name].as_ref();
-        // Asking the system takes a moment, so only when a letter is missing.
-        let lacks = own.is_none_or(|f| w.style.text.chars().any(|c| !c.is_whitespace() && f.glyph_id(c).0 == 0));
-        let spare = if lacks { self.spare_font.get_or_init(text::system_font).as_ref() } else { None };
-        let fonts = text::Fonts(own.into_iter().chain(spare).collect());
+        // Asking the system takes a moment, so only for letters that no font has yet, and once for each.
+        let has = |c: char| own.iter().copied().chain(&self.spare_fonts).any(|f| f.glyph_id(c).0 != 0);
+        let missing: String = w.style.text.chars().filter(|c| !c.is_whitespace() && !c.is_control() && !has(*c)).collect();
+        let missing: String = missing.chars().filter(|c| !self.asked_for.contains(c)).collect();
+        if !missing.is_empty() || own.is_none() && self.spare_fonts.is_empty() {
+            self.asked_for.extend(missing.chars());
+            self.spare_fonts.extend(text::system_font(&missing));
+        }
+        let fonts = text::Fonts(own.into_iter().chain(&self.spare_fonts).collect());
+        if fonts.0.is_empty() {
+            return Ok(None);
+        }
         let scale = transform(&self.scene, at);
         // In a 3D scene its scale does not say how large it is seen.
         let zoom = if self.deep { 1.0 } else { self.k * scale.scale_x.abs().max(scale.scale_y.abs()) };
@@ -5695,7 +5704,8 @@ void main() {
         film_of: HashMap::new(),
         skeletons: HashMap::new(),
         fonts: HashMap::new(),
-        spare_font: OnceCell::new(),
+        spare_fonts: Vec::new(),
+        asked_for: HashSet::new(),
         skipped: Vec::new(),
         animated: 0,
         loop_period: 0.0,
