@@ -1381,6 +1381,14 @@ mod web_safety {
         assert_eq!(guarded, ["readonly property bool guarded: guard !== null"]);
     }
 
+    /// Windows takes the code of the page's volume from between the backquotes of this file (`win_web.rs`).
+    #[test]
+    fn the_volume_of_pages_is_all_between_two_backquotes() {
+        let file = super::FILES.iter().find(|(name, _)| name.ends_with("PageLevels.js")).unwrap().1;
+        let parts: Vec<&str> = file.split('`').collect();
+        assert!(parts.len() == 3 && parts[1].contains("window.wallkilnLevel = function"));
+    }
+
     /// A file of the plugin left out of the program would be missing on every
     /// desktop but the maker's.
     #[test]

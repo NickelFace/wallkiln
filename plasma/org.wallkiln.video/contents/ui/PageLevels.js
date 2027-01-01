@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: WallKiln Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The volume of a web page: neither engine has one for a whole page, so the page's own sounds are turned down. Used by
-// WebView.qml here and, through `win_web.rs`, on Windows: keep the code between the backticks, without any inside.
+// WebView.qml here and, through win_web.rs, on Windows, which takes what is between the two backquotes of this file.
 .pragma library
 
 var code = `

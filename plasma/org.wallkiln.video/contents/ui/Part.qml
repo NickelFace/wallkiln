@@ -455,6 +455,15 @@ Item {
         }
     }
 
+    // Where a live scene does not reach (fit, centre, a shift), the video under
+    // it must not show through.
+    Rectangle {
+        anchors.fill: stage
+        color: "black"
+        visible: root.liveShown && (live.x > stage.x || live.y > stage.y
+            || live.x + live.width < stage.x + stage.width || live.y + live.height < stage.y + stage.height)
+    }
+
     // A scene that reacts to sound, drawn live over the video it replaces.
     Loader {
         id: live

@@ -153,7 +153,7 @@ fn slider(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops::Rang
 pub fn frames(value: &mut u32) -> egui::DragValue<'_> {
     egui::DragValue::new(value).range(0..=240).speed(0.5).custom_formatter(|n, _| {
         if n < 1.0 {
-            t!("As in Settings").to_owned()
+            t!("Usual").to_owned()
         } else {
             tf!("{n} fps", n = n as u32)
         }
