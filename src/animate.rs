@@ -89,6 +89,8 @@ const FLAT_VERSION: u32 = 30;
 /// Before this version spotlights and suns shone another way until they were turned, no lamp threw a picture, older
 /// shaders of models took every lamp for a bulb, and newer ones saw the oldest lamps.
 const THROWS_VERSION: u32 = 30;
+/// Textures with variants are shown, with the one the settings ask for.
+const VARIANTS_VERSION: u32 = 35;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -4474,6 +4476,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
     } else {
         None
     };
+    let chosen = files.settings.clone();
     let loader = Loader {
         kinds: light::KINDS
             .map(|k| objects.values().filter(|o| o["light"].is_string() && Lamp::kind_of(o) == (k.0, false)).count().min(light::MOST)),
@@ -4484,7 +4487,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
         original: original.to_path_buf(),
         textures: HashMap::new(),
         sheets: HashMap::new(),
-        films: Films::new(gpu.clone(), &path, assets_dir(), quality.fps, (canvas.tex.w, canvas.tex.h)),
+        films: Films::new(gpu.clone(), &path, assets_dir(), chosen, quality.fps, (canvas.tex.w, canvas.tex.h)),
         white,
         black,
         empty: gpu.texture(1, 1, Some(&[0; 4]), false)?,
@@ -5688,12 +5691,13 @@ fn has_new_light(files: &Files, root: &Value) -> bool {
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
-/// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION` or of `THROWS_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 18] {
+/// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION` or of `THROWS_VERSION`,
+/// and whether a texture has variants.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 19] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 18] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 19] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 18] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 19] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -5773,6 +5777,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 18] {
         crate::script::has_links(&root) || shared_flights(&files, &root).is_some() || has_new_pictures(&files, &root),
         has_flat_pictures(&files, &root),
         has_new_light(&files, &root),
+        files.pkg.iter().any(|(n, d)| n.ends_with(".tex") && !tex::conditions(d).is_empty()),
     ]
 }
 
@@ -5784,7 +5789,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, variants] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -5837,6 +5842,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if throws {
         version = version.max(THROWS_VERSION);
+    }
+    if variants {
+        version = version.max(VARIANTS_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);
