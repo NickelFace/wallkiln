@@ -86,6 +86,9 @@ const LINKS_VERSION: u32 = 29;
 /// without HDR too, `genericimage` took the colour and opacity of the layer, and a layer along a path had its size but
 /// neither its place nor its angle.
 const FLAT_VERSION: u32 = 30;
+/// Before this version spotlights and suns shone another way until they were turned, and no lamp threw a
+/// picture.
+const THROWS_VERSION: u32 = 30;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -1149,7 +1152,8 @@ impl Loader {
             let img = img.to_rgba8();
             self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), true).ok()
         });
-        if loaded.is_none() && name != "util/white" {
+        // What lamps throw comes with the lamps.
+        if loaded.is_none() && name != "util/white" && name != "_alias_lightCookie" {
             log::warn!("texture {name} is not available, using white");
         }
         let t = loaded.unwrap_or(self.white);
@@ -1963,6 +1967,8 @@ struct Renderer {
     zoom: f32,
     /// The lights of the scene, for particles.
     lamps: Vec<Lamp>,
+    /// Which of them throw a picture and where it lies, and that picture.
+    cookies: (Vec<(usize, Mat)>, Option<Tex>),
     /// Shadows, light in the air and dark corners, for scenes with models that need them.
     shades: Option<Shades>,
     /// What costs more: softer shadows, dark corners.
@@ -2470,6 +2476,14 @@ impl Renderer {
             gpu.set(program, &format!("u_grain[{i}]"), &[t.grain]);
         }
         gpu.set(program, "u_soft", &[self.ultra as u8 as f32]);
+        let (throwers, picture) = &self.cookies;
+        for i in 0..light::COOKIES {
+            gpu.set(program, &format!("u_cookieLamp[{i}]"), &[throwers.get(i).map_or(-1.0, |t| t.0 as f32)]);
+            if let Some((_, sees)) = throwers.get(i) {
+                gpu.set(program, &format!("u_cookieSees[{i}]"), sees);
+            }
+        }
+        gpu.lend(program, "u_cookie", 12, picture.unwrap_or(self.stage.loader.white));
         gpu.lend(program, "u_shades", 15, self.shades.as_ref().and_then(|s| s.map).map_or(self.stage.loader.white, |m| m.tex));
     }
 
@@ -3347,6 +3361,7 @@ impl Renderer {
                 self.stage.arrange(item);
             }
             self.lamps = lights_of(&self.stage.objects);
+            self.cookies = self.stage.cookies_of(&self.lamps);
             self.need_shades();
             self.need_glass();
         }
@@ -4182,6 +4197,13 @@ impl Stage {
         pieces
     }
 
+    /// The lamps that throw a picture. As in Wallpaper Engine, all of them throw that of the last one.
+    fn cookies_of(&mut self, lamps: &[Lamp]) -> (Vec<(usize, Mat)>, Option<Tex>) {
+        let throwers = lamps.iter().enumerate().filter(|l| l.1.cookie.is_some()).take(light::COOKIES);
+        let picture = lamps.iter().rev().find_map(|l| l.cookie.as_deref()).map(|name| self.loader.texture(name));
+        (throwers.map(|(i, l)| (i, l.throws())).collect(), picture)
+    }
+
     /// A model of the scene; `None` when nothing of it can be drawn.
     fn solid(&mut self, object: &Value, meshes: &[model::Mesh], made: Option<i64>) -> Option<Model> {
         let name = object["name"].as_str().filter(|n| !n.is_empty()).or(object["model"].as_str()).unwrap_or("a model");
@@ -4582,6 +4604,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
     let shake = Shake::of(&root["general"]);
     let zoom = crate::script::zoom_of(&root["general"]);
     let lamps = lights_of(&stage.objects);
+    let cookies = stage.cookies_of(&lamps);
     let all = root["objects"].as_array().into_iter().flatten().filter(|o| !o["pathfollow"].is_null());
     let followers: Vec<(i64, [f32; 3])> = all.filter_map(|o| Some((o["id"].as_i64()?, vec3(&o["angles"], [0.0; 3])))).collect();
     let (animated, loop_period, skipped) = (
@@ -4637,6 +4660,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
             shot: None,
             zoom,
             lamps,
+            cookies,
             shades: None,
             ultra: false,
             followers,
@@ -5633,17 +5657,22 @@ fn has_own_look(files: &Files, root: &Value, shader: &str) -> bool {
     })
 }
 
+/// Whether there are lamps that shine otherwise since `THROWS_VERSION`.
+fn has_new_light(root: &Value) -> bool {
+    root["objects"].as_array().into_iter().flatten().any(|o| matches!(plain(&o["light"]).as_str(), Some("lspot" | "ldirectional")))
+}
+
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes,
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
-/// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION` or of `FLAT_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 17] {
+/// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION` or of `THROWS_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 18] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 17] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 18] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 17] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 18] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -5722,6 +5751,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 17] {
                 }),
         crate::script::has_links(&root) || shared_flights(&files, &root).is_some() || has_new_pictures(&files, &root),
         has_flat_pictures(&files, &root),
+        has_new_light(&root),
     ]
 }
 
@@ -5733,7 +5763,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -5783,6 +5813,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if flat {
         version = version.max(FLAT_VERSION);
+    }
+    if throws {
+        version = version.max(THROWS_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);
@@ -6081,12 +6114,12 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
         for (general, object, new) in [
@@ -6101,17 +6134,17 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::create_dir_all(dir.join("materials")).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "car.model"}]}"#).unwrap();

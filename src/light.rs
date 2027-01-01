@@ -8,6 +8,8 @@ use serde_json::Value;
 type Vec3 = [f32; 3];
 
 pub const MOST: usize = 32;
+/// So many lamps can throw a picture.
+pub const COOKIES: usize = 4;
 /// The shadow picture is a square of `ROW` by `ROW` tiles.
 pub const ROW: usize = 4;
 pub const TILE: u32 = 1024;
@@ -49,6 +51,10 @@ pub struct Lamp {
     /// How much of the scene each shadow picture of a sun covers.
     covers: [f32; 3],
     pub air: Option<Air>,
+    /// Its own way up: pictures it throws turn with it.
+    up: Vec3,
+    /// The texture a spotlight throws (`usecookie`).
+    pub cookie: Option<String>,
 }
 
 impl Lamp {
@@ -68,8 +74,8 @@ impl Lamp {
         Self {
             kind,
             at: [m[12], m[13], m[14]],
-            // Unturned they shine away from the viewer, as a camera looks.
-            way: if kind == Kind::Tube { put(vec3(&o["controlpoint"], [0.0; 3])) } else { unit([-m[8], -m[9], -m[10]]) },
+            // Unturned they shine to the right.
+            way: if kind == Kind::Tube { put(vec3(&o["controlpoint"], [0.0; 3])) } else { unit([m[0], m[1], m[2]]) },
             color: vec3(&o["color"], [1.0; 3]).map(|c| c * bright),
             radius: number("radius", 1.0).max(1e-3),
             exponent: number("exponent", 2.0).max(0.0),
@@ -85,6 +91,9 @@ impl Lamp {
                 exponent: number("volumetricsexponent", 1.0).max(0.0),
                 distance: number("distance", 100.0).max(0.0),
             }),
+            up: unit([m[4], m[5], m[6]]),
+            cookie: (yes("usecookie") && kind == Kind::Spot)
+                .then(|| plain(&o["cookie"]).as_str().filter(|c| !c.is_empty()).unwrap_or("cookie/flashlight1").to_owned()),
         }
     }
 
@@ -112,6 +121,12 @@ impl Lamp {
         let near = (1.0 - far / self.radius).clamp(0.0, 1.0);
         let all = if near > 0.0 { near.powf(self.exponent) } else { 0.0 } * cone * (to[2] / far).abs() / std::f32::consts::PI;
         self.color.map(|c| c * all)
+    }
+
+    /// Where the picture it throws lies: its outer cone just fits into it.
+    pub fn throws(&self) -> Mat {
+        let view = model::look_at(self.at, std::array::from_fn(|i| self.at[i] + self.way[i]), self.up).0;
+        model::mul(&model::perspective(self.cone[1] * 2.0, 1.0, self.radius * 0.002, self.radius), &view)
     }
 
     /// As four groups of four numbers for the shaders; `tile` is its first shadow.
@@ -217,6 +232,22 @@ uniform mat4 u_shade[16];
 uniform float u_grain[16];
 uniform sampler2D u_shades;
 uniform int u_soft;
+// The lamps that throw a picture, -1 for none.
+uniform int u_cookieLamp[4];
+uniform mat4 u_cookieSees[4];
+uniform sampler2D u_cookie;
+int wk_thrower(int i) {
+    for (int k = 0; k < 4; k++) if (u_cookieLamp[k] == i) return k;
+    return -1;
+}
+vec3 wk_cookie(int i, vec3 at, float wide) {
+    int k = wk_thrower(i);
+    if (k < 0) return vec3(1.0);
+    vec4 p = u_cookieSees[k] * vec4(at, 1.0);
+    if (p.w <= 0.0) return vec3(0.0);
+    vec2 uv = p.xy / p.w * vec2(0.5, -0.5) * wide + 0.5;
+    return uv == clamp(uv, 0.0, 1.0) ? texture2D(u_cookie, uv).rgb : vec3(0.0);
+}
 float wk_deep(vec2 uv, vec4 edge) { return texture2D(u_shades, clamp(uv, edge.xy, edge.zw)).r; }
 // How much of a lamp a place in tile t sees; below 0 when the tile does not show the place.
 float wk_tile(int t, vec3 at, vec3 normal, float far, float size) {
@@ -272,8 +303,9 @@ float wk_shadow(int i, vec3 at, vec3 normal) {
     seen = wk_tile(t, at, normal, length(from), size);
     return seen < 0.0 ? 1.0 : seen;
 }
+// What throws a picture has no cone: the whole picture is seen.
 float wk_cone(int i, vec3 from) {
-    return u_lightAt[i].w > 0.5 && u_lightAt[i].w < 1.5 ? smoothstep(u_lightCone[i].y, u_lightCone[i].x, dot(from, u_lightWay[i].xyz)) : 1.0;
+    return wk_thrower(i) < 0 && u_lightAt[i].w > 0.5 && u_lightAt[i].w < 1.5 ? smoothstep(u_lightCone[i].y, u_lightCone[i].x, dot(from, u_lightWay[i].xyz)) : 1.0;
 }
 ";
 
@@ -314,7 +346,7 @@ vec3 PerformLighting_V1(vec3 at, vec3 albedo, vec3 normal, vec3 view, vec3 tint,
 #else
         if (seen > 0.0 && dot(to, normal) > 0.0) seen *= wk_shadow(i, at, normal);
 #endif
-        sum += ComputePBRLightShadow(normal, to, view, albedo, u_lightColor[i].rgb, radius, exponent, tint, f0, roughness, metallic, seen);
+        sum += ComputePBRLightShadow(normal, to, view, albedo, u_lightColor[i].rgb * wk_cookie(i, at, 1.0), radius, exponent, tint, f0, roughness, metallic, seen);
     }
     if (u_cornerSize.z > 0.0) {
         float open = texture2D(u_corners, gl_FragCoord.xy / u_cornerSize.xy).r;
@@ -354,16 +386,16 @@ void main() {
     }
     if (stop <= start) discard;
     float shift = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    float sum = 0.0;
+    vec3 sum = vec3(0.0);
     for (int i = 0; i < 48; i++) {
         vec3 at = from + way * mix(start, stop, (float(i) + shift) / 48.0);
         vec3 out_ = at - lamp;
         float far = max(length(out_), 1e-4);
         float part = sun ? 1.0 : pow(clamp(1.0 - far / radius, 1e-5, 1.0), u_air.z) * wk_cone(u_lamp, out_ / far);
-        if (part > 0.001) sum += part * wk_shadow(u_lamp, at, vec3(0.0));
+        if (part > 0.001) sum += part * wk_shadow(u_lamp, at, vec3(0.0)) * wk_cookie(u_lamp, at, 1.05);
     }
-    float seen = sum / 48.0;
-    if (sun) seen = pow(seen, 1.5);
+    vec3 seen = sum / 48.0;
+    if (sun) seen = pow(seen, vec3(1.5));
     gl_FragColor = vec4(u_lightColor[u_lamp].rgb * seen * (1.0 - exp(-u_air.x * thick)) * 0.25 * u_air.y, 1.0);
 }
 ";
@@ -480,17 +512,48 @@ mod tests {
         Lamp::of(&o, &model::translate(0.0, 0.0, 10.0))
     }
 
+    /// The same turned from the right, where lamps shine at first, to the scene below it.
+    fn down(o: Value) -> Lamp {
+        Lamp::of(&o, &model::mul(&model::translate(0.0, 0.0, 10.0), &model::rotate(0.0, std::f32::consts::FRAC_PI_2, 0.0)))
+    }
+
+    fn near(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
+    }
+
+    #[test]
+    fn lamps_shine_to_the_right_until_they_are_turned() {
+        assert!(near(&lamp(json!({"light": "lspot"})).way, &[1.0, 0.0, 0.0]));
+        assert!(near(&down(json!({"light": "ldirectional"})).way, &[0.0, 0.0, -1.0]));
+    }
+
+    #[test]
+    fn spotlights_throw_pictures() {
+        let throws = |o: Value| lamp(o).cookie;
+        assert_eq!(throws(json!({"light": "lspot", "usecookie": true, "cookie": "cookie/mine"})).as_deref(), Some("cookie/mine"));
+        assert_eq!(throws(json!({"light": "lspot", "usecookie": true})).as_deref(), Some("cookie/flashlight1"));
+        assert_eq!(throws(json!({"light": "lspot", "cookie": "cookie/mine"})), None);
+        assert_eq!(throws(json!({"light": "lpoint", "usecookie": true})), None);
+        // Its edge is where the outer cone is: 10 below a cone of 45 degrees to each side.
+        let sees = down(json!({"light": "lspot", "usecookie": true, "outercone": 45, "radius": 50})).throws();
+        let at = |p: Vec3| -> [f32; 2] {
+            let q: [f32; 4] = std::array::from_fn(|r| sees[r] * p[0] + sees[4 + r] * p[1] + sees[8 + r] * p[2] + sees[12 + r]);
+            [q[0] / q[3], q[1] / q[3]]
+        };
+        assert!(near(&at([0.0; 3]), &[0.0, 0.0]) && near(&at([10.0, 0.0, 0.0]), &[1.0, 0.0]) && near(&at([0.0, 10.0, 0.0]), &[0.0, 1.0]));
+    }
+
     #[test]
     fn lamps_light_what_they_reach() {
         let bulb = lamp(json!({"light": "lpoint", "radius": 20, "exponent": 1, "intensity": std::f32::consts::PI}));
         assert!((bulb.on_flat([0.0; 3])[0] - 0.5).abs() < 1e-3);
         assert_eq!(bulb.on_flat([30.0, 0.0, 0.0]), [0.0; 3]);
-        let spot = lamp(json!({"light": "lspot", "radius": 100, "innercone": 10, "outercone": 20}));
+        let spot = down(json!({"light": "lspot", "radius": 100, "innercone": 10, "outercone": 20}));
         assert!(spot.on_flat([0.0; 3])[0] > 0.0);
         assert_eq!(spot.on_flat([10.0, 0.0, 0.0]), [0.0; 3]);
         let tube = lamp(json!({"light": "ltube", "radius": 20, "controlpoint": "50 0 0"}));
         assert!((tube.on_flat([0.0; 3])[0] - tube.on_flat([40.0, 0.0, 0.0])[0]).abs() < 1e-4);
-        let sun = lamp(json!({"light": "ldirectional"}));
+        let sun = down(json!({"light": "ldirectional"}));
         assert_eq!(sun.on_flat([0.0; 3]), sun.on_flat([1e5, 0.0, 0.0]));
     }
 
@@ -506,15 +569,15 @@ mod tests {
     fn shadows_see_what_is_lit() {
         let lamps: Vec<Lamp> = [
             json!({"light": "lpoint", "radius": 20, "castshadow": true}),
-            json!({"light": "lspot", "radius": 20, "castshadow": true}),
+            json!({"light": "lspot", "radius": 20, "castshadow": true, "down": true}),
             json!({"light": "ltube", "radius": 20, "castshadow": true}),
-            json!({"light": "ldirectional", "castshadow": true}),
+            json!({"light": "ldirectional", "castshadow": true, "down": true}),
             json!({"light": "lpoint", "radius": 20}),
             json!({"light": "lpoint", "radius": 20, "castshadow": true}),
             json!({"light": "lpoint", "radius": 20, "castshadow": true}),
         ]
         .into_iter()
-        .map(lamp)
+        .map(|o| if o["down"] == true { down(o) } else { lamp(o) })
         .collect();
         let (tiles, first) = tiles(&lamps, [0.0; 3], None);
         assert_eq!(first, [Some(0), Some(6), None, Some(7), None, Some(10), None]);
