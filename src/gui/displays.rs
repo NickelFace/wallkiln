@@ -319,9 +319,10 @@ impl WallkilnApp {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .fixed_size(Vec2::new((window.width() - 60.0).min(720.0), 0.0))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().max_height(window.height() - 50.0).min_scrolled_height(window.height() - 50.0).show(
-                    ui,
-                    |ui| {
+                let shown = egui::ScrollArea::vertical()
+                    .max_height(window.height() - 50.0)
+                    .min_scrolled_height(window.height() - 50.0)
+                    .show(ui, |ui| {
                         self.draw_heading(ui);
                         ui.add_space(8.0);
                         if self.displays.splitting.is_some() {
@@ -341,6 +342,7 @@ impl WallkilnApp {
                         ui.add_space(6.0);
                         ui.separator();
                         self.draw_profiles(ui, &mut todo);
+                        self.draw_more(ui);
                         ui.separator();
                         ui.horizontal(|ui| {
                             // With one display the window opens with the library.
@@ -349,8 +351,14 @@ impl WallkilnApp {
                             }
                             at_right(ui, |ui| close |= ui.add(theme::primary(t!("To the library"))).clicked());
                         });
-                    },
-                );
+                    });
+                // The window takes the new height a frame later: without this it waited for the mouse, its last row cut.
+                let heights = (shown.content_size.y, shown.inner_rect.height());
+                let before =
+                    ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<(f32, f32)>("displays_heights".into()), heights));
+                if before != heights {
+                    ctx.request_repaint();
+                }
             });
         if close {
             self.displays.open = false;
@@ -426,18 +434,6 @@ impl WallkilnApp {
         let whole = places.iter().copied().reduce(|a, b| a.union(b)).unwrap_or(area);
         let layout = self.layout_now();
         let idle = self.daemon_process.is_none() && self.displays.splitting.is_none();
-        // The button that divides is in the top right corner of the whole display.
-        let splits = layout == Layout::Each && self.displays.asking.is_none() && crate::plasma::can_split();
-        let corners: BTreeMap<u32, usize> = {
-            let mut corners: BTreeMap<u32, usize> = BTreeMap::new();
-            for (i, (s, p)) in self.places.iter().zip(&places).enumerate() {
-                let best = corners.entry(place::screen(s.index)).or_insert(i);
-                if (p.top(), -p.right()) < (places[*best].top(), -places[*best].right()) {
-                    *best = i;
-                }
-            }
-            corners
-        };
         for (i, (screen, place)) in self.places.iter().zip(places.iter().copied()).enumerate() {
             let n = screen.index;
             let part = place::part(n);
@@ -466,30 +462,6 @@ impl WallkilnApp {
                 (None, _) => t!("Not a wallpaper of WallKiln").to_owned(),
             };
             let [_, _, w, h] = screen.rect;
-            // The button that divides the display, with its word where there is room.
-            let mut beside = 0.0;
-            if splits && idle && corners.get(&place::screen(n)) == Some(&i) {
-                let font = egui::TextStyle::Button.resolve(ui.style());
-                let wide = painter.layout_no_wrap(t!("Split").to_owned(), font.clone(), Color32::WHITE).size().x + 34.0;
-                let words = wide + 110.0 <= place.width();
-                let size = Vec2::new(if words { wide } else { 27.0 }, 24.0);
-                let at = egui::Rect::from_min_size(egui::pos2(place.right() - size.x - 5.0, place.top() + 5.0), size);
-                let button = egui::Button::new("").fill(Color32::from_black_alpha(200));
-                let hint = t!("Divide this display into parts, each with its own wallpaper");
-                if ui.put(at, button).on_hover_text(hint).clicked() {
-                    self.displays.splitting = Some(place::screen(n));
-                }
-                // A small display in two halves.
-                let sign = egui::Rect::from_center_size(egui::pos2(at.left() + 13.5, at.center().y), Vec2::new(15.0, 11.0));
-                let line = egui::Stroke::new(1.5_f32, Color32::WHITE);
-                ui.painter().rect_stroke(sign, 1.5, line);
-                ui.painter().line_segment([sign.center_top(), sign.center_bottom()], line);
-                if words {
-                    let from = egui::pos2(sign.right() + 6.0, at.center().y);
-                    ui.painter().text(from, egui::Align2::LEFT_CENTER, t!("Split"), font, Color32::WHITE);
-                }
-                beside = size.x + 5.0;
-            }
             // A narrow part has small buttons in rows: sound, change, remove, mirror. The mirror needs room.
             let alone = self.displays.asking.is_some() || shows.is_none();
             let narrow = part.is_some() && place.width() < 170.0 && !alone;
@@ -500,7 +472,7 @@ impl WallkilnApp {
             let words_end = small.first().map_or(place.bottom() - 34.0, |r| r.top() - 2.0);
             let mut at = place.min + Vec2::splat(5.0);
             // As much of its name as there is room for.
-            let room = place.width() - 18.0 - beside;
+            let room = place.width() - 18.0;
             let names = [
                 Some(format!("{} · {w}x{h}", place_name(n))),
                 part.map(|_| place_name(n)),
@@ -615,6 +587,26 @@ impl WallkilnApp {
                 match asking {
                     Some(_) => self.displays.asking = None,
                     None => *todo = Some(Do::Remove(None)),
+                }
+            }
+        });
+    }
+
+    /// Dividing a display, for the few who want it: a quiet line below everything else.
+    fn draw_more(&mut self, ui: &mut egui::Ui) {
+        if !crate::plasma::can_split() || self.displays.asking.is_some() || self.layout_now() != Layout::Each {
+            return;
+        }
+        let grids = grids(&self.places);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(t!("Additional:")).color(theme::MUTED));
+            for n in self.screens.iter().map(|s| s.index) {
+                let words = if self.screens.len() > 1 { tf!("Split display {n}", n = n + 1) } else { t!("Split the display").to_owned() };
+                let divided = grids.get(&n).is_some_and(|g| *g != Grid::WHOLE);
+                let button = egui::Button::new(RichText::new(words).color(if divided { theme::TEXT } else { theme::MUTED }));
+                let hint = t!("Divide this display into parts, each with its own wallpaper");
+                if ui.add_enabled(self.daemon_process.is_none(), button).on_hover_text(hint).clicked() {
+                    self.displays.splitting = Some(n);
                 }
             }
         });
