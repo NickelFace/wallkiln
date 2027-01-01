@@ -64,8 +64,8 @@ In scenes made for Wallpaper Engine:
   and bones that swing by themselves do so, but ropes and limbs that reach for a point only follow the others, and other
   layers cannot be fixed to a bone.
 - Some particle steps. 51 kinds work. Particles do not hit pictures with bones.
-- Cameras that are layers of the scene and animations shared by the whole scene work, but no wallpaper with one was at hand:
-  how they are stored is partly a guess. Animations of one layer that are linked to each other run side by side, each by its own clock.
+- Cameras that are layers of the scene, animations shared by the whole scene and animations of one layer that are linked to
+  each other work, but no wallpaper with one was at hand: how they are stored is partly a guess.
 - In 3D scenes pictures that a lamp throws. Models with Wallpaper Engine's older shaders take every
   lamp for a bulb and have no shadows. Among pictures only those with `genericimage4` throw and get them.
 
