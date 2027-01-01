@@ -54,16 +54,21 @@ fn others(players: &[Player], except: &[String], ours: impl Fn(u32) -> bool) -> 
     players.iter().any(|p| !ours(p.pid) && !p.names.iter().any(|n| except.contains(n)))
 }
 
-/// The streams of `pactl -f json list sink-inputs` that are heard. Streams without a process (loopbacks, filters)
+/// The streams of `pactl -f json list sink-inputs` that are heard. A program that speaks PipeWire itself says which
+/// process it is on its client (`list clients`), not on the stream. Streams without a process (loopbacks, filters)
 /// and the sounds of the desktop's events do not count.
 #[cfg(any(target_os = "linux", test))]
-fn players_in(said: &str) -> Vec<Player> {
-    let streams: Vec<serde_json::Value> = serde_json::from_str(said).unwrap_or_default();
-    streams
+fn players_in(streams: &str, clients: &str) -> Vec<Player> {
+    use serde_json::Value;
+    let list = |said: &str| serde_json::from_str::<Vec<Value>>(said).unwrap_or_default();
+    let clients = list(clients);
+    let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok());
+    list(streams)
         .iter()
         .filter(|s| s["corked"] != true && s["mute"] != true && s["properties"]["media.role"] != "event")
         .filter_map(|s| {
-            let of = |key: &str| s["properties"][key].as_str();
+            let client = number(&s["client"]).and_then(|n| clients.iter().find(|c| number(&c["index"]) == Some(n)));
+            let of = |key: &str| s["properties"][key].as_str().or_else(|| client?["properties"][key].as_str());
             let pid = of("application.process.id")?.parse().ok()?;
             let names = [of("application.process.binary"), of("application.name")].into_iter().flatten().map(plain).collect();
             Some(Player { pid, names })
@@ -73,13 +78,21 @@ fn players_in(said: &str) -> Vec<Player> {
 
 #[cfg(target_os = "linux")]
 fn players() -> Option<Vec<Player>> {
-    let out = std::process::Command::new("pactl")
-        .args(["-f", "json", "list", "sink-inputs"])
-        .env("LC_ALL", "C.UTF-8")
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    out.status.success().then(|| players_in(&String::from_utf8_lossy(&out.stdout)))
+    let list = |what: &str| {
+        let out = std::process::Command::new("pactl")
+            .args(["-f", "json", "list", what])
+            .env("LC_ALL", "C.UTF-8")
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let streams = list("sink-inputs")?;
+    // Nothing plays: nothing else to ask.
+    if streams.trim() == "[]" {
+        return Some(Vec::new());
+    }
+    Some(players_in(&streams, &list("clients")?))
 }
 
 /// Whether the sound of the process `pid` is a wallpaper's: WallKiln's own processes and what they started, and
@@ -210,14 +223,16 @@ mod tests {
           {"corked":true,"mute":false,"properties":{"application.process.id":"11"}},
           {"corked":false,"mute":true,"properties":{"application.process.id":"12"}},
           {"corked":false,"mute":false,"properties":{"application.process.id":"13","media.role":"event"}},
-          {"corked":false,"mute":false,"properties":{"media.name":"loopback"}}]"#;
-        let players = players_in(said);
-        assert_eq!(players.iter().map(|p| p.pid).collect::<Vec<_>>(), [10]);
+          {"corked":false,"mute":false,"client":"9","properties":{"media.name":"loopback"}},
+          {"corked":false,"mute":false,"client":"47","properties":{"media.name":"mpv"}}]"#;
+        let clients = r#"[{"index":47,"properties":{"application.process.id":"20","application.process.binary":"mpv"}}]"#;
+        let players = players_in(said, clients);
+        assert_eq!(players.iter().map(|p| p.pid).collect::<Vec<_>>(), [10, 20]);
         assert!(others(&players, &[], |_| false));
-        assert!(!others(&players, &[], |pid| pid == 10));
-        assert!(!others(&players, &["Firefox".into()], |_| false));
+        assert!(!others(&players, &[], |pid| pid == 10 || pid == 20));
+        assert!(!others(&players, &["Firefox".into(), "mpv".into()], |_| false));
         assert!(others(&players, &["discord".into(), String::new()], |_| false));
-        assert!(players_in("not json").is_empty());
+        assert!(players_in("not json", "").is_empty());
     }
 
     #[test]
