@@ -256,6 +256,28 @@ fn narrow_varyings(vert: &str, frag: &str) -> (String, String) {
     (format!("{renamed}{vert}"), out)
 }
 
+/// A fragment shader may change what the vertex shader gave it: then it gets a copy of its own.
+fn varyings_owned(frag: &str) -> String {
+    let changed = |name: &str| {
+        frag.lines().any(|line| {
+            let Some(rest) = line.trim_start().strip_prefix(name) else { return false };
+            let rest = rest.strip_prefix('.').map_or(rest, |r| r.trim_start_matches(|c: char| c.is_ascii_alphanumeric())).trim_start();
+            let rest = rest.strip_prefix(['+', '-', '*', '/']).unwrap_or(rest);
+            rest.starts_with('=') && !rest.starts_with("==")
+        })
+    };
+    let mut out = String::with_capacity(frag.len());
+    for line in frag.lines() {
+        out.push_str(line);
+        out.push('\n');
+        let given = line.trim_start().strip_prefix("varying ").and_then(|l| l.split(';').next()?.trim().split_once(' '));
+        if let Some((kind, name)) = given.map(|(kind, name)| (kind, name.trim())).filter(|(_, name)| changed(name)) {
+            out.push_str(&format!("{kind} we_own_{name} = {name};\n#define {name} we_own_{name}\n"));
+        }
+    }
+    out
+}
+
 /// Shared headers may read a texture that the shader names only after them: name all of them first.
 fn samplers_first(src: &str) -> String {
     let name = |line: &str| line.trim_start().strip_prefix("uniform sampler2D ")?.split(';').next().map(|n| n.trim().to_owned());
@@ -269,15 +291,31 @@ fn samplers_first(src: &str) -> String {
 }
 
 /// Wallpaper Engine's shaders may put a fraction into an `int`, or a larger vector into a smaller one, which
-/// then takes what fits. GLSL has to be told: `vec2 a = b;` becomes `vec2 a = vec2(b);`.
+/// then takes what fits. GLSL has to be told: `vec2 a = b;` becomes `vec2 a = vec2(b);`, also where a loop starts.
+/// An `#endif` too many, which it passes over, is left out.
 fn converted(src: &str) -> String {
     const KINDS: [&str; 5] = ["int", "float", "vec2", "vec3", "vec4"];
     let plain = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     // What each name was last declared as; one with two kinds is left alone.
     let mut kinds: HashMap<&str, Option<&str>> = HashMap::new();
     let mut out = String::with_capacity(src.len());
+    let mut open = 0;
     for line in src.lines() {
         let code = line.split("//").next().unwrap_or("").trim();
+        if let Some(asks) = code.strip_prefix('#').map(str::trim_start) {
+            open += asks.starts_with("if") as u32;
+            if asks.starts_with("endif") {
+                if open == 0 {
+                    continue;
+                }
+                open -= 1;
+            }
+        }
+        let from = code.strip_prefix("for").map(str::trim_start).and_then(|l| l.strip_prefix("(int ")?.split_once('='));
+        if let Some((count, (start, rest))) = from.and_then(|(count, l)| Some((count.trim(), l.split_once(';')?))).filter(|l| plain(l.0)) {
+            out.push_str(&format!("for (int {count} = int({});{rest}\n", start.trim()));
+            continue;
+        }
         let bare = code.trim_start_matches("varying ").trim_start_matches("uniform ").trim_start_matches("attribute ");
         let declared = bare.split_once(' ').filter(|(kind, _)| KINDS.contains(kind));
         let name = |s: &str| s.split(['=', ';', ',']).next().unwrap_or("").trim().len();
@@ -1553,7 +1591,7 @@ impl Loader {
             let lamps = |src: &str| if src.contains("gl_FragColor") { lamps.clone() } else { String::new() };
             let lenient = |src: &str| format!("{head}{}{LENIENT}{}", lamps(src), arguments_converted(&samplers_first(&converted(src))));
             let (vert, frag) = narrow_varyings(&vert, &frag);
-            self.gpu.program(&lenient(&vert), &lenient(&frag)).map_err(|e| {
+            self.gpu.program(&lenient(&vert), &lenient(&varyings_owned(&frag))).map_err(|e| {
                 log::debug!("in the lenient form: {e:#}");
                 strict
             })
@@ -7050,6 +7088,23 @@ mod tests {
         assert!(super::presses(&mut known, [2, 2]).is_empty());
         assert!(super::presses(&mut known, [9000, 9000]).is_empty());
         assert_eq!(super::presses(&mut known, [9001, 9001]), [true, false]);
+    }
+
+    #[test]
+    fn fragment_shaders_may_change_what_they_are_given() {
+        let src = "varying vec2 v_A;\nvarying vec2 v_B;\nvoid main() {\n    v_A.x *= 2.0;\n    if (v_B == v_A) discard;\n}\n";
+        let out = super::varyings_owned(src);
+        assert!(
+            out.starts_with("varying vec2 v_A;\nvec2 we_own_v_A = v_A;\n#define v_A we_own_v_A\nvarying vec2 v_B;\nvoid main"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn loops_start_at_whole_numbers_and_spare_ends_go() {
+        let src = "#if A\n#ifdef B\n#endif\n#endif\n#endif // spare\n#if C\n#endif\nfor (int i = u_From; i < u_To; i++) {\n";
+        let out = "#if A\n#ifdef B\n#endif\n#endif\n#if C\n#endif\nfor (int i = int(u_From); i < u_To; i++) {\n";
+        assert_eq!(super::converted(src), out);
     }
 
     #[test]
