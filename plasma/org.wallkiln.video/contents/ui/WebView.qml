@@ -235,7 +235,7 @@ Item {
                     (media[event] = media[event] || []).push(listener);
                     if (event in news) listener(news[event]);
                 };
-            // How busy the computer is, every two seconds: WallKiln's own, no other
+            // How busy the computer is, every second: WallKiln's own, no other
             // engine has it. A page looks whether the function is there.
             const systemListeners = [];
             let system = null;

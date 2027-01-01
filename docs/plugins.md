@@ -141,7 +141,8 @@ players over D-Bus (MPRIS) and writes a line of JSON for every change:
 `{"event": "mediaPlaybackChanged", "value": {"state": 1}}`. Covers are read from local files only.
 
 With `command: "system"` it starts `wallkiln system` instead, for pages that call `wallkilnRegisterSystemListener`: the load of
-the processors, the memory and the graphics card, read from `/proc`, `/sys` and NVIDIA's NVML every two seconds. Only cards that
+the processors, the memory, the graphics card, the network, the drives and the battery, read from `/proc`, `/sys` and NVIDIA's
+NVML every second, see [the list](command-line.md). Only cards that
 draw a screen are asked, so a laptop's second card can sleep. The page gets the numbers and nothing else: no files, no port.
 
 ### AudioSpectrum
