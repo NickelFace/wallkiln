@@ -236,6 +236,8 @@ impl ksni::Tray for Tray {
                 // The wallpaper belongs to Plasma and stays.
                 activate: Box::new(|_| {
                     crate::programs::stop();
+                    crate::hush::stop();
+                    crate::hotkeys::stop();
                     std::process::exit(0)
                 }),
                 ..Default::default()
@@ -298,6 +300,7 @@ pub fn run_tray() -> Result<()> {
     let login = std::env::var_os(TRAY_FROM_WINDOW).is_none();
     std::thread::spawn(move || crate::playlist::watch(login));
     std::thread::spawn(|| crate::programs::watch(|| {}));
+    std::thread::spawn(crate::hush::watch);
     crate::win::run_host()
 }
 
@@ -314,6 +317,8 @@ pub fn run_tray() -> Result<()> {
     std::thread::spawn(move || refresh(shown));
     std::thread::spawn(watch_for_updates);
     std::thread::spawn(crate::saver::watch);
+    std::thread::spawn(crate::hush::watch);
+    std::thread::spawn(crate::hotkeys::watch);
     std::thread::spawn(move || crate::playlist::watch(login));
     // The menu says which program the wallpapers are paused for.
     crate::programs::watch(move || {

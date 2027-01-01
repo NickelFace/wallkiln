@@ -34,6 +34,8 @@ mod film;
 mod fx;
 mod grade;
 mod gui;
+mod hotkeys;
+mod hush;
 mod journal;
 #[cfg(any(unix, windows))]
 mod jukebox;
@@ -45,6 +47,7 @@ mod pkg;
 mod place;
 #[cfg(target_os = "linux")]
 mod plasma;
+mod playback;
 mod playlist;
 mod programs;
 mod remap;
@@ -414,6 +417,17 @@ enum Command {
         screen: Option<u32>,
     },
 
+    /// The plugin of Plasma says which windows are in front, maximized or full screen, for the rules for programs.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    WindowsSeen {
+        /// The left top corner of the screen, as "1920,0"
+        #[arg(allow_hyphen_values = true)]
+        at: String,
+        /// The windows as JSON
+        windows: String,
+    },
+
     /// Show the tray icon.
     Tray,
 
@@ -726,6 +740,9 @@ fn main() -> Result<()> {
         Command::Current { json } => control::current(json)?,
         Command::Profile { name } => gui::profile(name.as_deref())?,
         Command::Stop { screen } => control::stop(screen)?,
+
+        #[cfg(target_os = "linux")]
+        Command::WindowsSeen { at, windows } => programs::windows_seen(&at, &windows)?,
 
         Command::Tray => desktop::run_tray()?,
 

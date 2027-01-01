@@ -7,6 +7,7 @@ import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
 import "Parts.js" as Parts
+import "Playback.js" as Playback
 
 WallpaperItem {
     id: root
@@ -88,10 +89,62 @@ WallpaperItem {
         return words[english] || english
     }
 
+    // `[playback]` of WallKiln's settings (playback.rs); empty: as usual.
+    readonly property var playback: {
+        let told = {}
+        try {
+            told = JSON.parse(root.configuration.Playback || "{}")
+        } catch (e) {
+            console.warn("WallKiln playback:", e)
+        }
+        return Object.assign({
+            focused: "keep", maximized: "pause", fullscreen: "pause",
+            battery: root.configuration.PauseOnBattery !== "0" ? "pause" : "keep", asleep: "pause",
+            all: false, fade: 500, watch: false
+        }, told)
+    }
+
     WindowWatcher {
         id: watcher
 
         screenGeometry: root.screenRect
+        onFocusedChanged: root.shareWindows()
+        onMaximizedChanged: root.shareWindows()
+        onFullscreenChanged: root.shareWindows()
+        onWindowsChanged: report.restart()
+    }
+
+    // The windows of all monitors, when a window counts for every screen.
+    property var allWindows: null
+    readonly property var windows: playback.all && allWindows !== null ? allWindows : watcher
+
+    function shareWindows() {
+        const own = { focused: watcher.focused, maximized: watcher.maximized, fullscreen: watcher.fullscreen }
+        Playback.say(root, playback.all ? own : null, all => root.allWindows = all)
+        if (!playback.all)
+            allWindows = null
+    }
+
+    onPlaybackChanged: {
+        shareWindows()
+        report.restart()
+    }
+    Component.onCompleted: shareWindows()
+    Component.onDestruction: Playback.say(root, null, null)
+
+    // The rules for programs about windows are read by the tray: it is told of them.
+    Timer {
+        id: report
+
+        interval: 200
+        onTriggered: {
+            const program = root.configuration.Program || ""
+            if (!root.playback.watch || program === "")
+                return
+            const quoted = word => "'" + word.replace(/'/g, "'\\''") + "'"
+            shell.connectSource(quoted(program) + " windows-seen " + quoted(root.screenRect.x + "," + root.screenRect.y)
+                + " " + quoted(watcher.windows))
+        }
     }
 
     // On battery: no AC adapter plugged in (a desktop has none, so never).
@@ -103,15 +156,36 @@ WallpaperItem {
     }
     readonly property bool onBattery: power.data["AC Adapter"] !== undefined && power.data["AC Adapter"]["Plugged in"] === false
 
-    // The lock screen covers the wallpaper; asked every few seconds while it matters.
+    // The lock screen covers the wallpaper, and a monitor may be switched off to save power; asked every few
+    // seconds while it matters.
     property bool locked: false
+    property bool asleep: false
     readonly property string lockQuery: "qdbus6 org.freedesktop.ScreenSaver /ScreenSaver org.freedesktop.ScreenSaver.GetActive"
+    readonly property string sleepQuery: "grep -H . /sys/class/drm/card*-*/status /sys/class/drm/card*-*/dpms"
+
+    // Every connector with a monitor on it is off.
+    function allOff(said) {
+        const status = {}, dpms = {}
+        for (const line of said.split("\n")) {
+            const found = line.match(/\/([^/]+)\/(status|dpms):(.*)$/)
+            if (found)
+                (found[2] === "status" ? status : dpms)[found[1]] = found[3].trim()
+        }
+        const there = Object.keys(status).filter(name => status[name] === "connected")
+        return there.length > 0 && there.every(name => dpms[name] === "Off")
+    }
+
     P5Support.DataSource {
         id: shell
 
         engine: "executable"
         onNewData: (source, data) => {
-            root.locked = data.stdout.trim() === "true"
+            if (source === root.lockQuery)
+                root.locked = data.stdout.trim() === "true"
+            else if (source === root.sleepQuery)
+                root.asleep = root.allOff(data.stdout)
+            else if (data["exit code"] !== 0)
+                console.warn("WallKiln rules:", data.stderr)
             disconnectSource(source)
         }
     }
@@ -123,12 +197,32 @@ WallpaperItem {
         onTriggered: shell.connectSource(root.lockQuery)
         onRunningChanged: if (!running) root.locked = false
     }
+    Timer {
+        interval: 5000
+        repeat: true
+        running: root.playback.asleep !== "keep"
+        triggeredOnStart: true
+        onTriggered: shell.connectSource(root.sleepQuery)
+        onRunningChanged: if (!running) root.asleep = false
+    }
+
+    // What a rule for a program says takes the place of what the windows say.
+    readonly property string byWindows: root.configuration.Rule || Playback.strongest(
+        root.windows.focused ? root.playback.focused : "keep",
+        root.windows.maximized ? root.playback.maximized : "keep",
+        root.windows.fullscreen ? root.playback.fullscreen : "keep")
+    readonly property string action: Playback.strongest(byWindows,
+        root.configuration.Paused === "1" ? "pause" : "keep",
+        root.onBattery ? root.playback.battery : "keep",
+        root.configuration.PauseOnLock !== "0" && root.locked ? "pause" : "keep",
+        root.asleep ? root.playback.asleep : "keep",
+        // Another program is heard.
+        root.configuration.Hush === "1" ? "mute" : "keep")
 
     // What plays stops; one wallpaper over several monitors when all of them may.
-    readonly property bool resting: watcher.covered
-        || root.configuration.Paused === "1"
-        || (root.configuration.PauseOnBattery !== "0" && root.onBattery)
-        || (root.configuration.PauseOnLock !== "0" && root.locked)
+    readonly property bool resting: Playback.rank(action) >= Playback.rank("pause")
+    readonly property bool silenced: action !== "keep"
+    readonly property bool stopped: action === "stop"
 
     // The desktop icons lie above the wallpaper and take the mouse, so the
     // cursor is watched from the very top of the desktop window: a handler

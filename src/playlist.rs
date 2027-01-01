@@ -393,14 +393,33 @@ pub fn set_paused(paused: Option<bool>) -> Result<bool> {
     let mut config = Config::load(&path)?;
     config.paused = paused.unwrap_or(!config.paused);
     config.save(&path)?;
-    // A program of the rules may still ask for the pause.
-    crate::plasma::set_paused(config.paused || crate::programs::pausing().is_some())?;
+    crate::plasma::set_paused(config.paused)?;
     Ok(config.paused)
 }
 
 /// Whether the user paused the wallpapers.
 pub fn paused() -> bool {
     Config::load(&Config::system_path()).is_ok_and(|c| c.paused)
+}
+
+/// Which playlists the screens take, and whether the user's choice goes before the schedule: kept by a rule
+/// for a program that opens another.
+pub fn kept() -> Result<serde_json::Value> {
+    let config = Config::load(&Config::system_path())?;
+    Ok(serde_json::json!({"active": config.active_playlist, "screens": config.screen_playlists, "over": read_state().over}))
+}
+
+/// Take back what [`kept`] said.
+pub fn put_back(kept: &serde_json::Value) -> Result<()> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    config.active_playlist = serde_json::from_value(kept["active"].clone())?;
+    config.screen_playlists = serde_json::from_value(kept["screens"].clone())?;
+    config.save(&path)?;
+    let mut state = read_state();
+    state.over = serde_json::from_value(kept["over"].clone()).unwrap_or_default();
+    write_state(&state);
+    Ok(())
 }
 
 /// Turn the sound of wallpapers off or on; `None` changes it over. Says
@@ -637,7 +656,7 @@ pub fn watch(login: bool) {
             screens = Some((Instant::now(), places()));
         }
         let places = screens.as_ref().map(|(_, s)| s.as_slice()).unwrap_or_default();
-        if config.paused || crate::programs::holding().is_some() {
+        if config.paused || crate::programs::holds_playlists() {
             if lists.clone().any(|l| l.video_end) {
                 hold(&config, places, passed);
             }
@@ -841,7 +860,7 @@ mod tests {
         );
         config.schedule = vec![slot(&["mon"], 8, 12)];
         config.schedule[0].wallpaper = Some("/library/a".into());
-        config.programs = vec![crate::config::ProgramRule { program: "game".into(), wallpaper: None }];
+        config.programs = vec![crate::config::ProgramRule { program: "game".into(), ..Default::default() }];
         let text = toml::to_string_pretty(&config).unwrap();
         let again: Config = toml::from_str(&text).unwrap();
         assert_eq!((again.active_playlist, again.screen_playlists), (config.active_playlist, config.screen_playlists), "{text}");

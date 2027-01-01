@@ -11,6 +11,7 @@
 //! sound = true
 //! ```
 
+use crate::playback::{Action, Playback};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -153,16 +154,73 @@ pub struct Config {
     /// What happens while a program runs; the first whose program runs counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub programs: Vec<ProgramRule>,
+
+    /// What other windows, the battery, sleeping displays and other sounds do (playback.rs).
+    #[serde(default, skip_serializing_if = "Playback::is_usual")]
+    pub playback: Playback,
+
+    /// Keys that work in every program (hotkeys.rs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hotkeys: Vec<crate::hotkeys::Hotkey>,
 }
 
-/// While `program` runs the wallpapers pause, or `wallpaper` is shown instead.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// What is done while `program` runs, or while a window of it is in front, maximized or full screen: `action`,
+/// unless a wallpaper, a playlist or a profile is to be shown instead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProgramRule {
     /// The name of its file, with or without `.exe`.
     pub program: String,
 
+    #[serde(default, skip_serializing_if = "is_running")]
+    pub when: When,
+
+    #[serde(default = "pause_action", skip_serializing_if = "is_pause")]
+    pub action: Action,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wallpaper: Option<PathBuf>,
+
+    /// A playlist by its name; empty for `[playlist]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist: Option<String>,
+
+    /// A profile of the displays (`wallkiln profile`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+impl Default for ProgramRule {
+    fn default() -> Self {
+        Self { program: String::new(), when: When::Running, action: Action::Pause, wallpaper: None, playlist: None, profile: None }
+    }
+}
+
+impl ProgramRule {
+    /// Whether something else is shown while it holds.
+    pub fn switches(&self) -> bool {
+        self.wallpaper.is_some() || self.playlist.is_some() || self.profile.is_some()
+    }
+}
+
+/// When a rule for a program holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum When {
+    #[default]
+    Running,
+    Focused,
+    Maximized,
+    Fullscreen,
+}
+
+fn is_running(w: &When) -> bool {
+    *w == When::Running
+}
+fn pause_action() -> Action {
+    Action::Pause
+}
+fn is_pause(a: &Action) -> bool {
+    *a == Action::Pause
 }
 
 /// The wallpapers that take turns, and how often.
@@ -375,6 +433,8 @@ impl Default for Config {
             paused: false,
             playlist: Playlist::default(),
             programs: Vec::new(),
+            playback: Playback::default(),
+            hotkeys: Vec::new(),
         }
     }
 }

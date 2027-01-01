@@ -25,8 +25,8 @@ mod discover;
 mod displays;
 pub(crate) use displays::profile;
 mod lights;
+mod playback;
 mod playlists;
-mod programs;
 mod progress;
 pub mod properties;
 mod rich;
@@ -84,8 +84,6 @@ struct GuiSettings {
     start_at_login: bool,
     /// Ask the catalogue's server for a newer version when the window opens.
     look_for_updates: bool,
-    pause_on_battery: bool,
-    pause_on_lock: bool,
     /// Rendered scenes: frames per second (30 or 60) and the longer side.
     render_fps: u32,
     render_size: u32,
@@ -115,9 +113,6 @@ struct GuiSettings {
     lights: bool,
     #[serde(skip)]
     extras: lights::Extras,
-    /// What happens while a program runs; kept in the settings file alone.
-    #[serde(skip)]
-    programs: Vec<crate::config::ProgramRule>,
 }
 
 impl Default for GuiSettings {
@@ -127,8 +122,6 @@ impl Default for GuiSettings {
             sound_output: String::new(),
             start_at_login: false,
             look_for_updates: true,
-            pause_on_battery: true,
-            pause_on_lock: true,
             render_fps: 30,
             frame_limit: 0,
             render_size: 1920,
@@ -143,7 +136,6 @@ impl Default for GuiSettings {
             daynight: Default::default(),
             lights: false,
             extras: Default::default(),
-            programs: Vec::new(),
         }
     }
 }
@@ -244,6 +236,7 @@ pub struct WallkilnApp {
     sound_outputs: Vec<(String, String)>, // read when Settings opens
     found: lights::Found,                 // the same
     running: Vec<String>,                 // so are the programs that run
+    playback_window: playback::Window,
     /// The wallpapers of the playlist, as the settings file has them.
     playlist: Vec<PathBuf>,
     /// Those for the night.
@@ -349,6 +342,7 @@ impl WallkilnApp {
             sound_outputs: Vec::new(),
             found: Default::default(),
             running: Vec::new(),
+            playback_window: Default::default(),
             playlist: Vec::new(),
             night_playlist: Vec::new(),
             named_lists: Vec::new(),
@@ -1783,13 +1777,7 @@ impl WallkilnApp {
                     });
                     ui.end_row();
 
-                    ui.label(t!("Pause on battery:"));
-                    ui.checkbox(&mut self.state.settings.pause_on_battery, "");
-                    ui.end_row();
-
-                    ui.label(t!("Pause when locked:"));
-                    ui.checkbox(&mut self.state.settings.pause_on_lock, "");
-                    ui.end_row();
+                    self.draw_playback_row(ui);
 
                     ui.label(t!("Screensaver:")).on_hover_text(t!(
                         "The wallpapers come before all windows while nobody uses the computer. The tray icon has to run"
@@ -1866,8 +1854,6 @@ impl WallkilnApp {
                         }
                     });
                     ui.end_row();
-
-                    self.draw_programs_row(ui);
 
                     self.draw_lights_rows(ui);
 
@@ -2080,6 +2066,7 @@ impl eframe::App for WallkilnApp {
 
         // Settings modal
         self.draw_settings(ctx);
+        self.draw_playback_window(ctx);
         self.draw_playlists(ctx);
         self.draw_confirm_remove(ctx);
         self.draw_assistants(ctx);
@@ -2669,7 +2656,6 @@ fn load_gui_state() -> GuiState {
         state.settings.screensaver_minutes = cfg.screensaver_minutes;
         state.settings.lights = cfg.lights;
         state.settings.hdr_glow = cfg.hdr_glow;
-        state.settings.programs = cfg.programs;
     }
     state.settings.frame_limit = crate::showing::Showing::shared().fps;
     state
@@ -2718,10 +2704,7 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
     let cfg_path = crate::config::Config::system_path();
     if let Ok(mut cfg) = crate::config::Config::load(&cfg_path) {
         let changed = cfg.sound != settings.sound || cfg.sound_output != settings.sound_output;
-        let pauses = cfg.pause_on_battery != settings.pause_on_battery || cfg.pause_on_lock != settings.pause_on_lock;
         let quality = cfg.render_fps != settings.render_fps || cfg.render_size != settings.render_size || cfg.hdr_glow != settings.hdr_glow;
-        cfg.pause_on_battery = settings.pause_on_battery;
-        cfg.pause_on_lock = settings.pause_on_lock;
         cfg.render_fps = settings.render_fps;
         cfg.render_size = settings.render_size;
         cfg.hdr_glow = settings.hdr_glow;
@@ -2736,18 +2719,12 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.transition = settings.transition.clone();
         cfg.transition_ms = settings.transition_ms;
         cfg.screensaver_minutes = settings.screensaver_minutes;
-        cfg.programs = settings.programs.iter().filter(|r| !r.program.trim().is_empty()).cloned().collect();
         let language = crate::i18n::known(&settings.language);
         if cfg.language != language {
             cfg.language = language.to_owned();
             #[cfg(target_os = "linux")]
             if let Err(e) = crate::plasma::set_words() {
                 log::warn!("the menu on the desktop keeps its language: {e:#}");
-            }
-        }
-        if pauses {
-            if let Err(e) = crate::plasma::set_pauses(settings.pause_on_battery, settings.pause_on_lock) {
-                log::warn!("the pauses cannot be changed: {e:#}");
             }
         }
         if quality && message.is_none() {
