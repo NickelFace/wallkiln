@@ -10,7 +10,7 @@
 
 use crate::path::{Path, Pull, Travel};
 use crate::remap::{Inherit, Remap, Rule, State};
-use crate::swarm::{Flock, Pulses, Shell, Spots};
+use crate::swarm::{Flock, Pulses, Shell, Spot, Spots};
 use crate::we::numbers;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -20,10 +20,13 @@ use std::rc::Rc;
 
 /// One sprite, in the particle system's own coordinates (y points up).
 pub struct Sprite {
-    pub pos: [f32; 2],
+    /// The last number is 0 in a flat scene.
+    pub pos: [f32; 3],
     /// Width and height of the quad.
     pub size: [f32; 2],
     pub angle: f32,
+    /// Where its height points, for one that lies along its way.
+    pub along: Option<[f32; 3]>,
     pub color: [f32; 4],
     /// Part of the picture's height shown: start and length.
     pub v: [f32; 2],
@@ -168,7 +171,7 @@ struct Child {
     system: System,
     spawn: Spawn,
     /// Offset from the parent system's origin.
-    origin: [f32; 2],
+    origin: [f32; 3],
     /// Chance that a particle gets its own child.
     probability: f32,
 }
@@ -183,12 +186,12 @@ struct Turbulence {
     phase: f32,
     timescale: f32,
     scale: f32,
-    mask: [bool; 2],
+    mask: [bool; 3],
 }
 
 /// A pull towards (negative `scale`: a push away from) a control point.
 struct Attract {
-    at: [f32; 2],
+    at: [f32; 3],
     /// The point is the mouse: `at` is then only an offset from it.
     mouse: bool,
     scale: f32,
@@ -381,7 +384,7 @@ pub fn axis(v: &Value) -> [f32; 3] {
 
 /// Forces that need a stepped path.
 struct Field {
-    gravity: [f32; 2],
+    gravity: [f32; 3],
     drag: f32,
     turbulence: Option<Turbulence>,
     attract: Vec<Attract>,
@@ -416,6 +419,8 @@ pub struct System {
     color: Option<[f32; 3]>,
     /// Frames in the picture's sprite sheet; set by whoever loads the picture.
     pub frames: usize,
+    /// It stands in a 3D scene: its particles also have a place in depth.
+    pub deep: bool,
     /// One random frame per particle instead of playing them over its life.
     random_frame: bool,
     sequence: f32,
@@ -448,8 +453,10 @@ pub struct System {
     travel: Option<Travel>,
     /// The emitter sits under the mouse (live scenes only).
     follows_mouse: bool,
+    /// Its particles take the colour of the picture where they come out.
+    copies: bool,
     /// Where the mouse was when each particle of such an emitter was born, or its place in the picture.
-    starts: RefCell<HashMap<i64, [f32; 2]>>,
+    starts: RefCell<HashMap<i64, Spot>>,
     /// Where on a path particles came out, and which way it went there.
     left: RefCell<HashMap<i64, [[f32; 3]; 2]>>,
 }
@@ -549,7 +556,7 @@ impl Field {
                 phase: mix(num(&t["phasemin"], 0.0), num(&t["phasemax"], 0.0), random(seed, -1, 901)),
                 timescale: num(&t["timescale"], 20.0),
                 scale: num(&t["scale"], 0.01),
-                mask: [mask[0] != 0.0, mask[1] != 0.0],
+                mask: mask.map(|m| m != 0.0),
             }
         });
         // A control point tied to the mouse is not there in a video.
@@ -569,7 +576,7 @@ impl Field {
                 let offset = if mouse { [0.0; 3] } else { point.map_or([0.0; 3], |c| vec3(&c["offset"], 0.0)) };
                 let origin = vec3(&o["origin"], 0.0);
                 Some(Attract {
-                    at: [offset[0] + origin[0], offset[1] + origin[1]],
+                    at: std::array::from_fn(|i| offset[i] + origin[i]),
                     mouse,
                     scale: num(&o["scale"], 512.0),
                     threshold: num(&o["threshold"], 512.0),
@@ -613,10 +620,7 @@ impl Field {
         }
         let movement = first_movement(def);
         Some(Field {
-            gravity: movement.map_or([0.0; 2], |m| {
-                let g = vec3(&m["gravity"], 0.0);
-                [g[0], g[1]]
-            }),
+            gravity: movement.map_or([0.0; 3], |m| vec3(&m["gravity"], 0.0)),
             drag: movement.map_or(0.0, |m| num(&m["drag"], 0.0)),
             turbulence,
             attract,
@@ -627,16 +631,17 @@ impl Field {
         })
     }
 
-    /// Acceleration at `pos` and system time `time`, besides gravity and drag.
-    fn push(&self, pos: [f32; 3], time: f32, mouse: Option<[f32; 2]>) -> [f32; 3] {
+    /// Acceleration at `pos` and system time `time`, besides gravity and drag. `deep`: in a 3D scene.
+    fn push(&self, pos: [f32; 3], time: f32, mouse: Option<[f32; 2]>, deep: bool) -> [f32; 3] {
         let mut a = [0.0f32; 3];
+        let depth = |z: f32| if deep { z } else { 0.0 };
         if let Some(t) = &self.turbulence {
             let k = (t.scale * 2.0) as f64;
-            let p = [(pos[0] + t.phase + t.timescale * time) as f64 * k, pos[1] as f64 * k, 0.0];
+            let p = [(pos[0] + t.phase + t.timescale * time) as f64 * k, pos[1] as f64 * k, depth(pos[2]) as f64 * k];
             let c = curl(p);
             let length = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
             if length > 1e-9 {
-                for i in 0..2 {
+                for i in 0..if deep { 3 } else { 2 } {
                     if t.mask[i] {
                         a[i] += (c[i] / length) as f32 * t.speed;
                     }
@@ -646,14 +651,13 @@ impl Field {
         for c in &self.attract {
             let at = match (c.mouse, mouse) {
                 (false, _) => c.at,
-                (true, Some(m)) => [m[0] + c.at[0], m[1] + c.at[1]],
+                (true, Some(m)) => [m[0] + c.at[0], m[1] + c.at[1], c.at[2]],
                 (true, None) => continue,
             };
-            let d = [at[0] - pos[0], at[1] - pos[1]];
-            let distance = d[0].hypot(d[1]);
+            let d = [at[0] - pos[0], at[1] - pos[1], depth(at[2] - pos[2])];
+            let distance = d[0].hypot(d[1]).hypot(d[2]);
             if distance < c.threshold && distance > 1e-3 {
-                a[0] += d[0] / distance * c.scale;
-                a[1] += d[1] / distance * c.scale;
+                a = std::array::from_fn(|i| a[i] + d[i] / distance * c.scale);
             }
         }
         for v in &self.vortices {
@@ -666,7 +670,7 @@ impl Field {
 
 impl System {
     /// Run `child` as `spawn` says, `origin` away from this system's origin.
-    pub fn attach(&mut self, child: System, spawn: Spawn, origin: [f32; 2], probability: f32) {
+    pub fn attach(&mut self, child: System, spawn: Spawn, origin: [f32; 3], probability: f32) {
         self.children.push(Child { system: child, spawn, origin, probability });
     }
 
@@ -721,6 +725,7 @@ impl System {
             time_scale: num(&o["rate"], 1.0).max(0.0),
             color,
             frames: 1,
+            deep: false,
             random_frame: def["animationmode"] == "randomframe",
             sequence: num(&def["sequencemultiplier"], 1.0),
             blend: None,
@@ -742,6 +747,9 @@ impl System {
             path: RefCell::new(None),
             travel: first_movement(&def).filter(|m| m["name"] == "movementpath").map(Travel::of),
             follows_mouse: live && def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0,
+            // Which flag says so is written nowhere: a guess is that it is one of those that other
+            // emitters do not have.
+            copies: copies_color(&def["emitter"][0]),
             starts: RefCell::new(HashMap::new()),
             left: RefCell::default(),
             def,
@@ -760,7 +768,7 @@ impl System {
     pub fn set_bounds(&self, [left, bottom, right, top]: [f32; 4]) {
         self.bounds.set(Some([left, bottom, right, top]));
         for c in &self.children {
-            let [x, y] = c.origin;
+            let [x, y, _] = c.origin;
             c.system.set_bounds([left - x, bottom - y, right - x, top - y]);
         }
     }
@@ -790,7 +798,7 @@ impl System {
 
     pub fn set_path(&self, path: Option<Path>) {
         for c in self.children.iter().filter(|c| c.spawn == Spawn::Static) {
-            let [x, y] = c.origin;
+            let [x, y, _] = c.origin;
             c.system.set_path(path.as_ref().and_then(|p| p.map(|[a, b, z]| [a - x, b - y, z])));
         }
         *self.path.borrow_mut() = path;
@@ -815,7 +823,7 @@ impl System {
 
     /// Models in the way of particles. Children that stand elsewhere than this system do not meet them.
     pub fn set_shell(&self, shell: Rc<Shell>) {
-        for c in self.children.iter().filter(|c| c.spawn == Spawn::Static && c.origin == [0.0; 2]) {
+        for c in self.children.iter().filter(|c| c.spawn == Spawn::Static && c.origin == [0.0; 3]) {
             c.system.set_shell(shell.clone());
         }
         *self.shell.borrow_mut() = shell;
@@ -1012,15 +1020,16 @@ impl System {
                 Shape::Sprite => out.push(p.halved()),
                 Shape::Streak { factor, longest } => {
                     let (now, before) = (self.position(n, age), self.position(n, age - 0.01));
-                    let (dx, dy) = ((now[0] - before[0]) / 0.01, (now[1] - before[1]) / 0.01);
-                    p.size[1] *= (dx.hypot(dy) * factor).min(longest);
+                    let [dx, dy, dz] = [0, 1, 2].map(|i| (now[i] - before[i]) / 0.01);
+                    p.size[1] *= (dx.hypot(dy).hypot(dz) * factor).min(longest);
                     p.angle = dy.atan2(dx) - TAU / 4.0;
+                    p.along = Some([dx, dy, dz]);
                     out.push(p.halved());
                 }
                 Shape::Tail { seconds } => {
                     let step = seconds.min(age) / SEGMENTS as f32;
-                    let points: Vec<[f32; 2]> = (0..=SEGMENTS).map(|i| self.position(n, age - step * i as f32)).collect();
-                    ribbon(&points, p.size[0], p.color, out);
+                    let points: Vec<[f32; 3]> = (0..=SEGMENTS).map(|i| self.position(n, age - step * i as f32)).collect();
+                    ribbon(&points, p.size[0], p.color, self.least(), out);
                 }
                 Shape::Rope => {}
             }
@@ -1034,7 +1043,7 @@ impl System {
                 for (i, pair) in knots.windows(2).enumerate() {
                     let (a, b) = (&pair[0], &pair[1]);
                     let color = std::array::from_fn(|c| (a.color[c] + b.color[c]) / 2.0);
-                    out.extend(segment(a.pos, b.pos, (a.size[0] + b.size[0]) / 2.0, color, [i as f32 / count, 1.0 / count]));
+                    out.extend(segment(a.pos, b.pos, (a.size[0] + b.size[0]) / 2.0, color, [i as f32 / count, 1.0 / count], self.least()));
                 }
             }
         }
@@ -1043,7 +1052,7 @@ impl System {
             let child = &c.system;
             // Particles of a child instance that started `t` ago at `at`.
             // `of`: the particle it belongs to, its age now (at most its life) and its life.
-            let mut put = |list: Vec<(i64, f32, f32)>, at: [f32; 2], of: Option<(i64, f32, f32)>| {
+            let mut put = |list: Vec<(i64, f32, f32)>, at: [f32; 3], of: Option<(i64, f32, f32)>| {
                 for (m, child_age, child_life) in list {
                     let mut p = child.sprite(m, child_age, child_age / child_life);
                     for (birth, what) in &child.inherits {
@@ -1051,7 +1060,7 @@ impl System {
                         let then = if *birth && c.spawn != Spawn::Death { child.birth(m).min(age) } else { age };
                         p.inherit(*what, *birth, &self.sprite(n, then, then / life));
                     }
-                    p.pos = [p.pos[0] + at[0] + c.origin[0], p.pos[1] + at[1] + c.origin[1]];
+                    p.pos = std::array::from_fn(|i| p.pos[i] + at[i] + c.origin[i]);
                     p.picture = i + 1;
                     near.push(p.halved());
                 }
@@ -1067,7 +1076,7 @@ impl System {
                     // and only ever use the first few numbers, so they keep them.
                     child.fly(time);
                     child.forget(time - child.longest(), time);
-                    put(child.alive(time), [0.0, 0.0], None);
+                    put(child.alive(time), [0.0; 3], None);
                 }
                 Spawn::Follow => {
                     for &(n, age, life) in alive.iter().filter(|a| chance(a.0)) {
@@ -1100,10 +1109,19 @@ impl System {
         }
         out.append(&mut near);
         // Those that a collision took away have no place.
-        out.retain(|p| p.pos[0].is_finite() && p.pos[1].is_finite());
+        out.retain(|p| p.pos.iter().all(|x| x.is_finite()));
     }
 
-    fn position(&self, n: i64, age: f32) -> [f32; 2] {
+    /// The shortest part of a ribbon that is drawn. 3D scenes are measured in much larger units.
+    fn least(&self) -> f32 {
+        if self.deep {
+            1e-6
+        } else {
+            0.01
+        }
+    }
+
+    fn position(&self, n: i64, age: f32) -> [f32; 3] {
         let init = |name: &str| named(&self.def, "initializer", name);
         let op = |name: &str| named(&self.def, "operator", name);
         let r = |k: u64| self.random(n, k);
@@ -1113,24 +1131,24 @@ impl System {
         let mut pos = vec3(&emitter["origin"], 0.0);
         if self.follows_mouse {
             let here = self.mouse.get().unwrap_or([0.0; 2]);
-            let at = *self.starts.borrow_mut().entry(n).or_insert(here);
+            let (at, _) = *self.starts.borrow_mut().entry(n).or_insert((here, [1.0; 3]));
             pos[0] += at[0];
             pos[1] += at[1];
         }
         // Direction of the push away from the emitter.
-        let mut away = [(r(10) * TAU).cos(), (r(10) * TAU).sin()];
+        let mut away = [(r(10) * TAU).cos(), (r(10) * TAU).sin(), 0.0];
         let mut far = 0.0;
         if emitter["name"] == "layerimage" {
             let mut starts = self.starts.borrow_mut();
             let place = starts.get(&n).copied().or_else(|| self.spots.borrow().as_ref()?.pick([r(11), r(13), r(14)]));
             // Nothing comes out of a picture that is empty or not there.
-            let Some(at) = place else { return [f32::NAN; 2] };
-            starts.insert(n, at);
+            let Some((at, color)) = place else { return [f32::NAN; 3] };
+            starts.insert(n, (at, color));
             pos[0] += at[0];
             pos[1] += at[1];
         } else if emitter["name"] == "layerpath" {
             let path = self.path.borrow();
-            let (Some(path), Some(part)) = (path.as_ref(), self.on_path(n)) else { return [f32::NAN; 2] };
+            let (Some(path), Some(part)) = (path.as_ref(), self.on_path(n)) else { return [f32::NAN; 3] };
             let (at, way) = path.at(part * path.length());
             // The path may move on without those that came out of it; those that travel along stay on it.
             let mut left = self.left.borrow_mut();
@@ -1152,19 +1170,25 @@ impl System {
             let mask = vec3(&emitter["directions"], 1.0);
             // `sign` keeps a particle on one side of an axis (1 or -1; 0 both).
             let sign = vec3(&emitter["sign"], 0.0);
-            far = mix(num(&emitter["distancemin"], 0.0), num(&emitter["distancemax"], 256.0), r(11).sqrt());
-            let mut dir = [away[0] * mask[0], away[1] * mask[1]];
-            for i in 0..2 {
+            // In a 3D scene they fill a ball, otherwise a disc.
+            let part = if self.deep { r(11).cbrt() } else { r(11).sqrt() };
+            far = mix(num(&emitter["distancemin"], 0.0), num(&emitter["distancemax"], 256.0), part);
+            if self.deep {
+                let z = r(15) * 2.0 - 1.0;
+                let round = (1.0 - z * z).max(0.0).sqrt();
+                away = [away[0] * round, away[1] * round, z];
+            }
+            let mut dir: [f32; 3] = std::array::from_fn(|i| away[i] * mask[i]);
+            for i in 0..3 {
                 if sign[i] != 0.0 {
                     dir[i] = dir[i].abs() * sign[i].signum();
                 }
             }
-            pos[0] += dir[0] * far;
-            pos[1] += dir[1] * far;
+            pos = std::array::from_fn(|i| pos[i] + dir[i] * far);
             // The push goes the way the particle was placed.
-            let length = dir[0].hypot(dir[1]);
+            let length = dir[0].hypot(dir[1]).hypot(dir[2]);
             if length > 1e-6 {
-                away = [dir[0] / length, dir[1] / length];
+                away = dir.map(|d| d / length);
             }
         }
         // Speed away from (or towards) the emitter.
@@ -1207,7 +1231,7 @@ impl System {
                     let from: [f32; 3] = std::array::from_fn(|i| pos[i] - c[i]);
                     let radius = if emitter["name"] == "boxrandom" { dot(from, from).sqrt() } else { far };
                     pos = std::array::from_fn(|i| c[i] + out[i] * radius);
-                    away = [out[0], out[1]];
+                    away = [out[0], out[1], if self.deep { out[2] } else { 0.0 }];
                     let push: [f32; 3] = std::array::from_fn(|i| mix(speed[0][i], speed[1][i], r(50 + i as u64)));
                     velocity = std::array::from_fn(|i| velocity[i] + along[i] * push[0] + out[i] * push[1] + axis[i] * push[2]);
                 }
@@ -1218,14 +1242,13 @@ impl System {
                 }
             }
         }
-        velocity[0] += away[0] * outward;
-        velocity[1] += away[1] * outward;
+        velocity = std::array::from_fn(|i| velocity[i] + away[i] * outward);
         if let Some(o) = init("positionoffsetrandom") {
             // Its scale and time scale are a guess when nothing is said.
             let (scale, time) = (num(&o["scale"], 0.01), self.birth(n) * num(&o["timescale"], 1.0));
             let distance = num(&o["distance"], 100.0);
             let from = pos;
-            for (i, p) in pos.iter_mut().enumerate().take(2) {
+            for (i, p) in pos.iter_mut().enumerate().take(if self.deep { 3 } else { 2 }) {
                 let at = |many: f64| {
                     [
                         (from[0] * scale + time) as f64 * many,
@@ -1243,14 +1266,12 @@ impl System {
             velocity = s.velocity;
         }
         if let Some(field) = &self.field {
-            let at = self.stepped(n, age.max(0.0), field, pos, velocity.map(|v| v * self.speed_scale));
-            pos[0] = at[0];
-            pos[1] = at[1];
+            pos = self.stepped(n, age.max(0.0), field, pos, velocity.map(|v| v * self.speed_scale));
         } else {
             let (gravity, drag) = first_movement(&self.def).map_or(([0.0; 3], 0.0), |m| (vec3(&m["gravity"], 0.0), num(&m["drag"], 0.0)));
             // Time travelled, shortened by drag.
             let travelled = if drag > 0.001 { (1.0 - (-drag * age).exp()) / drag } else { age };
-            for i in 0..2 {
+            for i in 0..3 {
                 pos[i] += (velocity[i] * travelled + 0.5 * gravity[i] * age * age) * self.speed_scale;
             }
         }
@@ -1258,7 +1279,7 @@ impl System {
             // What moved it so far is how far it is beside the path.
             let first = self.on_path(n);
             let from = first.map_or([0.0; 3], |f| path.at(f * path.length()).0);
-            let Some(to) = travel.at(path, first, age, age / self.lifetime(n).max(1e-3)) else { return [f32::NAN; 2] };
+            let Some(to) = travel.at(path, first, age, age / self.lifetime(n).max(1e-3)) else { return [f32::NAN; 3] };
             pos[0] += to[0] - from[0];
             pos[1] += to[1] - from[1];
         }
@@ -1266,18 +1287,18 @@ impl System {
             let mask = vec3(&o["mask"], 1.0);
             let amount = mix(num(&o["scalemin"], 0.0), num(&o["scalemax"], 1.0), r(30));
             let speed = mix(num(&o["frequencymin"], 0.0), num(&o["frequencymax"], 1.0), r(31));
-            for i in 0..2 {
+            for i in 0..3 {
                 let phase = r(32 + i as u64) * TAU;
                 pos[i] += mask[i] * amount * ((age * speed + phase).sin() - phase.sin());
             }
         }
 
-        [pos[0], pos[1]]
+        [pos[0], pos[1], if self.deep { pos[2] } else { 0.0 }]
     }
 
     /// Where particle `n` is at `age` on a path stepped through `field` from
     /// `start` with `velocity`. Drag acts as in the closed form of `movement`.
-    fn stepped(&self, n: i64, age: f32, field: &Field, start: [f32; 3], velocity: [f32; 3]) -> [f32; 2] {
+    fn stepped(&self, n: i64, age: f32, field: &Field, start: [f32; 3], velocity: [f32; 3]) -> [f32; 3] {
         let born = self.birth(n);
         let mut paths = self.paths.borrow_mut();
         let path = paths.entry(n).or_insert_with(|| vec![[start[0], start[1], start[2], velocity[0], velocity[1], velocity[2]]]);
@@ -1305,7 +1326,7 @@ impl System {
                 [x, y, z] = state.pos;
                 [vx, vy, vz] = state.velocity;
             }
-            let push = field.push([x, y, z], born + since, self.mouse.get());
+            let push = field.push([x, y, z], born + since, self.mouse.get(), self.deep);
             let mut push = push;
             if let Some(path) = self.path.borrow().as_ref().filter(|_| !field.pulls.is_empty()) {
                 for p in &field.pulls {
@@ -1314,10 +1335,11 @@ impl System {
                 }
             }
             let others = self.pushed.borrow().get(&n).copied().unwrap_or([0.0; 2]);
-            let a = [gravity[0] + push[0] + others[0], gravity[1] + push[1] + others[1]];
+            let down = if self.deep { gravity[2] } else { 0.0 };
+            let a = [gravity[0] + push[0] + others[0], gravity[1] + push[1] + others[1], down + push[2]];
             // Exact for a constant push over the step, so strong drag stays stable.
             let next = |v: f32, a: f32| if field.drag > 0.001 { v * fade + a * (1.0 - fade) / field.drag } else { v + a * STEP };
-            let (nx, ny, nz) = (next(vx, a[0]), next(vy, a[1]), next(vz, push[2]));
+            let (nx, ny, nz) = (next(vx, a[0]), next(vy, a[1]), next(vz, a[2]));
             let mut next = [x + (vx + nx) * 0.5 * STEP, y + (vy + ny) * 0.5 * STEP, z + (vz + nz) * 0.5 * STEP, nx, ny, nz];
             if !field.rules.is_empty() {
                 (state.pos, state.velocity) = ([next[0], next[1], next[2]], [nx, ny, nz]);
@@ -1332,7 +1354,7 @@ impl System {
         let i = ((age / STEP).floor() as usize).min(path.len() - 2);
         let t = (age / STEP - i as f32).clamp(0.0, 1.0);
         let (a, b) = (path[i], path[i + 1]);
-        [mix(a[0], b[0], t), mix(a[1], b[1], t)]
+        std::array::from_fn(|i| mix(a[i], b[i], t))
     }
 
     /// The colour from a list or a range of hues; the last such step counts.
@@ -1377,12 +1399,16 @@ impl System {
         if let Some(c) = self.picked_color(n) {
             color = c;
         }
+        // Whether the picture's colour takes the place of the system's own or tints it is a guess.
+        if let Some((_, c)) = self.starts.borrow().get(&n).filter(|_| self.copies) {
+            color = std::array::from_fn(|i| color[i] * c[i]);
+        }
         let life = self.lifetime(n);
         let mut turned = 0.0;
         if !self.remaps.0.is_empty() {
-            let [x, y] = self.position(n, 0.0);
+            let pos = self.position(n, 0.0);
             let (time, mouse) = (self.birth(n), self.mouse.get());
-            let mut s = State { n, time, life, pos: [x, y, 0.0], size, alpha, color, mouse, ..State::default() };
+            let mut s = State { n, time, life, pos, size, alpha, color, mouse, ..State::default() };
             for step in self.remaps.0.iter().filter(|s| !s.output.moves()) {
                 step.apply(&mut s);
             }
@@ -1453,9 +1479,9 @@ impl System {
         if !self.remaps.1.is_empty() {
             let before = self.position(n, (age - 0.01).max(0.0));
             let after = self.position(n, (age - 0.01).max(0.0) + 0.01);
-            let velocity = [(after[0] - before[0]) / 0.01, (after[1] - before[1]) / 0.01, 0.0];
+            let velocity = std::array::from_fn(|i| (after[i] - before[i]) / 0.01);
             let (time, mouse) = (self.birth(n) + age, self.mouse.get());
-            let mut s = State { n, time, done, life, pos: [pos[0], pos[1], 0.0], velocity, size, alpha, color, angle, mouse };
+            let mut s = State { n, time, done, life, pos, velocity, size, alpha, color, angle, mouse };
             for step in self.remaps.1.iter().filter(|s| !s.output.moves()) {
                 step.apply(&mut s);
             }
@@ -1476,29 +1502,36 @@ impl System {
             picture: 0,
             frame: frame.min(frames - 1),
             angle,
+            along: None,
             color: [color[0], color[1], color[2], (alpha * self.alpha_scale).clamp(0.0, 1.0)],
         }
     }
 }
 
+/// Whether a picture emitter gives its particles the colours of the picture.
+pub fn copies_color(emitter: &Value) -> bool {
+    emitter["name"] == "layerimage" && emitter["flags"].as_i64().unwrap_or(0) & !6 != 0
+}
+
 /// Quads joining `points`; the picture runs along the whole ribbon.
-fn ribbon(points: &[[f32; 2]], width: f32, color: [f32; 4], out: &mut Vec<Sprite>) {
+fn ribbon(points: &[[f32; 3]], width: f32, color: [f32; 4], least: f32, out: &mut Vec<Sprite>) {
     let count = points.len().saturating_sub(1);
     for (i, pair) in points.windows(2).enumerate() {
         let fade = 1.0 - i as f32 / count as f32;
         let color = [color[0], color[1], color[2], color[3] * fade];
-        out.extend(segment(pair[0], pair[1], width, color, [i as f32 / count as f32, 1.0 / count as f32]));
+        out.extend(segment(pair[0], pair[1], width, color, [i as f32 / count as f32, 1.0 / count as f32], least));
     }
 }
 
-/// The quad from `a` to `b`; `v` is the part of the picture's height it shows.
-fn segment(a: [f32; 2], b: [f32; 2], width: f32, color: [f32; 4], v: [f32; 2]) -> Option<Sprite> {
-    let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
-    let length = dx.hypot(dy);
-    (length >= 0.01).then(|| Sprite {
-        pos: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
+/// The quad from `a` to `b`, if they are `least` apart; `v` is the part of the picture's height it shows.
+fn segment(a: [f32; 3], b: [f32; 3], width: f32, color: [f32; 4], v: [f32; 2], least: f32) -> Option<Sprite> {
+    let [dx, dy, dz] = [0, 1, 2].map(|i| a[i] - b[i]);
+    let length = dx.hypot(dy).hypot(dz);
+    (length >= least).then(|| Sprite {
+        pos: std::array::from_fn(|i| (a[i] + b[i]) / 2.0),
         size: [width, length],
         angle: dy.atan2(dx) - TAU / 4.0,
+        along: Some([dx, dy, dz]),
         color,
         v,
         picture: 0,
@@ -1610,7 +1643,7 @@ mod tests {
 
         // Slightly right of the middle of the ball it slides down that side.
         let ball = falling(json!([{"name": "collisionsphere", "origin": "-5 -100 0", "radius": 50, "collisionbehavior": "slide"}]));
-        let far = |[x, y]: [f32; 2]| (x + 5.0).hypot(y + 100.0);
+        let far = |[x, y, _]: [f32; 3]| (x + 5.0).hypot(y + 100.0);
         assert!((0..120).all(|i| far(ball.position(0, i as f32 / 60.0)) > 49.0));
         assert!(ball.position(0, 3.0)[0] > 40.0 && ball.position(0, 3.0)[1] < -200.0);
 
@@ -1679,7 +1712,7 @@ mod tests {
     #[test]
     fn a_child_takes_the_colour_of_its_particle() {
         let mut parent = one(json!([]), json!([{"name": "colorrandom", "min": "255 0 0", "max": "255 0 0"}]));
-        parent.attach(one(json!([{"name": "inheritvaluefromevent"}]), json!([])), Spawn::Follow, [0.0, 0.0], 1.0);
+        parent.attach(one(json!([{"name": "inheritvaluefromevent"}]), json!([])), Spawn::Follow, [0.0, 0.0, 0.0], 1.0);
         let mut out = Vec::new();
         parent.sprites(1.0, &mut out);
         let child = out.iter().find(|p| p.picture == 1).unwrap();
@@ -1748,7 +1781,7 @@ mod tests {
 
     #[test]
     fn particles_take_places_in_turn() {
-        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+        let near = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
         let place = |init: Value, n: i64| {
             let mut s = one(json!([]), json!([init]));
             s.def["emitter"][0] = json!({"name": "sphererandom", "distancemin": 10, "distancemax": 10});
@@ -1756,7 +1789,10 @@ mod tests {
         };
         let circle = |n| place(json!({"name": "mapsequencearoundcontrolpoint", "count": 4}), n);
         assert!(
-            near(circle(0), [10.0, 0.0]) && near(circle(1), [0.0, 10.0]) && near(circle(6), [-10.0, 0.0]) && near(circle(-1), circle(3))
+            near(circle(0), [10.0, 0.0, 0.0])
+                && near(circle(1), [0.0, 10.0, 0.0])
+                && near(circle(6), [-10.0, 0.0, 0.0])
+                && near(circle(-1), circle(3))
         );
         let line = |more: Value, n: i64| {
             let mut i = json!({"name": "mapsequencebetweencontrolpoints", "count": 5});
@@ -1865,20 +1901,20 @@ mod tests {
         let mut out = Vec::new();
 
         let mut on_death = parent();
-        on_death.attach(burst(4, 1.0), Spawn::Death, [0.0, 0.0], 1.0);
+        on_death.attach(burst(4, 1.0), Spawn::Death, [0.0, 0.0, 0.0], 1.0);
         // Particle 3 was born at 3 and died at 3.5, 50 units to the right.
         on_death.sprites(3.7, &mut out);
         let bursts: Vec<_> = out.iter().filter(|p| p.picture == 1).collect();
         assert!(bursts.len() >= 4 && bursts.iter().any(|p| (p.pos[0] - 50.0).abs() < 0.01), "{}", bursts.len());
 
         let mut on_birth = parent();
-        on_birth.attach(burst(4, 2.0), Spawn::Birth, [10.0, 0.0], 1.0);
+        on_birth.attach(burst(4, 2.0), Spawn::Birth, [10.0, 0.0, 0.0], 1.0);
         // Particle 3 lives on at 3.2 and its sparks move with it (20 units + offset).
         on_birth.sprites(3.2, &mut out);
         assert!(out.iter().any(|p| p.picture == 1 && (p.pos[0] - 30.0).abs() < 0.01));
 
         let mut beside = parent();
-        beside.attach(parent(), Spawn::Static, [0.0, 500.0], 1.0);
+        beside.attach(parent(), Spawn::Static, [0.0, 500.0, 0.0], 1.0);
         beside.sprites(3.2, &mut out);
         assert!(out.iter().any(|p| p.picture == 1 && p.pos[1] == 500.0));
     }
@@ -1918,7 +1954,7 @@ mod tests {
     #[test]
     fn a_static_child_keeps_only_paths_of_living_particles() {
         let mut parent = swirl(50.0, 0);
-        parent.attach(swirl(50.0, 0), Spawn::Static, [0.0, 100.0], 1.0);
+        parent.attach(swirl(50.0, 0), Spawn::Static, [0.0, 100.0, 0.0], 1.0);
         let mut out = Vec::new();
         let mut most = 0;
         // Five minutes at 30 frames a second, as the live renderer draws them.
@@ -1939,9 +1975,9 @@ mod tests {
     #[test]
     fn children_of_particles_move_as_before() {
         let mut events = swirl(5.0, 0);
-        events.attach(swirl(10.0, 3), Spawn::Birth, [0.0, 0.0], 1.0);
-        events.attach(swirl(0.0, 6), Spawn::Death, [0.0, 0.0], 1.0);
-        events.attach(swirl(10.0, 2), Spawn::Follow, [0.0, 0.0], 1.0);
+        events.attach(swirl(10.0, 3), Spawn::Birth, [0.0, 0.0, 0.0], 1.0);
+        events.attach(swirl(0.0, 6), Spawn::Death, [0.0, 0.0, 0.0], 1.0);
+        events.attach(swirl(10.0, 2), Spawn::Follow, [0.0, 0.0, 0.0], 1.0);
         let want = [
             (446, 0xa14b_5444_b490_aec8),
             (430, 0x95d8_83c4_ab67_4559),
@@ -2014,5 +2050,50 @@ mod tests {
         let t = [[-1000.0, -100.0, -500.0], [1000.0, -100.0, -500.0], [0.0, -100.0, 500.0]];
         ball.set_shell(Rc::new(Shell::new([(t, [0.0, 1.0, 0.0])].into_iter())));
         assert!((ball.position(0, 2.0)[1] + 100.0).abs() < 1.0, "{:?}", ball.position(0, 2.0));
+    }
+
+    #[test]
+    fn particles_take_the_colour_of_their_picture() {
+        let born = |flags: i64| {
+            let emitter = json!({"name": "layerimage", "rate": 5, "flags": flags});
+            let paint = json!({"name": "colorrandom", "min": "255 127.5 255", "max": "255 127.5 255"});
+            let s = System::new(json!({"emitter": [emitter], "initializer": [paint]}), &json!({}), 3, false).unwrap();
+            s.set_spots(Spots::new(&[255, 255, 0, 255], 1, 1, [[0.0; 2], [1.0, 0.0], [0.0, 1.0]], [1.0; 3]));
+            s.sprite(0, 0.1, 0.1).color
+        };
+        assert_eq!(born(8), [1.0, 0.5, 0.0, 1.0]);
+        // A rest between portions is another flag.
+        assert_eq!(born(4), [1.0, 0.5, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn in_a_3d_scene_particles_have_depth() {
+        let def = json!({
+            "emitter": [{"name": "sphererandom", "rate": 50, "distancemin": 1, "distancemax": 1, "speedmin": 1, "speedmax": 1}],
+            "operator": [{"name": "movement", "gravity": "0 0 -2"}],
+        });
+        let mut s = System::new(def, &json!({}), 3, false).unwrap();
+        assert!((0..50).all(|n| s.position(n, 1.0)[2] == 0.0));
+        s.deep = true;
+        let far = |p: [f32; 3]| dot(p, p).sqrt();
+        assert!((0..50).all(|n| (far(s.position(n, 0.0)) - 1.0).abs() < 1e-3));
+        assert!((0..50).any(|n| s.position(n, 0.0)[2] > 0.5) && (0..50).any(|n| s.position(n, 0.0)[2] < -0.5));
+        // Pushed outwards by 1 and back by half of 2.
+        let [a, b] = [0.0, 1.0].map(|age| s.position(7, age));
+        assert!((b[2] - (a[2] * 2.0 - 1.0)).abs() < 1e-3, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn in_a_3d_scene_particles_hit_what_is_behind() {
+        let def = json!({
+            "emitter": [{"name": "sphererandom", "distancemax": 0}],
+            "operator": [{"name": "movement", "gravity": "0 0 -2"}, {"name": "collisionmodelstatic", "collisionbehavior": "stop"}],
+            "initializer": [{"name": "lifetimerandom", "min": 5, "max": 5}],
+        });
+        let mut s = System::new(def, &json!({}), 3, false).unwrap();
+        s.deep = true;
+        let wall = [[-9.0, -9.0, -1.0], [9.0, -9.0, -1.0], [0.0, 9.0, -1.0]];
+        s.set_shell(Rc::new(Shell::new([(wall, [0.0, 0.0, 1.0])].into_iter())));
+        assert!((s.position(0, 4.0)[2] + 1.0).abs() < 0.02, "{:?}", s.position(0, 4.0));
     }
 }

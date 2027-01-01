@@ -531,7 +531,7 @@ impl Rule {
             Rule::Solid(Solid::Shell, hit) => {
                 if let Some((at, normal)) = shell.met(before, s.pos) {
                     // A little in front, so that the next move meets it again.
-                    let deep = dot(std::array::from_fn(|i| at[i] - s.pos[i]), normal) + 1e-2;
+                    let deep = dot(std::array::from_fn(|i| at[i] - s.pos[i]), normal) + shell.gap;
                     hit.on(s, normal, deep);
                 }
             }
