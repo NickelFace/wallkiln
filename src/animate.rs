@@ -101,6 +101,8 @@ const BONES_VERSION: u32 = 32;
 const HOOKS: i64 = i64::MIN / 2;
 /// So many parents above each other at most.
 const DEEPEST: usize = 32;
+/// Textures with variants are shown, with the one the settings ask for.
+const VARIANTS_VERSION: u32 = 35;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -4859,6 +4861,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
     } else {
         None
     };
+    let chosen = files.settings.clone();
     let loader = Loader {
         kinds: light::KINDS
             .map(|k| objects.values().filter(|o| o["light"].is_string() && Lamp::kind_of(o) == (k.0, false)).count().min(light::MOST)),
@@ -4869,7 +4872,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
         original: original.to_path_buf(),
         textures: HashMap::new(),
         sheets: HashMap::new(),
-        films: Films::new(gpu.clone(), &path, assets_dir(), quality.fps, (canvas.tex.w, canvas.tex.h)),
+        films: Films::new(gpu.clone(), &path, assets_dir(), chosen, quality.fps, (canvas.tex.w, canvas.tex.h)),
         white,
         black,
         empty: gpu.texture(1, 1, Some(&[0; 4]), false)?,
@@ -6184,12 +6187,12 @@ fn has_new_light(files: &Files, root: &Value) -> bool {
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
 /// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION`, of `THROWS_VERSION`, of
-/// `SCRIPT_CALLS_VERSION` or of `BONES_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 20] {
+/// `SCRIPT_CALLS_VERSION` or of `BONES_VERSION`, and whether a texture has variants.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 21] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 20] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 21] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 20] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 21] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -6271,6 +6274,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 20] {
         has_new_light(&files, &root),
         crate::script::has_added_calls(&root) || has_conditional_buffers(&files, &root),
         has_new_bones(&files, &root),
+        files.pkg.iter().any(|(n, d)| n.ends_with(".tex") && !tex::conditions(d).is_empty()),
     ]
 }
 
@@ -6301,7 +6305,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, variants] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -6360,6 +6364,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if calls_of_31 {
         version = version.max(SCRIPT_CALLS_VERSION);
+    }
+    if variants {
+        version = version.max(VARIANTS_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);
@@ -6673,7 +6680,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
@@ -6681,7 +6688,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
@@ -6699,7 +6706,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
@@ -6707,7 +6714,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
@@ -6715,9 +6722,20 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
+        std::fs::create_dir_all(dir.join("materials")).unwrap();
+        // A texture with variants, which were not shown before `VARIANTS_VERSION`.
+        std::fs::write(dir.join("car.json"), r#"{"objects": []}"#).unwrap();
+        let mut varied = b"TEXV0005\0TEXI0001\0".to_vec();
+        varied.extend([0u8; 28]);
+        varied.extend(b"TEXB0004\0");
+        [1, u32::MAX, 1, 1, 1, 0].iter().for_each(|n: &u32| varied.extend(n.to_le_bytes()));
+        varied.extend(b"{\"condition\":{\"name\":\"color\",\"condition\":\"1\"}}\0");
+        std::fs::write(dir.join("materials/a.tex"), varied).unwrap();
+        assert!(uses(&dir, &Default::default())[20]);
+        std::fs::remove_file(dir.join("materials/a.tex")).unwrap();
         std::fs::create_dir_all(dir.join("materials")).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "car.model"}]}"#).unwrap();
         std::fs::write(dir.join("car.model"), r#"{"material": "materials/car.json"}"#).unwrap();

@@ -10,6 +10,7 @@
 //! shows the video without knowing of it. There is no sound.
 
 use crate::fx::{Gpu, Tex};
+use crate::we::Settings;
 use anyhow::{ensure, Context, Result};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -335,14 +336,16 @@ pub struct Films {
     /// The package of the scene, or where it would be.
     package: PathBuf,
     assets: Option<PathBuf>,
+    /// The wallpaper's settings, which say what variant of a video is shown.
+    settings: Settings,
     fps: u32,
     most: (u32, u32),
     all: RefCell<HashMap<String, Film>>,
 }
 
 impl Films {
-    pub fn new(gpu: Rc<Gpu>, package: &Path, assets: Option<PathBuf>, fps: u32, most: (u32, u32)) -> Self {
-        Self { gpu, package: package.to_owned(), assets, fps, most, all: RefCell::default() }
+    pub fn new(gpu: Rc<Gpu>, package: &Path, assets: Option<PathBuf>, settings: Settings, fps: u32, most: (u32, u32)) -> Self {
+        Self { gpu, package: package.to_owned(), assets, settings, fps, most, all: RefCell::default() }
     }
 
     /// The texture a film is shown in, when `data`, the file `name` of the scene, is one.
@@ -367,7 +370,7 @@ impl Films {
     }
 
     fn open(&self, name: &str, data: &[u8]) -> Result<Film> {
-        let (start, len) = crate::tex::video_part(data).context("its file is not understood")?;
+        let (start, len) = crate::tex::video_part_for(data, Some(&self.settings)).context("its file is not understood")?;
         ensure!(start + len <= data.len(), "its file ends too early");
         let mut place = crate::pkg::place(&self.package, name)
             .or_else(|| {
