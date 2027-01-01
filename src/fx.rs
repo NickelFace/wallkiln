@@ -26,6 +26,19 @@ pub struct Gpu {
     pub hdr: std::cell::Cell<bool>,
     /// The program that turns points by bones, and the texture that has the bones, once a model needs them.
     skinner: std::cell::Cell<Option<(glow::Program, glow::Texture)>>,
+    smooth: std::cell::Cell<Option<Smooth>>,
+}
+
+/// Where a target is drawn with several samples a pixel (MSAA) before they go into it.
+#[derive(Clone, Copy)]
+struct Smooth {
+    /// The target it stands for.
+    of: Target,
+    fbo: glow::Framebuffer,
+    /// What is drawn into the target goes here now.
+    on: bool,
+    /// Something was drawn here that the target does not have yet.
+    ahead: bool,
 }
 
 /// Triangles of a model on the GPU.
@@ -76,11 +89,13 @@ pub struct Depth {
     pub mirror: bool,
     /// Only its depth counts (`colorwrite`).
     pub unseen: bool,
+    /// Its opacity says how many samples of a pixel it covers (`alphatocoverage`), where there are several.
+    pub covers: bool,
 }
 
 impl Depth {
     /// For flat pictures: no depth buffer, both sides seen.
-    pub const NONE: Depth = Depth { test: false, write: false, cull: false, mirror: false, unseen: false };
+    pub const NONE: Depth = Depth { test: false, write: false, cull: false, mirror: false, unseen: false, covers: false };
 }
 
 /// Vertex attributes after position (0) and texture coordinates (1).
@@ -126,9 +141,9 @@ pub enum Blend {
 }
 
 impl Blend {
-    /// By the name a material gives it (`blending`). What is solid but for its holes (`alphatocoverage`) has no smooth
-    /// edges here: they are cut at half opacity, as the shaders of Wallpaper Engine do it themselves without several
-    /// samples a pixel.
+    /// By the name a material gives it (`blending`). What is solid but for its holes (`alphatocoverage`) has smooth edges
+    /// only with several samples a pixel (see `Depth::covers`). Otherwise they are cut at half opacity, as the shaders of
+    /// Wallpaper Engine do it themselves.
     pub fn named(name: Option<&str>) -> Blend {
         match name {
             Some("translucent") => Blend::Alpha,
@@ -359,7 +374,14 @@ impl Gpu {
             gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 20, 12);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-            Ok(Self { gl, uniforms: RefCell::default(), quad: vao, hdr: Default::default(), skinner: Default::default() })
+            Ok(Self {
+                gl,
+                uniforms: RefCell::default(),
+                quad: vao,
+                hdr: Default::default(),
+                skinner: Default::default(),
+                smooth: Default::default(),
+            })
         }
     }
 
@@ -764,11 +786,18 @@ void main() {
             if depth.unseen {
                 gl.color_mask(false, false, false, false);
             }
+            let covers = depth.covers && self.is_smooth(target);
+            if covers {
+                gl.enable(glow::SAMPLE_ALPHA_TO_COVERAGE);
+            }
             gl.bind_vertex_array(Some(mesh.vao));
             gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_INT, mesh.from * 4);
             gl.bind_vertex_array(Some(self.quad));
             if depth.unseen {
                 gl.color_mask(true, true, true, true);
+            }
+            if covers {
+                gl.disable(glow::SAMPLE_ALPHA_TO_COVERAGE);
             }
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
@@ -833,6 +862,7 @@ void main() {
 
     /// Give a shader a picture under a name of its own. The first places are those of `draw`.
     pub fn lend(&self, program: glow::Program, name: &str, place: u32, picture: Tex) {
+        self.settle_for(&[picture]);
         // SAFETY: both belong to this context.
         unsafe {
             self.gl.use_program(Some(program));
@@ -861,12 +891,91 @@ void main() {
         Ok(())
     }
 
+    /// So many samples a pixel can have at most.
+    pub fn most_samples(&self) -> u32 {
+        // SAFETY: asks for a number.
+        unsafe { self.gl.get_parameter_i32(glow::MAX_SAMPLES) }.max(0) as u32
+    }
+
+    /// Draw what goes into `target` with so many samples a pixel until `settle`. The target has a depth buffer, and both
+    /// are wiped or drawn over whole before anything else. A failure is told once, and then it is drawn as usual.
+    pub fn smoothen(&self, target: Target, samples: u32) {
+        let made = self.smooth.get().filter(|s| s.of.fbo == target.fbo).map_or_else(|| self.samples_of(target, samples), Ok);
+        match made {
+            Ok(s) => self.smooth.set(Some(Smooth { on: true, ahead: true, ..s })),
+            Err(e) => log::warn!("edges of models stay rough: {e:#}"),
+        }
+    }
+
+    fn samples_of(&self, of: Target, samples: u32) -> Result<Smooth> {
+        let gl = &self.gl;
+        let (w, h) = (of.tex.w as i32, of.tex.h as i32);
+        let color = if self.hdr.get() { glow::RGBA16F } else { glow::RGBA8 };
+        // SAFETY: new objects of this context.
+        unsafe {
+            let fbo = gl.create_framebuffer().map_err(|e| anyhow!(e))?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            for (format, part) in [(color, glow::COLOR_ATTACHMENT0), (glow::DEPTH_COMPONENT24, glow::DEPTH_ATTACHMENT)] {
+                let rb = gl.create_renderbuffer().map_err(|e| anyhow!(e))?;
+                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(rb));
+                gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples as i32, format, w, h);
+                gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, part, glow::RENDERBUFFER, Some(rb));
+            }
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                return Err(anyhow!("no {w}x{h} target with {samples} samples a pixel"));
+            }
+            Ok(Smooth { of, fbo, on: false, ahead: false })
+        }
+    }
+
+    /// Whether what goes into `target` has several samples a pixel now.
+    pub fn is_smooth(&self, target: Target) -> bool {
+        self.smooth.get().is_some_and(|s| s.on && s.of.fbo == target.fbo)
+    }
+
+    /// Where to draw what goes into `target`.
+    fn way_into(&self, target: Target) -> glow::Framebuffer {
+        match self.smooth.get().filter(|s| s.on && s.of.fbo == target.fbo) {
+            Some(s) => {
+                self.smooth.set(Some(Smooth { ahead: true, ..s }));
+                s.fbo
+            }
+            None => target.fbo,
+        }
+    }
+
+    /// One of the textures may be that of the target: bring it up to date.
+    fn settle_for(&self, textures: &[Tex]) {
+        if let Some(s) = self.smooth.get().filter(|s| s.on && s.ahead && textures.iter().any(|t| t.id == s.of.tex.id)) {
+            self.gather(s, glow::COLOR_BUFFER_BIT);
+            self.smooth.set(Some(Smooth { ahead: false, ..s }));
+        }
+    }
+
+    /// Everything with several samples is drawn: put it into the target, which is drawn into as usual from now on.
+    pub fn settle(&self) {
+        if let Some(s) = self.smooth.get().filter(|s| s.on) {
+            self.gather(s, glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            self.smooth.set(Some(Smooth { on: false, ..s }));
+        }
+    }
+
+    fn gather(&self, s: Smooth, what: u32) {
+        let (w, h) = (s.of.tex.w as i32, s.of.tex.h as i32);
+        // SAFETY: both framebuffers belong to this context and are as large and of the same kind.
+        unsafe {
+            self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(s.fbo));
+            self.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(s.of.fbo));
+            self.gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, what, glow::NEAREST);
+        }
+    }
+
     /// Copy how far things are in `from` into a target of `depth_target` as large.
     pub fn copy_depth(&self, from: Target, to: Target) {
         let (w, h) = (to.tex.w as i32, to.tex.h as i32);
         // SAFETY: both framebuffers belong to this context.
         unsafe {
-            self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(from.fbo));
+            self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.way_into(from)));
             self.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(to.fbo));
             self.gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, glow::DEPTH_BUFFER_BIT, glow::NEAREST);
         }
@@ -887,7 +996,7 @@ void main() {
     pub fn clear_depth(&self, target: Target) {
         // SAFETY: the framebuffer belongs to this context.
         unsafe {
-            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.way_into(target)));
             self.gl.depth_mask(true);
             self.gl.clear_depth_f32(1.0);
             self.gl.clear(glow::DEPTH_BUFFER_BIT);
@@ -895,6 +1004,7 @@ void main() {
     }
 
     fn prepare(&self, program: glow::Program, target: Target, textures: &[Tex], blend: Blend) {
+        self.settle_for(textures);
         let gl = &self.gl;
         // SAFETY: every object belongs to this context.
         unsafe {
@@ -906,7 +1016,7 @@ void main() {
                     gl.uniform_1_i32(Some(&loc), i as i32);
                 }
             }
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.way_into(target)));
             gl.viewport(0, 0, target.tex.w as i32, target.tex.h as i32);
             match blend {
                 Blend::Replace => gl.disable(glow::BLEND),
@@ -928,7 +1038,7 @@ void main() {
     pub fn clear(&self, target: Target, c: [f32; 4]) {
         // SAFETY: the framebuffer belongs to this context.
         unsafe {
-            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.way_into(target)));
             self.gl.clear_color(c[0], c[1], c[2], c[3]);
             self.gl.clear(glow::COLOR_BUFFER_BIT);
         }

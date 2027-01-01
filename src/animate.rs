@@ -142,12 +142,22 @@ pub struct Quality {
     pub max_side: f32,
     /// HDR scenes get the wide glow Wallpaper Engine gives them with post-processing on Ultra.
     pub ultra: bool,
+    /// So many samples a pixel where 3D models are drawn (MSAA); 0 for one.
+    pub samples: u32,
 }
 
 impl Quality {
     pub fn from_config() -> Quality {
         let cfg = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
-        Quality { fps: if cfg.render_fps >= 60 { 60 } else { 30 }, max_side: cfg.render_size.clamp(640, 3840) as f32, ultra: cfg.hdr_glow }
+        Quality {
+            fps: if cfg.render_fps >= 60 { 60 } else { 30 },
+            max_side: cfg.render_size.clamp(640, 3840) as f32,
+            ultra: cfg.hdr_glow,
+            samples: match cfg.smooth_edges {
+                n @ (2 | 4 | 8) => n,
+                _ => 0,
+            },
+        }
     }
 }
 
@@ -1772,6 +1782,14 @@ impl Loader {
             let own = if frag.contains("vec3 ComputePBRLightShadow(") { "" } else { "#define WALLKILN_OWN\n" };
             [light::SHADOWS, own, light::LIGHTING].concat()
         };
+        // What is less than half opaque is not there, unless a pixel has several samples to leave out.
+        let frag = if combos.get("NATIVEBLENDPREP") == Some(&2) {
+            let least =
+                |f: &str, alpha: &str| f.replace(&format!("if ({alpha} < 0.5) discard;"), &format!("if ({alpha} < we_least) discard;"));
+            format!("uniform float we_least;\n{}", least(&least(&frag, "alpha"), "gl_FragColor.a"))
+        } else {
+            frag
+        };
         let program = self.gpu.program(&format!("{head}{vert}"), &format!("{head}{lamps}{frag}")).or_else(|strict| {
             let lamps = |src: &str| if src.contains("gl_FragColor") { lamps.clone() } else { String::new() };
             let lenient = |src: &str| format!("{head}{}{LENIENT}{}", lamps(src), arguments_converted(&samplers_first(&converted(src))));
@@ -1932,6 +1950,7 @@ impl Loader {
             cull: def["cullmode"] != "nocull",
             mirror: false,
             unseen: def["colorwrite"] == "disabled",
+            covers: holes,
         };
         let shells = pass.combos.get("INSTANCECOUNT").map_or(1, |n| (*n).clamp(2, 64) as usize);
         let l = mesh.layout;
@@ -2555,6 +2574,8 @@ struct Renderer {
     shades: Option<Shades>,
     /// What costs more: softer shadows, dark corners.
     ultra: bool,
+    /// So many samples a pixel once there are models, 0 for one.
+    samples: u32,
     /// Objects that follow a path, and how they were turned before.
     followers: Vec<(i64, [f32; 3])>,
     /// The picture of a layer that lamps throw in this frame.
@@ -3672,6 +3693,9 @@ impl Renderer {
                 let both: Vec<f32> = own.iter().zip(l.rgb).map(|(a, b)| a * b).collect();
                 gpu.set(program, "g_TintColor", &both);
             }
+            if p.depth.covers {
+                gpu.set(program, "we_least", &[if gpu.is_smooth(target) { 1.0 / 255.0 } else { 0.5 }]);
+            }
             for shell in 0..p.shells {
                 if p.shells > 1 {
                     gpu.set(program, "we_Instance", &[shell as f32]);
@@ -3828,6 +3852,10 @@ impl Renderer {
         self.stage.loader.films.show(time, !self.stage.live);
         self.swing.set(self.shake.map_or([0.0; 2], |s| s.at(time, self.shake_period)));
         self.prepare_light(time);
+        // Flat pictures have smooth edges of their own.
+        if self.samples > 0 && self.camera.is_some() && self.models().next().is_some() {
+            gpu.smoothen(self.canvas, self.samples);
+        }
         match self.kept {
             Some(kept) => gpu.draw(self.same, self.canvas, &[kept.tex], Blend::Replace),
             None => gpu.clear(self.canvas, self.background),
@@ -3985,6 +4013,7 @@ impl Renderer {
                 _ => {}
             }
         }
+        gpu.settle();
         if let Some(kept) = self.kept {
             gpu.draw(self.same, kept, &[self.canvas.tex], Blend::Replace);
         }
@@ -5230,11 +5259,20 @@ impl Stage {
         // In a 3D scene its scale does not say how large it is seen.
         let zoom = if self.deep { 1.0 } else { self.k * scale.scale_x.abs().max(scale.scale_y.abs()) };
         let zoom = zoom.clamp(if w.worked { 1.0 } else { 0.01 }, 4.0);
-        let Some(text::Drawn { mut picture, size, letters, coloured }) = text::draw(&w.style, &fonts, zoom, w.room()) else { return Ok(None) };
+        let Some(text::Drawn { mut picture, size, letters, coloured }) = text::draw(&w.style, &fonts, zoom, w.room()) else {
+            return Ok(None);
+        };
         let painted = coloured.is_some() || !w.looks.is_plain();
         if painted {
             let zoom = picture.width() as f32 / size[0].max(1.0);
-            text::dress(&mut picture, coloured.as_ref(), &w.looks, w.color, w.style.points * text::PIXELS_PER_POINT * zoom, w.extra() * zoom);
+            text::dress(
+                &mut picture,
+                coloured.as_ref(),
+                &w.looks,
+                w.color,
+                w.style.points * text::PIXELS_PER_POINT * zoom,
+                w.extra() * zoom,
+            );
         }
         if w.worked {
             for p in picture.pixels_mut() {
@@ -5964,6 +6002,7 @@ void main() {
     let bloom = Bloom::of(&gpu, &root["general"], canvas)?;
     let colours = grade.map(|g| Colours::of(&gpu, g, canvas)).transpose()?;
     let ultra = quality.ultra;
+    let samples = quality.samples.min(gpu.most_samples());
     let mut built = Built {
         renderer: Renderer {
             stage,
@@ -6006,6 +6045,7 @@ void main() {
             cookies,
             shades: None,
             ultra: false,
+            samples,
             followers,
             thrown: Default::default(),
             kept: None,
@@ -7051,9 +7091,10 @@ pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
 /// A short name for what else changes the picture of a scene: its settings,
 /// and whether Wallpaper Engine's own assets were found.
 fn settings_key(settings: &crate::we::Settings, quality: Quality) -> String {
-    let text =
-        format!("{}{}{}x{}", serde_json::Value::Object(settings.values().clone()), assets_dir().is_some(), quality.fps, quality.max_side)
-            + if quality.ultra { "ultra" } else { "" };
+    let text = format!("{}{}{}x{}", serde_json::Value::Object(settings.values().clone()), assets_dir().is_some(), quality.fps, quality.max_side)
+            + if quality.ultra { "ultra" } else { "" }
+            // Videos made without it keep their names.
+            + &if quality.samples > 0 { format!("x{}", quality.samples) } else { String::new() };
     // FNV-1a: the same on every build, unlike the standard library's hasher.
     let hash = text.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
     format!("{hash:08x}")
@@ -7381,7 +7422,34 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 26] {
         models || has_new_materials(&files, &root),
         has_new_parts(&files, &root),
         models || has_swept(&files, &root),
+        has_new_letters(&files, &root),
     ]
+}
+
+/// Whether there is something of `LETTERS_VERSION` in a scene. Any text may stand a little otherwise.
+fn has_new_letters(files: &Files, root: &Value) -> bool {
+    let mended = |(name, frag): (&String, &Vec<u8>)| {
+        let Some(bare) = name.strip_prefix("shaders/").and_then(|n| n.strip_suffix(".frag")) else { return false };
+        let Some(vert) = files.get(&format!("shaders/{bare}.vert")) else { return false };
+        let (vert, frag) = (String::from_utf8_lossy(&vert), String::from_utf8_lossy(frag));
+        let (v, f) = varyings_agreed(&vert, &frag);
+        v != *vert || !f.lines().eq(frag.lines())
+    };
+    files.pkg.iter().any(mended)
+        || root["objects"].as_array().into_iter().flatten().any(|o| {
+            let colored = &o["instanceoverride"]["colorn"];
+            let puppet = || files.get(files.json(o["image"].as_str()?)?["puppet"].as_str()?);
+            !o["text"].is_null()
+                || !colored.is_null() && has_own_colors(files, &o["particle"], 0)
+                || puppet().is_some_and(|d| Puppet::read(&d).is_ok_and(|p| p.still))
+        })
+}
+
+/// Whether particles, or those that come out of them, have colours other than white.
+fn has_own_colors(files: &Files, name: &Value, depth: u32) -> bool {
+    let Some(system) = name.as_str().filter(|_| depth < 8).and_then(|n| files.json(n)) else { return false };
+    crate::particles::middle_color(&system).is_some_and(|m| m != [0.0, 0.0, 1.0])
+        || system["children"].as_array().into_iter().flatten().any(|c| has_own_colors(files, &c["name"], depth + 1))
 }
 
 /// Whether there is something of `SWEEP_VERSION` in a scene, models apart. Its own shaders may be any of those that did
@@ -7422,36 +7490,9 @@ fn has_swept(files: &Files, root: &Value) -> bool {
                 || is("castvolumetrics")
                 || is("pathalign")
                 // Beyond Latin.
-        has_new_letters(&files, &root),
                 || plain(&o["text"]).as_str().is_some_and(|t| t.chars().any(|c| c > '\u{24f}'))
                 || o["effects"].as_array().is_some_and(|e| !e.is_empty()) && stretched() == Some(true)
         })
-/// Whether there is something of `LETTERS_VERSION` in a scene. Any text may stand a little otherwise.
-fn has_new_letters(files: &Files, root: &Value) -> bool {
-    let mended = |(name, frag): (&String, &Vec<u8>)| {
-        let Some(bare) = name.strip_prefix("shaders/").and_then(|n| n.strip_suffix(".frag")) else { return false };
-        let Some(vert) = files.get(&format!("shaders/{bare}.vert")) else { return false };
-        let (vert, frag) = (String::from_utf8_lossy(&vert), String::from_utf8_lossy(frag));
-        let (v, f) = varyings_agreed(&vert, &frag);
-        v != *vert || !f.lines().eq(frag.lines())
-    };
-    files.pkg.iter().any(mended)
-        || root["objects"].as_array().into_iter().flatten().any(|o| {
-            let colored = &o["instanceoverride"]["colorn"];
-            let puppet = || files.get(files.json(o["image"].as_str()?)?["puppet"].as_str()?);
-            !o["text"].is_null()
-                || !colored.is_null() && has_own_colors(files, &o["particle"], 0)
-                || puppet().is_some_and(|d| Puppet::read(&d).is_ok_and(|p| p.still))
-        })
-}
-
-/// Whether particles, or those that come out of them, have colours other than white.
-fn has_own_colors(files: &Files, name: &Value, depth: u32) -> bool {
-    let Some(system) = name.as_str().filter(|_| depth < 8).and_then(|n| files.json(n)) else { return false };
-    crate::particles::middle_color(&system).is_some_and(|m| m != [0.0, 0.0, 1.0])
-        || system["children"].as_array().into_iter().flatten().any(|c| has_own_colors(files, &c["name"], depth + 1))
-}
-
 }
 
 /// Whether bones move something in a scene that they did not move before `BONES_VERSION`.
@@ -7595,6 +7636,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     if swept {
         version = version.max(SWEEP_VERSION);
     }
+    if letters {
+        version = version.max(LETTERS_VERSION);
+    }
     if calls_of_31 {
         version = version.max(SCRIPT_CALLS_VERSION);
     }
@@ -7636,9 +7680,6 @@ pub fn prepare(folder: &Path) -> Result<Option<PathBuf>> {
     let (out, old) = video_paths(folder)?;
     video_cache::remove_leftovers(&dir);
     if !out.exists() && !video_cache::take_over(&old, &out) {
-    if letters {
-        version = version.max(LETTERS_VERSION);
-    }
         println!("rendering {SECONDS} s of video, this takes a while…");
         let Some(report) = render(folder, &out, SECONDS)? else { return Ok(None) };
         println!("effects: {}, skipped: {}", report.effects, report.skipped.len());
@@ -7903,6 +7944,7 @@ mod tests {
 
     #[test]
     fn both_shaders_agree_on_varyings() {
+        use super::varyings_agreed;
         let vert = "varying vec4 v_A;\nvarying vec4 v_B;\nvarying vec4 v_C;\nvoid main() {}";
         let frag = "varying vec2 v_A;\nvarying vec4 v_B.xy; // size\nvarying vec2 v_C;\nvoid main() { v_A.zw; v_B.xy; v_C.xy; xv_C.zw; }";
         let (same, got) = varyings_agreed(vert, frag);
@@ -7977,7 +8019,6 @@ mod tests {
         assert_eq!(uses(&dir, &Default::default()), only(&[0, 22, 24]));
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
         for (general, object, new) in [
-        use super::varyings_agreed;
             ("{}", r#"{"path": {"points": [{"position": "0 0"}]}}"#, false),
             ("{}", r#"{"path": {"points": [{"position": {"animation": {}, "value": "0 0"}}]}}"#, true),
             ("{}", r#"{"pathdeform": true}"#, true),
@@ -8064,7 +8105,7 @@ mod tests {
 
     #[test]
     fn other_settings_give_another_video() {
-        let q = super::Quality { fps: 30, max_side: 1920.0, ultra: false };
+        let q = super::Quality { fps: 30, max_side: 1920.0, ultra: false, samples: 0 };
         let of = |v: serde_json::Value| super::settings_key(&crate::we::Settings::from_project(&v), q);
         let zoom = |z: f64| serde_json::json!({"general": {"properties": {"zoom": {"value": z}}}});
         assert_eq!(of(zoom(1.0)), of(zoom(1.0)));
@@ -8073,6 +8114,7 @@ mod tests {
         let smooth = super::Quality { fps: 60, ..q };
         let key = |q| super::settings_key(&crate::we::Settings::from_project(&serde_json::json!({})), q);
         assert_ne!(key(q), key(super::Quality { ultra: true, ..q }));
+        assert_ne!(key(q), key(super::Quality { samples: 4, ..q }));
         assert_ne!(of(zoom(1.0)), super::settings_key(&crate::we::Settings::from_project(&zoom(1.0)), smooth));
     }
 
@@ -8306,6 +8348,39 @@ mod tests {
     }
 
     #[test]
+    fn new_letters_and_colours_make_a_new_video() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-letters-{}", std::process::id()));
+        for d in ["particles", "shaders"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("project.json"), r#"{"file": "scene.json", "type": "scene"}"#).unwrap();
+        let of = |object: &str| {
+            std::fs::write(dir.join("scene.json"), format!(r#"{{"general": {{}}, "objects": [{{"id": 1, {object}}}]}}"#)).unwrap();
+            uses(&dir, &Default::default())[25]
+        };
+        let grains = |color: &str| {
+            let step = format!(r#"{{"initializer": [{{"name": "colorrandom", "min": "{color}", "max": "{color}"}}]}}"#);
+            std::fs::write(dir.join("particles/a.json"), step).unwrap();
+        };
+        let plain = r#""particle": "particles/a.json""#;
+        let chosen = r#""particle": "particles/a.json", "instanceoverride": {"colorn": "1 0 0"}"#;
+        grains("255 255 255");
+        assert!(!of(plain) && !of(chosen) && of(r#""text": "12:34""#));
+        grains("0 0 255");
+        assert!(!of(plain) && of(chosen));
+        let shaders = |ours: &str| {
+            std::fs::write(dir.join("shaders/a.vert"), "varying vec4 v;\nvoid main() { v = vec4(1.0); }\n").unwrap();
+            std::fs::write(dir.join("shaders/a.frag"), format!("varying {ours} v;\r\nvoid main() {{ gl_FragColor = vec4(v.z); }}\r\n"))
+                .unwrap();
+        };
+        shaders("vec4");
+        assert!(!of(plain));
+        shaders("vec2");
+        assert!(of(plain));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn new_materials_make_a_new_video() {
         let dir = std::env::temp_dir().join(format!("wallkiln-materials-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("materials")).unwrap();
@@ -8339,36 +8414,3 @@ mod tests {
         assert_eq!(at(1.0, 1.0), [120.0, 40.0, 7.0]);
     }
 }
-    #[test]
-    fn new_letters_and_colours_make_a_new_video() {
-        let dir = std::env::temp_dir().join(format!("wallkiln-letters-{}", std::process::id()));
-        for d in ["particles", "shaders"] {
-            std::fs::create_dir_all(dir.join(d)).unwrap();
-        }
-        std::fs::write(dir.join("project.json"), r#"{"file": "scene.json", "type": "scene"}"#).unwrap();
-        let of = |object: &str| {
-            std::fs::write(dir.join("scene.json"), format!(r#"{{"general": {{}}, "objects": [{{"id": 1, {object}}}]}}"#)).unwrap();
-            uses(&dir, &Default::default())[25]
-        };
-        let grains = |color: &str| {
-            let step = format!(r#"{{"initializer": [{{"name": "colorrandom", "min": "{color}", "max": "{color}"}}]}}"#);
-            std::fs::write(dir.join("particles/a.json"), step).unwrap();
-        };
-        let plain = r#""particle": "particles/a.json""#;
-        let chosen = r#""particle": "particles/a.json", "instanceoverride": {"colorn": "1 0 0"}"#;
-        grains("255 255 255");
-        assert!(!of(plain) && !of(chosen) && of(r#""text": "12:34""#));
-        grains("0 0 255");
-        assert!(!of(plain) && of(chosen));
-        let shaders = |ours: &str| {
-            std::fs::write(dir.join("shaders/a.vert"), "varying vec4 v;\nvoid main() { v = vec4(1.0); }\n").unwrap();
-            std::fs::write(dir.join("shaders/a.frag"), format!("varying {ours} v;\r\nvoid main() {{ gl_FragColor = vec4(v.z); }}\r\n"))
-                .unwrap();
-        };
-        shaders("vec4");
-        assert!(!of(plain));
-        shaders("vec2");
-        assert!(of(plain));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-

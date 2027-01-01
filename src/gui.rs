@@ -100,6 +100,7 @@ struct GuiSettings {
     frame_limit: u32,
     /// HDR scenes glow as with post-processing on Ultra.
     hdr_glow: bool,
+    smooth_edges: u32,
     /// How many gigabytes rendered scenes may take.
     video_cache_gb: u32,
     /// Code of the language (`i18n::LANGUAGES`); empty takes the settings file's.
@@ -134,6 +135,7 @@ impl Default for GuiSettings {
             frame_limit: 0,
             render_size: 1920,
             hdr_glow: false,
+            smooth_edges: 0,
             video_cache_gb: 2,
             language: String::new(),
             playlist_minutes: 0,
@@ -2068,6 +2070,17 @@ impl WallkilnApp {
                     ui.checkbox(&mut self.state.settings.hdr_glow, "");
                     ui.end_row();
 
+                    ui.label(t!("Smooth edges in 3D scenes:")).on_hover_text(t!(
+                        "MSAA: edges of 3D models are drawn with several samples a pixel. Needs more from the graphics card and more of its memory"
+                    ));
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.state.settings.smooth_edges, 0, t!("Off"));
+                        for samples in [2, 4, 8] {
+                            ui.selectable_value(&mut self.state.settings.smooth_edges, samples, format!("{samples}×"));
+                        }
+                    });
+                    ui.end_row();
+
                     self.draw_storage_rows(ui);
 
                     ui.label(t!("Keep rendered scenes:"))
@@ -2856,6 +2869,7 @@ fn load_gui_state() -> GuiState {
         state.settings.screensaver_minutes = cfg.screensaver_minutes;
         state.settings.lights = cfg.lights;
         state.settings.hdr_glow = cfg.hdr_glow;
+        state.settings.smooth_edges = cfg.smooth_edges;
     }
     state.settings.frame_limit = crate::showing::Showing::shared().fps;
     state
@@ -2904,10 +2918,14 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
     let cfg_path = crate::config::Config::system_path();
     if let Ok(mut cfg) = crate::config::Config::load(&cfg_path) {
         let changed = cfg.sound != settings.sound || cfg.sound_output != settings.sound_output;
-        let quality = cfg.render_fps != settings.render_fps || cfg.render_size != settings.render_size || cfg.hdr_glow != settings.hdr_glow;
+        let quality = cfg.render_fps != settings.render_fps
+            || cfg.render_size != settings.render_size
+            || cfg.hdr_glow != settings.hdr_glow
+            || cfg.smooth_edges != settings.smooth_edges;
         cfg.render_fps = settings.render_fps;
         cfg.render_size = settings.render_size;
         cfg.hdr_glow = settings.hdr_glow;
+        cfg.smooth_edges = settings.smooth_edges;
         cfg.video_cache_gb = settings.video_cache_gb;
         cfg.playlist.minutes = settings.playlist_minutes;
         cfg.playlist.shuffle = settings.playlist_shuffle;
