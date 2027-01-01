@@ -402,7 +402,7 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
             let paths = crate::animate::camera_paths(&files, o);
             paths.len() > 1 || paths.iter().any(|p| p.to_string().contains("timeofday"))
         });
-    let reacts = !sound.is_empty() || !mouse.is_empty() || !scripts.is_empty() || tours;
+    let reacts = !sound.is_empty() || !mouse.is_empty() || !scripts.is_empty() || tours || crate::script::follows_the_day(&root);
     let mut gaps = Vec::new();
     let mut line = |what: &str, names: BTreeSet<String>| {
         if !names.is_empty() {

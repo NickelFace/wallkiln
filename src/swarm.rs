@@ -33,27 +33,28 @@ impl Flock {
         }
     }
 
-    /// The push on each of `all` (number, then place and velocity).
-    pub fn pushes(&self, all: &[(i64, [f32; 6])], out: &mut HashMap<i64, [f32; 2]>) {
+    /// The push on each of `all` (number, then place and velocity). In a flat scene nothing has a depth.
+    pub fn pushes(&self, all: &[(i64, [f32; 6])], out: &mut HashMap<i64, Vec3>) {
         out.clear();
-        let cell = |p: &[f32; 6]| ((p[0] / self.sees).floor() as i64, (p[1] / self.sees).floor() as i64);
-        let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-        for (i, (_, p)) in all.iter().enumerate().filter(|(_, a)| a.1[0].is_finite() && a.1[1].is_finite()) {
+        let cell = |p: &[f32; 6]| [0, 1, 2].map(|k| (p[k] / self.sees).floor() as i64);
+        let mut cells: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+        for (i, (_, p)) in all.iter().enumerate().filter(|(_, a)| a.1[..3].iter().all(|x| x.is_finite())) {
             cells.entry(cell(p)).or_default().push(i);
         }
         for (i, (n, me)) in all.iter().enumerate() {
-            let (cx, cy) = cell(me);
-            let (mut count, mut middle, mut speed, mut away) = (0.0f32, [0.0f32; 2], [0.0f32; 2], [0.0f32; 2]);
-            for key in (-1..=1).flat_map(|x| (-1..=1).map(move |y| (cx.saturating_add(x), cy.saturating_add(y)))) {
+            let here = cell(me);
+            let (mut count, mut middle, mut speed, mut away) = (0.0f32, [0.0f32; 3], [0.0f32; 3], [0.0f32; 3]);
+            for n in 0..27 {
+                let key = [here[0].saturating_add(n / 9 - 1), here[1].saturating_add(n / 3 % 3 - 1), here[2].saturating_add(n % 3 - 1)];
                 for &j in cells.get(&key).into_iter().flatten().filter(|j| **j != i) {
                     let p = &all[j].1;
-                    let d = [me[0] - p[0], me[1] - p[1]];
-                    let far = d[0].hypot(d[1]);
+                    let d = [me[0] - p[0], me[1] - p[1], me[2] - p[2]];
+                    let far = d[0].hypot(d[1]).hypot(d[2]);
                     if far > self.sees {
                         continue;
                     }
                     count += 1.0;
-                    for k in 0..2 {
+                    for k in 0..3 {
                         middle[k] += p[k];
                         speed[k] += p[k + 3];
                         away[k] += if far < self.near { d[k] } else { 0.0 };
@@ -63,12 +64,12 @@ impl Flock {
             if count == 0.0 {
                 continue;
             }
-            let mut push: [f32; 2] = std::array::from_fn(|k| {
+            let mut push: Vec3 = std::array::from_fn(|k| {
                 (middle[k] / count - me[k]) * self.together + (speed[k] / count - me[k + 3]) * self.along + away[k] * self.apart
             });
             // One that is as fast as it may be is only turned.
-            let fast = me[3].hypot(me[4]);
-            let on = push[0] * me[3] + push[1] * me[4];
+            let fast = me[3].hypot(me[4]).hypot(me[5]);
+            let on = push[0] * me[3] + push[1] * me[4] + push[2] * me[5];
             if fast > self.fastest && on > 0.0 {
                 push = std::array::from_fn(|k| push[k] - me[k + 3] * on / (fast * fast));
             }
@@ -229,7 +230,7 @@ pub struct Spots {
     /// Size of one of its points.
     point: [f32; 2],
     /// The picture in the system's units: its top left corner, its way across and its way down.
-    pub lies: [[f32; 2]; 3],
+    pub lies: [Vec3; 3],
     tint: Vec3,
 }
 
@@ -238,7 +239,7 @@ pub type Spot = (Vec3, Vec3);
 
 impl Spots {
     /// `rgba` of `w` by `h` points, the top row first. `tint`: the colour the layer itself is drawn with.
-    pub fn new(rgba: &[u8], w: usize, h: usize, lies: [[f32; 2]; 3], tint: Vec3) -> Self {
+    pub fn new(rgba: &[u8], w: usize, h: usize, lies: [Vec3; 3], tint: Vec3) -> Self {
         let mut sum = 0.0;
         let seen = rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > 8);
         let places = seen
@@ -257,7 +258,7 @@ impl Spots {
         let [u, v] = [0, 1].map(|k| self.places[i].0[k] + r[k + 1] * self.point[k]);
         let [from, across, down] = self.lies;
         Some((
-            [from[0] + across[0] * u + down[0] * v, from[1] + across[1] * u + down[1] * v, 0.0],
+            [0, 1, 2].map(|k| from[k] + across[k] * u + down[k] * v),
             std::array::from_fn(|k| self.places[i].2[k] as f32 / 255.0 * self.tint[k]),
         ))
     }
@@ -274,9 +275,13 @@ mod tests {
         let at = |n: i64, x: f32| (n, [x, 0.0, 0.0, 0.0, 0.0, 0.0]);
         let mut out = HashMap::new();
         flock.pushes(&[at(1, 0.0), at(2, 40.0), at(3, 200.0)], &mut out);
-        assert_eq!((out[&1], out[&2], out.get(&3)), ([80.0, 0.0], [-80.0, 0.0], None));
+        assert_eq!((out[&1], out[&2], out.get(&3)), ([80.0, 0.0, 0.0], [-80.0, 0.0, 0.0], None));
         flock.pushes(&[at(1, -1.0), at(2, 4.0)], &mut out);
         assert!(out[&1][0] < 0.0 && out[&2][0] > 0.0, "{out:?}");
+        // In a 3D scene also towards the viewer and away from them.
+        let deep = |n: i64, z: f32| (n, [0.0, 0.0, z, 0.0, 0.0, 0.0]);
+        flock.pushes(&[deep(1, 0.0), deep(2, 40.0), deep(3, 200.0)], &mut out);
+        assert_eq!((out[&1], out[&2], out.get(&3)), ([0.0, 0.0, 80.0], [0.0, 0.0, -80.0], None));
     }
 
     #[test]
@@ -304,8 +309,8 @@ mod tests {
         // Only the lower right point of four is there, and it is blue.
         let mut rgba = [0u8; 16];
         (rgba[14], rgba[15]) = (255, 255);
-        let spots = Spots::new(&rgba, 2, 2, [[-10.0, 10.0], [20.0, 0.0], [0.0, -20.0]], [1.0, 1.0, 0.5]);
-        assert_eq!(spots.pick([0.7, 0.5, 0.5]), Some(([5.0, -5.0, 0.0], [0.0, 0.0, 0.5])));
-        assert_eq!(Spots::new(&[0; 16], 2, 2, [[0.0; 2]; 3], [1.0; 3]).pick([0.5; 3]), None);
+        let spots = Spots::new(&rgba, 2, 2, [[-10.0, 10.0, 4.0], [20.0, 0.0, 0.0], [0.0, -20.0, 8.0]], [1.0, 1.0, 0.5]);
+        assert_eq!(spots.pick([0.7, 0.5, 0.5]), Some(([5.0, -5.0, 10.0], [0.0, 0.0, 0.5])));
+        assert_eq!(Spots::new(&[0; 16], 2, 2, [[0.0; 3]; 3], [1.0; 3]).pick([0.5; 3]), None);
     }
 }

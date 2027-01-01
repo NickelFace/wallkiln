@@ -371,7 +371,24 @@ const SCENE: &[&str] = &[
     "cameraparallaxamount",
     "cameraparallaxdelay",
     "cameraparallaxmouseinfluence",
+    "gravitydirection",
+    "gravitystrength",
+    "windenabled",
+    "winddirection",
+    "windstrength",
 ];
+/// What the swinging bones of puppets feel. Scripts could not change it before `DEPTH_VERSION` of the videos.
+const AIR: &[&str] = &["gravitydirection", "gravitystrength", "windenabled", "winddirection", "windstrength"];
+/// Whether scripts or animations change the wind or the gravity of the scene.
+pub fn changes_air(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    crate::support::find_scripts(root, &mut scripts);
+    AIR.iter().any(|k| has_scripts(&root["general"][*k]) || has_animations(&root["general"][*k]))
+        || scripts.iter().any(|s| {
+            let code = without_comments(s);
+            AIR.iter().any(|n| code.contains(&format!(".{n}")))
+        })
+}
 /// Whether scripts or animations change the scene's own settings: they sit on a setting of
 /// `general`, or a script of a layer names one.
 pub fn changes_scene(root: &Value) -> bool {
@@ -425,6 +442,43 @@ pub fn has_new_animations(v: &Value) -> bool {
                 || o.values().any(has_new_animations)
         }
         Value::Array(a) => a.iter().any(has_new_animations),
+        _ => false,
+    }
+}
+
+/// Whether an animation in `v` goes by a clock of the whole scene or by the time of day, has a speed
+/// or tells scripts of events: none of it was done before `DEPTH_VERSION` of the videos.
+pub fn has_clocks(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => {
+            let options = &v["options"];
+            o.get("globalanimation").is_some_and(|g| !g.is_null())
+                || options["mode"] == "timeofday"
+                || options["rate"].as_f64().is_some_and(|r| r != 1.0)
+                || options["events"].as_array().is_some_and(|e| !e.is_empty())
+                || o.values().any(has_clocks)
+        }
+        Value::Array(a) => a.iter().any(has_clocks),
+        _ => false,
+    }
+}
+
+/// Whether scripts look for animations by their names on layers, which they found only among the
+/// scene's own settings before `DEPTH_VERSION` of the videos.
+pub fn finds_animations(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    crate::support::find_scripts(root, &mut scripts);
+    scripts.iter().any(|s| {
+        let code = without_comments(s);
+        ["thisScene", "thisLayer", ")"].iter().any(|of| code.contains(&format!("{of}.getAnimation(")))
+    })
+}
+
+/// Whether something in `v` changes with the time of day, which no video can show.
+pub fn follows_the_day(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => v["options"]["mode"] == "timeofday" || o.values().any(follows_the_day),
+        Value::Array(a) => a.iter().any(follows_the_day),
         _ => false,
     }
 }
@@ -1128,9 +1182,153 @@ mod tests {
         assert!(s.frame(&at(7.0)).is_empty());
     }
 
+    /// Two layers go by one clock, and the second one's script says what it hears.
+    fn shared_scene(options: Value, script: &str) -> Value {
+        let keys = json!([{"frame": 0, "value": 0.0}, {"frame": 10, "value": 1.0}]);
+        let own = |events: Value| json!({"c0": keys, "options": {"fps": 99, "length": 99, "events": events}, "scope": "global", "globalanimation": 5});
+        let heard = format!(
+            "let said = ''; export function animationEvent(e, v) {{ said += e.name + e.frame + (e instanceof AnimationEvent) + ';'; thisLayer.text = said; }} {script}"
+        );
+        let mut h = host(json!([
+            {"id": 1, "name": "one", "alpha": {"animation": own(json!([])), "value": 0.5}},
+            {"id": 2, "name": "two", "text": {"script": heard, "value": ""},
+                "alpha": {"animation": own(json!([{"name": "b", "frame": 10}, {"name": "a", "frame": 5}])), "value": 0.5}}]));
+        h["globalanimations"] = json!([{"id": 5, "options": options}]);
+        h
+    }
+
+    fn alphas(out: &[Change]) -> Vec<(i64, f64)> {
+        let round = |v: &Value| (v.as_f64().unwrap() * 1000.0).round() / 1000.0;
+        out.iter().filter_map(|c| if let Change::Layer(id, n, v) = c { (n == "alpha").then(|| (*id, round(v))) } else { None }).collect()
+    }
+
+    fn said(out: &[Change]) -> Option<&str> {
+        out.iter().rev().find_map(|c| if let Change::Layer(2, n, v) = c { (n == "text").then(|| v.as_str().unwrap()) } else { None })
+    }
+
+    #[test]
+    fn animations_share_a_clock_and_tell_of_events() {
+        let options = json!({"fps": 10, "length": 10, "mode": "loop", "name": "pulse", "rate": 2});
+        let script = "export function update() { const a = thisScene.getLayer('one').getAnimation('alpha'), t = engine.runtime;
+            if (t === 3) { a.pause(); a.setFrame(5); a.rate = 9; }
+            if (t === 4) thisLayer.text = [a.name, a.rate, a.fps, a.isPlaying(), thisScene.getAnimation('pulse') !== null, thisLayer.getAnimation('none')].join(); }";
+        let h = shared_scene(options, script);
+        assert!(has_clocks(&h) && !follows_the_day(&h));
+        let (s, _) = Scripts::start(&h).unwrap();
+        let step = |dt: f32, time: f32| s.frame(&Input { dt, time, ..at(time) });
+        // Twice as fast as the keys say.
+        let out = step(0.25, 0.25);
+        assert_eq!(alphas(&out), [(1, 0.5), (2, 0.5)]);
+        assert_eq!(said(&out), Some("a5true;"));
+        // Both events of one step come in their order.
+        let out = step(0.5, 0.75);
+        assert_eq!(said(&out), Some("a5true;b10true;a5true;"));
+        // One of them is stopped, and so is the other; what was skipped is not told.
+        let out = step(0.1, 3.0);
+        assert_eq!(alphas(&out)[2..], [(1, 0.5), (2, 0.5)]);
+        assert_eq!(said(&out), None);
+        let out = step(0.5, 4.0);
+        assert!(alphas(&out).is_empty());
+        assert_eq!(said(&out), Some("pulse,2,10,false,true,"));
+    }
+
+    #[test]
+    fn events_come_once_in_every_mode() {
+        let count = |mode: &str, script: &str| {
+            let (s, _) = Scripts::start(&shared_scene(json!({"fps": 10, "length": 10, "mode": mode}), script)).unwrap();
+            let mut last = String::new();
+            for i in 1..=34 {
+                let out = s.frame(&Input { dt: 0.0625, time: i as f32 / 16.0, ..at(0.0) });
+                last = said(&out).unwrap_or(&last).to_owned();
+            }
+            last.replace("true", "")
+        };
+        assert_eq!(count("loop", ""), "a5;b10;a5;b10;");
+        assert_eq!(count("mirror", ""), "a5;b10;a5;");
+        assert_eq!(count("single", ""), "a5;b10;");
+    }
+
+    #[test]
+    fn what_an_event_gives_back_is_the_new_value() {
+        let keys = json!([{"frame": 0, "value": 1}, {"frame": 10, "value": 1}]);
+        let script = "export function animationEvent(e, v) { return e.name === 'start' ? v + '!' : v; }";
+        let h = host(json!([{"id": 1, "text": {"script": script, "value": "x"},
+            "alpha": {"animation": {"c0": keys, "options": {"fps": 10, "length": 10, "events": [{"name": "start", "frame": 0}]}}, "value": 1}}]));
+        let (s, _) = Scripts::start(&h).unwrap();
+        // The frame it starts from counts too.
+        let texts = |out: Vec<Change>| out.into_iter().filter(|c| matches!(c, Change::Layer(1, n, _) if n == "text")).collect::<Vec<_>>();
+        assert_eq!(texts(s.frame(&Input { dt: 0.1, ..at(0.1) })), [Change::Layer(1, "text".into(), json!("x!"))]);
+        assert!(texts(s.frame(&Input { dt: 0.1, ..at(0.2) })).is_empty());
+    }
+
+    #[test]
+    fn an_animation_may_last_a_day() {
+        let keys = json!([{"frame": 0, "value": 0}, {"frame": 24, "value": 24}]);
+        let daily = json!({"c0": keys, "options": {"fps": 30, "length": 24, "mode": "timeofday"}});
+        let script = "export function update() { return [engine.timeOfDay, thisLayer.getAnimation('alpha').getFrame() / 24].join(); }";
+        let mut h = host(json!([{"id": 1, "alpha": {"animation": daily, "value": 0}, "text": {"script": script, "value": ""}}]));
+        h["clock"] = json!(1_700_000_000_000i64);
+        assert!(follows_the_day(&h));
+        let (s, _) = Scripts::start(&h).unwrap();
+        let day = |t: f32| {
+            let out = s.frame(&at(t));
+            let text = out.iter().find_map(|c| {
+                if let Change::Layer(1, n, v) = c {
+                    (n == "text").then(|| v.as_str().unwrap().to_owned())
+                } else {
+                    None
+                }
+            });
+            let parts: Vec<f64> = text.unwrap().split(',').map(|n| n.parse().unwrap()).collect();
+            assert!((parts[0] - parts[1]).abs() < 1e-6, "{parts:?}");
+            parts[0]
+        };
+        // Six hours later a quarter of it has gone by.
+        let gone = day(21600.0) - day(0.0);
+        assert!((gone.rem_euclid(1.0) - 0.25).abs() < 1e-4, "{gone}");
+    }
+
+    #[test]
+    fn a_path_of_a_camera_goes_by_the_clock_of_the_scene() {
+        let hear = "export function animationEvent(e) { say(e.name); } export function update() {
+            if (engine.runtime === 2) say(thisLayer.getCurrentPath()?.clockSource); }";
+        let mut h = camera_scene(json!({}), hear);
+        h["objects"][1]["paths"][0]["scope"] = json!("global");
+        h["objects"][1]["paths"][0]["globalanimation"] = json!(5);
+        h["objects"][1]["paths"][0]["options"]["events"] = json!([{"name": "half", "frame": 5}]);
+        h["globalanimations"] = json!([{"id": 5, "options": {"fps": 10, "length": 10, "mode": "single", "rate": 0.5}}]);
+        let (s, _) = Scripts::start(&h).unwrap();
+        let (_, shot) = heard(&s.frame(&at(0.5)));
+        assert!((shot.unwrap().eye[0] - 2.5).abs() < 1e-2);
+        let (said, shot) = heard(&s.frame(&at(1.0)));
+        assert!((shot.unwrap().eye[0] - 5.0).abs() < 1e-2);
+        assert!(said.unwrap().ends_with("half;"));
+        s.frame(&at(1.5));
+        // The path ends with its clock.
+        let (said, _) = heard(&s.frame(&at(2.0)));
+        assert!(said.as_ref().unwrap().contains("global;pathcompleted a7;pathstarted b8;"), "{said:?}");
+    }
+
+    #[test]
+    fn scripts_change_the_wind_and_the_gravity() {
+        let layer = "export function update() { const s = thisScene; if (engine.runtime > 0) return;
+            s.windenabled = true; s.windstrength = s.windstrength * 3; s.winddirection = new Vec3(-1, 0, 0); s.gravitydirection = s.gravitydirection.multiply(-1); }";
+        let keys = json!([{"frame": 0, "value": 0.0}, {"frame": 10, "value": 1.0}]);
+        let mut h = host(json!([{"id": 1, "visible": {"script": layer, "value": true}}]));
+        assert!(changes_air(&h) && missing(layer).is_empty());
+        h["general"] = json!({"gravitystrength": {"animation": {"c0": keys, "options": {"fps": 10, "length": 10}}, "value": 1}});
+        let (s, _) = Scripts::start(&h).unwrap();
+        let out = s.frame(&at(0.0));
+        let set = |n: &str| out.iter().find_map(|c| if let Change::Scene(k, v) = c { (k == n).then(|| v.clone()) } else { None }).unwrap();
+        assert!((set("gravitystrength").as_f64().unwrap() - 0.5).abs() < 1e-3);
+        assert_eq!((set("windenabled"), set("windstrength"), set("winddirection")), (json!(true), json!(3), json!([-1, 0, 0])));
+        assert_eq!(set("gravitydirection")[1], 1);
+        assert!(!changes_air(&host(json!([{"id": 1, "origin": "1 2 3"}]))));
+    }
+
     #[test]
     fn names_wallkiln_does_not_have_are_found() {
-        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBlendShapeWeight(); thisScene.bloom = 1; thisScene.windstrength = 1;";
-        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.windstrength", "getBlendShapeWeight"]);
+        let code = "// engine.nothing\nengine.runtime; engine.openUrl('x'); myengine.other; thisLayer.getBlendShapeWeight(); thisScene.bloom = 1; thisScene.windspeed = 1; thisScene.windstrength = 1;";
+        assert_eq!(missing(code), vec!["engine.openUrl", "thisScene.windspeed", "getBlendShapeWeight"]);
     }
 }
