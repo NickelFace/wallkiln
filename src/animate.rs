@@ -5018,6 +5018,8 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         }
         stored.write(false);
         r.frame(time);
+        // Plasma takes the picture as solid, and a picture of the desktop is too bright where it is not.
+        r.gpu.make_solid(r.canvas);
         r.gpu.read(r.canvas, &mut px);
         seq += 1;
         file.write_all_at(&px, shared::DATA_AT + (seq % 2) * frame_len)?;

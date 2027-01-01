@@ -632,6 +632,17 @@ impl Gpu {
         }
     }
 
+    /// Let nothing shine through `target`: materials of models leave their own numbers in its alpha.
+    #[cfg(any(unix, test))]
+    pub fn make_solid(&self, target: Target) {
+        // SAFETY: the framebuffer belongs to this context.
+        unsafe {
+            self.gl.color_mask(false, false, false, true);
+            self.clear(target, [0.0, 0.0, 0.0, 1.0]);
+            self.gl.color_mask(true, true, true, true);
+        }
+    }
+
     pub fn read(&self, target: Target, out: &mut [u8]) {
         assert_eq!(out.len(), (target.tex.w * target.tex.h * 4) as usize);
         // SAFETY: the slice has exactly the size of the framebuffer.
