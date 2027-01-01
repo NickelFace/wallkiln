@@ -75,7 +75,8 @@ const CALLS_VERSION: u32 = 26;
 const LATER_VERSION: u32 = 27;
 /// Before this version pictures and texts did not stand in 3D scenes, and particles there did not come out of them
 /// or of paths, kept to one plane as a flock, and faced the viewer even when they were tied to an axis. Lit pictures
-/// threw and got no shadows.
+/// threw and got no shadows, animations had no clock in common, no speed of their own, did not follow the time of day
+/// and told scripts of no events.
 const DEPTH_VERSION: u32 = 28;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
@@ -3470,6 +3471,7 @@ impl Renderer {
             "puppets": puppets,
             "objects": objects,
             "general": root["general"],
+            "globalanimations": shared_animations(root),
             "films": films,
             "gifs": gifs,
             "camera": root["camera"],
@@ -4647,6 +4649,12 @@ pub fn camera_paths(files: &Files, object: &Value) -> Vec<Value> {
     .collect()
 }
 
+/// The animations that several values of a scene share. Where a scene keeps them is a guess: next to
+/// its camera and objects, or among its settings.
+fn shared_animations(root: &Value) -> &Value {
+    [&root["globalanimations"], &root["general"]["globalanimations"]].into_iter().find(|l| l.is_array()).unwrap_or(&Value::Null)
+}
+
 /// The picture of a text, its size in units of the scene, and its letters.
 type Written = (Tex, (f32, f32), Vec<text::Letter>);
 
@@ -5473,6 +5481,8 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 15] {
                 let material = model.and_then(|m| files.json(m["material"].as_str()?));
                 material.is_some_and(|m| is_lit(&m["passes"][0], &o["instance"]))
             })
+            || crate::script::has_clocks(&root)
+            || crate::script::finds_animations(&root)
             || is_deep(&root["general"])
                 && root["objects"].as_array().into_iter().flatten().any(|o| {
                     let covers = |m: &str| m.starts_with("models/util/") && !m.contains("solidlayer");
