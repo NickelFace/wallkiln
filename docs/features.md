@@ -80,6 +80,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Problem:** Two monitors side by side with the same wallpaper do not meet at the edge.
 - **How it works:** One of them shows its wallpaper turned left to right, so the two halves mirror each other.
 - **Use:** **Displays**, the button with the two arrows.
+- **Example:** With a lake on both displays the shore goes on across the gap.
 - **Limits:** Not for one wallpaper across all displays. Letters are mirrored too.
 - **Linux and Windows:** Linux only.
 
@@ -112,6 +113,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **How it works:** It stops on a monitor that a maximized or full-screen window covers, and everywhere on battery and on the lock screen. The last picture stays.
 - **Use:** It is on. **Pause on battery** and **Pause when locked** in the settings turn two of them off. **Pause wallpapers** in the tray stops all.
 - **Example:** `wallkiln pause --toggle` on a keyboard shortcut.
+- **Limits:** A window that covers only a part of the monitor does not pause the wallpaper.
 - **Linux and Windows:** The same. On Windows a notification says when the battery is why.
 
 ### Sound
@@ -128,6 +130,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Problem:** Some wallpapers can colour the keyboard and the case, but only through the programs of certain makers.
 - **How it works:** WallKiln spreads the small picture such a wallpaper sends over all lights that [OpenRGB](https://openrgb.org) knows.
 - **Use:** Start the SDK server in OpenRGB, then turn on **Settings → Lights follow the wallpaper**.
+- **Example:** A web wallpaper that says it supports the LED plugin of Wallpaper Engine.
 - **Limits:** Only web wallpapers that were made for it. We tried it with a stand-in for OpenRGB, not with real devices.
 - **Linux and Windows:** On Windows from 0.22.0 on.
 
@@ -148,6 +151,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **How it works:** WallKiln keeps copies in a folder of its own. It also shows what Wallpaper Engine has, without copying.
 - **Use:** The window opens with it. Ctrl+F searches, the types at the top narrow it down, a right click has the rest.
 - **Example:** `wallkiln library --move-to /mnt/big/wallpapers` moves it. Every copy is checked before the old one goes to the trash.
+- **Limits:** Moving needs room for all of it on the new disk, since the old copies go last.
 - **Linux and Windows:** The same.
 
 ### Import
@@ -157,27 +161,34 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Use:** **Import**. [Types and limits](guide.md#importing).
 - **Example:** `wallkiln add ~/Downloads/wallpaper.zip`
 - **Limits:** 4 GB and 20,000 files for an archive or a folder. Programs (`.exe`) are not run, since a program can do anything on the computer.
+- **Linux and Windows:** The same.
 
 ### Duplicates
 
 - **Problem:** A wallpaper that came from a folder and again from Discover was there twice.
 - **How it works:** WallKiln compares files and settings. New second copies go to the trash by themselves.
 - **Use:** **Settings → Duplicates** lists older ones, and copies of what Steam has too.
+- **Example:** **All** in that window ticks every copy, **Remove** puts them into the trash.
 - **Limits:** The same title with other files or settings counts as another wallpaper.
+- **Linux and Windows:** The same.
 
 ### Discover
 
 - **Problem:** Finding wallpapers that you may really use, without an account.
 - **How it works:** It lists wallpapers that were made for WallKiln and are free for any use (CC0). Each download is compared with its checksum.
 - **Use:** **Discover**, then **Download**. You can also [try them in a browser](https://wallkiln.maks.top).
+- **Example:** Download **Vesper**: its sky follows the time of day.
 - **Limits:** It is a small list, not a workshop: people cannot upload to it.
+- **Linux and Windows:** The same.
 
 ### Settings of a wallpaper
 
 - **Problem:** A wallpaper is nearly right, but too fast or in the wrong colour.
 - **How it works:** The author offers switches, sliders, colours, texts and files. WallKiln keeps only what you changed.
 - **Use:** Pick a wallpaper and look at the panel on the right. **Reset** takes all of it back.
+- **Example:** A slower speed or another colour is seen on the desktop at once.
 - **Limits:** A rendered scene is rendered again after a change.
+- **Linux and Windows:** The same.
 
 ### Colours of a scene
 
@@ -186,7 +197,9 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Problem:** A scene does not fit the colours of your desktop, and its author gave it no setting for that.
 - **How it works:** The finished picture goes through one of 25 filters, or through brightness, contrast, saturation and hue.
 - **Use:** Pick a scene, **Colour filter** or **Change the colours**, then **Apply to desktop**.
+- **Example:** The filter **Moonlit** makes a day scene fit a dark desktop.
 - **Limits:** Scenes only. For a picture or a video open the editor.
+- **Linux and Windows:** The same.
 
 ### Playlist
 
@@ -195,6 +208,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Use:** Right click, **Add to playlist**, then **Settings → Change the wallpaper**.
 - **Example:** `wallkiln next` on a keyboard shortcut. See [the guide](guide.md#playlist).
 - **Limits:** It needs the tray icon.
+- **Linux and Windows:** The same.
 
 ### Day and night
 
@@ -214,6 +228,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Use:** **Settings → While a program runs**: pause, or show another wallpaper.
 - **Example:** Pause for `blender`, and another wallpaper for `witcher3.exe`. See [the guide](guide.md#while-a-program-runs).
 - **Limits:** The rule counts for all displays together.
+- **Linux and Windows:** The same. On Linux, Windows games in Wine or Proton go by the name of their `.exe`.
 
 ## Making and sharing
 
@@ -234,21 +249,27 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Problem:** You have one good picture and want it alive in a minute.
 - **How it works:** Twelve looks such as rain, fog, hot air and old film are shown on your own picture. What you choose is added as ordinary layers and effects.
 - **Use:** Start from a picture in the editor, or press **Quick effects…**.
+- **Example:** A photo of a street with **Rain** and **Fog**.
 - **Limits:** They know nothing about what is in the picture. Use the brush to keep an effect in one place.
+- **Linux and Windows:** The same.
 
 ### Puppets in the editor
 
 - **Problem:** A figure drawn as one picture cannot wave.
 - **How it works:** A bone turns the part of the picture that lies along it, by itself or with keyframes.
 - **Use:** The effect **Bone of a puppet**, see [Puppets](editor.md#puppets).
+- **Example:** One bone from the shoulder to the fingers, with **Swings by**, waves an arm.
 - **Limits:** There is no mesh to edit, and nothing is behind a part that moves away.
+- **Linux and Windows:** The same.
 
 ### 3D models and Blender
 
 - **Problem:** A model made in a 3D program should turn on the desktop.
 - **How it works:** The editor shows GLB and glTF. OBJ, FBX and .blend go through Blender. **Open in Blender** edits a model, and the layer follows each time you save.
 - **Use:** The layer **3D model**, or **Objects…** for ready-made ones. See [3D models](editor.md#3d-models).
+- **Example:** The sample **Metal in space (3D)** is a turning knot to start from.
 - **Limits:** 256 MB a file, no Draco or Meshopt compression. Blender has to be installed for the other formats.
+- **Linux and Windows:** The same.
 
 ### Code in a wallpaper
 
@@ -266,13 +287,18 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Problem:** Code could move layers, but not draw a graph or invent an effect.
 - **How it works:** A layer **Drawn by code** gets a canvas as in a web page. The effect **Shader of my own** runs GLSL on the picture of a layer.
 - **Use:** See [Drawing](scripting.md#drawing) and [Shaders of your own](scripting.md#shaders-of-your-own).
+- **Example:** `function draw(g, w, h) { g.fillRect(0, h * (1 - engine.bass), w, h); }` draws a bar that follows the bass.
 - **Limits:** Files of the wallpaper cannot be drawn on the canvas. A shader that stops the graphics driver twice is switched off.
+- **Linux and Windows:** The same.
 
 ### Settings for others
 
 - **Problem:** People who get your wallpaper want another colour, but not an editor.
 - **How it works:** You make a slider, switch, list, colour or text and connect it to layers.
 - **Use:** **Scene options → Settings for others**, then **For others** on a layer. See [the editor](editor.md#settings-for-others).
+- **Example:** A list **Season** that shows one of four groups of layers.
+- **Limits:** A setting does nothing until a layer is connected to it.
+- **Linux and Windows:** The same.
 
 ### Export
 
@@ -281,13 +307,16 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Use:** **Export…**, with Ctrl+click for several.
 - **Example:** `wallkiln export <folder> lake.zip`
 - **Limits:** You need the right to pass it on. WallKiln warns when a wallpaper has parts from the Steam Workshop.
+- **Linux and Windows:** The same.
 
 ### A catalogue of your own
 
 - **Problem:** A group wants to share wallpapers without a service in the middle.
 - **How it works:** A catalogue is a folder of plain files that any web server can serve. Updates of WallKiln in it must be signed.
 - **Use:** `wallkiln publish`, and `catalogue` in the [settings file](command-line.md#settings-file). See [Discover in the README](../README.md#discover).
+- **Example:** `wallkiln publish <wallpaper> --into <folder> --author Ann --license CC0-1.0`
 - **Limits:** Wallpapers from the Workshop are refused.
+- **Linux and Windows:** The same.
 
 ## Around it
 
@@ -297,6 +326,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **How it works:** A small program stays in the tray. It runs the playlist, the rules, the screensaver and the search for updates.
 - **Use:** It is there with the window. **Settings → Start at login** brings it back after a restart.
 - **Example:** `wallkiln tray` starts only the icon.
+- **Limits:** Without it there is no playlist, no rules and no screensaver.
 - **Linux and Windows:** On Windows this program also shows the wallpapers, so quitting it takes them away.
 
 ### Command line
@@ -304,6 +334,9 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Problem:** Keyboard shortcuts and scripts need something to call.
 - **How it works:** Nearly all functions have a command.
 - **Use:** `wallkiln --help`, and the [list of commands](command-line.md#commands).
+- **Example:** `wallkiln next`, `wallkiln pause --toggle`
+- **Limits:** Commands that change the desktop need a session that is logged in.
+- **Linux and Windows:** The same commands, apart from `setup` and `--allow-internet`.
 
 ### AI assistants
 
@@ -313,12 +346,15 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Example:** "Make me a calm wallpaper with rain and a clock."
 - **Limits:** It reads and writes only in folders you name, cannot delete your wallpapers and cannot give a page the internet. What it reads goes to the company
   that runs it. See [AI assistants](ai-assistants.md).
+- **Linux and Windows:** The same.
 
 ### Updates
 
 - **Problem:** A program outside of a store does not update itself.
 - **How it works:** WallKiln looks at its releases on GitHub once an hour. It installs only what is signed with its key.
 - **Use:** **Update** in the top bar. **Settings → Look for updates** turns the looking off.
+- **Example:** A notification says once that a version is out, a click on it asks whether to install.
+- **Limits:** A copy from elsewhere, such as the AUR, only opens the page of the release.
 - **Linux and Windows:** How it is installed depends on how you got WallKiln, see [Updates](guide.md#updates).
 
 ### Finding faults
@@ -326,6 +362,8 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Problem:** Something is missing and nothing says what.
 - **How it works:** `wallkiln doctor` checks the computer, `wallkiln check <folder>` a wallpaper. `wallkiln setup` installs what is missing and asks first.
 - **Use:** See [When something does not work](guide.md#when-something-does-not-work).
+- **Example:** `wallkiln doctor`
+- **Limits:** `check` does not see everything: it says nothing about the light in 3D scenes.
 - **Linux and Windows:** `setup` is for Linux, with apt or pacman.
 
 ### Languages
@@ -333,12 +371,16 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Problem:** Not everybody reads English.
 - **How it works:** The window, the tray, the editor and the settings of wallpapers from Discover speak English, Spanish, Italian, Chinese, Ukrainian and Russian.
 - **Use:** **Settings → Language**.
+- **Example:** Choose Spanish, and the settings of wallpapers from Discover are in Spanish too.
+- **Limits:** Wallpapers of other people speak the languages their authors gave them. `wallkiln --help` stays in English.
+- **Linux and Windows:** The same.
 
 ### Desktop widget
 
 - **Problem:** Small things you look at all day, without opening a program.
 - **How it works:** A Plasma widget with the humidity of a city, a water counter, a timer, music from a folder, open windows and games.
 - **Use:** See [the widget](plugins.md#orgwallkilnwidgets-the-desktop-widget).
+- **Example:** Pick a city once, and its humidity stays in view.
 - **Limits:** The humidity comes from open-meteo.com.
 - **Linux and Windows:** Plasma only.
 
@@ -347,4 +389,6 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Problem:** A Wallpaper Engine preset only changes another wallpaper, and that one may be missing.
 - **How it works:** WallKiln looks for it in the library and in Steam. For a clock and for rings that move with sound it has stand-ins of its own.
 - **Use:** Import the preset like any wallpaper.
+- **Example:** A preset of a clock whose own wallpaper you never had still shows a clock.
 - **Limits:** The stand-ins were drawn anew and look like the original, not the same.
+- **Linux and Windows:** The same.
