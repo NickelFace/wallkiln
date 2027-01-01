@@ -10,7 +10,7 @@ Engine and without Steam. This page says what a scene can use, and how sure we a
 - [How a scene gets on the screen](#how-a-scene-gets-on-the-screen)
 - [Looking at a scene first](#looking-at-a-scene-first)
 - [What works](#what-works): [pictures and effects](#pictures-and-effects), [glow](#glow-bloom), [camera](#camera),
-  [puppets](#puppets), [particles](#particles), [paths](#paths), [animations](#animations), [texts](#texts), [videos and GIFs](#videos-and-gifs),
+  [variants of a texture](#variants-of-a-texture), [puppets](#puppets), [particles](#particles), [paths](#paths), [animations](#animations), [texts](#texts), [videos and GIFs](#videos-and-gifs),
   [3D models](#3d-models), [light](#light-shadows-and-fog), [scripts](#scripts), [colours](#colours-of-your-own), [sound](#sound)
 - [What was compared and what is a guess](#what-was-compared-and-what-is-a-guess)
 - [What is missing](#what-is-missing)
@@ -74,6 +74,12 @@ costs more.
 - Recorded flights of the camera in 3D scenes, one after the other, and the fade between them.
 - Cameras that are layers, in flat and 3D scenes: their place, turn, zoom, field of view and paths, played in order or at random.
 - The zoom of a flat scene.
+
+### Variants of a texture
+
+A texture can hold several versions of its picture, one for each value of a setting of the wallpaper, such as the colour of a
+character's clothes. WallKiln shows the one your settings ask for, and the usual picture when none does. A video inside a scene
+can have variants too. Change the setting and apply the wallpaper. `wallkiln check` names the settings that pick variants.
 
 ### Puppets
 
@@ -142,8 +148,9 @@ After 0.27.0 materials of models, pictures and particles do more, as it was meas
   picture is. A material can also leave only its depth (`colorwrite`).
 - `transparentsorting` of a 3D scene: first everything solid, then see-through things by their `sortorder` and from far to near. Without it
   everything is drawn in the order of the scene.
-- Soft edges where particles or models with `generic4` touch something (`SOFTBLENDING`), fur made of shells, pictures of other layers on a model, and
-  pictures that end at their edges.
+- Soft edges where particles or models with `generic4` touch something (`SOFTBLENDING`), fur made of shells, and pictures that end at their edges.
+- Pictures of other layers on a model (`_rt_imageLayerComposite_…`), with the effects and the colour of the layer. They end at their edges unless the layer
+  says `clampuvs: false`.
 - See-through models throw shadows when their material asks for it (`castshadowalphatocoverage`).
 
 In a flat scene a model or picture with `perspective` is seen from a point in front of the middle, by `perspectiveoverridefov`, or 95 degrees when the
@@ -256,6 +263,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Materials | Which lamps are left out when more than 64 reach one thing: Wallpaper Engine drew 200 on one wall. That a picture turned by a script, and not in the file, stays flat |
 | Blending of effects by scripts | Three and more effects on one layer: with two it was compared. As in Wallpaper Engine, the blending of the last one does nothing, and `depthtest`, `depthwrite` and `cullmode` have nothing to change there |
 | A picture that is never wiped (`clearenabled: false`) | That depth is not wiped either. Wallpaper Engine draws by turns on two pictures of the window, so what moves leaves stripes there and an unbroken trail here |
+| A layer as the picture a spotlight throws (`cookie`) | Seen only in the preview of one wallpaper: Wallpaper Engine 2.9.74 under Proton showed no light there at all |
 | Camera fade | One second each way |
 | Cameras that are layers | How a scene stores them and their paths; that they look along -z; that the front one is used when several are shown; that in a flat scene the place 0 0 shows the whole scene |
 | Lamps, shadows, fog | Values that a file leaves out, how soft shadows are on Ultra, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes. Where lamps shine, their kinds on models, and the pictures they throw were compared with frames of Wallpaper Engine under Proton on scenes of our own. Not compared: which lamps the fluid sees |
@@ -264,7 +272,8 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
 We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, with pictures
-standing in a 3D scene, with shared or linked animations, events or a day as the length, with camera flights that follow a shared clock, or with scripts that change the wind. These parts were seen only on scenes of our own. If a scene looks wrong, please
+standing in a 3D scene, with shared or linked animations, events or a day as the length, with camera flights that follow a shared clock, or with scripts that change the wind. These parts were seen only on scenes of our own.
+Variants of textures were seen in four wallpapers, but not compared with frames of Wallpaper Engine. If a scene looks wrong, please
 [open an issue](https://github.com/NickelFace/wallkiln/issues) and name it.
 
 On Windows scenes are drawn by the same code. Its build and tests run there for every change, but most of the newer parts have not been looked

@@ -120,6 +120,9 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
                         canvas
                     );
                     println!("       {} texture(s)  {} shader(s)", scene.textures.len(), scene.shaders.len());
+                    for line in variants(&pkg_path, &crate::we::Settings::of(path).1) {
+                        println!("  {line}");
+                    }
                     if !all_parsed {
                         println!(
                             "  ✗  {} image object(s) in scene.json but only {} layer(s) parsed \
@@ -194,6 +197,36 @@ fn check_we_scene(path: &Path, file_hint: Option<&str>) {
             println!("           ⚠  {gap}");
         }
     }
+}
+
+/// A line for each setting that picks variants of textures.
+fn variants(package: &Path, settings: &crate::we::Settings) -> Vec<String> {
+    let wanted = |name: &str| if name.ends_with(".tex") { crate::tex::HEAD } else { 0 };
+    let heads = crate::pkg::read_starts(package, wanted).unwrap_or_default();
+    // The textures of each setting, and how many of them have a variant for its value now.
+    let mut by = std::collections::BTreeMap::<String, (usize, usize)>::new();
+    for head in heads.values() {
+        let mut of = std::collections::BTreeMap::<String, bool>::new();
+        for c in crate::tex::conditions(head) {
+            *of.entry(c.name.clone()).or_default() |= c.holds(settings);
+        }
+        for (name, held) in of {
+            let count = by.entry(name).or_default();
+            count.0 += 1;
+            count.1 += held as usize;
+        }
+    }
+    by.into_iter()
+        .map(|(name, (all, held))| match settings.get(&name) {
+            Some(value) => {
+                let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+                format!("✓  texture variants by \"{name}\": {all} texture(s), {held} show a variant for its value \"{value}\"")
+            }
+            None => {
+                format!("⚠  texture variants by \"{name}\", which the wallpaper does not have: {all} texture(s) keep their usual picture")
+            }
+        })
+        .collect()
 }
 
 fn check_we_web(path: &Path, file_hint: Option<&str>) {

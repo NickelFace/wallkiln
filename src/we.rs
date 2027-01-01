@@ -60,6 +60,11 @@ impl Settings {
         &self.values
     }
 
+    /// Whether the setting `name` is `value`, compared as conditions compare.
+    pub fn is(&self, name: &str, value: &Value) -> bool {
+        self.get(name).is_some_and(|v| text(v) == text(value))
+    }
+
     /// What a value tied to a setting comes to; `None` for a value that is
     /// not tied to one.
     fn resolve(&self, v: &Value) -> Option<Value> {
@@ -70,7 +75,7 @@ impl Settings {
         }
         let name = user.get("name")?.as_str()?;
         Some(match (self.get(name), user.get("condition")) {
-            (Some(value), Some(condition)) => Value::Bool(text(value) == text(condition)),
+            (Some(_), Some(condition)) => Value::Bool(self.is(name, condition)),
             _ => fallback(),
         })
     }
@@ -122,9 +127,11 @@ pub struct Files {
 }
 
 impl Files {
+    /// A file of the scene. A texture with variants comes with the one the settings ask for.
     pub fn get(&self, name: &str) -> Option<Vec<u8>> {
         if let Some(d) = self.pkg.get(name) {
-            return Some(d.clone());
+            let d = d.clone();
+            return Some(if name.ends_with(".tex") { crate::tex::choose(d, &self.settings) } else { d });
         }
         if name.contains("..") {
             return None;

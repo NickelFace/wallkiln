@@ -833,13 +833,14 @@ void main() {
         }
     }
 
-    /// Let a picture end at its edges instead of beginning anew.
-    pub fn clamp(&self, t: Tex) {
+    /// Let a picture begin anew at its edges, or end there.
+    pub fn wrap(&self, t: Tex, again: bool) {
+        let way = if again { glow::REPEAT } else { glow::CLAMP_TO_EDGE };
         // SAFETY: t is a valid texture of this context.
         unsafe {
             self.gl.bind_texture(glow::TEXTURE_2D, Some(t.id));
             for side in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
-                self.gl.tex_parameter_i32(glow::TEXTURE_2D, side, glow::CLAMP_TO_EDGE as i32);
+                self.gl.tex_parameter_i32(glow::TEXTURE_2D, side, way as i32);
             }
         }
     }

@@ -105,6 +105,8 @@ const MATERIALS_VERSION: u32 = 33;
 const HOOKS: i64 = i64::MIN / 2;
 /// So many parents above each other at most.
 const DEEPEST: usize = 32;
+/// Textures with variants are shown, with the one the settings ask for.
+const VARIANTS_VERSION: u32 = 35;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -628,6 +630,8 @@ struct Layer {
     look: Meets,
     /// Shows what is behind it: its shader asks for no colour and no opacity of the layer.
     clear: bool,
+    /// Its picture begins anew at its edges on a model (`clampuvs: false`).
+    tiles: bool,
     /// Drawn with depth in a flat scene (`perspective`).
     deep: bool,
     /// How far the layer moves with the mouse (`parallaxDepth`).
@@ -1667,7 +1671,7 @@ impl Loader {
         for (i, name) in def["textures"].as_array().into_iter().flatten().enumerate() {
             if let (Some(name), Some(Input::Fixed(t))) = (name.as_str(), pass.inputs.get(i)) {
                 if t.id != self.white.id && self.files.head(name).is_some_and(|d| tex::is_clamped(&d)) {
-                    self.gpu.clamp(*t);
+                    self.gpu.wrap(*t, false);
                 }
             }
         }
@@ -2269,6 +2273,8 @@ struct Renderer {
     ultra: bool,
     /// Objects that follow a path, and how they were turned before.
     followers: Vec<(i64, [f32; 3])>,
+    /// The picture of a layer that lamps throw in this frame.
+    thrown: std::cell::Cell<Option<Tex>>,
     /// What was drawn so far, for scenes that are never wiped (`clearenabled`): light and glow would add up in it.
     kept: Option<Target>,
     /// How far everything solid is, for what fades in front of it, and whether that has changed since.
@@ -2820,6 +2826,7 @@ impl Renderer {
         }
         gpu.set(program, "u_soft", &[self.ultra as u8 as f32]);
         let (throwers, picture) = &self.cookies;
+        let picture = &self.thrown.get().or(*picture);
         let mut throwers = throwers.iter().filter_map(|(lamp, sees)| Some((chosen.iter().position(|c| c == lamp)?, sees)));
         for i in 0..light::COOKIES {
             let thrower = throwers.next();
@@ -3192,6 +3199,7 @@ impl Renderer {
             let mut textures = p.textures.clone();
             for (i, id) in &p.layers {
                 textures[*i] = self.layer(*id).and_then(|l| self.picture(l, time, done, 1)).unwrap_or(self.stage.loader.black);
+                gpu.wrap(textures[*i], self.layer(*id).is_some_and(|l| l.tiles));
             }
             if let Some(i) = p.far {
                 // Nothing behind it is near in a mirror.
@@ -3249,11 +3257,22 @@ impl Renderer {
                 gpu.set(program, &format!("g_Fog{name}Color"), &color);
                 gpu.set(program, &format!("g_Fog{name}Params"), &numbers);
             }
+            // The picture of a layer has the layer's colour.
+            if let Some(l) = p.layers.iter().find(|l| l.0 == 0).and_then(|l| self.layer(l.1)).filter(|l| l.rgb != [1.0; 3]) {
+                let own = p.pass.uniforms.iter().find(|u| u.0 == "g_TintColor").map_or(&[1.0; 3][..], |u| &u.1);
+                let both: Vec<f32> = own.iter().zip(l.rgb).map(|(a, b)| a * b).collect();
+                gpu.set(program, "g_TintColor", &both);
+            }
             for shell in 0..p.shells {
                 if p.shells > 1 {
                     gpu.set(program, "we_Instance", &[shell as f32]);
                 }
                 gpu.draw_mesh(program, target, &textures, p.blend, p.buf, Depth { mirror, ..p.depth });
+            }
+            for (i, id) in &p.layers {
+                // Pictures from files begin anew, those of effects do not.
+                let made = self.layer(*id).and_then(|l| l.ping).is_some_and(|ping| ping.iter().any(|t| t.tex.id == textures[*i].id));
+                gpu.wrap(textures[*i], !made);
             }
             if p.depth.write && !mirror {
                 self.stale.set(true);
@@ -3405,6 +3424,9 @@ impl Renderer {
         }
         self.stale.set(true);
         let mut done = HashMap::new();
+        // A lamp may throw the picture of a layer.
+        let thrown = self.lamps.iter().rev().find_map(|l| l.cookie.as_deref()).and_then(composite).and_then(|id| self.layer(id));
+        self.thrown.set(thrown.and_then(|l| self.picture(l, time, &mut done, 1)));
         if let Some(r) = self.reflection {
             gpu.clear(r, self.background);
             gpu.clear_depth(r);
@@ -4604,6 +4626,7 @@ impl Stage {
             tint: [1.0; 4],
             look: if at.additive { Meets { blend: Blend::Additive, ..Meets::USUAL } } else { Meets::USUAL },
             clear: false,
+            tiles: plain(&object["clampuvs"]).as_bool() == Some(false),
             deep: false,
             depth: at.parallax_depth,
             stands: None,
@@ -4940,7 +4963,8 @@ impl Stage {
     /// The lamps that throw a picture. As in Wallpaper Engine, all of them throw that of the last one.
     fn cookies_of(&mut self, lamps: &[Lamp]) -> (Vec<(usize, Mat)>, Option<Tex>) {
         let throwers = lamps.iter().enumerate().filter(|l| l.1.cookie.is_some()).take(light::COOKIES);
-        let picture = lamps.iter().rev().find_map(|l| l.cookie.as_deref()).map(|name| self.loader.texture(name));
+        let picture = lamps.iter().rev().find_map(|l| l.cookie.as_deref()).filter(|name| composite(name).is_none());
+        let picture = picture.map(|name| self.loader.texture(name));
         (throwers.map(|(i, l)| (i, l.throws())).collect(), picture)
     }
 
@@ -5247,6 +5271,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
     } else {
         None
     };
+    let chosen = files.settings.clone();
     let loader = Loader {
         kinds: light::KINDS
             .map(|k| objects.values().filter(|o| o["light"].is_string() && Lamp::kind_of(o) == (k.0, false)).count().min(light::MOST)),
@@ -5257,7 +5282,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
         original: original.to_path_buf(),
         textures: HashMap::new(),
         sheets: HashMap::new(),
-        films: Films::new(gpu.clone(), &path, assets_dir(), quality.fps, (canvas.tex.w, canvas.tex.h)),
+        films: Films::new(gpu.clone(), &path, assets_dir(), chosen, quality.fps, (canvas.tex.w, canvas.tex.h)),
         white,
         black,
         empty: gpu.texture(1, 1, Some(&[0; 4]), false)?,
@@ -5305,6 +5330,8 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
         .filter_map(|(o, t)| composite(t.as_str()?).filter(|id| o["id"].as_i64() != Some(*id)))
         // Those that models show.
         .chain(shown_on_models(&stage.loader.files))
+        // And those that lamps throw.
+        .chain(root["objects"].as_array().into_iter().flatten().filter_map(|o| composite(o["cookie"].as_str()?)))
         // And those that particles come out of.
         .chain(depends(&root["objects"], true))
         .collect();
@@ -5453,6 +5480,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
             shades: None,
             ultra: false,
             followers,
+            thrown: Default::default(),
             kept: None,
             far: None,
             stale: Default::default(),
@@ -6661,12 +6689,13 @@ fn has_new_grains(files: &Files, name: &Value, depth: u32) -> bool {
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
 /// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION`, of `THROWS_VERSION`, of
-/// `SCRIPT_CALLS_VERSION`, of `BONES_VERSION` or of `MATERIALS_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 21] {
+/// `SCRIPT_CALLS_VERSION` or of `BONES_VERSION`, whether a texture has variants, and whether there is something of
+/// `MATERIALS_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 22] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 21] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 22] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 21] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 22] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -6748,6 +6777,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 21] {
         has_new_light(&files, &root),
         crate::script::has_added_calls(&root) || has_conditional_buffers(&files, &root),
         has_new_bones(&files, &root),
+        files.pkg.iter().any(|(n, d)| n.ends_with(".tex") && !tex::conditions(d).is_empty()),
         models || has_new_materials(&files, &root),
     ]
 }
@@ -6779,7 +6809,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, materials] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, variants, materials] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -6838,6 +6868,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if calls_of_31 {
         version = version.max(SCRIPT_CALLS_VERSION);
+    }
+    if variants {
+        version = version.max(VARIANTS_VERSION);
     }
     if materials {
         version = version.max(MATERIALS_VERSION);
@@ -7154,7 +7187,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
@@ -7162,7 +7195,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, true
+                false, false, false, false, true
             ]
         );
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
@@ -7180,7 +7213,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
@@ -7188,7 +7221,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
@@ -7196,9 +7229,20 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ]
         );
+        std::fs::create_dir_all(dir.join("materials")).unwrap();
+        // A texture with variants, which were not shown before `VARIANTS_VERSION`.
+        std::fs::write(dir.join("car.json"), r#"{"objects": []}"#).unwrap();
+        let mut varied = b"TEXV0005\0TEXI0001\0".to_vec();
+        varied.extend([0u8; 28]);
+        varied.extend(b"TEXB0004\0");
+        [1, u32::MAX, 1, 1, 1, 0].iter().for_each(|n: &u32| varied.extend(n.to_le_bytes()));
+        varied.extend(b"{\"condition\":{\"name\":\"color\",\"condition\":\"1\"}}\0");
+        std::fs::write(dir.join("materials/a.tex"), varied).unwrap();
+        assert!(uses(&dir, &Default::default())[20]);
+        std::fs::remove_file(dir.join("materials/a.tex")).unwrap();
         std::fs::create_dir_all(dir.join("materials")).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "car.model"}]}"#).unwrap();
         std::fs::write(dir.join("car.model"), r#"{"material": "materials/car.json"}"#).unwrap();
@@ -7445,6 +7489,14 @@ mod tests {
     }
 
     #[test]
+    fn models_show_pictures_of_layers() {
+        let pass = r#"{"passes": [{"textures": ["_rt_imageLayerComposite_641_a", null, "skin"]}]}"#;
+        let pkg = [("materials/eye.json".to_owned(), pass.as_bytes().to_vec()), ("models/x.json".to_owned(), pass.as_bytes().to_vec())];
+        let files = crate::we::Files { pkg: pkg.into(), assets: None, settings: Default::default() };
+        assert_eq!(super::shown_on_models(&files), [641]);
+    }
+
+    #[test]
     fn new_materials_make_a_new_video() {
         let dir = std::env::temp_dir().join(format!("wallkiln-materials-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("materials")).unwrap();
@@ -7453,7 +7505,7 @@ mod tests {
         let of = |general: &str, object: &str, blending: &str| {
             std::fs::write(dir.join("scene.json"), format!(r#"{{"general": {{{general}}}, "objects": [{{"id": 1, {object}}}]}}"#)).unwrap();
             std::fs::write(dir.join("materials/a.json"), format!(r#"{{"passes": [{{"blending": "{blending}"}}]}}"#)).unwrap();
-            uses(&dir, &Default::default())[20]
+            uses(&dir, &Default::default())[21]
         };
         let (flat, picture) = (r#""orthogonalprojection": {"width": 9, "height": 9}"#, r#""image": "a.json""#);
         assert!(!of(flat, picture, "translucent") && !of("", picture, "additive"));

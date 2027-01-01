@@ -374,7 +374,7 @@ fn scene_from_entries(entry_map: &HashMap<String, &[u8]>, main: &str, settings: 
             }
         } else if e.name.ends_with(".tex") {
             scene.textures.push(e.name.clone());
-            scene.texture_data.insert(e.name.clone(), payload.to_vec());
+            scene.texture_data.insert(e.name.clone(), crate::tex::choose(payload.to_vec(), settings));
         }
     }
 
