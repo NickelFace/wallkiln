@@ -232,9 +232,9 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 
 - **Problem:** The same wallpaper gets dull, and changing it by hand gets forgotten.
 - **How it works:** The tray icon shows the next one of your list after the time you chose. Each display gets one of its own.
-- **Use:** Right click, **Add to playlist**, then **Settings → Change the wallpaper**.
+- **Use:** Right click, **Add to playlist**, then **Settings → Change the wallpaper**. **Playlists and schedule…** there keeps further named playlists, one for each screen if you like, and hours of the week for them.
 - **Example:** `wallkiln next` on a keyboard shortcut. See [the guide](guide.md#playlist).
-- **Limits:** It needs the tray icon.
+- **Limits:** It needs the tray icon. The length of a video is counted by the tray, not asked from the player.
 - **Linux and Windows:** The same.
 
 ### Day and night
