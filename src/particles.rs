@@ -1562,7 +1562,8 @@ impl System {
         let along = |i: usize| {
             if look.scrolling {
                 let n = alive[alive.len() - 1 - i].0;
-                -(n.rem_euclid(1 << 16) as f32) / many
+                // The first particle starts one picture on: a picture that is not repeated tells.
+                1.0 - (n.rem_euclid(1 << 16) as f32) / many
             } else {
                 1.0 - ((count - i) as f32 + waits) / many
             }
@@ -1745,15 +1746,15 @@ impl System {
             match &s.kind {
                 Turn::Around { centre, axis, speed } => {
                     let Some(c) = centre.now(&held) else { continue };
-                    // To the right where the circle allows it, then against the clock.
+                    // From the top where the circle allows it, then with the clock, as Wallpaper Engine goes.
                     let side = if axis[0].abs() > 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
                     let up = cross(*axis, side);
                     let length = dot(up, up).sqrt();
                     let up = up.map(|x| x / length);
                     let right = cross(up, *axis);
                     let (sin, cos) = (part * TAU).sin_cos();
-                    let out: [f32; 3] = std::array::from_fn(|i| right[i] * cos + up[i] * sin);
-                    let along: [f32; 3] = std::array::from_fn(|i| up[i] * cos - right[i] * sin);
+                    let out: [f32; 3] = std::array::from_fn(|i| up[i] * cos + right[i] * sin);
+                    let along: [f32; 3] = std::array::from_fn(|i| right[i] * cos - up[i] * sin);
                     let from: [f32; 3] = std::array::from_fn(|i| pos[i] - c[i]);
                     let radius = if emitter["name"] == "boxrandom" { dot(from, from).sqrt() } else { far };
                     pos = std::array::from_fn(|i| c[i] + out[i] * radius);
@@ -2375,10 +2376,11 @@ mod tests {
     #[test]
     fn a_vortex_turns_particles_around_its_axis() {
         let place = |v: Value| {
-            let init = json!([{"name": "mapsequencearoundcontrolpoint", "axis": v["axis"], "count": 1}]);
+            let init = json!([{"name": "mapsequencearoundcontrolpoint", "axis": v["axis"], "count": 4}]);
             let mut s = one(json!([v]), init);
             s.def["emitter"][0] = json!({"name": "sphererandom", "distancemin": 32, "distancemax": 32});
-            s.position(0, 0.1)
+            // The second of four on a circle stands to the right of the centre.
+            s.position(1, 0.1)
         };
         // From the right of the centre and with the clock, so down: half of 200 units/s² for 0.1 s.
         let flat = place(json!({"name": "vortex", "distanceinner": 0, "distanceouter": 32, "speedinner": 0, "speedouter": 200}));
@@ -2399,9 +2401,9 @@ mod tests {
         };
         let circle = |n| place(json!({"name": "mapsequencearoundcontrolpoint", "count": 4}), n);
         assert!(
-            near(circle(0), [10.0, 0.0, 0.0])
-                && near(circle(1), [0.0, 10.0, 0.0])
-                && near(circle(6), [-10.0, 0.0, 0.0])
+            near(circle(0), [0.0, 10.0, 0.0])
+                && near(circle(1), [10.0, 0.0, 0.0])
+                && near(circle(6), [0.0, -10.0, 0.0])
                 && near(circle(-1), circle(3))
         );
         let line = |more: Value, n: i64| {

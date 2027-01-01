@@ -1241,6 +1241,27 @@ impl Loader {
         t
     }
 
+    /// The same picture with its edges going on beyond it, if its file asks for that. Ropes run their pictures past
+    /// the edges; elsewhere particles show them whole.
+    fn clamped(&mut self, name: &str) -> Option<Tex> {
+        let key = format!("{name}#clamped");
+        if let Some(t) = self.textures.get(&key) {
+            return Some(*t);
+        }
+        let data = self.files.get(&format!("materials/{name}.tex"))?;
+        let img = tex::clamps(&data).then(|| tex::decode_tex_bytes(&data).ok())??.to_rgba8();
+        let t = self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), false).ok()?;
+        self.textures.insert(key, t);
+        Some(t)
+    }
+
+    fn clamp_rope(&mut self, rope: bool, material: &Value, style: &mut Style) {
+        let picture = material["passes"][0]["textures"][0].as_str().filter(|_| rope && style.sheet.is_empty());
+        if let Some(t) = picture.and_then(|p| self.clamped(p)) {
+            style.texture = t;
+        }
+    }
+
     /// What a `usertextures` entry comes to: the picture the user chose for a
     /// setting, the player's cover, or the icon of a program.
     fn user_texture(&mut self, entry: &Value, without: &Input) -> Option<Input> {
@@ -4714,7 +4735,7 @@ impl Stage {
             self.skipped.push(format!("{name}: follows the mouse pointer"));
             return None;
         }
-        let style = match self.loader.style(&material, self.dot) {
+        let mut style = match self.loader.style(&material, self.dot) {
             Ok(style) => style,
             Err(why) => {
                 self.skipped.push(format!("{name}: {why}"));
@@ -4727,10 +4748,12 @@ impl Stage {
             .flatten()
             .filter_map(|c| Some((self.loader.files.json(c["name"].as_str()?)?, Spawn::from_type(c["type"].as_str())?, c.clone())))
             .collect();
+        let is_rope = def["renderer"][0]["name"] == "rope";
         let Some(mut system) = System::new(def, object, id as u64, self.live) else {
             self.skipped.push(format!("{name}: unknown kind of particle"));
             return None;
         };
+        self.loader.clamp_rope(is_rope, &material, &mut style);
         system.aspect = style.texture.h as f32 / style.texture.w as f32;
         system.frames = style.sheet.len().max(1);
         system.deep = self.deep;
@@ -4755,7 +4778,7 @@ impl Stage {
                 continue;
             }
             let child_material = child["material"].as_str().and_then(|m| self.loader.files.json(m)).unwrap_or(Value::Null);
-            let style = match self.loader.style(&child_material, self.dot) {
+            let mut style = match self.loader.style(&child_material, self.dot) {
                 Ok(style) => style,
                 Err(why) => {
                     self.skipped.push(format!("{name}: child {}: {why}", link["name"].as_str().unwrap_or("?")));
@@ -4770,6 +4793,7 @@ impl Stage {
                 // Nor do its control points: a child has its own.
                 o.retain(|key, _| key != "rate" && !key.starts_with("controlpoint"));
             }
+            self.loader.clamp_rope(child["renderer"][0]["name"] == "rope", &child_material, &mut style);
             if let Some(mut c) = System::new(child, &inherited, id as u64 + 1000 + i as u64, self.live) {
                 c.aspect = style.texture.h as f32 / style.texture.w as f32;
                 c.frames = style.sheet.len().max(1);
@@ -4917,7 +4941,13 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
     };
     let misty = if hazy.is_some() {
         let vert = format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; out vec3 v_at; uniform vec2 u_uv; uniform mat4 u_scene;\n{PLACE}{JOINED}void main() {{ v_uv = vec2(a_TexCoord.x, u_uv.x + a_TexCoord.y * u_uv.y); vec2 at = joined(a_TexCoord); v_at = (u_scene * vec4(at, 0.0, 1.0)).xyz; gl_Position = vec4(at / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}");
-        Some(gpu.program(&vert, &foggy(PUT))?)
+        // Particles also fade in it, as `ApplyFogAlpha` of Wallpaper Engine has it.
+        let frag = foggy(PUT).replacen(
+            "clamp(c.a, 0.0, 1.0)",
+            "clamp(c.a * (1.0 - pow(clamp(max(thick.x, thick.y), 0.0, 1.0), 2.0)), 0.0, 1.0)",
+            1,
+        );
+        Some(gpu.program(&vert, &frag)?)
     } else {
         None
     };
@@ -6370,6 +6400,7 @@ fn has_new_particles(files: &Files, object: &Value, file: &Value, depth: u32) ->
     let step = |s: &Value| {
         let name = s["name"].as_str().unwrap_or_default();
         name == "inheritcontrolpointvelocity"
+            || name == "mapsequencearoundcontrolpoint"
             || name == "sizechange" && resized
             || name == "movement" && !s["gravityspeedlimit"].is_null()
             || ["turbulence", "controlpointattract", "oscillateposition", "oscillatealpha"].contains(&name)
