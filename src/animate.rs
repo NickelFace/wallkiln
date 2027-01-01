@@ -86,8 +86,8 @@ const LINKS_VERSION: u32 = 29;
 /// without HDR too, `genericimage` took the colour and opacity of the layer, and a layer along a path had its size but
 /// neither its place nor its angle.
 const FLAT_VERSION: u32 = 30;
-/// Before this version spotlights and suns shone another way until they were turned, and no lamp threw a
-/// picture.
+/// Before this version spotlights and suns shone another way until they were turned, no lamp threw a picture, older
+/// shaders of models took every lamp for a bulb, and newer ones saw the oldest lamps.
 const THROWS_VERSION: u32 = 30;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
@@ -1009,6 +1009,8 @@ impl Item {
 struct Loader {
     /// Whether the scene has fog by distance and by height.
     fogs: [bool; 2],
+    /// How many lamps of each kind there may be, as in `light::KINDS`.
+    kinds: [usize; 4],
     gpu: Rc<Gpu>,
     files: Files,
     /// The wallpaper's folder, and the one the user picked (a preset's may differ).
@@ -1415,6 +1417,10 @@ impl Loader {
         }
         if def["combos"]["FOG"] != 0 {
             FOGS.iter().zip(self.fogs).filter(|f| f.1).for_each(|f| combos[f.0.define] = 1.into());
+        }
+        let shader = def["shader"].as_str().and_then(|s| self.files.get(&format!("shaders/{s}.frag"))).unwrap_or_default();
+        if String::from_utf8_lossy(&shader).contains("common_pbr_legacy.h") {
+            light::KINDS.iter().zip(self.kinds).for_each(|(k, count)| combos[k.1] = count.into());
         }
         let pass = self.pass(def, &serde_json::json!({"combos": combos}), &[], -1)?;
         // Models draw straight onto the canvas: there is no picture before them,
@@ -2487,6 +2493,18 @@ impl Renderer {
         gpu.lend(program, "u_shades", 15, self.shades.as_ref().and_then(|s| s.map).map_or(self.stage.loader.white, |m| m.tex));
     }
 
+    /// Tell a shader of the third generation of the lamps of each kind it was made for.
+    fn tell_kinds(&self, program: glow::Program, combos: &HashMap<String, i64>) {
+        for (kind, combo, array) in light::KINDS {
+            let mut lamps = self.lamps.iter().filter(|l| l.kind == kind && !l.old);
+            for i in 0..combos.get(combo).copied().unwrap_or(0) {
+                for (part, four) in light::by_kind(kind, lamps.next()) {
+                    self.gpu.set(program, &format!("g_{array}_{part}[{i}]"), &four);
+                }
+            }
+        }
+    }
+
     /// Tell a shader of the older kinds, which know only bulbs, of the first `count` lamps.
     fn tell_bulbs(&self, program: glow::Program, count: usize) {
         // The second kind has room for four: three colours, and the last one spread over what is left of them.
@@ -2821,12 +2839,14 @@ impl Renderer {
             gpu.set(program, "g_ViewUp", &up);
             gpu.set(program, "g_LightAmbientColor", &cam.ambient);
             gpu.set(program, "g_LightSkylightColor", &cam.skylight);
-            // Older shaders know four, and only bulbs.
-            for (i, lamp) in self.lamps.iter().take(4).enumerate() {
-                let [r, g, b] = lamp.color;
-                gpu.set(program, &format!("g_LightsPosition[{i}]"), &lamp.at);
-                gpu.set(program, &format!("g_LightsColorRadius[{i}]"), &[r, g, b, lamp.radius]);
+            // The first shaders know four lamps, all of them bulbs of their time.
+            let mut old = self.lamps.iter().filter(|l| l.old);
+            for i in 0..4 {
+                let (at, [r, g, b], radius) = old.next().map_or(([0.0; 3], [0.0; 3], 1.0), |l| (l.at, l.color, l.radius));
+                gpu.set(program, &format!("g_LightsPosition[{i}]"), &at);
+                gpu.set(program, &format!("g_LightsColorRadius[{i}]"), &[r, g, b, radius]);
             }
+            self.tell_kinds(program, &p.pass.combos);
             if p.pass.combos.contains_key(LIT) {
                 self.tell_lamps(program);
                 let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
@@ -4469,6 +4489,8 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
         None
     };
     let loader = Loader {
+        kinds: light::KINDS
+            .map(|k| objects.values().filter(|o| o["light"].is_string() && Lamp::kind_of(o) == (k.0, false)).count().min(light::MOST)),
         fogs,
         gpu: gpu.clone(),
         files,
@@ -5657,9 +5679,22 @@ fn has_own_look(files: &Files, root: &Value, shader: &str) -> bool {
     })
 }
 
-/// Whether there are lamps that shine otherwise since `THROWS_VERSION`.
-fn has_new_light(root: &Value) -> bool {
-    root["objects"].as_array().into_iter().flatten().any(|o| matches!(plain(&o["light"]).as_str(), Some("lspot" | "ldirectional")))
+/// Whether lamps shine otherwise since `THROWS_VERSION`: all but the oldest, and these on what has newer shaders.
+fn has_new_light(files: &Files, root: &Value) -> bool {
+    let lamps = || root["objects"].as_array().into_iter().flatten().filter(|o| o["light"].is_string()).map(Lamp::kind_of);
+    let newer = || {
+        files.pkg.iter().filter(|f| f.0.starts_with("materials/") && f.0.ends_with(".json")).any(|f| {
+            let material: Value = serde_json::from_slice(f.1).unwrap_or_default();
+            material["passes"].as_array().into_iter().flatten().any(|p| {
+                let shader = p["shader"].as_str().unwrap_or_default();
+                let lit = crate::pkg::combo(p, &Value::Null, "LIGHTING");
+                // Models are lit unless their material says no.
+                let usual = !shader.starts_with("genericimage") && !shader.contains("particle");
+                !["generic", "generic2", "genericimage2"].contains(&shader) && lit.map_or(usual, |l| l != 0)
+            })
+        })
+    };
+    lamps().any(|l| !l.1) || lamps().any(|l| l.1) && newer()
 }
 
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes,
@@ -5751,7 +5786,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 18] {
                 }),
         crate::script::has_links(&root) || shared_flights(&files, &root).is_some() || has_new_pictures(&files, &root),
         has_flat_pictures(&files, &root),
-        has_new_light(&root),
+        has_new_light(&files, &root),
     ]
 }
 

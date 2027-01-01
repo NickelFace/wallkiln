@@ -36,6 +36,8 @@ pub struct Air {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Lamp {
     pub kind: Kind,
+    /// Of the first generation (`point`): it shines only on what has shaders of that time, and those see no other lamps.
+    pub old: bool,
     pub at: Vec3,
     /// Which way a spotlight or a sun shines; the other end of a tube.
     pub way: Vec3,
@@ -58,21 +60,28 @@ pub struct Lamp {
 }
 
 impl Lamp {
+    /// What kind of lamp an object is, and whether one of the first generation.
+    pub fn kind_of(o: &Value) -> (Kind, bool) {
+        match plain(&o["light"]).as_str() {
+            Some("lspot") => (Kind::Spot, false),
+            Some("ltube") => (Kind::Tube, false),
+            Some("ldirectional") => (Kind::Sun, false),
+            Some("lpoint") => (Kind::Point, false),
+            _ => (Kind::Point, true),
+        }
+    }
+
     /// The lamp of an object that stands where `m` says. What is not said is a guess.
     pub fn of(o: &Value, m: &Mat) -> Self {
         let number = |k: &str, or: f32| numbers(&o[k]).first().copied().filter(|n| n.is_finite()).unwrap_or(or);
         let yes = |k: &str| plain(&o[k]).as_bool() == Some(true);
-        let kind = match plain(&o["light"]).as_str() {
-            Some("lspot") => Kind::Spot,
-            Some("ltube") => Kind::Tube,
-            Some("ldirectional") => Kind::Sun,
-            _ => Kind::Point,
-        };
+        let (kind, old) = Self::kind_of(o);
         let put = |p: Vec3| -> Vec3 { std::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]) };
         let bright = number("intensity", 1.0);
         let outer = number("outercone", 45.0).clamp(0.1, 89.0);
         Self {
             kind,
+            old,
             at: [m[12], m[13], m[14]],
             // Unturned they shine to the right.
             way: if kind == Kind::Tube { put(vec3(&o["controlpoint"], [0.0; 3])) } else { unit([m[0], m[1], m[2]]) },
@@ -81,7 +90,7 @@ impl Lamp {
             exponent: number("exponent", 2.0).max(0.0),
             cone: [number("innercone", 30.0).clamp(0.0, outer - 0.01), outer],
             // Tubes cast none in Wallpaper Engine.
-            shadow: yes("castshadow") && kind != Kind::Tube,
+            shadow: yes("castshadow") && kind != Kind::Tube && !old,
             size: number("lightsourcesize", 0.0).max(0.0),
             covers: [0, 1, 2]
                 .map(|i| number(["cascadedistance0", "cascadedistance1", "cascadedistance2"][i], [10.0, 50.0, 200.0][i]).max(0.0)),
@@ -99,6 +108,9 @@ impl Lamp {
 
     /// The light on something at `p` that looks along z, on both its sides and without shadows.
     pub fn on_flat(&self, p: Vec3) -> Vec3 {
+        if self.old {
+            return [0.0; 3];
+        }
         let less = |a: Vec3, b: Vec3| -> Vec3 { std::array::from_fn(|i| a[i] - b[i]) };
         let dot = |a: Vec3, b: Vec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         if self.kind == Kind::Sun {
@@ -135,7 +147,8 @@ impl Lamp {
         let [inner, outer] = self.cone.map(|a| a.to_radians().cos());
         [
             [x, y, z, self.kind as u8 as f32],
-            [r, g, b, self.radius],
+            // Shaders pass over those that reach nowhere.
+            [r, g, b, if self.old { 0.0 } else { self.radius }],
             [dx, dy, dz, self.exponent],
             [inner, outer, tile.map_or(-1.0, |t| t as f32), self.size],
         ]
@@ -150,6 +163,39 @@ pub fn for_older(lamps: &[Lamp]) -> [[f32; 4]; 3] {
         let [r, g, b] = color(i);
         [r, g, b, color(3)[i]]
     })
+}
+
+/// The lamps as Wallpaper Engine's third generation of shaders takes them: an array for each kind.
+pub const KINDS: [(Kind, &str, &str); 4] = [
+    (Kind::Point, "LIGHTS_POINT", "LPoint"),
+    (Kind::Spot, "LIGHTS_SPOT", "LSpot"),
+    (Kind::Tube, "LIGHTS_TUBE", "LTube"),
+    (Kind::Sun, "LIGHTS_DIRECTIONAL", "LDirectional"),
+];
+
+/// What goes into these arrays for one lamp, or for a place without one.
+pub fn by_kind(kind: Kind, lamp: Option<&Lamp>) -> Vec<(&'static str, [f32; 4])> {
+    let Some(l) = lamp else {
+        // Far away and dark.
+        return [
+            ("Color", [0.0, 0.0, 0.0, 1.0]),
+            ("Origin", [0.0, 0.0, 1e6, 1.0]),
+            ("OriginA", [0.0, 0.0, 1e6, 0.0]),
+            ("OriginB", [0.0, 0.0, 1e6, 0.0]),
+            ("Direction", [0.0, 0.0, 1.0, 0.0]),
+        ]
+        .into();
+    };
+    let four = |[x, y, z]: Vec3, w: f32| [x, y, z, w];
+    // One that throws a picture shines to all sides there.
+    let [inner, outer] = if l.cookie.is_some() { [-2.0, -3.0] } else { l.cone.map(|a| a.to_radians().cos()) };
+    let color = ("Color", four(l.color, l.radius));
+    match kind {
+        Kind::Point => vec![color, ("Origin", four(l.at, 0.0))],
+        Kind::Spot => vec![color, ("Origin", four(l.at, inner)), ("Direction", four(l.way, outer))],
+        Kind::Tube => vec![color, ("OriginA", four(l.at, 0.0)), ("OriginB", four(l.way, 0.0))],
+        Kind::Sun => vec![color, ("Direction", four(l.way.map(|x| -x), 0.0))],
+    }
 }
 
 fn unit(v: Vec3) -> Vec3 {
@@ -541,6 +587,32 @@ mod tests {
             [q[0] / q[3], q[1] / q[3]]
         };
         assert!(near(&at([0.0; 3]), &[0.0, 0.0]) && near(&at([10.0, 0.0, 0.0]), &[1.0, 0.0]) && near(&at([0.0, 10.0, 0.0]), &[0.0, 1.0]));
+    }
+
+    #[test]
+    fn older_shaders_take_lamps_by_kind() {
+        let part = |kind: Kind, l: &Lamp, name: &str| by_kind(kind, Some(l)).into_iter().find(|p| p.0 == name).unwrap().1;
+        let spot = down(json!({"light": "lspot", "radius": 7, "intensity": 2, "innercone": 30, "outercone": 60}));
+        assert!(near(&part(Kind::Spot, &spot, "Color"), &[2.0, 2.0, 2.0, 7.0]));
+        assert!(near(&part(Kind::Spot, &spot, "Origin"), &[0.0, 0.0, 10.0, 0.75f32.sqrt()]));
+        assert!(near(&part(Kind::Spot, &spot, "Direction"), &[0.0, 0.0, -1.0, 0.5]));
+        // With a picture, which they do not know, it shines to all sides.
+        let thrower = lamp(json!({"light": "lspot", "usecookie": true}));
+        assert!(part(Kind::Spot, &thrower, "Origin")[3] < -1.0);
+        // Towards the sun, not from it.
+        assert!(near(&part(Kind::Sun, &down(json!({"light": "ldirectional"})), "Direction"), &[0.0, 0.0, 1.0, 0.0]));
+        let tube = lamp(json!({"light": "ltube", "controlpoint": "5 0 0"}));
+        assert!(near(&part(Kind::Tube, &tube, "OriginB"), &[5.0, 0.0, 10.0, 0.0]));
+        // Where there is no lamp of a kind nothing shines.
+        assert!(KINDS.iter().all(|k| by_kind(k.0, None).iter().any(|p| p.0 == "Color" && p.1[..3] == [0.0; 3])));
+    }
+
+    #[test]
+    fn lamps_of_the_first_time_shine_only_on_what_is_as_old() {
+        let old = lamp(json!({"light": "point", "radius": 20, "castshadow": true}));
+        assert!(old.old && old.on_flat([0.0; 3]) == [0.0; 3] && old.numbers(None)[1][3] == 0.0);
+        assert_eq!(tiles(&[old], [0.0; 3], None).1, [None]);
+        assert!(!lamp(json!({"light": "lpoint"})).old);
     }
 
     #[test]
