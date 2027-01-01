@@ -222,12 +222,20 @@ pub fn allow_lights(on: bool) {
     }
 }
 
+/// A picture of a scene or a video for the lights (`led::line_of`).
+pub fn light(picture: String) {
+    find_lights();
+    if let Some(lights) = &*LIGHTS.lock().unwrap_or_else(|e| e.into_inner()) {
+        let _ = lights.send(picture);
+    }
+}
+
 fn find_lights() {
     let mut lights = LIGHTS.lock().unwrap_or_else(|e| e.into_inner());
     if lights.is_none() {
         let (send, lines) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            crate::led::follow(&lines, |devices| {
+            crate::led::follow(&lines, crate::led::from_settings(), |devices| {
                 log::info!("web: OpenRGB has {devices} devices with lights");
                 LIGHTS_FOUND.fetch_add((devices > 0) as usize, Ordering::Relaxed);
                 true
@@ -422,6 +430,8 @@ struct Events {
     wants_system: Cell<bool>,
     /// The page colours the lights.
     wants_lights: Cell<bool>,
+    /// The user switched the lights off for this wallpaper.
+    lights_off: Cell<bool>,
     /// The page wants the keyboard.
     wants_keys: Cell<bool>,
 }
@@ -622,6 +632,7 @@ impl Web {
                 })),
                 &mut token,
             )?;
+            let lit = events.clone();
             view.add_WebMessageReceived(
                 &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
@@ -631,7 +642,7 @@ impl Web {
                         if let Some(error) = text.strip_prefix("wallkiln-error ") {
                             log::warn!("web: the page says: {error}");
                         } else if let Some(picture) = text.strip_prefix("wallkiln-led ") {
-                            if LIGHTS_ON.load(Ordering::Relaxed) && picture.len() < 128 * 128 * 6 + 16 {
+                            if LIGHTS_ON.load(Ordering::Relaxed) && !lit.lights_off.get() && picture.len() < 128 * 128 * 6 + 16 {
                                 if let Some(lights) = &*LIGHTS.lock().unwrap_or_else(|e| e.into_inner()) {
                                     let _ = lights.send(picture.to_owned());
                                 }
@@ -899,6 +910,16 @@ impl Web {
             self.mouse();
         }
         true
+    }
+
+    /// Whether the page colours the lights itself.
+    pub fn drives_lights(&self) -> bool {
+        self.events.wants_lights.get()
+    }
+
+    /// Keep the pictures of this page from the lights.
+    pub fn leave_lights(&self, leave: bool) {
+        self.events.lights_off.set(leave);
     }
 
     /// Whether the page listens to the sound and is playing.
