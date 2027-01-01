@@ -577,6 +577,8 @@ pub struct System {
     /// The scene's `rate` override: how fast the whole system runs.
     time_scale: f32,
     color: Cell<Option<[f32; 3]>>,
+    /// What it takes the place of.
+    middle: Option<[f32; 3]>,
     /// Frames in the picture's sprite sheet; set by whoever loads the picture.
     pub frames: usize,
     /// It stands in a 3D scene: its particles also have a place in depth.
@@ -1059,6 +1061,8 @@ impl System {
             alpha_scale: num(&o["alpha"], 1.0),
             time_scale: num(&o["rate"], 1.0).max(0.0),
             color: Cell::new(color),
+            // Older files have a `color` instead, which nothing was seen with.
+            middle: if o["colorn"].is_null() && !o["color"].is_null() { None } else { middle_color(&def) },
             frames: 1,
             deep: false,
             facing: Facing::of(r),
@@ -2057,9 +2061,11 @@ impl System {
         if let Some(c) = op("alphachange") {
             alpha *= change(done, num(&c["starttime"], 0.0), num(&c["endtime"], 1.0), num(&c["startvalue"], 1.0), num(&c["endvalue"], 0.0));
         }
-        // The scene's colour override tints the system's own colours.
         if let Some(tint) = self.color.get() {
-            color = std::array::from_fn(|i| color[i] * tint[i]);
+            color = match self.middle.filter(|_| !self.copies) {
+                Some(middle) => recolored(color, middle, tint),
+                None => std::array::from_fn(|i| color[i] * tint[i]),
+            };
         }
         // Over its life the colour is multiplied by one that changes.
         if let Some(c) = op("colorchange") {
@@ -2116,6 +2122,52 @@ impl System {
             bend: FLAT,
         }
     }
+}
+
+/// Hue, saturation and value, 0..1.
+fn to_hsv([r, g, b]: [f32; 3]) -> [f32; 3] {
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let wide = most - least;
+    if wide <= 0.0 {
+        return [0.0, 0.0, most];
+    }
+    let hue = if most == r {
+        (g - b) / wide
+    } else if most == g {
+        2.0 + (b - r) / wide
+    } else {
+        4.0 + (r - g) / wide
+    };
+    [(hue / 6.0).rem_euclid(1.0), wide / most, most]
+}
+
+fn from_hsv([hue, saturation, value]: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| {
+        let pure = (((hue + [1.0, 2.0 / 3.0, 1.0 / 3.0][i]).rem_euclid(1.0) * 6.0 - 3.0).abs() - 1.0).clamp(0.0, 1.0);
+        value * mix(1.0, pure, saturation)
+    })
+}
+
+/// The middle of the colours a system gives its particles, as hue, saturation and value.
+fn middle_color(def: &Value) -> Option<[f32; 3]> {
+    let steps = def["initializer"].as_array()?;
+    let step = steps.iter().rfind(|s| matches!(s["name"].as_str(), Some("hsvcolorrandom" | "colorlist" | "colorrandom")))?;
+    let mean = |all: &[[f32; 3]]| to_hsv(std::array::from_fn(|i| all.iter().map(|c| c[i]).sum::<f32>() / all.len().max(1) as f32));
+    Some(match step["name"].as_str()? {
+        "colorrandom" => mean(&["min", "max"].map(|k| vec3(&step[k], 255.0).map(|c| c / 255.0))),
+        "colorlist" => mean(&step["colors"].as_array()?.iter().map(|c| vec3(c, 1.0)).collect::<Vec<_>>()),
+        _ => ["hue", "saturation", "value"].map(|k| (num(&step[format!("{k}min")], 0.0) + num(&step[format!("{k}max")], 1.0)) / 2.0),
+    })
+}
+
+/// The colour override of a layer (`colorn`) does not tint: it takes the place of the middle of the system's colours, and
+/// the others keep as far from it as they were, in hue, saturation and value. With a brown system and white the light
+/// shafts of a scene are white in Wallpaper Engine 2.9, and the preview of another shows blue stars pink. That the middle
+/// is that of the two colours fits those best; for the newer ways to choose a colour it is a guess.
+fn recolored(color: [f32; 3], middle: [f32; 3], chosen: [f32; 3]) -> [f32; 3] {
+    let (own, new) = (to_hsv(color), to_hsv(chosen));
+    let [hue, saturation, value] = std::array::from_fn(|i| own[i] + new[i] - middle[i]);
+    from_hsv([hue, saturation.clamp(0.0, 1.0), value.clamp(0.0, 1.0)])
 }
 
 /// Whether a picture emitter gives its particles the colours of the picture.
@@ -2321,6 +2373,26 @@ mod tests {
         let green = json!([{"name": "hsvcolorrandom", "huemin": 0.3333333, "huemax": 0.3333333, "saturationmin": 1, "valuemin": 1}]);
         let [r, g, b, _] = one(json!([]), green).sprite(0, 1.0, 0.1).color;
         assert!(r < 0.01 && g > 0.99 && b < 0.01, "{r} {g} {b}");
+    }
+
+    #[test]
+    fn the_chosen_colour_takes_the_place_of_the_middle() {
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+        for c in [[0.2, 0.5, 0.9], [1.0, 0.0, 0.0], [0.3, 0.3, 0.3], [0.9, 0.1, 0.8]] {
+            assert!(close(from_hsv(to_hsv(c)), c), "{c:?}");
+        }
+        let color = |min: &str, max: &str, chosen: [f32; 3], own: [f32; 3]| {
+            recolored(own, middle_color(&json!({"initializer": [{"name": "colorrandom", "min": min, "max": max}]})).unwrap(), chosen)
+        };
+        // White, or one colour, simply becomes the other.
+        assert!(close(color("255 255 255", "255 255 255", [0.2, 0.5, 0.9], [1.0; 3]), [0.2, 0.5, 0.9]));
+        assert!(close(color("0 0 255", "0 0 255", [1.0, 0.5, 0.0], [0.0, 0.0, 1.0]), [1.0, 0.5, 0.0]));
+        // Brown light is white, and as bright as the difference allows.
+        let [r, g, b] = color("110 92 20", "170 110 40", [1.0; 3], [140.0 / 255.0, 101.0 / 255.0, 30.0 / 255.0]);
+        assert!(r > 0.95 && g > 0.95 && b > 0.95, "{r} {g} {b}");
+        // From light blue to white, with pink: no blue is left.
+        let [r, _, b] = color("102 204 255", "255 255 255", [0.95, 0.62, 0.72], [0.4, 0.8, 1.0]);
+        assert!(r > 0.9 && b < 0.65, "{r} {b}");
     }
 
     #[test]
