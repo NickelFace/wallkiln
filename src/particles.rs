@@ -141,6 +141,28 @@ impl Orders {
     }
 }
 
+/// How sprites are turned in a 3D scene (`orientation` of their renderer).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Facing {
+    Viewer,
+    /// Flat on a plane that looks along this axis of the system.
+    Fixed([f32; 3]),
+    /// Standing along this axis, and as far as that allows towards the viewer.
+    Upright([f32; 3]),
+}
+
+impl Facing {
+    fn of(renderer: &Value) -> Self {
+        let given = vec3(&renderer["axis"], 0.0);
+        let none = given == [0.0; 3];
+        match renderer["orientation"].as_str() {
+            Some("fixed") => Self::Fixed(axis(&renderer["axis"])),
+            Some("upright") => Self::Upright(if none { [0.0, 1.0, 0.0] } else { axis(&renderer["axis"]) }),
+            _ => Self::Viewer,
+        }
+    }
+}
+
 /// When a child system runs (the `type` of a child in Wallpaper Engine).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Spawn {
@@ -421,6 +443,7 @@ pub struct System {
     pub frames: usize,
     /// It stands in a 3D scene: its particles also have a place in depth.
     pub deep: bool,
+    facing: Facing,
     /// One random frame per particle instead of playing them over its life.
     random_frame: bool,
     sequence: f32,
@@ -440,7 +463,7 @@ pub struct System {
     /// The mouse in the system's own units, while a live scene knows it.
     mouse: Cell<Option<[f32; 2]>>,
     /// What the others do to each particle of a flock, and up to which step of the system's time.
-    pushed: RefCell<HashMap<i64, [f32; 2]>>,
+    pushed: RefCell<HashMap<i64, [f32; 3]>>,
     flown: Cell<Option<i64>>,
     /// When the emitter works and rests, if it does.
     pulses: Option<Pulses>,
@@ -450,6 +473,8 @@ pub struct System {
     spots: RefCell<Option<Spots>>,
     /// The path they come out of or follow, in its own units, and how they go along it.
     path: RefCell<Option<Path>>,
+    /// Which way the plane of that path looks.
+    plane: Cell<[f32; 3]>,
     travel: Option<Travel>,
     /// The emitter sits under the mouse (live scenes only).
     follows_mouse: bool,
@@ -726,6 +751,7 @@ impl System {
             color,
             frames: 1,
             deep: false,
+            facing: Facing::of(r),
             random_frame: def["animationmode"] == "randomframe",
             sequence: num(&def["sequencemultiplier"], 1.0),
             blend: None,
@@ -745,6 +771,7 @@ impl System {
             shell: RefCell::default(),
             spots: RefCell::new(None),
             path: RefCell::new(None),
+            plane: Cell::new([0.0, 0.0, 1.0]),
             travel: first_movement(&def).filter(|m| m["name"] == "movementpath").map(Travel::of),
             follows_mouse: live && def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0,
             // Which flag says so is written nowhere: a guess is that it is one of those that other
@@ -796,11 +823,13 @@ impl System {
             || self.children.iter().any(|c| c.spawn == Spawn::Static && c.system.needs_path())
     }
 
-    pub fn set_path(&self, path: Option<Path>) {
+    /// `plane`: which way its plane looks, in the system's own units.
+    pub fn set_path(&self, path: Option<Path>, plane: [f32; 3]) {
         for c in self.children.iter().filter(|c| c.spawn == Spawn::Static) {
-            let [x, y, _] = c.origin;
-            c.system.set_path(path.as_ref().and_then(|p| p.map(|[a, b, z]| [a - x, b - y, z])));
+            let own = |p: [f32; 3]| std::array::from_fn(|i| p[i] - c.origin[i]);
+            c.system.set_path(path.as_ref().and_then(|p| p.map(own)), plane);
         }
+        self.plane.set(plane);
         *self.path.borrow_mut() = path;
     }
 
@@ -819,6 +848,11 @@ impl System {
             self.random(n, 11)
         };
         Some(mix(start, end, part))
+    }
+
+    /// How the sprites with this `picture` are turned in a 3D scene.
+    pub fn facing(&self, picture: usize) -> Facing {
+        picture.checked_sub(1).and_then(|i| self.children.get(i)).map_or(self.facing, |c| c.system.facing)
     }
 
     /// Models in the way of particles. Children that stand elsewhere than this system do not meet them.
@@ -849,7 +883,11 @@ impl System {
                 let paths = self.paths.borrow();
                 let state = |&(n, age, _): &(i64, f32, f32)| {
                     let path = paths.get(&n)?;
-                    Some((n, path[((age / STEP) as usize).min(path.len() - 1)]))
+                    let mut state = path[((age / STEP) as usize).min(path.len() - 1)];
+                    if !self.deep {
+                        (state[2], state[5]) = (0.0, 0.0);
+                    }
+                    Some((n, state))
                 };
                 alive.iter().filter_map(state).collect()
             };
@@ -1131,21 +1169,29 @@ impl System {
         let mut pos = vec3(&emitter["origin"], 0.0);
         if self.follows_mouse {
             let here = self.mouse.get().unwrap_or([0.0; 2]);
-            let (at, _) = *self.starts.borrow_mut().entry(n).or_insert((here, [1.0; 3]));
+            let (at, _) = *self.starts.borrow_mut().entry(n).or_insert(([here[0], here[1], 0.0], [1.0; 3]));
             pos[0] += at[0];
             pos[1] += at[1];
         }
         // Direction of the push away from the emitter.
         let mut away = [(r(10) * TAU).cos(), (r(10) * TAU).sin(), 0.0];
         let mut far = 0.0;
+        // In a 3D scene they fly off to all sides.
+        let round = || {
+            let z = r(15) * 2.0 - 1.0;
+            let flat = (1.0 - z * z).max(0.0).sqrt();
+            [(r(10) * TAU).cos() * flat, (r(10) * TAU).sin() * flat, z]
+        };
+        if self.deep && (emitter["name"] == "layerimage" || emitter["name"] == "layerpath") {
+            away = round();
+        }
         if emitter["name"] == "layerimage" {
             let mut starts = self.starts.borrow_mut();
             let place = starts.get(&n).copied().or_else(|| self.spots.borrow().as_ref()?.pick([r(11), r(13), r(14)]));
             // Nothing comes out of a picture that is empty or not there.
             let Some((at, color)) = place else { return [f32::NAN; 3] };
             starts.insert(n, (at, color));
-            pos[0] += at[0];
-            pos[1] += at[1];
+            pos = std::array::from_fn(|i| pos[i] + at[i]);
         } else if emitter["name"] == "layerpath" {
             let path = self.path.borrow();
             let (Some(path), Some(part)) = (path.as_ref(), self.on_path(n)) else { return [f32::NAN; 3] };
@@ -1156,9 +1202,17 @@ impl System {
             let (lo, hi) = (vec3(&emitter["offsetmin"], 0.0), vec3(&emitter["offsetmax"], 0.0));
             // Along the path, beside it, and in depth.
             let off: [f32; 3] = std::array::from_fn(|i| mix(lo[i], hi[i], r(13 + i as u64)));
-            pos[0] += at[0] + way[0] * off[0] - way[1] * off[1];
-            pos[1] += at[1] + way[1] * off[0] + way[0] * off[1];
-            pos[2] += at[2] + off[2];
+            if self.deep {
+                let side = cross(self.plane.get(), way);
+                let side = if dot(side, side) < 1e-9 { cross([0.0, 1.0, 0.0], way) } else { side };
+                let side = side.map(|x| x / dot(side, side).sqrt().max(1e-6));
+                let front = cross(way, side);
+                pos = std::array::from_fn(|i| pos[i] + at[i] + way[i] * off[0] + side[i] * off[1] + front[i] * off[2]);
+            } else {
+                pos[0] += at[0] + way[0] * off[0] - way[1] * off[1];
+                pos[1] += at[1] + way[1] * off[0] + way[0] * off[1];
+                pos[2] += at[2] + off[2];
+            }
         } else if emitter["name"] == "boxrandom" {
             // Without a distance the emitter spreads 256 units each way.
             let (lo, hi) = (vec3(&emitter["distancemin"], 0.0), vec3(&emitter["distancemax"], 256.0));
@@ -1174,9 +1228,7 @@ impl System {
             let part = if self.deep { r(11).cbrt() } else { r(11).sqrt() };
             far = mix(num(&emitter["distancemin"], 0.0), num(&emitter["distancemax"], 256.0), part);
             if self.deep {
-                let z = r(15) * 2.0 - 1.0;
-                let round = (1.0 - z * z).max(0.0).sqrt();
-                away = [away[0] * round, away[1] * round, z];
+                away = round();
             }
             let mut dir: [f32; 3] = std::array::from_fn(|i| away[i] * mask[i]);
             for i in 0..3 {
@@ -1280,8 +1332,9 @@ impl System {
             let first = self.on_path(n);
             let from = first.map_or([0.0; 3], |f| path.at(f * path.length()).0);
             let Some(to) = travel.at(path, first, age, age / self.lifetime(n).max(1e-3)) else { return [f32::NAN; 3] };
-            pos[0] += to[0] - from[0];
-            pos[1] += to[1] - from[1];
+            for i in 0..if self.deep { 3 } else { 2 } {
+                pos[i] += to[i] - from[i];
+            }
         }
         if let Some(o) = op("oscillateposition") {
             let mask = vec3(&o["mask"], 1.0);
@@ -1330,13 +1383,15 @@ impl System {
             let mut push = push;
             if let Some(path) = self.path.borrow().as_ref().filter(|_| !field.pulls.is_empty()) {
                 for p in &field.pulls {
-                    let more = p.push(path, [x, y, z], [vx, vy]);
-                    (push[0], push[1]) = (push[0] + more[0], push[1] + more[1]);
+                    let more = p.push(path, [x, y, z], [vx, vy, vz]);
+                    for i in 0..if self.deep { 3 } else { 2 } {
+                        push[i] += more[i];
+                    }
                 }
             }
-            let others = self.pushed.borrow().get(&n).copied().unwrap_or([0.0; 2]);
+            let others = self.pushed.borrow().get(&n).copied().unwrap_or([0.0; 3]);
             let down = if self.deep { gravity[2] } else { 0.0 };
-            let a = [gravity[0] + push[0] + others[0], gravity[1] + push[1] + others[1], down + push[2]];
+            let a = [gravity[0] + push[0] + others[0], gravity[1] + push[1] + others[1], down + push[2] + others[2]];
             // Exact for a constant push over the step, so strong drag stays stable.
             let next = |v: f32, a: f32| if field.drag > 0.001 { v * fade + a * (1.0 - fade) / field.drag } else { v + a * STEP };
             let (nx, ny, nz) = (next(vx, a[0]), next(vy, a[1]), next(vz, a[2]));
@@ -2058,7 +2113,7 @@ mod tests {
             let emitter = json!({"name": "layerimage", "rate": 5, "flags": flags});
             let paint = json!({"name": "colorrandom", "min": "255 127.5 255", "max": "255 127.5 255"});
             let s = System::new(json!({"emitter": [emitter], "initializer": [paint]}), &json!({}), 3, false).unwrap();
-            s.set_spots(Spots::new(&[255, 255, 0, 255], 1, 1, [[0.0; 2], [1.0, 0.0], [0.0, 1.0]], [1.0; 3]));
+            s.set_spots(Spots::new(&[255, 255, 0, 255], 1, 1, [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [1.0; 3]));
             s.sprite(0, 0.1, 0.1).color
         };
         assert_eq!(born(8), [1.0, 0.5, 0.0, 1.0]);
@@ -2081,6 +2136,46 @@ mod tests {
         // Pushed outwards by 1 and back by half of 2.
         let [a, b] = [0.0, 1.0].map(|age| s.position(7, age));
         assert!((b[2] - (a[2] * 2.0 - 1.0)).abs() < 1e-3, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn in_a_3d_scene_paths_and_pictures_have_depth() {
+        let of = |def: Value| {
+            let mut s = System::new(def, &json!({}), 3, false).unwrap();
+            s.deep = true;
+            s
+        };
+        // A path straight away from the viewer, in a plane that looks up.
+        let path = || Path::of(&json!({"points": [{"position": "0 0 0"}, {"position": "0 0 -10"}]}));
+        let life = json!([{"name": "lifetimerandom", "min": 4, "max": 4}]);
+        let aside = json!({"name": "layerpath", "offsetmin": "0 1 2", "offsetmax": "0 1 2"});
+        let out = of(json!({"emitter": [aside], "initializer": life}));
+        out.set_path(path(), [0.0, 1.0, 0.0]);
+        for n in 0..20 {
+            let [x, y, z] = out.position(n, 0.0);
+            assert!((x + 1.0).abs() < 1e-4 && (y - 2.0).abs() < 1e-4 && (-10.0..=0.0).contains(&z), "{x} {y} {z}");
+        }
+        let along = json!({"emitter": [{"name": "layerpath", "end": 0}], "initializer": life,
+            "operator": [{"name": "movementpath", "travelmode": 2}]});
+        let along = of(along);
+        along.set_path(path(), [0.0, 1.0, 0.0]);
+        assert!((along.position(1, 2.0)[2] + 5.0).abs() < 1e-3, "{:?}", along.position(1, 2.0));
+        let drawn = of(json!({"emitter": [{"name": "sphererandom", "distancemax": 0, "origin": "0 0 5"}], "initializer": life,
+            "operator": [{"name": "movement"}, {"name": "forcepath", "strength": 0, "attraction": 20}]}));
+        drawn.set_path(path(), [0.0, 1.0, 0.0]);
+        assert!(drawn.position(0, 0.5)[2] < 4.9);
+        let picture = of(json!({"emitter": [{"name": "layerimage"}], "initializer": life}));
+        picture.set_spots(Spots::new(&[255; 4], 1, 1, [[0.0, 0.0, 3.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]], [1.0; 3]));
+        assert!((0..20).all(|n| (3.0..=4.0).contains(&picture.position(n, 0.0)[2])));
+    }
+
+    #[test]
+    fn sprites_may_be_tied_to_an_axis() {
+        let facing = |r: Value| System::new(json!({"renderer": [r]}), &json!({}), 3, false).unwrap().facing(0);
+        assert_eq!(facing(json!({"name": "sprite", "axis": "0 2 0"})), Facing::Viewer);
+        assert_eq!(facing(json!({"name": "sprite", "orientation": "fixed", "axis": "0 2 0"})), Facing::Fixed([0.0, 1.0, 0.0]));
+        assert_eq!(facing(json!({"name": "sprite", "orientation": "fixed"})), Facing::Fixed([0.0, 0.0, 1.0]));
+        assert_eq!(facing(json!({"name": "sprite", "orientation": "upright"})), Facing::Upright([0.0, 1.0, 0.0]));
     }
 
     #[test]
