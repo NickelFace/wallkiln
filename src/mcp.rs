@@ -309,7 +309,11 @@ impl Server {
                     Some(l) => l.brief(),
                     None => json!("a wallpaper that is not in the library"),
                 });
-                json!({"screen": screen.index + 1, "name": screen.label, "wallpaper": wallpaper})
+                let mut said = json!({"screen": crate::place::screen(screen.index) + 1, "name": screen.label, "wallpaper": wallpaper});
+                if let Some(part) = crate::place::part(screen.index) {
+                    said["part"] = part.into();
+                }
+                said
             })
             .collect();
         let job = self.job.as_mut().map(|j| match j.ended() {
@@ -337,9 +341,9 @@ impl Server {
     fn apply(&mut self, wallpaper: &str, screen: Option<u32>) -> Result<Said> {
         let found = find(wallpaper)?;
         anyhow::ensure!(found.kind()? != "application", PROGRAM);
-        let chosen = screen.map(|n| format!("--screen={n}"));
+        let chosen = screen.map(crate::place::arguments).unwrap_or_default();
         let mut args: Vec<&std::ffi::OsStr> = vec!["run".as_ref(), found.folder.as_os_str()];
-        args.extend(chosen.as_ref().map(|s| s.as_ref() as &std::ffi::OsStr));
+        args.extend(chosen.iter().map(|s| s.as_ref() as &std::ffi::OsStr));
         let title = &found.title;
         let job = self.begin_job(title, &args)?;
         match job.wait(Duration::from_secs(25)) {
@@ -485,12 +489,19 @@ fn list(search: &str, kind: Option<&str>) -> Value {
     json!({"count": found.len(), "wallpapers": found})
 }
 
-/// "1" in a call is the first screen, which WallKiln counts as 0.
+/// "1" in a call is the first screen, which WallKiln counts as 0. With a part it is the `place` of that part.
 fn screen(args: &Map<String, Value>) -> Result<Option<u32>> {
-    let Some(n) = args.get("screen") else { return Ok(None) };
+    let Some(n) = args.get("screen") else {
+        anyhow::ensure!(args.get("part").is_none(), "a part needs its screen");
+        return Ok(None);
+    };
     let there: Vec<u32> = crate::plasma::screens().iter().map(|s| s.index).collect();
     let n = n.as_u64().and_then(|n| u32::try_from(n).ok()?.checked_sub(1)).filter(|n| there.contains(n));
-    n.map(Some).with_context(|| format!("there is no such screen; there are {}, counted from 1", there.len()))
+    let n = n.with_context(|| format!("there is no such screen; there are {}, counted from 1", there.len()))?;
+    let Some(part) = args.get("part") else { return Ok(Some(n)) };
+    let places: Vec<u32> = crate::plasma::places().iter().map(|s| s.index).collect();
+    let part = part.as_u64().filter(|p| (1..=u64::from(crate::place::MOST)).contains(p)).map(|p| crate::place::of(n, p as u32));
+    part.filter(|p| places.contains(p)).map(Some).context("that screen has no such part; status tells its parts")
 }
 
 fn error(id: &Value, code: i32, message: &str, data: Option<Value>) -> Value {
@@ -553,6 +564,7 @@ fn tool(name: &str, title: &str, does: &str, description: &str, properties: Valu
 fn tools() -> Vec<Value> {
     let wallpaper = json!({"type": "string", "description": "id from list_wallpapers, or the exact title"});
     let screen = json!({"type": "integer", "minimum": 1, "description": "screen from status, counted from 1; every screen when left out"});
+    let part = json!({"type": "integer", "minimum": 1, "description": "part of a divided screen, from status; without it the wallpaper is for the whole screen, which is not divided any more then"});
     let mut all = vec![
         tool(
             "list_wallpapers",
@@ -587,7 +599,7 @@ fn tools() -> Vec<Value> {
             "changes",
             "Show a wallpaper on the desktop. A scene may have to be rendered first, which can take minutes. \
              Wallpapers of the type program cannot be applied this way.",
-            json!({"wallpaper": wallpaper, "screen": screen}),
+            json!({"wallpaper": wallpaper, "screen": screen, "part": part}),
             &["wallpaper"],
         ),
         tool(
@@ -595,7 +607,7 @@ fn tools() -> Vec<Value> {
             "Stop",
             "changes",
             "Take WallKiln's wallpaper off the desktop; the one from before comes back.",
-            json!({ "screen": screen }),
+            json!({ "screen": screen, "part": part }),
             &[],
         ),
         tool(

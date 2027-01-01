@@ -1044,5 +1044,21 @@
  "Not exported: ": "未导出：",
  "A second wallpaper appears under Scenes, in the format of Wallpaper Engine. It cannot be edited here; this one stays as it is, and exporting it again replaces the scene.": "“场景”中会出现第二个壁纸，采用 Wallpaper Engine 格式。它无法在此编辑；当前壁纸保持不变，再次导出会替换该场景。",
  "Left out": "不包含",
- "Goes without": "将失去"
+ "Goes without": "将失去",
+ "Whole": "整个",
+ "Two side by side": "左右两部分",
+ "One above the other": "上下两部分",
+ "Three parts": "三部分",
+ "Four parts": "四部分",
+ "Split": "分割",
+ "Divide this display into parts, each with its own wallpaper": "将此显示器分成几部分，每部分有自己的壁纸",
+ "How should display {n} be divided?": "如何分割显示器 {n}？",
+ "Click a display or a part of it to choose its wallpaper": "点击显示器或其中一部分来选择壁纸",
+ "Double-click a wallpaper to put it on part {part} of display {n}": "双击壁纸，将其放到显示器 {n} 的第 {part} 部分",
+ "Take the wallpaper off this part": "从此部分移除壁纸",
+ "This part of the display is empty now.": "显示器的这一部分现在是空的。",
+ "The display could not be divided: {e}": "无法分割显示器：{e}",
+ "Display {n}, part {part}": "显示器 {n}，第 {part} 部分",
+ "Nothing here yet": "这里还没有壁纸",
+ "Part {part}": "第 {part} 部分"
 }

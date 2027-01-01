@@ -44,6 +44,7 @@ All keys are strings (`contents/config/main.xml`).
 
 | Key | Meaning |
 |-----|---------|
+| `Split` | Columns x rows of a divided monitor, as `2x1`. Empty means it is whole. |
 | `VideoUrl` | `file://` URL of the video to loop. For a scene, this is its rendered video. |
 | `LiveScene` | Folder of a scene to draw live over the video. Empty plays the video only. |
 | `LiveProgram` | Path of the `wallkiln` program, which the live module starts for live scenes and for sound in web pages. |
@@ -57,6 +58,9 @@ All keys are strings (`contents/config/main.xml`).
 | `PauseOnBattery` | `1` pauses everything while the computer runs on battery. |
 | `PauseOnLock` | `1` pauses everything while the screen is locked. |
 | `Paused` | `1` pauses everything: the user's own pause (`wallkiln pause`, the tray). |
+
+The first part of a divided monitor has its wallpaper, `Volume`, `Flip` and the like under these names. The other parts have them with their number: `VideoUrl2`,
+`Volume3`. `main.qml` has what there is once for a monitor, and `Part.qml` plays one wallpaper on one part.
 
 Playback pauses on its own while a maximized or full-screen window covers the screen.
 

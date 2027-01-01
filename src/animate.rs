@@ -689,40 +689,56 @@ struct Cloud {
 impl Standing {
     fn new(gpu: &Gpu) -> Result<Self> {
         let vert = "#version 130
-in vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; out vec3 v_at;
-uniform mat4 u_see; uniform vec3 u_at, u_right, u_up; uniform vec2 u_uv;
+in vec3 a_Position, a_Normal, a_Tangent4; in vec4 a_TexCoordVec4, a_Color4, we_Turn;
+out vec2 v_uv; out vec3 v_at; flat out vec4 v_tint, v_turn;
+uniform mat4 u_see;
 void main() {
-    v_uv = vec2(a_TexCoord.x, u_uv.x + a_TexCoord.y * u_uv.y);
-    v_at = u_at + u_right * (a_TexCoord.x - 0.5) + u_up * (0.5 - a_TexCoord.y);
+    vec2 corner = a_TexCoordVec4.xy;
+    v_uv = vec2(corner.x, a_TexCoordVec4.z + corner.y * a_TexCoordVec4.w);
+    v_at = a_Position + a_Normal * (corner.x - 0.5) + a_Tangent4 * (0.5 - corner.y);
+    v_tint = a_Color4;
+    v_turn = we_Turn;
     gl_Position = u_see * vec4(v_at, 1.0);
 }";
         let program =
             gpu.program(vert, &["#version 130\n#define WALLKILN_BOTH\n", light::SHADOWS, light::LIGHTING, light::FOG, STANDING].concat())?;
-        let corners = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-        let quad = gpu.mesh(
-            &corners.as_chunks::<2>().0.iter().flat_map(|c| [0.0, 0.0, 0.0, c[0], c[1]]).collect::<Vec<_>>(),
-            5,
-            &[(0, 3, 0), (1, 2, 3)],
-            &[0, 1, 2, 2, 1, 3],
-        )?;
-        Ok(Self { program, quad })
+        use crate::fx::{COLOR, NORMAL, TANGENT, TURN};
+        let parts = [(0, 3, 0), (1, 4, 3), (NORMAL, 3, 7), (TANGENT, 3, 10), (COLOR, 4, 13), (TURN, 4, 17)];
+        let quads = std::cell::Cell::new(gpu.mesh(&[0.0; CORNER * 4], CORNER, &parts, &squares(1))?);
+        Ok(Self { program, quads })
+    }
+
+    /// Draw the particles whose corners were gathered, in their order, and begin anew. One call for all of them:
+    /// with a call for each the driver of NVIDIA takes more and more memory.
+    fn show(&self, gpu: &Gpu, canvas: Target, textures: &[Tex], blend: Blend, corners: &mut Vec<f32>) {
+        let count = corners.len() / (CORNER * 4) * 6;
+        if count == 0 {
+            return;
+        }
+        let mut quads = self.quads.get();
+        if quads.corners() < count {
+            gpu.reindex(&mut quads, &squares((count / 6).next_power_of_two()));
+            self.quads.set(quads);
+        }
+        gpu.refill(quads, corners);
+        gpu.draw_mesh(self.program, canvas, textures, blend, quads.first(count), Depth { test: true, ..Depth::NONE });
+        corners.clear();
     }
 }
 
 /// A particle in a 3D scene: its picture, what it bends, the lamps, then the fog.
 const STANDING: &str = "
 uniform sampler2D g_Texture0, g_Texture1, g_Texture2;
-uniform vec4 u_tint, u_turn;
 uniform vec3 u_bend, g_LightAmbientColor;
 uniform vec2 u_canvas; uniform float u_lit;
-in vec2 v_uv; in vec3 v_at;
+in vec2 v_uv; in vec3 v_at; flat in vec4 v_tint, v_turn;
 // Without a picture of its bumps a particle is lit from both sides.
 vec3 ComputePBRLightShadow(vec3 N, vec3 L, vec3 V, vec3 albedo, vec3 color, float radius, float exponent, vec3 tint, vec3 f0, float roughness, float metallic, float seen) {
     float far = max(length(L), 1e-4);
     return albedo / 3.14159 * color * abs(dot(L / far, N)) * pow(clamp(1.0 - far / radius, 1e-5, 1.0), exponent) * seen;
 }
 void main() {
-    vec4 c = texture2D(g_Texture0, v_uv) * u_tint;
+    vec4 c = texture2D(g_Texture0, v_uv) * v_tint;
     vec3 to = u_eye - v_at;
     if (u_lit > 0.5) {
         vec3 light = PerformLighting_V1(v_at, c.rgb, normalize(to), normalize(to), vec3(1.0), vec3(0.04), 0.0, 0.0);
@@ -731,7 +747,7 @@ void main() {
     if (u_bend.x > 0.5) {
         vec4 t = texture2D(g_Texture1, v_uv);
         vec2 n = vec2(t.a, mix(t.g, t.r, u_bend.z)) * 2.0 - 1.0;
-        vec2 offset = vec2(dot(u_turn.xy, n), dot(u_turn.zw, n)) * u_bend.y * mix(t.r, 1.0, u_bend.z) * u_tint.a;
+        vec2 offset = vec2(dot(v_turn.xy, n), dot(v_turn.zw, n)) * u_bend.y * mix(t.r, 1.0, u_bend.z) * v_tint.a;
         c.rgb *= texture2D(g_Texture2, gl_FragCoord.xy / u_canvas + offset).rgb;
     }
     vec2 thick = wk_thick_at(v_at);
@@ -855,7 +871,16 @@ struct Model {
 /// What draws particles in a 3D scene.
 struct Standing {
     program: glow::Program,
-    quad: MeshBuf,
+    /// As many at once as there were so far.
+    quads: std::cell::Cell<MeshBuf>,
+}
+
+/// Numbers of a corner of such a particle: its place, the corner and its part of the picture, its two sides, colour and turn.
+const CORNER: usize = 21;
+
+/// The triangles of so many squares in a row.
+fn squares(n: usize) -> Vec<u32> {
+    (0..n as u32).flat_map(|i| [0, 1, 2, 2, 1, 3].map(|c| i * 4 + c)).collect()
 }
 
 /// How a model is seen at a moment.
@@ -2257,8 +2282,8 @@ impl Renderer {
 
     /// The same in a 3D scene: particles stand in the world and look at the viewer.
     fn cloud_in_depth(&self, c: &Cloud, world: &Mat, time: f32, sprites: &mut Vec<Sprite>) {
-        let (Some(Standing { program, quad }), Some(cam)) = (&self.standing, &self.camera) else { return };
-        let (gpu, program) = (&self.gpu, *program);
+        let (Some(standing), Some(cam)) = (&self.standing, &self.camera) else { return };
+        let (gpu, program) = (&self.gpu, standing.program);
         let Sight { view, proj, eye, right: see_right, up: see_up } = self.sight(cam, false, time);
         let see = model::mul(&proj, &view);
         let mouse = self.has_pointer.get().then(|| under_mouse(&see, world, self.pointer.get()));
@@ -2305,9 +2330,17 @@ impl Renderer {
                 };
                 let bends = style.refract.as_ref().map_or([0.0; 3], |r| [1.0, r.amount, r.two_channel as u8 as f32]);
                 gpu.set(program, "u_bend", &bends);
+                let blend = if style.additive { Blend::Additive } else { Blend::Alpha };
+                let mut textures = vec![style.texture];
+                textures.extend(style.refract.iter().flat_map(|r| [r.normal, self.behind.tex]));
+                let mut corners = Vec::new();
                 for p in sprites.iter().filter(|p| p.picture == i) {
-                    let mut textures = vec![style.sheet.get(p.frame).copied().unwrap_or(style.texture)];
-                    textures.extend(style.refract.iter().flat_map(|r| [r.normal, self.behind.tex]));
+                    // Those with another picture come over the ones before them.
+                    let own = style.sheet.get(p.frame).copied().unwrap_or(style.texture);
+                    if own.id != textures[0].id {
+                        standing.show(gpu, self.canvas, &textures, blend, &mut corners);
+                        textures[0] = own;
+                    }
                     let at = model::put(world, p.pos);
                     let [right, up] = match p.along {
                         Some(way) => {
@@ -2326,19 +2359,19 @@ impl Renderer {
                             ]
                         }
                     };
-                    if bending {
+                    let turn = if bending {
                         let [r, u] = [model::normalize(right), model::normalize(up)];
-                        gpu.set(program, "u_turn", &[dot(r, see_right), dot(r, see_up), dot(u, see_right), dot(u, see_up)]);
-                    }
-                    gpu.set(program, "u_at", &at);
-                    gpu.set(program, "u_right", &right);
-                    gpu.set(program, "u_up", &up);
-                    gpu.set(program, "u_uv", &p.v);
+                        [dot(r, see_right), dot(r, see_up), dot(u, see_right), dot(u, see_up)]
+                    } else {
+                        [0.0; 4]
+                    };
                     let ([r, g, b, a], o) = (p.color, style.overbright);
-                    gpu.set(program, "u_tint", &[r * o, g * o, b * o, a * style.keeps]);
-                    let blend = if style.additive { Blend::Additive } else { Blend::Alpha };
-                    gpu.draw_mesh(program, self.canvas, &textures, blend, *quad, Depth { test: true, ..Depth::NONE });
+                    for [x, y] in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
+                        corners.extend(at.into_iter().chain([x, y, p.v[0], p.v[1]]).chain(right).chain(up));
+                        corners.extend([r * o, g * o, b * o, a * style.keeps].into_iter().chain(turn));
+                    }
                 }
+                standing.show(gpu, self.canvas, &textures, blend, &mut corners);
             }
         }
     }
@@ -5743,6 +5776,13 @@ mod tests {
     use super::{narrow_varyings, samplers_first, scene_id, sounds_dir, steps, uses, Shake, Step};
     use crate::we::relaxed;
     use std::collections::HashMap;
+
+    #[test]
+    fn particles_share_one_list_of_triangles() {
+        // Two squares of four corners each, the second one after the first.
+        assert_eq!(super::squares(2), [0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7]);
+        assert_eq!(super::squares(300).iter().max(), Some(&1199));
+    }
 
     #[test]
     fn time_of_scripts_keeps_up_with_the_clock() {

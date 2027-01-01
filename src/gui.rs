@@ -242,6 +242,8 @@ pub struct WallkilnApp {
     prepared: progress::Progress,  // of the scene being prepared
     status_msg: String,            // status bar message
     screens: Vec<crate::plasma::Screen>,
+    /// The screens too, but the parts instead of a divided one.
+    places: Vec<crate::plasma::Screen>,
     target_screen: Option<u32>, // None = every monitor
     span: bool,                 // then one wallpaper over all of them
     filter: &'static str,       // wallpaper type shown, "all" for every one
@@ -336,6 +338,7 @@ impl WallkilnApp {
             prepared: Default::default(),
             status_msg: String::new(),
             screens: crate::plasma::screens(),
+            places: crate::plasma::places(),
             target_screen: None,
             span: false,
             filter: "all",
@@ -372,15 +375,15 @@ impl WallkilnApp {
         let lists = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().playlist;
         (app.playlist, app.night_playlist) = (lists.wallpapers, lists.night);
         // The screen chosen last time; Screen 1 at first or when that screen is gone.
-        if app.screens.len() > 1 {
+        if app.places.len() > 1 {
             let saved = state.target_screen.as_deref();
             app.span = saved == Some("span");
             app.target_screen = match saved {
                 Some("all" | "span") => None,
                 _ => saved
                     .and_then(|n| n.parse().ok())
-                    .filter(|n| app.screens.iter().any(|s| s.index == *n))
-                    .or(app.screens.first().map(|s| s.index)),
+                    .filter(|n| app.places.iter().any(|s| s.index == *n))
+                    .or(app.places.first().map(|s| s.index)),
             };
         }
 
@@ -1067,7 +1070,7 @@ impl WallkilnApp {
 
         let exe = crate::desktop::executable();
         let mut command = std::process::Command::new(&exe);
-        command.arg("run").arg(path).args(screen.map(|n| format!("--screen={n}")));
+        command.arg("run").arg(path).args(screen.map(crate::place::arguments).unwrap_or_default());
         command.args(span.then_some("--span"));
         match progress::Progress::spawn(&mut command) {
             Ok((child, progress)) => {
@@ -1374,24 +1377,29 @@ impl WallkilnApp {
         });
     }
 
-    /// Which monitor Apply is for; nothing to choose with one.
+    /// Which monitor, or part of one, Apply is for; nothing to choose with one.
     fn draw_screen_choice(&mut self, ui: &mut egui::Ui) {
-        if self.screens.len() > 1 {
+        // One monitor can be divided on the map.
+        if (self.screens.len() > 1 || crate::plasma::can_split())
+            && ui.button(t!("🖥 Displays")).on_hover_text(t!("What each display shows")).clicked()
+        {
+            self.open_displays();
+        }
+        if self.places.len() > 1 {
             let current = self
-                .screens
+                .places
                 .iter()
                 .find(|s| Some(s.index) == self.target_screen)
                 .map_or(if self.span { t!("Across all screens").to_owned() } else { t!("All screens").to_owned() }, screen_name);
-            if ui.button(t!("🖥 Displays")).on_hover_text(t!("What each display shows")).clicked() {
-                self.open_displays();
-            }
             let before = (self.target_screen, self.span);
             let mut chosen = before;
             egui::ComboBox::from_id_salt("screen").selected_text(current).show_ui(ui, |ui| {
                 ui.selectable_value(&mut chosen, (None, false), t!("All screens"));
-                ui.selectable_value(&mut chosen, (None, true), t!("Across all screens"))
-                    .on_hover_text(t!("One wallpaper over all screens together, each showing its part"));
-                for s in &self.screens {
+                if self.screens.len() > 1 {
+                    ui.selectable_value(&mut chosen, (None, true), t!("Across all screens"))
+                        .on_hover_text(t!("One wallpaper over all screens together, each showing its part"));
+                }
+                for s in &self.places {
                     ui.selectable_value(&mut chosen, (Some(s.index), false), screen_name(s));
                 }
             });
@@ -2014,7 +2022,16 @@ impl eframe::App for WallkilnApp {
 /// A display in the words of the user's language.
 fn screen_name(screen: &crate::plasma::Screen) -> String {
     let [_, _, w, h] = screen.rect;
-    format!("{} ({w}x{h})", tf!("Display {n}", n = screen.index + 1))
+    format!("{} ({w}x{h})", place_name(screen.index))
+}
+
+/// "Display 1", or "Display 1, part 2".
+fn place_name(at: u32) -> String {
+    let n = crate::place::screen(at) + 1;
+    match crate::place::part(at) {
+        Some(part) => tf!("Display {n}, part {part}", n = n, part = part),
+        None => tf!("Display {n}", n = n),
+    }
 }
 
 /// Put something at the right end of a row of a wrapped layout, or of the next row when it is wider than what is left.
