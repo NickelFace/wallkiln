@@ -11,7 +11,71 @@ import "Span.js" as Span
 WallpaperItem {
     id: root
 
-    readonly property string page: root.configuration.WebUrl
+    // What is shown. While a transition begins it is still the wallpaper before.
+    property var now: chosen()
+    readonly property string choice: Object.values(chosen()).join("\n")
+
+    function chosen() {
+        const c = root.configuration
+        return {
+            VideoUrl: c.VideoUrl, WebUrl: c.WebUrl, WebStamp: c.WebStamp, LiveScene: c.LiveScene, Overlay: c.Overlay,
+            Sound: c.Sound, Rules: c.Rules, Game: c.Game, LiveOff: c.LiveOff, Span: c.Span, Image: c.Image,
+            WebProperties: c.WebProperties
+        }
+    }
+
+    function keyOf(shown) {
+        return shown.WebUrl !== "" ? shown.WebUrl : [shown.LiveScene, shown.VideoUrl, shown.Image].join("\n").trim()
+    }
+
+    // The values of a new wallpaper come one after the other.
+    function change() {
+        gather.stop()
+        if (root.configuration.Transition === "" || curtain.item === null || root.paused || keyOf(now) === "")
+            now = chosen()
+        else
+            gather.restart()
+    }
+
+    onChoiceChanged: change()
+
+    Timer {
+        id: gather
+
+        interval: 50
+        onTriggered: {
+            if (root.keyOf(root.now) === root.keyOf(root.chosen()) || !curtain.item || root.paused)
+                root.now = root.chosen()
+            else
+                curtain.item.begin(root.configuration.Transition, () => root.now = root.chosen())
+        }
+    }
+
+    Loader {
+        id: curtain
+
+        anchors.fill: parent
+        z: 50
+        active: root.configuration.Transition !== ""
+        source: "Curtain.qml"
+        onLoaded: {
+            item.what = root
+            item.seconds = Qt.binding(() => (parseInt(root.configuration.TransitionTime) || 1500) / 1000)
+            item.ready = Qt.binding(() => root.drawn)
+        }
+        onStatusChanged: if (status === Loader.Error) console.warn("WallKiln: no transitions without QtQuick.Effects")
+    }
+
+    // Whether what was chosen last has something to show.
+    readonly property bool drawn: page !== "" ? web.item !== null && (!("view" in web.item) || web.item.view.running)
+        : hasLive && !off ? liveShown
+        : root.now.VideoUrl !== "" ? video.player.position > 0
+        : picture.status === Image.Ready
+
+    // Seen as in a mirror. The mouse follows by itself.
+    readonly property int turned: root.configuration.Flip === "1" ? -1 : 1
+
+    readonly property string page: root.now.WebUrl
     readonly property real volume: {
         const v = parseFloat(root.configuration.Volume)
         return isNaN(v) ? 1 : Math.max(0, Math.min(1, v))
@@ -34,7 +98,7 @@ WallpaperItem {
 
     // One wallpaper over all monitors: as large as all of them together, of
     // which this desktop shows its part.
-    readonly property bool span: root.configuration.Span === "1" && allScreens.width > 0
+    readonly property bool span: root.now.Span === "1" && allScreens.width > 0
         && (allScreens.width > screenRect.width || allScreens.height > screenRect.height)
     readonly property rect allScreens: {
         let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
@@ -57,7 +121,7 @@ WallpaperItem {
     readonly property alias spanVideo: video
     readonly property var spanLive: live.item
     readonly property var spanWeb: web.item
-    readonly property string spanKey: span ? [page, root.configuration.LiveScene, root.configuration.VideoUrl, root.configuration.Image, off].join("\n") : ""
+    readonly property string spanKey: span ? [page, root.now.LiveScene, root.now.VideoUrl, root.now.Image, off].join("\n") : ""
     // Panels matter to it at the outer sides.
     readonly property var outerInsets: {
         const s = screenRect, a = allScreens
@@ -78,13 +142,13 @@ WallpaperItem {
     onOuterInsetsChanged: saySpan()
 
     // New on every Apply, so choosing a wallpaper again gives it another try.
-    readonly property string attempt: page + " " + root.configuration.WebStamp + (span ? " span" : "")
+    readonly property string attempt: page + " " + root.now.WebStamp + (span ? " span" : "")
 
     // A wallpaper that takes the mouse can be started again, explained and
     // turned off from the desktop's menu (right click).
-    readonly property bool hasLive: page === "" && root.configuration.LiveScene !== ""
-    readonly property bool off: root.configuration.LiveOff === "1"
-    readonly property string rules: root.configuration.Rules
+    readonly property bool hasLive: page === "" && root.now.LiveScene !== ""
+    readonly property bool off: root.now.LiveOff === "1"
+    readonly property string rules: root.now.Rules
     // The words of the menu in WallKiln's language, keyed by the English ones.
     readonly property var words: {
         try {
@@ -94,7 +158,7 @@ WallpaperItem {
         }
     }
     // A game is only watched on the desktop and played in its own window.
-    readonly property bool game: hasLive && !off && root.configuration.Game === "1"
+    readonly property bool game: hasLive && !off && root.now.Game === "1"
     property bool playHovered: false
     property bool restarting: false
     property bool rulesShown: false
@@ -297,6 +361,22 @@ WallpaperItem {
         }
     }
 
+    // The keys, for a page that wants them, while the desktop itself has the keyboard.
+    Loader {
+        id: keyboard
+
+        active: web.item !== null && web.item.wantsKeys === true && !root.paused
+        source: "Keyboard.qml"
+        onLoaded: item.window = Qt.binding(() => root.Window.window)
+    }
+    Connections {
+        target: keyboard.item
+        function onKey(down, code, letter) {
+            if (web.item)
+                web.item.key(down, code, letter)
+        }
+    }
+
     WindowWatcher {
         id: watcher
 
@@ -356,11 +436,15 @@ WallpaperItem {
         id: video
 
         anchors.fill: stage
+        transform: Scale {
+            origin.x: root.width / 2 - stage.x
+            xScale: root.turned
+        }
         leader: root.follows ? root.spanLeader.spanVideo : null
         // Kept shown under a live scene, which covers it: hidden and shown
         // again, it was black until the scene's first frame.
         visible: root.page === ""
-        source: root.configuration.VideoUrl
+        source: root.now.VideoUrl
         // Under a live scene the video only waits, in case the scene fails.
         paused: root.paused || root.liveShown
         volume: root.follows ? 0 : root.volume
@@ -368,8 +452,14 @@ WallpaperItem {
     }
 
     Image {
+        id: picture
+
         anchors.fill: stage
-        source: root.configuration.Image
+        transform: Scale {
+            origin.x: root.width / 2 - stage.x
+            xScale: root.turned
+        }
+        source: root.now.Image
         visible: source.toString() !== ""
         asynchronous: true
         fillMode: Image.PreserveAspectCrop
@@ -380,6 +470,10 @@ WallpaperItem {
         id: live
 
         anchors.fill: stage
+        transform: Scale {
+            origin.x: root.width / 2 - stage.x
+            xScale: root.turned
+        }
         active: root.hasLive && !root.off && !root.restarting
         source: "LiveView.qml"
         onLoaded: {
@@ -389,7 +483,7 @@ WallpaperItem {
                 item.leader = Qt.binding(() => root.follows ? root.spanLeader.spanLive : null)
             }
             item.program = Qt.binding(() => root.configuration.LiveProgram)
-            item.folder = Qt.binding(() => root.configuration.LiveScene)
+            item.folder = Qt.binding(() => root.now.LiveScene)
             item.paused = Qt.binding(() => root.paused)
         }
         onStatusChanged: if (status === Loader.Error) console.warn("WallKiln live: the org.wallkiln.live module is not available, showing the video")
@@ -399,9 +493,9 @@ WallpaperItem {
     Loader {
         id: sounds
 
-        active: root.page === "" && root.configuration.Sound !== "" && root.volume > 0 && !root.follows && !root.off && !root.restarting
+        active: root.page === "" && root.now.Sound !== "" && root.volume > 0 && !root.follows && !root.off && !root.restarting
         sourceComponent: SoundPlayer {
-            description: root.configuration.Sound
+            description: root.now.Sound
             volume: root.volume
             output: root.configuration.SoundOutput
             paused: root.paused
@@ -419,8 +513,12 @@ WallpaperItem {
 
     ClockOverlay {
         anchors.fill: stage
+        transform: Scale {
+            origin.x: root.width / 2 - stage.x
+            xScale: root.turned
+        }
         // A live scene draws its clocks itself.
-        description: root.liveShown ? "" : root.configuration.Overlay
+        description: root.liveShown ? "" : root.now.Overlay
         paused: root.paused
     }
 
@@ -428,6 +526,8 @@ WallpaperItem {
     // has crashed the engine, which inside Plasma takes the panel with it.
     onAttemptChanged: load()
     Component.onCompleted: {
+        // From here on `change` says when.
+        now = chosen()
         saySpan()
         load()
         sayHeard()
@@ -453,6 +553,10 @@ WallpaperItem {
         id: web
 
         anchors.fill: stage
+        transform: Scale {
+            origin.x: root.width / 2 - stage.x
+            xScale: root.turned
+        }
         active: false
         source: root.webInside ? "WebView.qml" : "WebRemote.qml"
 
@@ -480,7 +584,7 @@ WallpaperItem {
             item.insets = Qt.binding(() => root.span ? root.spanInsets : root.insets)
             item.language = Qt.binding(() => root.words["language"] || "en-AU")
             item.source = Qt.binding(() => root.page)
-            item.properties = Qt.binding(() => root.configuration.WebProperties)
+            item.properties = Qt.binding(() => root.now.WebProperties)
             item.program = Qt.binding(() => root.configuration.LiveProgram)
             item.paused = Qt.binding(() => root.paused)
             // As on Windows: the page is heard while sound is on in WallKiln.

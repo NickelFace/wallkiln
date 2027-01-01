@@ -1,0 +1,142 @@
+# Командная строка, файл настроек и папки
+
+[English](command-line.md) · **Русский**
+
+`wallkiln --help` перечисляет команды, `wallkiln <команда> --help` объясняет одну.
+
+## Команды
+
+| Команда | Что делает |
+| --- | --- |
+| `wallkiln gui` | Открывает окно. `--minimized` запускает свёрнутым, `--restore` снова применяет последние обои |
+| `wallkiln tray` | Только значок в трее |
+| `wallkiln run <папка или видео>` | Применяет обои. `--screen <n>` для одного экрана, счёт с 0, `--span` для одних обоев на все экраны вместе |
+| `wallkiln run <папка> --allow-internet` | Windows: с этого момента странице можно в интернет |
+| `wallkiln pause`, `wallkiln resume` | Ставит все обои на паузу и снимает с неё. `pause --toggle` делает то или другое, для сочетания клавиш |
+| `wallkiln mute`, `wallkiln unmute` | Выключает и включает звук обоев. `mute --toggle` для сочетания клавиш |
+| `wallkiln next` | Показывает следующие обои [плейлиста](guide.ru.md#плейлист). `--screen <n>` для одного экрана |
+| `wallkiln add <файл или папка>` | Импортирует в библиотеку. Папка обоев копируется туда, а при повторе копия заменяется |
+| `wallkiln import-wallpaper-engine` | Копирует то, чего в библиотеке ещё нет |
+| `wallkiln export <папка> [out.zip]` | Упаковывает обои. `--as-video` отдаёт сцену готовым видео |
+| `wallkiln editor [папка]` | Открывает редактор |
+| `wallkiln saver` | Сразу показывает [заставку](guide.ru.md#настройки-wallkiln) |
+| `wallkiln play` | Открывает обои экрана как игру. `--at x,y` выбирает экран |
+| `wallkiln check <папка>` | Говорит, что в обоях поддерживается |
+| `wallkiln doctor` | Говорит, чего не хватает на этом компьютере |
+| `wallkiln setup` | Ставит недостающее через apt или pacman, показав список и один раз спросив. `--only-required`, `--dry-run` |
+| `wallkiln library` | Говорит, где библиотека. `--move-to <папка>` переносит её |
+| `wallkiln cache` | Размер готовых видео. `--clean` удаляет те, что не показаны ни на одном экране |
+| `wallkiln convert <сцена> --out x.mp4` | Рендерит сцену в видео |
+| `wallkiln screenshot out.png --wallpaper <сцена>` | Картинка сцены. `--time <секунда>` вместе с эффектами |
+| `wallkiln mcp` | Сервер для [ИИ-помощников](ai-assistants.ru.md), они запускают его сами |
+| `wallkiln publish`, `release`, `release-key` | Для тех, кто держит свой [каталог](../README.md#discover) |
+
+## Файл настроек
+
+`~/.config/wallkiln/config.toml` на Linux, `%APPDATA%\wallkiln\config.toml` на Windows. Его пишет окно, а вы можете менять его, пока WallKiln закрыт. Ни одна строка не
+обязательна.
+
+```toml
+library = "/mnt/big/wallpapers"     # другая папка для библиотеки
+catalogue = "https://example.com"   # другое место для каталога
+sound = false                       # играть звуки сцен и видео
+sound_output = ""                   # пусто: выход по умолчанию
+render_fps = 30                     # 30 или 60
+render_size = 1920                  # длинная сторона готовых сцен в пикселях
+hdr_glow = false                    # то, что дороже, как на Ultra: широкое свечение в HDR-сценах, мягкие тени и тёмные углы в 3D
+video_cache_gb = 2                  # сколько могут занять готовые сцены
+ai = false                          # ИИ-помощникам можно пользоваться WallKiln
+ai_folders = []                     # папки, которые им открыты
+pause_on_battery = true
+pause_on_lock = true
+language = "en-AU"                 # en-AU, en-GB, en-US, es, it, zh, uk или ru
+lights = false                      # веб-обоям можно красить подсветку устройств через OpenRGB
+paused = false                      # что выставили `wallkiln pause` и трей
+
+[playlist]
+minutes = 30                        # сколько стоят одни обои; 0: до `wallkiln next`
+shuffle = false                     # вперемешку
+wallpapers = ["/home/me/.local/share/wallkiln/library/Lagoon"]
+night = ["/home/me/.local/share/wallkiln/library/Vesper"]   # для ночи
+
+[playlist.daynight]
+by = "sun"                          # off (один плейлист), clock, sun или theme (тема системы)
+day = "07:00"                       # для clock
+night = "19:00"
+place = [-33.87, 151.21]            # для sun; без него город часового пояса (Linux)
+
+[[programs]]                        # пока она работает, обои на паузе
+program = "blender"
+
+[[programs]]                        # или показаны другие
+program = "witcher3.exe"
+wallpaper = "/home/me/.local/share/wallkiln/library/Lagoon"
+```
+
+## Папки
+
+| Что | Linux | Windows |
+| --- | --- | --- |
+| Настройки | `~/.config/wallkiln` | `%APPDATA%\wallkiln` |
+| Библиотека, если её не переносили | `~/.local/share/wallkiln/library` | `%APPDATA%\wallkiln\library` |
+| Список каталога | `~/.cache/wallkiln` | `%LOCALAPPDATA%\wallkiln` |
+
+## Папка обоев
+
+Любые обои это папка с файлом `project.json`:
+
+```json
+{
+  "title": "My wallpaper",
+  "type": "web",
+  "file": "index.html",
+  "preview": "preview.jpg",
+  "general": {
+    "properties": {
+      "speed": { "type": "slider", "text": "Speed", "min": 0, "max": 200, "value": 50, "order": 1 },
+      "tint": { "type": "color", "text": "Colour", "value": "1 0.33 0.07", "order": 2 }
+    }
+  }
+}
+```
+
+`type` это `scene`, `video`, `web`, `image` или `application`. Настройки страница получает так же, как от Wallpaper Engine:
+
+```js
+window.wallpaperPropertyListener = {
+    applyUserProperties(p) { if (p.speed) speed = p.speed.value; },
+};
+```
+
+`window.wallkilnLanguage` это язык WallKiln: `en-AU`, `en-GB`, `en-US`, `es`, `it`, `zh`, `uk` или `ru`. Если его нет, говорите по-английски. На Linux при смене языка
+окно получает событие `wallkilnlanguage`, на Windows страница узнаёт о ней, когда её поставят заново.
+
+Настройка вида `directory` даёт выбрать папку с картинками (`"fileType": "video"`: с видео). Страница берёт файлы по одному через
+`window.wallpaperRequestRandomFileForProperty(name, (name, file) => ...)`, и каждый файл приходит один раз, прежде чем какой-то повторится. С `"mode": "fetchall"` ей
+сообщают обо всех через `userDirectoryFilesAddedOrChanged` и `userDirectoryFilesRemoved` её `wallpaperPropertyListener`, как в Wallpaper Engine. Перед именем файла пишите
+`file:///`.
+
+Страница может красить подсветку клавиатуры, мыши и корпуса, как с LED-плагином Wallpaper Engine. Она задаёт
+`window.wallpaperPluginListener = { onPluginLoaded(name) { ... } }`, и когда его вызовут с `"led"`, шлёт маленькие картинки через
+`window.wpPlugins.led.setAllDevicesByImageData(text, width, height)`. В `text` по знаку на красный, зелёный и синий каждой точки, ряд за рядом. WallKiln раскладывает картинку по
+лампочкам через [OpenRGB](https://openrgb.org), у которого должен работать SDK-сервер, и только если включено **Настройки → Подсветка за обоями** (`lights = true`).
+
+Названия настроек могут быть на нескольких языках: `general.localization` в `project.json` сопоставляет языку (`en-us`, `ru-ru`, `zh-chs`) тексты ключей вроде `ui_speed`, а
+`text` настройки или `label` варианта тогда содержит ключ.
+
+`window.wallpaperRegisterAudioListener(f)` вызывает `f` со 128 числами играющего звука: 64 для левой стороны, потом 64 для правой.
+
+На Linux `window.wallkilnRegisterSystemListener(f)` каждые две секунды вызывает `f` с нагрузкой компьютера: `{ cpu, cores, memory: { used, total }, gpu }`. `cpu`, `gpu` и
+каждое из `cores` в процентах, память в байтах, а неизвестное равно `null` (`gpu` с драйвером Intel). Сначала проверьте, есть ли эта функция: на Windows её нет.
+
+На Linux `window.wallkilnFree` говорит, сколько пикселей закрывают панели Plasma с каждой стороны: `{ top, right, bottom, left }`. Когда они меняются, окно получает событие
+`wallkilnpanels`, и `screen.availHeight` и подобные следуют за ними.
+
+Страница, которая задала `window.wallkilnWantsKeys = true`, получает события `keydown` и `keyup`, пока клавиатура у самого рабочего стола, то есть после клика по пустому месту
+на нём. Сочетания с Ctrl, Alt и Meta, Esc, Tab, Delete и F1–F12 не приходят.
+
+На Linux страница с игрой может по клику попросить своё окно на весь экран, где ей принадлежат клавиатура, колесо и правая кнопка. `window.wallkilnPlay(query, data)` открывает
+там страницу с `?query`, а `data` это объект, который станет её `localStorage`. В том окне `window.wallkilnWindow` равно true, а закрывают его `window.wallkilnQuit()` или Esc.
+Страница на рабочем столе потом получает то, что окно сохранило: `window.wallkilnPlayed(kept)`, или `null`, если окно не открылось.
+
+Исходники обоев из каталога лежат в [`demo/`](../demo).

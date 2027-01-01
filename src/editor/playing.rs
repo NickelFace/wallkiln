@@ -295,12 +295,24 @@ fn the_export_says_what_a_scene_loses() {
         "{source}; const l = (id, type, more) => ({{ id, type, name: id, w: 9, h: 9, size: 9, text: 'x', ...more }});
          globalThis.design = {{ width: 1920, height: 1080, code: 'x', layers: [l('a', 'shape', {{ anim: 'float' }}), l('b', 'clock'), l('c', 'text', {{ text: '{{title}}' }}),
              l('d', 'shape', {{ visible: false }}), l('e', 'image', {{ keys: {{ rot: [{{ t: 0, rot: 1 }}] }}, hover: 'grow' }}), l('f', 'particles', {{ kind: 'snow', flow: 100, grain: 50 }}),
-             l('g', 'shape', {{ dayOn: true, dayFrom: 20, dayTo: 6 }}), l('h', 'shape', {{ hover: 'show' }})] }};
+             l('g', 'shape', {{ dayOn: true, dayFrom: 20, dayTo: 6 }}), l('h', 'shape', {{ hover: 'show' }}), l('i', 'canvas'),
+             l('j', 'shape', {{ effects: [{{ id: 'e1', kind: 'shader', code: 'vec4 paint(vec2 uv) {{ return at(uv) * bass; }}' }}, {{ id: 'e2', kind: 'spin', speed: 0 }}] }}),
+             l('k', 'shape', {{ effects: [{{ id: 'e1', kind: 'shader', code: 'vec4 paint(vec2 uv) {{ return at(uv); }}' }}] }})] }};
          globalThis.player = play(design, {{ editing: true, hour: 12 }}); const p = scenePlan(), snow = particlesOf(design.layers[5]);
          return [p.goes.map(l => l.id), p.out.map(o => o[0]), p.still, [snow.flow, snow.dir]];"
     ));
-    assert_eq!(of[0], json!(["a", "e", "f"]), "what is hidden is not spoken of");
-    assert_eq!(of[1], json!(["b", "c", "g", "h", "Code of the wallpaper"]));
-    assert_eq!(of[2], json!([["e", "keyframes, reaction to the mouse"]]));
+    assert_eq!(of[0], json!(["a", "e", "f", "j", "k"]), "what is hidden is not spoken of");
+    assert_eq!(of[1], json!(["b", "c", "g", "h", "i", "Code of the wallpaper"]));
+    assert_eq!(of[2], json!([["e", "keyframes, reaction to the mouse"], ["j", "movement of effects, reaction to sound"]]));
     assert_eq!(of[3], json!([50, 180]), "twice as fast as the ready-made snow");
+}
+
+#[test]
+fn drawings_shaders_and_keys_need_the_newest_format() {
+    let of = said(
+        "const f = l => formatOf({ layers: [{ id: 'l1', type: 'shape', ...l }] });
+         return [f({ type: 'canvas' }), f({ effects: [{ id: 'e1', kind: 'shader' }] }), f({ code: 'function keyDown(k) {}' }), f({ code: 'if (input.isDown(\"KeyA\")) {}' }), f({ effects: [{ id: 'e1', kind: 'tint' }] }),
+             /vec4 paint/.test(WallKilnEffects.source('shader')), WallKilnEffects.source('shader', 'vec2  bend (vec2 uv) { return uv; }').includes('at(uv + bend(uv)')];",
+    );
+    assert_eq!(of, json!([13, 13, 13, 13, 9, true, true]));
 }

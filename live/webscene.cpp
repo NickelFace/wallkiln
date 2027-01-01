@@ -376,7 +376,10 @@ void WebScene::ended()
 void WebScene::listen()
 {
     while (m_process && m_process->canReadLine()) {
-        const QJsonArray play = QJsonDocument::fromJson(m_process->readLine()).object().value(QLatin1String("play")).toArray();
+        const QJsonObject said = QJsonDocument::fromJson(m_process->readLine()).object();
+        if (said.contains(QLatin1String("keys")))
+            Q_EMIT keysAsked(said.value(QLatin1String("keys")).toBool());
+        const QJsonArray play = said.value(QLatin1String("play")).toArray();
         if (play.size() == 2)
             Q_EMIT playAsked(play[0].toString(), play[1].toString());
     }

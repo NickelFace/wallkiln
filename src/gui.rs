@@ -93,6 +93,13 @@ struct GuiSettings {
     /// Minutes a wallpaper of the playlist stays (0: until `wallkiln next`), and whether in any order.
     playlist_minutes: u32,
     playlist_shuffle: bool,
+    /// How a new wallpaper takes the place of the old one, and for how long; kept in the settings file alone.
+    #[serde(skip)]
+    transition: String,
+    #[serde(skip)]
+    transition_ms: u32,
+    #[serde(skip)]
+    screensaver_minutes: u32,
     /// How the playlist tells day from night; kept in the settings file alone.
     #[serde(skip)]
     daynight: crate::daynight::DayNight,
@@ -119,6 +126,9 @@ impl Default for GuiSettings {
             language: String::new(),
             playlist_minutes: 0,
             playlist_shuffle: false,
+            transition: String::new(),
+            transition_ms: 1500,
+            screensaver_minutes: 0,
             daynight: Default::default(),
             lights: false,
             programs: Vec::new(),
@@ -1672,6 +1682,30 @@ impl WallkilnApp {
                     ui.checkbox(&mut self.state.settings.pause_on_lock, "");
                     ui.end_row();
 
+                    ui.label(t!("Screensaver:")).on_hover_text(t!(
+                        "The wallpapers come before all windows while nobody uses the computer. The tray icon has to run"
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        let minutes = &mut self.state.settings.screensaver_minutes;
+                        let name = |n: u32| if n == 0 { t!("Never").to_owned() } else { tf!("After {n} min", n = n) };
+                        egui::ComboBox::from_id_salt("saver_cb").selected_text(name(*minutes)).show_ui(ui, |ui| {
+                            for n in [0, 1, 2, 3, 5, 10, 15, 30, 60] {
+                                ui.selectable_value(minutes, n, name(n));
+                            }
+                        });
+                        #[cfg(target_os = "linux")]
+                        if ui.button(t!("Show now")).clicked() {
+                            match crate::plasma::saver() {
+                                Ok(Some(mut child)) => {
+                                    std::thread::spawn(move || child.wait());
+                                }
+                                Ok(None) => self.status_msg = t!("No screen shows a wallpaper of WallKiln.").to_owned(),
+                                Err(e) => self.status_msg = format!("{e:#}"),
+                            }
+                        }
+                    });
+                    ui.end_row();
+
                     ui.label(t!("Change the wallpaper:")).on_hover_text(t!(
                         "The wallpapers of the playlist take turns while the tray icon runs. Right click a wallpaper to add it"
                     ));
@@ -1695,6 +1729,31 @@ impl WallkilnApp {
                     ui.end_row();
 
                     self.draw_daynight_row(ui);
+
+                    ui.label(t!("Transition:")).on_hover_text(t!("How a new wallpaper takes the place of the old one"));
+                    ui.horizontal(|ui| {
+                        use crate::transition::{KINDS, RANDOM};
+                        let settings = &mut self.state.settings;
+                        let name = match &settings.transition[..] {
+                            "" => t!("None"),
+                            RANDOM => t!("Random"),
+                            kind => KINDS.iter().find(|k| k.0 == kind).map_or("", |k| crate::i18n::t(k.1)),
+                        };
+                        egui::ComboBox::from_id_salt("transition_cb").selected_text(name).height(320.0).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut settings.transition, String::new(), t!("None"));
+                            ui.selectable_value(&mut settings.transition, RANDOM.to_owned(), t!("Random"));
+                            for (kind, name) in KINDS {
+                                ui.selectable_value(&mut settings.transition, kind.to_owned(), crate::i18n::t(name));
+                            }
+                        });
+                        if !settings.transition.is_empty() {
+                            let mut seconds = settings.transition_ms as f32 / 1000.0;
+                            if ui.add(egui::Slider::new(&mut seconds, 0.3..=5.0).step_by(0.1).suffix(" s")).changed() {
+                                settings.transition_ms = (seconds * 1000.0).round() as u32;
+                            }
+                        }
+                    });
+                    ui.end_row();
 
                     self.draw_programs_row(ui);
 
@@ -1721,8 +1780,8 @@ impl WallkilnApp {
                         });
                     ui.end_row();
 
-                    ui.label(t!("Wide glow in HDR scenes:")).on_hover_text(t!(
-                        "HDR scenes get the wide, soft glow they have in Wallpaper Engine with post-processing on Ultra"
+                    ui.label(t!("Scenes in Ultra quality:")).on_hover_text(t!(
+                        "Wide glow in HDR scenes, soft shadows and darker corners in 3D scenes, as in Wallpaper Engine on Ultra. Needs more from the graphics card"
                     ));
                     ui.checkbox(&mut self.state.settings.hdr_glow, "");
                     ui.end_row();
@@ -2447,6 +2506,9 @@ fn load_gui_state() -> GuiState {
         state.settings.playlist_minutes = cfg.playlist.minutes;
         state.settings.playlist_shuffle = cfg.playlist.shuffle;
         state.settings.daynight = cfg.playlist.daynight;
+        state.settings.transition = cfg.transition;
+        state.settings.transition_ms = cfg.transition_ms;
+        state.settings.screensaver_minutes = cfg.screensaver_minutes;
         state.settings.lights = cfg.lights;
         state.settings.hdr_glow = cfg.hdr_glow;
         state.settings.programs = cfg.programs;
@@ -2502,6 +2564,10 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.playlist.shuffle = settings.playlist_shuffle;
         cfg.playlist.daynight = settings.daynight.clone();
         cfg.lights = settings.lights;
+        let looks = cfg.transition != settings.transition || cfg.transition_ms != settings.transition_ms;
+        cfg.transition = settings.transition.clone();
+        cfg.transition_ms = settings.transition_ms;
+        cfg.screensaver_minutes = settings.screensaver_minutes;
         cfg.programs = settings.programs.iter().filter(|r| !r.program.trim().is_empty()).cloned().collect();
         let language = crate::i18n::known(&settings.language);
         if cfg.language != language {
@@ -2522,6 +2588,11 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.sound = settings.sound;
         cfg.sound_output = settings.sound_output.clone();
         let _ = cfg.save(&cfg_path);
+        if looks {
+            if let Err(e) = crate::plasma::set_looks() {
+                log::warn!("the transition cannot be changed: {e:#}");
+            }
+        }
         // Wallpapers already shown change without another Apply.
         if changed {
             if let Err(e) = crate::plasma::set_sound(settings.sound, &settings.sound_output) {

@@ -190,6 +190,21 @@ impl Swinging {
         out
     }
 
+    /// Push one bone, or all, by a change of speed: of its place, and of its angle in radians.
+    pub fn push(&mut self, bone: Option<usize>, by: [f32; 2], turn: f32) {
+        for (_, b) in self.bones.iter_mut().enumerate().filter(|(i, _)| bone.is_none_or(|n| n == *i)) {
+            b.moving = [b.moving[0] + by[0], b.moving[1] + by[1]];
+            b.turning += turn;
+        }
+    }
+
+    /// Let one bone, or all, hang where the others want them.
+    pub fn still(&mut self, bone: Option<usize>) {
+        for (_, b) in self.bones.iter_mut().enumerate().filter(|(i, _)| bone.is_none_or(|n| n == *i)) {
+            *b = Behind::default();
+        }
+    }
+
     fn step(&mut self, dt: f32, body: [f32; 2], air: &Air, parents: &[Option<usize>], swings: &[Option<Swing>], own: &[Mat]) -> Vec<Mat> {
         let mut out: Vec<Mat> = Vec::with_capacity(own.len());
         for (i, m) in own.iter().enumerate() {

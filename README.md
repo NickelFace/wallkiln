@@ -8,7 +8,7 @@ behind your desktop icons, and has an editor for making your own. It is free, op
 <p align="center"><img src="docs/images/wallpapers.webp" width="800" alt="Eight of the wallpapers in Discover, running on a Plasma desktop"></p>
 
 **[Download](https://github.com/NickelFace/wallkiln/releases)** for Kubuntu or Windows 10 and 11, or
-**[try the wallpapers in your browser](https://wallkiln.maks.top)** first. Discover, inside the app, has 17 of them. They
+**[try the wallpapers in your browser](https://wallkiln.maks.top)** first. Discover, inside the app, has 18 of them. They
 were made for WallKiln and are free for any use (CC0). WallKiln can also show wallpapers you already have on disk,
 including many made for Wallpaper Engine.
 
@@ -19,7 +19,7 @@ On Linux it needs KDE Plasma 6 on Wayland. Other desktops are not supported yet.
 This is a learning project and still early. It is used on two machines: KDE Plasma 6 on Wayland with two monitors, and
 Windows 10. Not every new part has been tried on both.
 
-The [documentation](docs/README.md) has a guide, the editor, code in wallpapers, AI assistants and the command line.
+The [documentation](docs/README.md) ([по-русски](docs/README.ru.md)) has a list of [all functions](docs/features.md), a guide, the editor, code in wallpapers, AI assistants and the command line.
 
 ## What it does
 
@@ -63,23 +63,21 @@ In scenes made for Wallpaper Engine:
 - Bones and animations of 3D models: the model is shown without that movement. Pictures with bones (puppet warp) do move,
   and bones that swing by themselves do so, but ropes and limbs that reach for a point only follow the others, and other
   layers cannot be fixed to a bone.
-- Some particle steps. 44 kinds work. Flocks (`boids`), collisions with models and particles from a picture are among those left out.
-- Scripts that move bones.
-- Fog, wind and gravity of a scene, and the zoom of a flat scene's camera, set from a script.
-- More than four lights in a 3D scene, and lamps shining on the fluid effect.
+- Some particle steps. 51 kinds work. Particles do not hit pictures with bones. In 3D scenes they do not come out of pictures
+  or paths, and flocks keep to one plane.
+- Cameras that are layers of the scene work, but no wallpaper with one was at hand: how they are stored is partly a guess.
+  Their paths do not follow animations shared by the whole scene, and events inside a path are not told to scripts.
+- Wind and gravity of a scene, set from a script.
+- In 3D scenes pictures that a lamp throws. Models with Wallpaper Engine's older shaders take every
+  lamp for a bulb and have no shadows.
+- Shadows on lit pictures, and light on pictures in 3D scenes.
 
 Wallpapers that are programs (`.exe`, Wallpaper Engine's type "application") are not run on either system: a program can do
 anything on the computer. The library shows them as not supported.
 
-On Windows:
+The desktop widget is a part of Plasma, so there is none on Windows.
 
-- Sounds played by scene scripts.
-- Random files from a folder for web wallpapers that ask for them.
-- Lights of the keyboard and mouse through OpenRGB, and the desktop widget.
-
-In the editor, code cannot draw freely, use shaders of its own or read the keyboard.
-
-`wallkiln check <folder>` says which of these a scene needs, apart from the number of lights.
+`wallkiln check <folder>` says which of these a scene needs, apart from the lights.
 
 ## Install
 
@@ -180,8 +178,8 @@ monitor (the `WorkerW` window Explorer makes for wallpapers) and shows the wallp
 | --- | --- |
 | Video, picture, GIF | mpv, with the video's sound when Sound is on |
 | Scene | rendered to a video loop as on Linux; a clock and the scene's own sounds play over it in a page; drawn live while its settings change |
-| Scene that reacts to sound or the mouse | drawn live with OpenGL by `wallkiln live`, from the sound going to the speakers (WASAPI loopback) and the cursor; its video plays if that cannot start. A scene that also has a clock or sounds of its own plays as its video with them |
-| Web page | the WebView2 runtime, with the wallpaper's settings, the mouse, the sound spectrum and what the media controls show (title, artist, album art, playing or paused, position). No internet unless you allow it for that page |
+| Scene that reacts to sound or the mouse | drawn live with OpenGL by `wallkiln live`, from the sound going to the speakers (WASAPI loopback) and the cursor; its video plays if that cannot start. Sounds that its scripts play are heard. A scene with sounds that no script plays shows its video with them |
+| Web page | the WebView2 runtime, with the wallpaper's settings, the mouse, the sound spectrum and what the media controls show (title, artist, album art, playing or paused, position), files and folders you choose for it, and the lights through OpenRGB. No internet unless you allow it for that page |
 | Preset whose wallpaper is missing | its own video, when it brought one |
 
 - The installer (`WallKiln-Setup-<version>.exe`) brings `mpv.exe`, `ffmpeg.exe` and

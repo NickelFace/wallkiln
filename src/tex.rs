@@ -201,6 +201,11 @@ fn decode(data: &[u8], all_frames: bool) -> Result<Vec<Frame>> {
     Ok(frames)
 }
 
+/// Which channels of a mask say something, as bits: the numbers after the tags are the format and the flags.
+pub fn channels(data: &[u8]) -> u32 {
+    data.get(22..26).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) >> 20 & 15)
+}
+
 fn decode_pixels(format: u32, w: u32, h: u32, p: &[u8]) -> Result<RgbaImage> {
     let n = (w * h) as usize;
     let buf = match format {
@@ -308,7 +313,7 @@ fn wrap_png(png: &[u8], w: u32, h: u32) -> Vec<u8> {
 
 #[cfg(test)]
 pub mod tests {
-    use super::{is_video, video_part};
+    use super::{channels, is_video, video_part};
 
     /// A video texture around the bytes of an MP4 file.
     pub fn film(mp4: &[u8], note: &str, packed: u32) -> Vec<u8> {
@@ -322,6 +327,14 @@ pub mod tests {
         put(&[1, 64, 36, packed, mp4.len() as u32, mp4.len() as u32], &mut t);
         t.extend(mp4);
         t
+    }
+
+    #[test]
+    fn a_mask_says_which_channels_it_has() {
+        let mut t = b"TEXV0005\0TEXI0001\0\0\0\0\0".to_vec();
+        assert_eq!(channels(&t), 0);
+        t.extend(0x0030_0002u32.to_le_bytes());
+        assert_eq!(channels(&t), 3);
     }
 
     #[test]

@@ -571,6 +571,8 @@ pub fn over_desktop(at: POINT) -> bool {
 
 /// Set on a wallpaper window while its live scene (`wallkiln live`) is to pause.
 pub const PAUSE_PROPERTY: &str = "WallKilnPause";
+/// The same for its sounds.
+pub const MUTE_PROPERTY: &str = "WallKilnMute";
 
 fn class_name(window: HWND) -> String {
     let mut class = [0u16; 64];
@@ -630,6 +632,36 @@ fn on_battery() -> bool {
     unsafe {
         let mut status: SYSTEM_POWER_STATUS = std::mem::zeroed();
         GetSystemPowerStatus(&mut status) != 0 && status.ACLineStatus == 0
+    }
+}
+
+/// For how long nobody has touched the mouse or the keyboard.
+fn resting() -> Duration {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut last = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: fills a plain struct that says its size.
+    unsafe {
+        if GetLastInputInfo(&mut last) == 0 {
+            return Duration::ZERO;
+        }
+        Duration::from_millis(GetTickCount().wrapping_sub(last.dwTime).into())
+    }
+}
+
+/// Whether a program keeps the screen on, as players do, or fills it, as games do.
+fn screen_in_use() -> bool {
+    use windows_sys::Win32::System::Power::{CallNtPowerInformation, SystemExecutionState, ES_DISPLAY_REQUIRED};
+    use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
+    // SAFETY: both fill one number of ours.
+    unsafe {
+        let mut state = 0u32;
+        let size = std::mem::size_of::<u32>() as u32;
+        let known = CallNtPowerInformation(SystemExecutionState, std::ptr::null(), 0, (&mut state as *mut u32).cast(), size) == 0;
+        let mut busy = 0;
+        let told = SHQueryUserNotificationState(&mut busy) == 0;
+        (known && state & ES_DISPLAY_REQUIRED != 0)
+            || (told && [QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN].contains(&busy))
     }
 }
 
@@ -748,7 +780,74 @@ struct Slot {
     before: Option<Box<Slot>>,
     /// When this one was first found to have a window to draw into.
     drawing: Option<Instant>,
+    /// How `before` goes, when it is another wallpaper.
+    parting: Option<Parting>,
     window: OwnedWindow,
+}
+
+/// Cells of a transition across and down the screen.
+const CELLS: [u32; 2] = [96, 54];
+
+/// The old wallpaper on its way out: its window is cut smaller and smaller.
+struct Parting {
+    /// When each cell goes, from 0 to 255.
+    order: Vec<u8>,
+    lasts: Duration,
+    begun: Option<Instant>,
+}
+
+impl Parting {
+    fn new(config: &crate::config::Config) -> Option<Self> {
+        use crate::transition::{order, KINDS, RANDOM};
+        let kind = match &config.transition[..] {
+            "" => return None,
+            RANDOM => {
+                let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as usize);
+                KINDS[now % KINDS.len()].0
+            }
+            kind => kind,
+        };
+        // Windows cannot move the picture of a window, only cut it: these are the nearest.
+        let nearest = match kind {
+            "slide-h" => "fade-h",
+            "slide-v" => "fade-v",
+            "zoom" | "door" | "twister" | "hole" | "crt" => "circle",
+            _ => "mosaic",
+        };
+        let order = order(kind, CELLS[0], CELLS[1]).or_else(|| order(nearest, CELLS[0], CELLS[1]))?;
+        Some(Self { order, lasts: Duration::from_millis(config.transition_ms.clamp(100, 10_000).into()), begun: None })
+    }
+
+    /// Cut `window`; `false` when nothing of it is left.
+    fn step(&mut self, window: HWND, rect: &RECT) -> bool {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        let part = self.begun.get_or_insert_with(Instant::now).elapsed().as_secs_f32() / self.lasts.as_secs_f32();
+        if part >= 1.0 {
+            return false;
+        }
+        let at = |n: u32, of: u32, size: i32| (i64::from(n) * i64::from(size) / i64::from(of)) as i32;
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        // SAFETY: regions of our own; the window takes the last one, the others are deleted.
+        unsafe {
+            let left = CreateRectRgn(0, 0, 0, 0);
+            for (y, row) in self.order.chunks_exact(CELLS[0] as usize).enumerate() {
+                let stays = |v: &u8| f32::from(*v) / 255.0 > part;
+                let mut x = 0;
+                for run in row.chunk_by(|a, b| stays(a) == stays(b)) {
+                    let end = x + run.len() as u32;
+                    if stays(&run[0]) {
+                        let (top, bottom) = (at(y as u32, CELLS[1], h), at(y as u32 + 1, CELLS[1], h));
+                        let piece = CreateRectRgn(at(x, CELLS[0], w), top, at(end, CELLS[0], w), bottom);
+                        CombineRgn(left, left, piece, RGN_OR);
+                        DeleteObject(piece);
+                    }
+                    x = end;
+                }
+            }
+            SetWindowRgn(window, left, 1);
+        }
+        true
+    }
 }
 
 /// The pipe that commands an mpv.
@@ -814,12 +913,14 @@ impl Slot {
             started: Instant::now(),
             before: None,
             drawing: None,
+            parting: None,
             window,
         })
     }
 
     fn live(window: HWND, folder: &Path, start: &Start) -> Result<View> {
         let exe = std::env::current_exe().context("where is wallkiln.exe")?;
+        flag(window, MUTE_PROPERTY, !start.config.sound);
         let child = std::process::Command::new(exe)
             .arg("live")
             .arg(folder)
@@ -856,6 +957,11 @@ impl Slot {
         }
         let needs = Duration::from_millis(if matches!(self.view, View::Web(_)) { 2000 } else { 800 });
         if self.drawing.is_some_and(|d| d.elapsed() > needs) || self.started.elapsed() > Duration::from_secs(20) {
+            if let (Some(parting), Some(before)) = (&mut self.parting, &self.before) {
+                if parting.step(before.window.0, &before.rect) {
+                    return;
+                }
+            }
             if let Some(before) = self.before.take() {
                 // Ending what plays in it takes a moment, in which it would be seen empty.
                 // SAFETY: a window of this thread.
@@ -909,6 +1015,8 @@ impl Slot {
             .arg(format!("--mute={}", if start.config.sound { "no" } else { "yes" }))
             .args([
                 "--loop-file=inf",
+                // A wallpaper does not keep the screen on, nor the screensaver away.
+                "--stop-screensaver=no",
                 "--image-display-duration=inf",
                 // Fill the monitor like Plasma's PreserveAspectCrop.
                 "--panscan=1.0",
@@ -950,18 +1058,7 @@ impl Slot {
         let done = match &mut self.view {
             View::Mpv { pipe, .. } => mpv_command(pipe, &format!("{{\"command\":[\"set_property\",\"pause\",{pause}]}}")),
             View::Web(_) => true,
-            View::Live { .. } => {
-                let name = wide(PAUSE_PROPERTY);
-                // SAFETY: a property of our own window; the value is only a flag.
-                unsafe {
-                    if pause {
-                        SetPropW(self.window.0, name.as_ptr(), 1 as HANDLE) != 0
-                    } else {
-                        RemovePropW(self.window.0, name.as_ptr());
-                        true
-                    }
-                }
-            }
+            View::Live { .. } => flag(self.window.0, PAUSE_PROPERTY, pause),
         };
         if done {
             self.paused = pause;
@@ -978,8 +1075,7 @@ impl Slot {
                 web.mute(muted);
                 true
             }
-            // A live scene plays nothing.
-            View::Live { .. } => true,
+            View::Live { .. } => flag(self.window.0, MUTE_PROPERTY, muted),
         };
         if done {
             self.muted = muted;
@@ -1037,6 +1133,19 @@ fn job() -> HANDLE {
     }
 }
 
+/// Set or remove a property of one of our windows, which `wallkiln live` looks at.
+fn flag(window: HWND, name: &str, on: bool) -> bool {
+    let name = wide(name);
+    // SAFETY: a window of ours; the value is only a flag.
+    unsafe {
+        if on {
+            return SetPropW(window, name.as_ptr(), 1 as HANDLE) != 0;
+        }
+        RemovePropW(window, name.as_ptr());
+        true
+    }
+}
+
 /// A program with everything it starts: all of it ends when this is dropped.
 pub struct Family(HANDLE);
 
@@ -1077,6 +1186,8 @@ impl Why {
 
 struct Host {
     job: HANDLE,
+    /// The window over all others that holds the wallpapers while they are the screensaver.
+    front: Option<OwnedWindow>,
     why: Option<Why>,
     worker: Option<HWND>,
     slots: Vec<Option<Slot>>,
@@ -1103,11 +1214,13 @@ struct Host {
 impl Host {
     fn update(&mut self, paused_by_user: bool) {
         self.settings.refresh();
+        crate::win_web::allow_lights(self.settings.config.lights);
         let worker = match self.worker {
             // SAFETY: only asks whether the handle is still a window.
             Some(w) if unsafe { IsWindow(w) } != 0 => w,
             _ => {
                 self.slots.clear();
+                self.front = None;
                 match desktop_worker() {
                     Some(w) => {
                         self.worker = Some(w);
@@ -1117,6 +1230,8 @@ impl Host {
                 }
             }
         };
+        // New ones belong in front too.
+        let worker = self.front.as_ref().map_or(worker, |f| f.0);
         let monitors = monitors();
         let stamp = std::fs::metadata(Shown::path()).and_then(|m| m.modified()).ok();
         if stamp != self.stamp {
@@ -1169,7 +1284,14 @@ impl Host {
             }
             let old = self.slots[i].take();
             let Some(show) = wanted else { continue };
-            let old = old.filter(|o| show.scene().is_some() && o.show.scene() == show.scene() && same_rect(&o.rect, rect));
+            let mut old = old.filter(|o| same_rect(&o.rect, rect));
+            let parting = if old.as_ref().is_some_and(|o| show.scene().is_some() && o.show.scene() == show.scene()) {
+                None
+            } else {
+                let parting = if self.why.is_none() { Parting::new(&self.settings.config) } else { None };
+                old = old.filter(|_| parting.is_some());
+                parting
+            };
             if self.failed.get(&i).is_some_and(|(s, when)| s == show && when.elapsed() < Duration::from_secs(60)) {
                 log::debug!("tray: screen {}: failed less than a minute ago, not tried again yet", i + 1);
                 continue;
@@ -1179,6 +1301,7 @@ impl Host {
             match Slot::new(&start, show) {
                 Ok(mut slot) => {
                     if let Some(old) = old {
+                        slot.parting = parting;
                         slot.begin_behind(old);
                     }
                     self.slots[i] = Some(slot)
@@ -1212,7 +1335,7 @@ impl Host {
         let everywhere = why.is_some();
         // For checking wallpapers behind windows: WALLKILN_KEEP_PLAYING=1 never pauses for a covering window.
         let keep_playing = std::env::var_os("WALLKILN_KEEP_PLAYING").is_some_and(|v| v == "1");
-        let covering = if keep_playing {
+        let covering = if keep_playing || self.front.is_some() {
             vec![false; monitors.len()]
         } else if whole.is_some() {
             // It rests only when nobody sees any part of it.
@@ -1244,7 +1367,76 @@ impl Host {
         }
     }
 
+    /// Bring the wallpapers before all windows when nobody has used the computer for long enough, and
+    /// put them back at the first key or move of the mouse.
+    fn save_screen(&mut self) {
+        let minutes = self.settings.config.screensaver_minutes;
+        let rested = minutes > 0 && resting() >= Duration::from_secs(u64::from(minutes) * 60);
+        if rested == self.front.is_some() {
+            return;
+        }
+        let Some(worker) = self.worker else { return };
+        if !rested {
+            if let Some(front) = self.front.take() {
+                self.move_to(worker);
+                // SAFETY: our own window, whose mouse pointer was hidden with it.
+                unsafe { ShowCursor(1) };
+                drop(front);
+            }
+            return;
+        }
+        if self.why.is_some() || self.slots.iter().all(Option::is_none) || screen_in_use() {
+            return;
+        }
+        let Some(all) = around(&monitors()) else { return };
+        // SAFETY: a plain window of this thread, over all monitors.
+        let front = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                wide(CLASS).as_ptr(),
+                std::ptr::null(),
+                WS_POPUP | WS_CLIPCHILDREN,
+                all.left,
+                all.top,
+                all.right - all.left,
+                all.bottom - all.top,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            )
+        };
+        if front.is_null() {
+            return;
+        }
+        log::info!("tray: nobody uses the computer, the wallpapers come to the front");
+        self.move_to(front);
+        // SAFETY: as above.
+        unsafe {
+            ShowWindow(front, SW_SHOWNOACTIVATE);
+            ShowCursor(0);
+        }
+        self.front = Some(OwnedWindow(front));
+    }
+
+    /// Put the windows of all wallpapers into another one, each at its place on the screen.
+    fn move_to(&mut self, parent: HWND) {
+        for slot in self.slots.iter().flatten() {
+            for slot in std::iter::once(slot).chain(slot.before.as_deref()) {
+                let r = &slot.rect;
+                // SAFETY: windows of this thread, and a parent that was just found or made.
+                unsafe {
+                    let mut corner = POINT { x: r.left, y: r.top };
+                    ScreenToClient(parent, &mut corner);
+                    SetParent(slot.window.0, parent);
+                    MoveWindow(slot.window.0, corner.x, corner.y, r.right - r.left, r.bottom - r.top, 1);
+                }
+            }
+        }
+    }
+
     fn tick(&mut self) {
+        self.save_screen();
         let now = Instant::now();
         for (i, slot) in self.slots.iter_mut().enumerate() {
             if slot.as_mut().is_some_and(|s| !s.tick(now)) {
@@ -1378,6 +1570,7 @@ pub fn run_host() -> Result<()> {
 
     let mut host = Host {
         job: job(),
+        front: None,
         why: None,
         worker: None,
         slots: Vec::new(),

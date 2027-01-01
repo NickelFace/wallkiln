@@ -55,8 +55,17 @@ impl Panel {
     pub fn load(folder: &Path) -> Option<Panel> {
         let (base, preset) = crate::library::resolve_preset(folder);
         let project = crate::library::read_project(&base).ok()?;
-        let none = Map::new();
-        let props = project["general"]["properties"].as_object().unwrap_or(&none);
+        let kind = crate::library::project_kind(&project);
+        let mut props = project["general"]["properties"].as_object().cloned().unwrap_or_default();
+        // The colours of a scene can always be changed, below its own settings.
+        let extra = if kind == "scene" { crate::grade::settings() } else { Vec::new() };
+        let mut usual = Map::new();
+        for (i, (name, mut p)) in extra.into_iter().enumerate().filter(|(_, (name, _))| !project["general"]["properties"][name].is_object())
+        {
+            p["order"] = (i64::MAX - 100 + i as i64).into();
+            usual.insert(name.to_owned(), p["value"].clone());
+            props.insert(name.to_owned(), p);
+        }
         let words = localization(&project["general"]["localization"], crate::i18n::current());
         let mut defs: Vec<(i64, Def)> = props
             .iter()
@@ -76,7 +85,6 @@ impl Panel {
             .collect();
         defs.sort_by_key(|(order, d)| (*order, d.name.clone()));
         let defs: Vec<Def> = defs.into_iter().map(|(_, d)| d).collect();
-        let kind = crate::library::project_kind(&project);
         #[cfg(windows)]
         let internet = (kind == "web").then(|| crate::win::internet_allowed(folder));
         #[cfg(not(windows))]
@@ -85,6 +93,7 @@ impl Panel {
             return None;
         }
         let mut defaults = crate::we::Settings::from_project(&project).values().clone();
+        defaults.extend(usual);
         defaults.extend(preset);
         // Web pages read the values of earlier versions from here too.
         let legacy =
@@ -763,7 +772,7 @@ mod tests {
         )
         .unwrap();
         let mut p = Panel::load(&wall).unwrap();
-        assert_eq!(p.defs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["zoom", "on"]);
+        assert_eq!(p.defs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>()[..3], ["zoom", "on", crate::grade::FILTER]);
         p.values.insert("zoom".into(), json!(2.0));
         let changed: Map<String, Value> =
             p.values.iter().filter(|(k, v)| p.defaults.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();

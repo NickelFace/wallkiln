@@ -90,6 +90,16 @@ class WallKilnEffects {
                 vec4 paint(vec2 uv) { vec2 q = uv * size; joint = inside(vec2(jx, jy) / 100.0) * size; along_ = inside(vec2(tx, ty) / 100.0) * size - joint; long_bone = max(length(along_), 0.001); along_ /= long_bone;
                     vec2 a = seek(q, joint + turned(q - joint, -radians(angle))), b = seek(q, q); float ma = miss(a, q), mb = miss(b, q);
                     if (ma < 2.0 && only(a / size).a > 0.02) return only(a / size); if (mb < 2.0) return only(b / size); return ma < mb && ma < 6.0 ? only(a / size) : mb < 6.0 ? only(b / size) : vec4(0.0); }` },
+        // GLSL of one's own: `code` of the effect has one of the two functions.
+        shader: { of: { value1: [50, 0, 100], value2: [50, 0, 100], value3: [50, 0, 100], value4: [50, 0, 100], color: '#ffc24b', color2: '#d9713c' }, asset: true, own: true, moves: e => /\b(time|bass)\b/.test(WallKilnEffects.codeOf(e)), look: true,
+            code: `// The colours run through the picture like oil on water.
+vec4 paint(vec2 uv) {
+    vec4 c = at(uv);
+    float wave = noise(uv * 6.0 + time * 0.2) + noise(uv * 13.0 - time * 0.3);
+    vec3 oil = mix(color, color2, 0.5 + 0.5 * sin(wave * 9.0));
+    return vec4(mix(c.rgb, c.rgb * oil * 2.0, value1 / 100.0), c.a);
+}
+` },
         light: { of: { ambient: [35, 0, 200], relief: [50, 0, 200], gloss: [30, 0, 200] }, asset: true, lamps: true,
             code: `float high(vec2 p) { vec4 c = at(p); return dot(c.rgb, GREY); }
                 vec4 paint(vec2 uv) {
@@ -113,6 +123,9 @@ class WallKilnEffects {
         const x = p.x - b.joint.x, y = p.y - b.joint.y, t = x * b.way.x + y * b.way.y, edge = b.reach * (1 - b.soft / 100);
         return step(-1, 1, t / Math.max(1, b.long * b.soft / 200)) * (1 - step(b.long + edge, b.long + b.reach + 0.001, t)) * (1 - step(edge, b.reach + 0.001, Math.abs(x * b.way.y - y * b.way.x)));
     }
+    static LONGEST = 20000; // letters of a shader of one's own
+    static codeOf(e) { return typeof e.code === 'string' ? e.code.slice(0, WallKilnEffects.LONGEST) : WallKilnEffects.KINDS[e.kind].code; }
+    static lost = 0; // how often the graphics driver gave up while a shader of one's own was there
     static has(kind) { return Object.prototype.hasOwnProperty.call(WallKilnEffects.KINDS, kind); }
     // A value of an effect as it can be used, or undefined.
     static good(kind, name, v) {
@@ -161,19 +174,21 @@ class WallKilnEffects {
     `;
     // Names that GLSL or the helpers use already.
     static named(name) { return { size: 'long_', at: 'at_', long: 'length_' }[name] || name; }
-    static source(kind) {
-        const k = WallKilnEffects.KINDS[kind], of = Object.entries(k.of).map(([n, s]) => `uniform ${typeof s === 'string' ? 'vec3' : typeof s[0] === 'string' ? 'int' : 'float'} ${WallKilnEffects.named(n)};`).join(' ');
+    static source(kind, own) {
+        const k = WallKilnEffects.KINDS[kind], code = own === undefined ? k.code : own, of = Object.entries(k.of).map(([n, s]) => `uniform ${typeof s === 'string' ? 'vec3' : typeof s[0] === 'string' ? 'int' : 'float'} ${WallKilnEffects.named(n)};`).join(' ');
         const more = (k.mouse ? `uniform vec4 drops[${WallKilnEffects.DROPS}];` : '') + (k.lamps ? `uniform vec4 lampAt[${WallKilnEffects.LAMPS}], lampIs[${WallKilnEffects.LAMPS}], lampWay[${WallKilnEffects.LAMPS}];` : '');
         const here = k.whole ? '1.0' : 'where_(uv)';
-        return WallKilnEffects.HEAD + of + more + k.code + (/\bvec2 bend\(/.test(k.code) ? `\nvoid main() { gl_FragColor = at(uv + bend(uv) * ${here} / size); }` : `\nvoid main() { gl_FragColor = mix(at(uv), paint(uv), ${here}); }`);
+        const mine = k.own ? 'uniform vec2 mouse; uniform float bass;\n#line 1\n' : '';
+        return WallKilnEffects.HEAD + of + more + mine + code + (/\bvec2\s+bend\s*\(/.test(code) ? `\nvoid main() { gl_FragColor = at(uv + bend(uv) * ${here} / size); }` : `\nvoid main() { gl_FragColor = mix(at(uv), paint(uv), ${here}); }`);
     }
     static make() {
         const canvas = document.createElement('canvas'), gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false });
         if (!gl) return null;
         // The driver started anew: make everything again with the next picture.
-        canvas.addEventListener('webglcontextlost', () => { WallKilnEffects.made = undefined; });
+        canvas.addEventListener('webglcontextlost', () => { WallKilnEffects.made = undefined; if (owns.size) WallKilnEffects.lost++; });
         const part = (kind, text) => { const s = gl.createShader(kind); gl.shaderSource(s, text); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s)); return s; };
         const vertex = part(gl.VERTEX_SHADER, 'attribute vec2 place; uniform float up; varying vec2 uv; void main() { uv = up > 0.5 ? vec2(place.x, 1.0 - place.y) : place; gl_Position = vec4(place * 2.0 - 1.0, 0.0, 1.0); }');
+        const owns = new Map(); // shaders of one's own by their code: their name, or what is wrong with them
         const programs = new Map(), program = (name, text) => {
             let p = programs.get(name); if (p) return p;
             p = { it: gl.createProgram(), at: {} }; programs.set(name, p);
@@ -181,6 +196,21 @@ class WallKilnEffects {
             if (!gl.getProgramParameter(p.it, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p.it));
             p.u = n => n in p.at ? p.at[n] : p.at[n] = gl.getUniformLocation(p.it, n);
             return p;
+        };
+        // The program of such a shader; one that cannot be read leaves the picture as it is.
+        const ownProgram = (e, tell) => {
+            const code = WallKilnEffects.codeOf(e); let o = owns.get(code);
+            if (!o) {
+                // While somebody types, each letter makes a new one.
+                if (owns.size >= 24) { const [old, was] = owns.entries().next().value; owns.delete(old); const p = programs.get(was.name); if (p) gl.deleteProgram(p.it); programs.delete(was.name); }
+                o = { name: 'own ' + code, wrong: '' };
+                if (WallKilnEffects.lost > 1) o.wrong = 'stopped: the graphics driver gave up twice, the shader may be too slow';
+                else if (!/\bvec4\s+paint\s*\(|\bvec2\s+bend\s*\(/.test(code)) o.wrong = 'it needs a function vec4 paint(vec2 uv) or vec2 bend(vec2 uv)';
+                else try { program(o.name, WallKilnEffects.source('shader', code)); } catch (x) { programs.delete(o.name); o.wrong = String(x.message).replace(/\0/g, '').trim().slice(0, 500) || 'it cannot be read'; }
+                owns.set(code, o);
+            }
+            tell(e, o.wrong);
+            return o.wrong ? program('as it is', WallKilnEffects.source('shader', 'vec4 paint(vec2 uv) { return at(uv); }')) : program(o.name, '');
         };
         gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
         gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -215,7 +245,7 @@ class WallKilnEffects {
                         plain('soft', SOFT, boards[2].t, w, h, boards[3], p => gl.uniform2f(p.u('way'), 2 * far * s / w, 0));
                         plain('soft', SOFT, boards[3].t, w, h, boards[2], p => gl.uniform2f(p.u('way'), 0, 2 * far * s / h));
                     }
-                    const p = program(e.kind, WallKilnEffects.source(e.kind));
+                    const p = k.own ? ownProgram(e, o.tell) : program(e.kind, WallKilnEffects.source(e.kind));
                     if (last) { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, o.pw, o.ph); } else target(boards[i % 2], o.pw, o.ph);
                     gl.useProgram(p.it);
                     if (more.mask) give(1, more.mask); if (other) give(2, other); else if (k.wide) bind(2, boards[2].t);
@@ -224,6 +254,7 @@ class WallKilnEffects {
                     gl.uniform1f(p.u('masked'), more.mask ? 1 : 0); gl.uniform1f(p.u('has'), other || k.wide ? 1 : 0);
                     const values = k.calc ? { ...e, ...k.calc(e, { time: o.time, w: o.w - 2 * o.rim, h: o.h - 2 * o.rim, before }) } : e; before.push(values);
                     for (const [n, s] of Object.entries(k.of)) { const u = p.u(WallKilnEffects.named(n)); if (typeof s === 'string') gl.uniform3f(u, ...rgb(values[n])); else if (typeof s[0] === 'string') gl.uniform1i(u, s.indexOf(values[n])); else gl.uniform1f(u, values[n]); }
+                    if (k.own) { gl.uniform2f(p.u('mouse'), ...more.mouse); gl.uniform1f(p.u('bass'), o.bass); }
                     if (k.mouse) gl.uniform4fv(p.u('drops'), more.drops);
                     if (k.lamps) { gl.uniform4fv(p.u('lampAt'), more.lamps.at); gl.uniform4fv(p.u('lampIs'), more.lamps.is); gl.uniform4fv(p.u('lampWay'), more.lamps.way); }
                     draw(); from = boards[i % 2].t;

@@ -15,6 +15,10 @@ function leftOut(l) {
     if (l.hover === 'show') return T('reaction to the mouse', 'реакция на мышь');
     return INTO_SCENE.includes(l.type) ? '' : TYPES[l.type] ? TYPES[l.type].name : l.type;
 }
+// Whether an effect moves by itself, and whether it follows the mouse or the sound. Of a shader of one's own its code says so.
+const fxMoves = e => { const m = WallKilnEffects.KINDS[e.kind].moves; return !!m && !!m(e, { drops: 0 }); };
+const fxMouse = e => { const k = WallKilnEffects.KINDS[e.kind]; return k.own ? /\b(look|mouse)\b/.test(WallKilnEffects.codeOf(e)) : !!(k.look || k.mouse); };
+const fxHears = e => !!WallKilnEffects.KINDS[e.kind].own && /\bbass\b/.test(WallKilnEffects.codeOf(e));
 // What a layer that goes into the scene does no longer do there.
 function standsStill(l) {
     const out = [], own = l.type === 'particles', p = own ? particlesOf(l) : l, effects = WallKilnEffects.of(l);
@@ -23,9 +27,9 @@ function standsStill(l) {
     if (l.way) out.push(T('movement along a path', 'движение по пути'));
     if (l.fps > 0 && (l.cols > 1 || l.rows > 1) || own && (p.cols > 1 || p.rows > 1)) out.push(T('frames of the picture', 'кадры картинки'));
     if (l.type === 'text' && l.curve && l.curveSpeed) out.push(T('movement of the text', 'движение текста'));
-    if (!own && (player.bends(l) || effects.some(e => WallKilnEffects.KINDS[e.kind].moves))) out.push(T('movement of effects', 'движение эффектов'));
-    if (l.parallax || l.pull || (l.hover && l.hover !== 'none') || (l.click && l.click !== 'none') || effects.some(e => WallKilnEffects.KINDS[e.kind].look || WallKilnEffects.KINDS[e.kind].mouse)) out.push(T('reaction to the mouse', 'реакция на мышь'));
-    if (l.bass || p.onBass) out.push(T('reaction to sound', 'реакция на звук'));
+    if (!own && (player.bends(l) || effects.some(fxMoves))) out.push(T('movement of effects', 'движение эффектов'));
+    if (l.parallax || l.pull || (l.hover && l.hover !== 'none') || (l.click && l.click !== 'none') || effects.some(fxMouse)) out.push(T('reaction to the mouse', 'реакция на мышь'));
+    if (l.bass || p.onBass || effects.some(fxHears)) out.push(T('reaction to sound', 'реакция на звук'));
     if (l.dayOn) out.push(T('hours of the day', 'время суток'));
     if (l.anchor && l.anchor !== 'none') out.push(T('edge of the screen', 'край экрана'));
     if (l.bind || l.showWhen || l.expose) out.push(T('settings for others', 'настройки для других'));
@@ -69,7 +73,7 @@ function pictureOf(raw) {
     const c = el('canvas', { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(h * k)) }), g = c.getContext('2d', { willReadFrequently: true });
     const was = { scale: player.scale, left: player.left, top: player.top, board: player.board };
     Object.assign(player, { scale: k, left: c.width / 2, top: c.height / 2, board: c });
-    try { g.save(); player.layer(g, l, k, 1); g.restore(); } finally { Object.assign(player, was); player.sheets.delete(l.id); }
+    try { g.save(); player.layer(g, l, k, 1); g.restore(); } finally { Object.assign(player, was); player.sheets.delete(l.id); for (const e of fx) player.wrong.delete(l.id + ' ' + e.id); }
     return trimmed(c, g, k);
 }
 // Without the empty edges, the same on both sides, so that the middle stays the middle. Null when nothing is on it.

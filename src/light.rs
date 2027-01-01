@@ -1,0 +1,514 @@
+//! The lamps of a scene and what they do in 3D: kinds of lamps, shadows, light seen in the air,
+//! and corners that get less of the light that is everywhere.
+
+use crate::model::{self, Mat};
+use crate::we::{numbers, plain, vec3};
+use serde_json::Value;
+
+type Vec3 = [f32; 3];
+
+pub const MOST: usize = 32;
+/// The shadow picture is a square of `ROW` by `ROW` tiles.
+pub const ROW: usize = 4;
+pub const TILE: u32 = 1024;
+const TILES: usize = ROW * ROW;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Point,
+    Spot,
+    Tube,
+    Sun,
+}
+
+/// Light seen in the air (`castvolumetrics`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Air {
+    pub density: f32,
+    pub bright: f32,
+    pub exponent: f32,
+    /// How far it is seen from the viewer, for a sun.
+    pub distance: f32,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Lamp {
+    pub kind: Kind,
+    pub at: Vec3,
+    /// Which way a spotlight or a sun shines; the other end of a tube.
+    pub way: Vec3,
+    /// Colour times intensity.
+    pub color: Vec3,
+    pub radius: f32,
+    pub exponent: f32,
+    /// Half angles of a spotlight in degrees: fully lit inside the first, dark outside the second.
+    cone: [f32; 2],
+    shadow: bool,
+    /// How large the lamp itself is: larger ones have softer shadows.
+    size: f32,
+    /// How much of the scene each shadow picture of a sun covers.
+    covers: [f32; 3],
+    pub air: Option<Air>,
+}
+
+impl Lamp {
+    /// The lamp of an object that stands where `m` says. What is not said is a guess.
+    pub fn of(o: &Value, m: &Mat) -> Self {
+        let number = |k: &str, or: f32| numbers(&o[k]).first().copied().filter(|n| n.is_finite()).unwrap_or(or);
+        let yes = |k: &str| plain(&o[k]).as_bool() == Some(true);
+        let kind = match plain(&o["light"]).as_str() {
+            Some("lspot") => Kind::Spot,
+            Some("ltube") => Kind::Tube,
+            Some("ldirectional") => Kind::Sun,
+            _ => Kind::Point,
+        };
+        let put = |p: Vec3| -> Vec3 { std::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]) };
+        let bright = number("intensity", 1.0);
+        let outer = number("outercone", 45.0).clamp(0.1, 89.0);
+        Self {
+            kind,
+            at: [m[12], m[13], m[14]],
+            // Unturned they shine away from the viewer, as a camera looks.
+            way: if kind == Kind::Tube { put(vec3(&o["controlpoint"], [0.0; 3])) } else { unit([-m[8], -m[9], -m[10]]) },
+            color: vec3(&o["color"], [1.0; 3]).map(|c| c * bright),
+            radius: number("radius", 1.0).max(1e-3),
+            exponent: number("exponent", 2.0).max(0.0),
+            cone: [number("innercone", 30.0).clamp(0.0, outer - 0.01), outer],
+            // Tubes cast none in Wallpaper Engine.
+            shadow: yes("castshadow") && kind != Kind::Tube,
+            size: number("lightsourcesize", 0.0).max(0.0),
+            covers: [0, 1, 2]
+                .map(|i| number(["cascadedistance0", "cascadedistance1", "cascadedistance2"][i], [10.0, 50.0, 200.0][i]).max(0.0)),
+            air: (yes("castvolumetrics") && kind != Kind::Tube).then(|| Air {
+                density: number("density", 1.0).max(0.0),
+                bright: number("volumetricsscattering", 1.0).max(0.0),
+                exponent: number("volumetricsexponent", 1.0).max(0.0),
+                distance: number("distance", 100.0).max(0.0),
+            }),
+        }
+    }
+
+    /// The light on something at `p` that looks along z, on both its sides and without shadows.
+    pub fn on_flat(&self, p: Vec3) -> Vec3 {
+        let less = |a: Vec3, b: Vec3| -> Vec3 { std::array::from_fn(|i| a[i] - b[i]) };
+        let dot = |a: Vec3, b: Vec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        if self.kind == Kind::Sun {
+            return self.color.map(|c| c * self.way[2].abs() / std::f32::consts::PI);
+        }
+        let mut to = less(self.at, p);
+        if self.kind == Kind::Tube {
+            let long = less(self.way, self.at);
+            let part = (-dot(to, long) / dot(long, long).max(1e-6)).clamp(0.0, 1.0);
+            to = std::array::from_fn(|i| to[i] + long[i] * part);
+        }
+        let far = dot(to, to).sqrt().max(1e-4);
+        let cone = if self.kind == Kind::Spot {
+            let [inner, outer] = self.cone.map(|a| a.to_radians().cos());
+            let t = ((-dot(to, self.way) / far - outer) / (inner - outer).max(1e-6)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        } else {
+            1.0
+        };
+        let near = (1.0 - far / self.radius).clamp(0.0, 1.0);
+        let all = if near > 0.0 { near.powf(self.exponent) } else { 0.0 } * cone * (to[2] / far).abs() / std::f32::consts::PI;
+        self.color.map(|c| c * all)
+    }
+
+    /// As four groups of four numbers for the shaders; `tile` is its first shadow.
+    pub fn numbers(&self, tile: Option<usize>) -> [[f32; 4]; 4] {
+        let ([x, y, z], [r, g, b], [dx, dy, dz]) = (self.at, self.color, self.way);
+        let [inner, outer] = self.cone.map(|a| a.to_radians().cos());
+        [
+            [x, y, z, self.kind as u8 as f32],
+            [r, g, b, self.radius],
+            [dx, dy, dz, self.exponent],
+            [inner, outer, tile.map_or(-1.0, |t| t as f32), self.size],
+        ]
+    }
+}
+
+/// The first four lamps as older effects take their colours: three in front, the fourth spread over
+/// the ends. How a radius goes into them is a guess: there the light only fades with distance.
+pub fn for_older(lamps: &[Lamp]) -> [[f32; 4]; 3] {
+    let color = |i: usize| lamps.get(i).map_or([0.0; 3], |l| l.color.map(|c| c * l.radius * l.radius));
+    [0, 1, 2].map(|i| {
+        let [r, g, b] = color(i);
+        [r, g, b, color(3)[i]]
+    })
+}
+
+fn unit(v: Vec3) -> Vec3 {
+    let long = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if long < 1e-9 {
+        [0.0, 0.0, -1.0]
+    } else {
+        v.map(|x| x / long)
+    }
+}
+
+/// One shadow picture: what its lamp sees.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tile {
+    pub sees: Mat,
+    /// The size in the scene of one of its points: at distance 1 from a lamp, or everywhere for a sun (negative).
+    pub grain: f32,
+}
+
+/// The shadows of `lamps`, and the first tile of each lamp that has some. Lamps that find no room
+/// have none. `middle` is what a sun's shadows are around; `whole` is the size of a flat scene.
+pub fn tiles(lamps: &[Lamp], middle: Vec3, whole: Option<f32>) -> (Vec<Tile>, Vec<Option<usize>>) {
+    let mut out: Vec<Tile> = Vec::new();
+    let first = lamps
+        .iter()
+        .map(|l| {
+            let need = match l.kind {
+                Kind::Point => 6,
+                Kind::Spot => 1,
+                Kind::Sun => 3,
+                Kind::Tube => return None,
+            };
+            if !l.shadow || out.len() + need > TILES {
+                return None;
+            }
+            let first = out.len();
+            let near = l.size.max(l.radius * 0.002);
+            let look = |way: Vec3| {
+                let up = if way[1].abs() > 0.99 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
+                model::look_at(l.at, std::array::from_fn(|i| l.at[i] + way[i]), up).0
+            };
+            // A little wider than it has to be, so that soft edges do not run out of the picture.
+            let wide = |angle: f32, way: Vec3| {
+                let angle = angle.min(175.0);
+                let sees = model::mul(&model::perspective(angle, 1.0, near, l.radius.max(near * 1.01)), &look(way));
+                Tile { sees, grain: 2.0 * (angle.to_radians() / 2.0).tan() / TILE as f32 }
+            };
+            match l.kind {
+                Kind::Spot => out.push(wide(l.cone[1] * 2.0 * 1.05, l.way)),
+                Kind::Point => {
+                    for way in [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+                        out.push(wide(92.0, way));
+                    }
+                }
+                _ => {
+                    let up = if l.way[1].abs() > 0.99 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
+                    let view = model::look_at(middle, std::array::from_fn(|i| middle[i] + l.way[i]), up).0;
+                    for cover in l.covers {
+                        let cover = whole.unwrap_or(cover);
+                        let (half, deep) = (cover.max(1e-3) / 2.0, cover.max(1.0) * 10.0);
+                        let sees = model::mul(&model::ortho(-half, half, -half, half, -deep, deep), &view);
+                        out.push(Tile { sees, grain: -cover / TILE as f32 });
+                    }
+                }
+            }
+            Some(first)
+        })
+        .collect();
+    (out, first)
+}
+
+/// What shaders know of lamps, and how to ask for shadows. `u_soft`: edges get softer with distance.
+pub const SHADOWS: &str = "
+uniform int u_lights;
+uniform vec4 u_lightAt[32];
+uniform vec4 u_lightColor[32];
+uniform vec4 u_lightWay[32];
+uniform vec4 u_lightCone[32];
+uniform mat4 u_shade[16];
+uniform float u_grain[16];
+uniform sampler2D u_shades;
+uniform int u_soft;
+float wk_deep(vec2 uv, vec4 edge) { return texture2D(u_shades, clamp(uv, edge.xy, edge.zw)).r; }
+// How much of a lamp a place in tile t sees; below 0 when the tile does not show the place.
+float wk_tile(int t, vec3 at, vec3 normal, float far, float size) {
+    float grain = u_grain[t] < 0.0 ? -u_grain[t] : u_grain[t] * far;
+    vec4 p = u_shade[t] * vec4(at + normal * grain * 2.0, 1.0);
+    if (p.w <= 0.0) return -1.0;
+    vec3 q = p.xyz / p.w * 0.5 + 0.5;
+    if (q.x < 0.0 || q.y < 0.0 || q.x > 1.0 || q.y > 1.0 || q.z > 1.0 || q.z < 0.0) return -1.0;
+    float side = 1.0 / 4.0, point = side / 1024.0;
+    vec2 corner = vec2(float(t - (t / 4) * 4), float(t / 4)) * side;
+    vec4 edge = vec4(corner + point, corner + side - point);
+    vec2 uv = corner + q.xy * side;
+    float deep = q.z - 0.00002;
+    float wide = 1.5;
+    if (u_soft != 0) {
+        // The further what is in the way is from the place, the softer the edge.
+        float blocked = 0.0, sum = 0.0;
+        for (int i = 0; i < 12; i++) {
+            float a = float(i) * 2.4, r = sqrt((float(i) + 0.5) / 12.0) * 12.0;
+            float d = wk_deep(uv + vec2(cos(a), sin(a)) * r * point, edge);
+            if (d < deep) { blocked += 1.0; sum += d; }
+        }
+        if (blocked == 0.0) return 1.0;
+        float between = (deep - sum / blocked) * far * max(size, 0.02 * far) / max(grain, 1e-6);
+        wide = clamp(between, 1.0, 12.0);
+    }
+    float seen = 0.0;
+    for (int i = 0; i < 16; i++) {
+        float a = float(i) * 2.4, r = sqrt((float(i) + 0.5) / 16.0) * wide;
+        seen += step(deep, wk_deep(uv + vec2(cos(a), sin(a)) * r * point, edge));
+    }
+    return seen / 16.0;
+}
+float wk_shadow(int i, vec3 at, vec3 normal) {
+    int t = int(u_lightCone[i].z);
+    if (t < 0) return 1.0;
+    float size = u_lightCone[i].w;
+    vec3 from = at - u_lightAt[i].xyz;
+    float seen;
+    if (u_lightAt[i].w > 2.5) {
+        for (int k = 0; k < 3; k++) {
+            seen = wk_tile(t + k, at, normal, 1.0, size);
+            if (seen >= 0.0) return seen;
+        }
+        return 1.0;
+    }
+    if (u_lightAt[i].w < 0.5) {
+        vec3 a = abs(from);
+        if (a.x >= a.y && a.x >= a.z) t += from.x > 0.0 ? 0 : 1;
+        else if (a.y >= a.z) t += from.y > 0.0 ? 2 : 3;
+        else t += from.z > 0.0 ? 4 : 5;
+    }
+    seen = wk_tile(t, at, normal, length(from), size);
+    return seen < 0.0 ? 1.0 : seen;
+}
+float wk_cone(int i, vec3 from) {
+    return u_lightAt[i].w > 0.5 && u_lightAt[i].w < 1.5 ? smoothstep(u_lightCone[i].y, u_lightCone[i].x, dot(from, u_lightWay[i].xyz)) : 1.0;
+}
+";
+
+/// The place Wallpaper Engine leaves to itself in its newer shaders (`#require LightingV1`).
+/// `WALLKILN_OWN`: the shader brings no formula for one lamp, so surfaces are matt.
+/// `WALLKILN_BOTH`: both sides are lit.
+pub const LIGHTING: &str = "
+uniform sampler2D u_corners;
+uniform vec3 u_cornerSize;
+// Under names of our own: some shaders declare theirs as well.
+uniform vec3 u_cornerAmbient;
+uniform vec3 u_cornerSky;
+#ifdef WALLKILN_OWN
+vec3 ComputePBRLightShadow(vec3 N, vec3 L, vec3 V, vec3 albedo, vec3 color, float radius, float exponent, vec3 tint, vec3 f0, float roughness, float metallic, float seen) {
+    float far = max(length(L), 1e-4);
+    return albedo * (1.0 - metallic) / 3.14159 * color * max(dot(L / far, N), 0.0) * pow(clamp(1.0 - far / radius, 1e-5, 1.0), exponent) * seen;
+}
+#else
+vec3 ComputePBRLightShadow(vec3 N, vec3 L, vec3 V, vec3 albedo, vec3 lightColor, float radius, float exponent, vec3 specularTint, vec3 baseReflectance, float roughness, float metallic, float shadowFactor);
+#endif
+vec3 PerformLighting_V1(vec3 at, vec3 albedo, vec3 normal, vec3 view, vec3 tint, vec3 f0, float roughness, float metallic) {
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 32 && i < u_lights; i++) {
+        float kind = u_lightAt[i].w, radius = max(u_lightColor[i].w, 1e-4), exponent = u_lightWay[i].w;
+        vec3 to = u_lightAt[i].xyz - at;
+        if (kind > 2.5) {
+            // As far as the sun is, its light is the same everywhere.
+            to = -u_lightWay[i].xyz; radius = 1e9; exponent = 1.0;
+        } else if (kind > 1.5) {
+            vec3 along = u_lightWay[i].xyz - u_lightAt[i].xyz;
+            to += along * clamp(-dot(to, along) / max(dot(along, along), 1e-6), 0.0, 1.0);
+        }
+        float far = length(to);
+        if (far >= radius) continue;
+        float seen = wk_cone(i, -to / max(far, 1e-4));
+#ifdef WALLKILN_BOTH
+        if (seen > 0.0) seen *= wk_shadow(i, at, normal);
+#else
+        if (seen > 0.0 && dot(to, normal) > 0.0) seen *= wk_shadow(i, at, normal);
+#endif
+        sum += ComputePBRLightShadow(normal, to, view, albedo, u_lightColor[i].rgb, radius, exponent, tint, f0, roughness, metallic, seen);
+    }
+    if (u_cornerSize.z > 0.0) {
+        float open = texture2D(u_corners, gl_FragCoord.xy / u_cornerSize.xy).r;
+        sum -= albedo * mix(u_cornerSky, u_cornerAmbient, normal.y * 0.5 + 0.5) * (1.0 - open);
+    }
+    return sum;
+}
+";
+
+/// Light in the air on the way from the viewer to what is seen: one lamp at a time.
+pub const AIR: &str = "
+uniform sampler2D u_depth;
+uniform mat4 u_back;
+uniform int u_lamp;
+uniform vec4 u_air;
+in vec2 v_uv;
+void main() {
+    vec2 ndc = v_uv * 2.0 - 1.0;
+    vec4 a = u_back * vec4(ndc, -1.0, 1.0), b = u_back * vec4(ndc, texture2D(u_depth, v_uv).r * 2.0 - 1.0, 1.0);
+    vec3 from = a.xyz / a.w, way = b.xyz / b.w - from;
+    float long = max(length(way), 1e-6), start = 0.0, stop = long;
+    way /= long;
+    vec3 lamp = u_lightAt[u_lamp].xyz;
+    float radius = u_lightColor[u_lamp].w, kind = u_lightAt[u_lamp].w, thick;
+    bool sun = kind > 2.5;
+    if (sun) {
+        stop = min(stop, u_air.w);
+        thick = (stop - start) * 0.03;
+    } else {
+        // Only inside the ball the lamp reaches.
+        vec3 to = lamp - from;
+        float mid = dot(to, way), half2 = radius * radius - dot(to, to) + mid * mid;
+        if (half2 <= 0.0) discard;
+        start = max(mid - sqrt(half2), 0.0);
+        stop = min(mid + sqrt(half2), long);
+        thick = (stop - start) / radius * (kind < 0.5 ? 0.5 : 1.0);
+    }
+    if (stop <= start) discard;
+    float shift = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float sum = 0.0;
+    for (int i = 0; i < 48; i++) {
+        vec3 at = from + way * mix(start, stop, (float(i) + shift) / 48.0);
+        vec3 out_ = at - lamp;
+        float far = max(length(out_), 1e-4);
+        float part = sun ? 1.0 : pow(clamp(1.0 - far / radius, 1e-5, 1.0), u_air.z) * wk_cone(u_lamp, out_ / far);
+        if (part > 0.001) sum += part * wk_shadow(u_lamp, at, vec3(0.0));
+    }
+    float seen = sum / 48.0;
+    if (sun) seen = pow(seen, 1.5);
+    gl_FragColor = vec4(u_lightColor[u_lamp].rgb * seen * (1.0 - exp(-u_air.x * thick)) * 0.25 * u_air.y, 1.0);
+}
+";
+
+/// How open each place is to light from everywhere, by what stands around it.
+pub const CORNERS: &str = "
+uniform sampler2D u_depth;
+uniform mat4 u_back;
+uniform vec4 u_reach;
+in vec2 v_uv;
+vec3 place(vec2 uv) {
+    vec4 p = u_back * vec4(vec3(uv, texture2D(u_depth, uv).r) * 2.0 - 1.0, 1.0);
+    return p.xyz / p.w;
+}
+// The nearer neighbour on each side, so that edges do not tilt the surface.
+vec3 slope(vec2 uv, vec2 d, vec3 p) {
+    vec3 a = place(uv + d) - p, b = p - place(uv - d);
+    return dot(a, a) < dot(b, b) ? a : b;
+}
+void main() {
+    if (texture2D(u_depth, v_uv).r >= 1.0) { gl_FragColor = vec4(1.0); return; }
+    vec2 point = u_reach.xy;
+    vec3 p = place(v_uv), normal = normalize(cross(slope(v_uv, vec2(point.x, 0.0), p), slope(v_uv, vec2(0.0, point.y), p)));
+    vec4 eye4 = u_back * vec4(v_uv * 2.0 - 1.0, -1.0, 1.0);
+    vec3 view = eye4.xyz / eye4.w - p;
+    if (dot(normal, view) < 0.0) normal = -normal;
+    // How large the reach is in the picture: where a step to the side leads.
+    float scale = length(slope(v_uv, vec2(point.x, 0.0), p));
+    float wide = clamp(u_reach.z / max(scale, 1e-6), 2.0, 96.0);
+    float shift = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2832;
+    float shut = 0.0;
+    for (int i = 0; i < 24; i++) {
+        float a = float(i) * 2.4 + shift, r = sqrt((float(i) + 0.5) / 24.0) * wide;
+        vec3 d = place(v_uv + vec2(cos(a), sin(a)) * r * point) - p;
+        float far = max(length(d), 1e-5);
+        shut += max(dot(d / far, normal) - 0.08, 0.0) * clamp(1.0 - far * far / (u_reach.z * u_reach.z), 0.0, 1.0);
+    }
+    gl_FragColor = vec4(vec3(clamp(1.0 - shut / 24.0 * 2.0, 0.0, 1.0)), 1.0);
+}
+";
+
+/// Evens out the grain of `CORNERS`, but not over edges.
+pub const SMOOTH: &str = "
+uniform sampler2D g_Texture0, u_depth;
+uniform vec4 u_reach;
+in vec2 v_uv;
+void main() {
+    float here = texture2D(u_depth, v_uv).r, sum = 0.0, all = 0.0;
+    float far = 1.0 - here;
+    for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+        vec2 uv = v_uv + vec2(float(x), float(y)) * u_reach.xy;
+        float w = clamp(1.0 - abs(texture2D(u_depth, uv).r - here) / max(far * 0.05, 1e-7), 0.0, 1.0);
+        sum += texture2D(g_Texture0, uv).r * w; all += w;
+    }
+    gl_FragColor = vec4(vec3(sum / max(all, 1e-4)), 1.0);
+}
+";
+
+/// The fog of a scene by distance and by height: whether there is some, and its numbers as the
+/// shaders take them (start, length, density at the start, how much more at the end).
+pub struct Fog {
+    pub name: &'static str,
+    pub define: &'static str,
+}
+
+pub const FOGS: [Fog; 2] = [Fog { name: "fogdistance", define: "FOG_DIST" }, Fog { name: "fogheight", define: "FOG_HEIGHT" }];
+
+impl Fog {
+    pub fn is_on(&self, general: &Value) -> bool {
+        plain(&general[self.name]).as_bool() == Some(true)
+    }
+
+    pub fn numbers(&self, general: &Value) -> (Vec3, [f32; 4]) {
+        let number = |k: &str, or: f32| numbers(&general[format!("{}{k}", self.name)]).first().copied().unwrap_or(or);
+        if !self.is_on(general) {
+            return ([0.0; 3], [0.0, 1.0, 0.0, 0.0]);
+        }
+        let (start, end, thin, thick) =
+            (number("start", 0.0), number("end", 100.0), number("startdensity", 0.0), number("enddensity", 1.0));
+        let long = if (end - start).abs() < 1e-5 { 1e-5 } else { end - start };
+        (vec3(&general[format!("{}color", self.name)], [0.5; 3]), [start, long, thin, thick - thin])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn lamp(o: Value) -> Lamp {
+        Lamp::of(&o, &model::translate(0.0, 0.0, 10.0))
+    }
+
+    #[test]
+    fn lamps_light_what_they_reach() {
+        let bulb = lamp(json!({"light": "lpoint", "radius": 20, "exponent": 1, "intensity": std::f32::consts::PI}));
+        assert!((bulb.on_flat([0.0; 3])[0] - 0.5).abs() < 1e-3);
+        assert_eq!(bulb.on_flat([30.0, 0.0, 0.0]), [0.0; 3]);
+        let spot = lamp(json!({"light": "lspot", "radius": 100, "innercone": 10, "outercone": 20}));
+        assert!(spot.on_flat([0.0; 3])[0] > 0.0);
+        assert_eq!(spot.on_flat([10.0, 0.0, 0.0]), [0.0; 3]);
+        let tube = lamp(json!({"light": "ltube", "radius": 20, "controlpoint": "50 0 0"}));
+        assert!((tube.on_flat([0.0; 3])[0] - tube.on_flat([40.0, 0.0, 0.0])[0]).abs() < 1e-4);
+        let sun = lamp(json!({"light": "ldirectional"}));
+        assert_eq!(sun.on_flat([0.0; 3]), sun.on_flat([1e5, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn older_effects_know_four_lamps() {
+        let bulb = |color: &str| lamp(json!({"light": "lpoint", "radius": 2, "intensity": 3, "color": color}));
+        assert_eq!(for_older(&[bulb("1 0 0")]), [[12.0, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4]]);
+        let five = ["0 0 0", "0 1 0", "0 0 0", "1 0.5 0", "1 1 1"].map(bulb);
+        assert_eq!(for_older(&five), [[0.0, 0.0, 0.0, 12.0], [0.0, 12.0, 0.0, 6.0], [0.0; 4]]);
+    }
+
+    #[test]
+    fn shadows_see_what_is_lit() {
+        let lamps: Vec<Lamp> = [
+            json!({"light": "lpoint", "radius": 20, "castshadow": true}),
+            json!({"light": "lspot", "radius": 20, "castshadow": true}),
+            json!({"light": "ltube", "radius": 20, "castshadow": true}),
+            json!({"light": "ldirectional", "castshadow": true}),
+            json!({"light": "lpoint", "radius": 20}),
+            json!({"light": "lpoint", "radius": 20, "castshadow": true}),
+            json!({"light": "lpoint", "radius": 20, "castshadow": true}),
+        ]
+        .into_iter()
+        .map(lamp)
+        .collect();
+        let (tiles, first) = tiles(&lamps, [0.0; 3], None);
+        assert_eq!(first, [Some(0), Some(6), None, Some(7), None, Some(10), None]);
+        assert_eq!(tiles.len(), 16);
+        let see = |t: &Tile, p: Vec3| {
+            let q: [f32; 4] = std::array::from_fn(|r| t.sees[r] * p[0] + t.sees[4 + r] * p[1] + t.sees[8 + r] * p[2] + t.sees[12 + r]);
+            q[3] > 0.0 && (0..3).all(|i| (q[i] / q[3]).abs() <= 1.0)
+        };
+        // Below the lamp, which hangs at 10: the last side of a bulb, the spotlight and the sun.
+        assert!([5, 6, 7].iter().all(|i| see(&tiles[*i], [0.0, 0.0, 1.0])));
+        assert!(!see(&tiles[4], [0.0, 0.0, 1.0]) && see(&tiles[0], [5.0, 0.0, 10.0]));
+    }
+
+    #[test]
+    fn fog_has_a_start_and_a_length() {
+        let general = json!({"fogheight": true, "fogheightstart": 5, "fogheightend": -5, "fogheightenddensity": 0.8});
+        assert!(!FOGS[0].is_on(&general) && FOGS[1].is_on(&general));
+        assert_eq!(FOGS[1].numbers(&general).1, [5.0, -10.0, 0.0, 0.8]);
+    }
+}

@@ -18,7 +18,7 @@
 <main>
   <aside id="left">
     <div id="tabs" role="tablist"><button id="tab-layers" role="tab"></button><button id="tab-scene" role="tab"></button></div>
-    <div id="pane-layers"><button id="add-open" class="main" aria-controls="add"></button><div id="add" hidden></div><button id="objects-open"></button><h2 id="layers-head"></h2><ol id="layers"></ol></div>
+    <div id="pane-layers"><button id="add-open" class="main" aria-controls="add"></button><div id="add" hidden></div><button id="objects-open"></button><button id="quick-open"></button><h2 id="layers-head"></h2><ol id="layers"></ol></div>
     <div id="pane-scene" hidden><div id="scene"></div></div>
   </aside>
   <div id="middle">
@@ -34,6 +34,7 @@
   <aside id="right"><div id="fields"></div></aside>
 </main>
 <dialog id="start"><h1></h1><p></p><div class="cards"></div></dialog>
+<dialog id="quick"><h1></h1><p></p><div class="cards"></div><div class="row"><span class="gap"></span><button id="quick-no"></button><button id="quick-ok" class="main"></button></div></dialog>
 <dialog id="info"><h1></h1><label><span></span><textarea id="describe" rows="5" maxlength="1500"></textarea></label><label><span></span><input id="tags" maxlength="300"></label><label><span></span><input id="license" maxlength="200"></label><label class="tick"><input type="checkbox" id="moving"><span></span></label><div class="row"><button class="main" id="info-ok"></button></div></dialog>
 <dialog id="as-scene"><h1></h1><p></p><div class="lost"></div><div class="row"><span class="gap"></span><button id="as-scene-no"></button><button id="as-scene-ok" class="main"></button></div></dialog>
 <dialog id="heard"><h1></h1><p></p><div class="row"><span class="gap"></span><button id="heard-no"></button><button id="heard-sound"></button><button id="heard-music" class="main"></button></div></dialog>
@@ -41,5 +42,5 @@
 <dialog id="code"><h1 id="code-title"></h1><textarea id="code-text" rows="16" spellcheck="false" wrap="off"></textarea><p class="note said" id="code-said" data-code=""></p>
   <div class="row"><select id="code-examples"></select><span class="gap"></span><button id="code-try"></button><button class="main" id="code-ok"></button></div><dl id="code-help"></dl></dialog>
 <input type="file" id="file" hidden multiple>
-<script src="player.js"></script><script src="words.js"></script><script src="ui.js"></script><script src="kinds.js"></script><script src="state.js"></script><script src="layers.js"></script><script src="fields.js"></script><script src="brush.js"></script><script src="coding.js"></script><script src="stage.js"></script><script src="view.js"></script><script src="timeline.js"></script><script src="files.js"></script><script src="objects.js"></script><script src="export.js"></script><script src="main.js"></script>
+<script src="player.js"></script><script src="words.js"></script><script src="ui.js"></script><script src="kinds.js"></script><script src="state.js"></script><script src="layers.js"></script><script src="fields.js"></script><script src="brush.js"></script><script src="coding.js"></script><script src="stage.js"></script><script src="view.js"></script><script src="timeline.js"></script><script src="files.js"></script><script src="objects.js"></script><script src="quick.js"></script><script src="export.js"></script><script src="main.js"></script>
 </body></html>

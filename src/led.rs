@@ -12,7 +12,7 @@
 //!
 //! `wallkiln led` is started by the live module for a page that asks for the
 //! lights. It reads a picture a line from its input (`width height hex`) and
-//! writes a line of JSON when the lights are found.
+//! writes a line of JSON when the lights are found. On Windows the tray does this itself (`win_web.rs`).
 //!
 //! The protocol is version 0 of OpenRGB's SDK, which every server speaks:
 //! <https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/master/Documentation/OpenRGBSDK.md>.
@@ -277,7 +277,7 @@ pub fn tell() -> Result<()> {
     if !config.lights {
         return Ok(());
     }
-    let (send, lines) = std::sync::mpsc::channel();
+    let (send, lines) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(|l| l.ok()) {
             if send.send(line).is_err() {
@@ -285,16 +285,25 @@ pub fn tell() -> Result<()> {
             }
         }
     });
+    follow(&lines, |devices| {
+        let mut out = std::io::stdout().lock();
+        let line = serde_json::json!({"event": "led", "value": {"devices": devices}});
+        writeln!(out, "{line}").and_then(|()| out.flush()).is_ok()
+    });
+    Ok(())
+}
+
+/// Show every picture of `lines` on the lights, until nobody sends any more. `found` is told how many
+/// devices have lights, each time OpenRGB is found, and says whether to go on.
+pub fn follow(lines: &std::sync::mpsc::Receiver<String>, found_lights: impl Fn(usize) -> bool) {
     let mut lights: Option<Lights> = None;
     loop {
         if lights.is_none() {
             match Lights::connect(PORT) {
                 Ok(found) => {
                     let with_leds = found.devices.iter().filter(|d| d.leds > 0).count();
-                    let mut out = std::io::stdout().lock();
-                    let line = serde_json::json!({"event": "led", "value": {"devices": with_leds}});
-                    if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
-                        return Ok(());
+                    if !found_lights(with_leds) {
+                        return;
                     }
                     lights = Some(found);
                 }
@@ -305,7 +314,7 @@ pub fn tell() -> Result<()> {
         let line = match lines.recv_timeout(Duration::from_secs(if lights.is_some() { 3600 } else { 5 })) {
             Ok(line) => line,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         };
         let (Some(shown), Some((width, height, rgb))) = (lights.as_mut(), picture_of(&line)) else { continue };
         if let Err(e) = shown.show(&Picture { width, height, rgb: &rgb }) {

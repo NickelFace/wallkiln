@@ -97,6 +97,11 @@ pub fn set_pauses(_battery: bool, _lock: bool) -> Result<()> {
     Ok(())
 }
 
+/// The tray reads the transition from the settings file itself.
+pub fn set_looks() -> Result<()> {
+    Ok(())
+}
+
 /// The tray process reads the user's pause from the settings itself.
 pub fn set_paused(_paused: bool) -> Result<()> {
     Ok(())
@@ -152,14 +157,11 @@ pub fn use_live_module() -> Result<bool> {
     Ok(false)
 }
 
-/// Draw a scene live. `false` when its video is the better choice: a live
-/// scene plays no sounds of its own.
+/// Draw a scene live. `false` when its video is the better choice: with
+/// sounds of its own that no script plays, those go on over the video.
 pub fn apply_live(folder: &Path, video: &Path, has_sound: bool) -> Result<bool> {
     if has_sound && !crate::support::scripts_need_live(&crate::we::Settings::of(folder).0) {
         return Ok(false);
-    }
-    if has_sound {
-        log::info!("this scene is drawn live; its own sounds are not played on Windows then");
     }
     show(Show::Live { live: real(folder)?, video: video.to_path_buf(), revision: 0, trying: false })?;
     Ok(true)
@@ -171,13 +173,9 @@ pub fn apply_live(folder: &Path, video: &Path, has_sound: bool) -> Result<bool> 
 /// over the video; any other video plays in mpv.
 pub fn apply_video(video: &Path, overlay: Option<&str>, sound: Option<&str>, live: Option<&Path>) -> Result<bool> {
     let video = real(video)?;
-    // Drawn live, a scene shows its clock itself, by its own scripts. Its
-    // sounds are played only over the video, so one with sounds stays a video
-    // unless that would miss what its scripts do.
+    // Drawn live, a scene shows its clock itself, by its own scripts. One with
+    // sounds stays a video, unless that would miss what its scripts do.
     let scripted = live.is_some_and(|f| crate::support::scripts_need_live(&crate::we::Settings::of(f).0));
-    if live.is_some() && sound.is_some() && scripted {
-        log::info!("this scene is drawn live; its own sounds are not played on Windows then");
-    }
     if (live.is_some() && (sound.is_none() || scripted)) || (overlay.is_none() && sound.is_none()) {
         let show_it = match live {
             Some(folder) => Show::Live { live: real(folder)?, video, revision: 0, trying: false },
@@ -228,26 +226,8 @@ fn scene_page(video: &Path, overlay: Option<&str>, sound: Option<&str>) -> Resul
 fn sound_folder(description: &str) -> Option<PathBuf> {
     let tracks: serde_json::Value = serde_json::from_str(description).ok()?;
     let url = tracks.as_array()?.iter().find_map(|t| t["files"][0].as_str())?;
-    let path = file_path(url)?;
+    let path = crate::jukebox::file_path(url)?;
     Some(path.parent()?.to_path_buf())
-}
-
-/// The path behind a URL made by `file_url`.
-fn file_path(url: &str) -> Option<PathBuf> {
-    let rest = url.strip_prefix("file:///")?;
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            out.push(u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    Some(PathBuf::from(String::from_utf8(out).ok()?.replace('/', "\\")))
 }
 
 /// Video, clock and sounds of a scene. The clock is drawn as on Plasma
@@ -497,7 +477,7 @@ mod tests {
     #[test]
     fn file_urls_turn_back_into_paths() {
         let path = Path::new(r"C:\Users\Ма ксим\sounds\a#b.mp3");
-        assert_eq!(file_path(&file_url(path)).unwrap(), path);
+        assert_eq!(crate::jukebox::file_path(&file_url(path)).unwrap(), path);
     }
 
     #[test]

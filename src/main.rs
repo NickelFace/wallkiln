@@ -31,10 +31,16 @@ mod duplicates;
 mod editor;
 mod film;
 mod fx;
+mod grade;
 mod gui;
 mod journal;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod jukebox;
 mod led;
+mod light;
 mod particles;
+mod path;
 mod pkg;
 #[cfg(target_os = "linux")]
 mod plasma;
@@ -44,6 +50,7 @@ mod remap;
 #[cfg(target_os = "linux")]
 mod rules;
 mod setup;
+mod swarm;
 // On Windows the same calls show wallpapers through windows behind the desktop
 // icons, so the rest of the program does not need to know which system it runs on.
 mod library;
@@ -55,6 +62,8 @@ mod model;
 #[path = "win_plasma.rs"]
 mod plasma;
 mod puppet;
+#[cfg(target_os = "linux")]
+mod saver;
 mod script;
 #[cfg_attr(windows, path = "win_shortcut.rs")]
 mod shortcut;
@@ -67,6 +76,7 @@ mod swing;
 mod system;
 mod tex;
 mod text;
+mod transition;
 mod update;
 mod video_cache;
 mod we;
@@ -183,6 +193,10 @@ enum Command {
         #[arg(long, hide = true)]
         data: Option<String>,
     },
+
+    /// Show the wallpapers over all windows until a key is pressed or the mouse moves.
+    #[cfg(target_os = "linux")]
+    Saver,
 
     /// Write the spectrum of the sound that is playing for a web wallpaper
     /// (the Plasma plugin starts this itself, when the page asks for it).
@@ -467,6 +481,12 @@ fn main() -> Result<()> {
                 None => None,
             };
             plasma::play(at, open.as_deref(), data.as_deref())?
+        }
+        #[cfg(target_os = "linux")]
+        Command::Saver => {
+            if let Some(mut child) = plasma::saver()? {
+                child.wait()?;
+            }
         }
         #[cfg(not(target_os = "linux"))]
         Command::Play { .. } => anyhow::bail!("games open in a window of their own only in KDE Plasma"),

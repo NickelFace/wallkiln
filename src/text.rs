@@ -132,7 +132,10 @@ fn lines(style: &Style, fonts: &Fonts, px: f32) -> Vec<(String, bool)> {
 /// The text as a white picture whose alpha is the letters, and its size in
 /// scene units. `zoom` is how many pixels a scene unit should get, `padding`
 /// the empty room around the text in scene units.
-pub fn draw(style: &Style, fonts: &Fonts, zoom: f32, padding: [f32; 2]) -> Option<(RgbaImage, [f32; 2])> {
+/// Where a letter is in the picture of its text (left, top, right, bottom; 0..1), and whether it is a space.
+pub type Letter = ([f32; 4], bool);
+
+pub fn draw(style: &Style, fonts: &Fonts, zoom: f32, padding: [f32; 2]) -> Option<(RgbaImage, [f32; 2], Vec<Letter>)> {
     if fonts.0.is_empty() {
         return None;
     }
@@ -155,6 +158,7 @@ pub fn draw(style: &Style, fonts: &Fonts, zoom: f32, padding: [f32; 2]) -> Optio
     let zoom = zoom.min(LARGEST / w.max(h).max(1.0));
     let (pw, ph) = ((w * zoom).ceil().max(1.0) as u32, (h * zoom).ceil().max(1.0) as u32);
     let mut picture = RgbaImage::from_pixel(pw, ph, image::Rgba([255, 255, 255, 0]));
+    let mut letters: Vec<Letter> = Vec::new();
     for (row, ((line, stretch), width)) in lines.iter().zip(&widths).enumerate() {
         let free = text_w - width;
         let mut x = padding[0]
@@ -184,11 +188,26 @@ pub fn draw(style: &Style, fonts: &Fonts, zoom: f32, padding: [f32; 2]) -> Optio
                     }
                 });
             }
+            let (left, top) = (x, padding[1] + step * row as f32);
             x += advance + if c == ' ' { *stretch } else { 0.0 };
+            letters.push(([left / w, top / h, x / w, (top + step) / h], c.is_whitespace()));
             last = Some(c);
         }
     }
-    Some((picture, [w, h]))
+    Some((picture, [w, h], letters))
+}
+
+/// The parts of a text that keep their shape along a path: letters, or whole `words`.
+pub fn pieces(letters: &[Letter], words: bool) -> Vec<[f32; 4]> {
+    let same = |a: &Letter, b: &Letter| words && !a.1 && !b.1 && a.0[1] == b.0[1];
+    letters
+        .chunk_by(same)
+        .filter(|c| !c[0].1)
+        .map(|c| {
+            let ([left, top, ..], [_, _, right, bottom]) = (c[0].0, c[c.len() - 1].0);
+            [left, top, right, bottom]
+        })
+        .collect()
 }
 
 /// How far every point is from the edge of the letters, in pixels, more than 0 inside. The cover of the edge's own
@@ -344,13 +363,13 @@ mod tests {
         let Some(font) = system_font() else { return };
         let em = font.height_unscaled() / font.units_per_em().unwrap() + font.line_gap_unscaled() / font.units_per_em().unwrap();
         let fonts = Fonts(vec![&font]);
-        let (one, size) = draw(&style("12:34"), &fonts, 0.5, [10.0, 20.0]).unwrap();
+        let (one, size, _) = draw(&style("12:34"), &fonts, 0.5, [10.0, 20.0]).unwrap();
         assert!((size[1] - (100.0 * em + 40.0)).abs() < 0.5, "{size:?}");
         assert_eq!(one.height(), (size[1] * 0.5).ceil() as u32);
         assert!(one.pixels().any(|p| p.0[3] > 200));
         // The room around the text stays empty.
         assert!(one.enumerate_pixels().filter(|(x, _, _)| *x < 4).all(|(_, _, p)| p.0[3] == 0));
-        let (_, two) = draw(&style("12:34\n56"), &fonts, 0.5, [10.0, 20.0]).unwrap();
+        let (_, two, _) = draw(&style("12:34\n56"), &fonts, 0.5, [10.0, 20.0]).unwrap();
         assert_eq!(two[0], size[0]);
         assert!((two[1] - size[1] - 100.0 * em).abs() < 0.5);
     }
