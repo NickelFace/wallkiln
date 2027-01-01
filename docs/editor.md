@@ -402,6 +402,6 @@ A wallpaper can be opened in the editor of the version that knows everything it 
 | Music, volume in code | 0.16.0 |
 | Bones of puppets | 0.16.0 |
 | Layers drawn by code, shaders of your own, the keyboard in code | 0.22.0 |
-| Layers over a web page | 0.26.0 |
+| Layers over a web page | 0.27.0 |
 
 On the desktop it runs with older versions too, because it brings its own player.

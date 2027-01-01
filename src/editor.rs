@@ -411,7 +411,7 @@ fn check_design(design: &Value) -> Result<()> {
     // sharp pixels, mirroring and the order by height, since 0.10.1; 7 has 3D models, since 0.11.0;
     // 8 has settings of its own and 9 lists of effects, since 0.14.0; 10 has paths, since 0.14.0; 11 SVG pictures, since 0.15.0;
     // 13 has layers drawn by code, shaders of one's own and the keyboard, since 0.22.0;
-    // 14 has a page under the layers, since 0.26.0.
+    // 14 has a page under the layers, since 0.27.0.
     anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=14).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");

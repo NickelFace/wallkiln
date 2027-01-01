@@ -156,7 +156,7 @@ function moreTracks(l) {
 // paths and more about particles (10) with 0.14.0, SVG pictures (11) with 0.15.0,
 // music, code that sets how loud a layer is and bones of puppets (12) with 0.16.0,
 // layers drawn by code, shaders of one's own and the keyboard (13) with 0.22.0,
-// a page under the layers (14) with 0.26.0.
+// a page under the layers (14) with 0.27.0.
 const NAMES_OF = l => [...(l.files || []), l.asset, l.clipAsset, l.mask, l.fromAsset, ...(l.effects || []).flatMap(e => [e.asset, e.mask])];
 function formatOf(design) {
     const all = design.layers, looks = WallKilnPlayer.prototype, effects = l => looks.special(l) || WallKilnPlayer.tones(l) !== '';
