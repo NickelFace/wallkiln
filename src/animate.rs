@@ -74,7 +74,8 @@ const CALLS_VERSION: u32 = 26;
 /// particles did not stand in 3D scenes, and none took the colours of a picture.
 const LATER_VERSION: u32 = 27;
 /// Before this version pictures and texts did not stand in 3D scenes, and particles there did not come out of them
-/// or of paths, kept to one plane as a flock, and faced the viewer even when they were tied to an axis.
+/// or of paths, kept to one plane as a flock, and faced the viewer even when they were tied to an axis. Lit pictures
+/// threw and got no shadows.
 const DEPTH_VERSION: u32 = 28;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
@@ -585,6 +586,8 @@ struct Layer {
     stands: Option<bool>,
     /// Where its middle is there, in its own units.
     world: Option<Mat>,
+    /// It throws shadows.
+    casts: bool,
 }
 
 /// What the lamps do to a picture before its effects.
@@ -865,6 +868,8 @@ struct Sight {
 struct Shades {
     /// Draws only how far things are.
     far: glow::Program,
+    /// The same for pictures, where they are solid.
+    cut: glow::Program,
     /// The shadows of all lamps side by side.
     map: Option<Target>,
     /// How far everything in the picture is.
@@ -1299,7 +1304,8 @@ impl Loader {
     }
 
     /// The pass that lights a picture, and whether it reflects the last picture.
-    fn shine(&mut self, material: &Value, instance: &Value, bulbs: usize) -> Result<(Pass, bool)> {
+    /// `flat`: it is seen from straight in front, wherever it is.
+    fn shine(&mut self, material: &Value, instance: &Value, bulbs: usize, flat: bool) -> Result<(Pass, bool)> {
         let mut instance = instance.clone();
         let named = |i: usize| [&instance, material].into_iter().find_map(|v| v["textures"][i].as_str()).map(str::to_owned);
         let (normal, mask) = (named(1), named(2));
@@ -1310,7 +1316,7 @@ impl Loader {
             "PRELIGHTINGSHEETUV": 1,
             // The colour comes as one value.
             "VERSION": 2,
-            "SCENE_ORTHO": 1,
+            "SCENE_ORTHO": flat as i64,
             "HDR": self.gpu.hdr.get() as i64,
             "LIGHTS_POINT": bulbs,
             // Done elsewhere.
@@ -2461,18 +2467,33 @@ impl Renderer {
         }
         let world = self.in_depth(l);
         let side = |size: f32| if size < 0.0 { -1.0 } else { 1.0 };
-        let normals = model::mul(&model::rotate(0.0, 0.0, l.angle), &model::scale(side(l.size[0]), side(l.size[1]), 1.0));
+        let normals = match &l.world {
+            Some(w) => {
+                let [x, y, z] = [0, 4, 8].map(|i| model::normalize([w[i], w[i + 1], w[i + 2]]));
+                [x[0], x[1], x[2], 0.0, y[0], y[1], y[2], 0.0, z[0], z[1], z[2], 0.0, 0.0, 0.0, 0.0, 1.0]
+            }
+            None => model::mul(&model::rotate(0.0, 0.0, l.angle), &model::scale(side(l.size[0]), side(l.size[1]), 1.0)),
+        };
         gpu.set(program, "we_Normals", &normals);
         gpu.set(program, "g_AltNormalModelMatrix", &normals);
         // Not upside down as for models: these shaders turn it around themselves.
-        let see = model::ortho(0.0, self.stage.cw, 0.0, self.stage.ch, -10000.0, 10000.0);
+        let (see, eye) = match self.camera.as_ref().filter(|_| l.world.is_some()) {
+            Some(cam) => {
+                let sight = self.sight(cam, false, time);
+                (model::mul(&upside_down(&sight.proj), &sight.view), sight.eye)
+            }
+            None => {
+                let (w, h) = (self.stage.cw, self.stage.ch);
+                (model::ortho(0.0, w, 0.0, h, -10000.0, 10000.0), [w / 2.0, h / 2.0, 1000.0])
+            }
+        };
         gpu.set(program, "g_AltViewProjectionMatrix", &see);
         gpu.set(program, "g_ViewProjectionMatrix", &see);
         // From the places in the picture, which go from 0 to 1, to the whole target.
         gpu.set(program, "g_ModelViewProjectionMatrix", &model::mul(&model::translate(-1.0, -1.0, 0.0), &model::scale(2.0, 2.0, 1.0)));
         let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
         gpu.set(program, "g_Screen", &[w, h, w / h]);
-        gpu.set(program, "g_EyePosition", &[self.stage.cw / 2.0, self.stage.ch / 2.0, 1000.0]);
+        gpu.set(program, "g_EyePosition", &eye);
         gpu.set(program, "g_Time", &[time]);
         gpu.set(program, "g_Color4", &[l.tint[0], l.tint[1], l.tint[2], 1.0]);
         gpu.set(program, "g_LightAmbientColor", &vec3(&self.general["ambientcolor"], [0.3; 3]));
@@ -2500,10 +2521,16 @@ impl Renderer {
             self.models().flat_map(|m| &m.pieces).any(|p| p.pass.combos.contains_key(LIT) && p.pass.combos.get("LIGHTING") != Some(&0));
         let effects = self.items.iter().filter_map(|i| if let Item::Layer(l) = i { Some(&l.effects) } else { None }).flatten();
         let lit_effects = effects.flat_map(|e| &e.passes).any(|p| p.combos.contains_key(LIT));
-        if self.camera.is_none() || !lit && !lit_effects && self.lamps.iter().all(|l| l.air.is_none()) {
+        let shines = self.items.iter().filter_map(|i| if let Item::Layer(l) = i { l.shine.as_ref() } else { None });
+        let lit_pictures = shines.into_iter().any(|s| s.pass.combos.get("LIGHTING").is_some_and(|l| *l != 0));
+        let shadows = light::tiles(&self.lamps, [0.0; 3], None).1.iter().any(Option::is_some);
+        if lit_pictures && shadows {
+            // A flat scene without models had no need to know where things are.
+            self.look_at_models();
+        }
+        if self.camera.is_none() || !lit && !lit_effects && !lit_pictures && self.lamps.iter().all(|l| l.air.is_none()) {
             return;
         }
-        let shadows = light::tiles(&self.lamps, [0.0; 3], None).1.iter().any(Option::is_some);
         let air = self.lamps.iter().any(|l| l.air.is_some());
         let corners = self.ultra && lit;
         if !shadows && !air && !corners {
@@ -2536,6 +2563,10 @@ impl Renderer {
             let far = "#version 130\nin vec3 a_Position; uniform mat4 u_see;\nvoid main() { gl_Position = u_see * vec4(a_Position, 1.0); }";
             self.shades = Some(Shades {
                 far: gpu.program(far, "#version 130\nvoid main() {}")?,
+                cut: gpu.program(
+                    "#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; uniform mat4 u_see;\nvoid main() { v_uv = a_TexCoord; gl_Position = u_see * vec4(a_Position, 1.0); }",
+                    "#version 130\nuniform sampler2D u_picture; uniform float u_solid; in vec2 v_uv;\nvoid main() { if (texture2D(u_picture, v_uv).a * u_solid < 0.5) discard; }",
+                )?,
                 map: None,
                 seen: None,
                 air: None,
@@ -2579,14 +2610,38 @@ impl Renderer {
                 o.is_none_or(|o| plain(&o["castshadow"]).as_bool() != Some(false))
             };
             // As long as nothing moves the shadows stay. Shapes made by scripts may change without moving.
-            let now: Vec<Mat> = tiles.iter().map(|t| t.sees).chain(self.models().filter(casts).map(|m| m.world)).collect();
-            if *s.drawn.borrow() != now || self.models().any(|m| m.made.is_some()) {
+            let layers = self.items.iter().filter_map(|i| if let Item::Layer(l) = i { Some(l) } else { None });
+            let pictures: Vec<(&Layer, Mat)> =
+                layers.filter(|l| l.casts && !l.hidden).map(|l| (l, by_parts(&self.in_depth(l), l.own))).collect();
+            let moving = |l: &Layer| {
+                l.puppet.is_some() || matches!(l.source, Source::Frames(_) | Source::Cover(_)) || self.stage.film_of.contains_key(&l.id)
+            };
+            let now: Vec<Mat> = tiles
+                .iter()
+                .map(|t| t.sees)
+                .chain(self.models().filter(casts).map(|m| m.world))
+                .chain(pictures.iter().flat_map(|(l, place)| [*place, [l.tint[3]; 16]]))
+                .collect();
+            if *s.drawn.borrow() != now || self.models().any(|m| m.made.is_some()) || pictures.iter().any(|(l, _)| moving(l)) {
+                for (l, _) in &pictures {
+                    if let Some(p) = &l.puppet {
+                        gpu.refill(p.mesh, &p.vertices(l, time, &self.general));
+                    }
+                }
                 gpu.clear_depth(map);
                 for (i, t) in tiles.iter().enumerate() {
                     let (x, y) = ((i % light::ROW) as u32 * light::TILE, (i / light::ROW) as u32 * light::TILE);
                     for m in self.models().filter(casts) {
                         gpu.set(s.far, "u_see", &model::mul(&t.sees, &m.world));
                         solid(m).into_iter().for_each(|buf| gpu.draw_depth(s.far, map, [x, y, light::TILE, light::TILE], buf, true));
+                    }
+                    for (l, place) in &pictures {
+                        let Some(picture) = self.own_picture(l, time) else { continue };
+                        gpu.set(s.cut, "u_see", &model::mul(&t.sees, place));
+                        gpu.set(s.cut, "u_solid", &[l.tint[3]]);
+                        gpu.lend(s.cut, "u_picture", 13, picture);
+                        let mesh = l.puppet.as_ref().map_or(self.square, |p| p.mesh);
+                        gpu.draw_depth(s.cut, map, [x, y, light::TILE, light::TILE], mesh, true);
                     }
                 }
                 *s.drawn.borrow_mut() = now;
@@ -2871,6 +2926,21 @@ impl Renderer {
         inputs.any(|i| i.uses() == Some(id))
     }
 
+    /// The picture a layer has of its own, before light and effects; `None` for one that shows what is behind it.
+    fn own_picture(&self, l: &Layer, time: f32) -> Option<Tex> {
+        Some(match &l.source {
+            Source::Picture(t) | Source::Empty(t) => *t,
+            Source::Cover(without) => self.covers[0].unwrap_or(*without),
+            Source::Frames(f) => {
+                let period = f.last().map_or(1.0, |l| l.1);
+                let t = time % period;
+                let set = self.frame_of.get(&l.id).and_then(|n| f.get(*n));
+                set.or_else(|| f.iter().find(|x| t < x.1)).unwrap_or(&f[0]).0
+            }
+            Source::Canvas => return None,
+        })
+    }
+
     /// A layer's picture after its effects. `done` keeps those of this frame,
     /// `depth` counts layers that use each other.
     fn picture(&self, l: &Layer, time: f32, done: &mut HashMap<i64, Tex>, depth: u32) -> Option<Tex> {
@@ -2887,16 +2957,9 @@ impl Renderer {
             }
         }
         let gpu = &self.gpu;
-        let mut current = match &l.source {
-            Source::Picture(t) | Source::Empty(t) => *t,
-            Source::Cover(without) => self.covers[0].unwrap_or(*without),
-            Source::Frames(f) => {
-                let period = f.last().map_or(1.0, |l| l.1);
-                let t = time % period;
-                let set = self.frame_of.get(&l.id).and_then(|n| f.get(*n));
-                set.or_else(|| f.iter().find(|x| t < x.1)).unwrap_or(&f[0]).0
-            }
-            Source::Canvas => {
+        let mut current = match self.own_picture(l, time) {
+            Some(t) => t,
+            None => {
                 let ping = l.ping?;
                 self.place(self.grab, l);
                 gpu.draw(self.grab, ping[1], &[self.canvas.tex], Blend::Replace);
@@ -3623,6 +3686,9 @@ impl Stage {
             let material = model["material"].as_str().and_then(|m| self.loader.files.json(m)).unwrap_or(Value::Null);
             made.stands = Some(material["passes"][0]["depthtest"] == "enabled");
         }
+        // Only the newest of their shaders has a shadow.
+        made.casts =
+            !on_canvas && layer.shader.as_deref() == Some("genericimage4") && plain(&object["castshadow"]).as_bool() != Some(false);
         self.place(&mut made);
         Ok(Some(made))
     }
@@ -3631,14 +3697,14 @@ impl Stage {
     fn shine(&mut self, model: &Value, instance: &Value, name: &str, (w, h): (u32, u32)) -> Option<Shine> {
         let material = model["material"].as_str().and_then(|m| self.loader.files.json(m))?;
         let pass = &material["passes"][0];
-        // In a 3D scene pictures have no place among the lamps.
-        if !is_lit(pass, instance) || self.scene.canvas_width == 0 || self.scene.canvas_height == 0 {
+        let flat = self.scene.canvas_width > 0 && self.scene.canvas_height > 0;
+        if !is_lit(pass, instance) || !flat && !self.deep {
             return None;
         }
         let bulbs = self.objects.values().filter(|o| o["light"].is_string()).count().min(light::MOST);
         let made = self
             .loader
-            .shine(pass, instance, bulbs)
+            .shine(pass, instance, bulbs, flat)
             .and_then(|(pass, reflects)| Ok(Shine { pass, out: self.gpu.target(w, h)?, reflects, bulbs }));
         match made {
             Ok(s) => {
@@ -3738,6 +3804,7 @@ impl Stage {
             depth: at.parallax_depth,
             stands: None,
             world: None,
+            casts: false,
             at,
         })
     }
@@ -5400,14 +5467,20 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 15] {
                     || !flat && !o["pathdeform"].is_null()
                     || material.is_some_and(|m| is_lit(&m["passes"][0], &o["instance"]))
             }),
-        is_deep(&root["general"])
+        root["objects"].as_array().into_iter().flatten().any(|o| o["light"].is_string() && plain(&o["castshadow"]).as_bool() == Some(true))
             && root["objects"].as_array().into_iter().flatten().any(|o| {
-                let covers = |m: &str| m.starts_with("models/util/") && !m.contains("solidlayer");
-                o["image"].as_str().is_some_and(|m| !covers(m) && files.json(m).is_some_and(|m| m["fullscreen"] != true))
-                    || !o["text"].is_null()
-                    || o["shape"] == "quad"
-                    || goes_deeper(&files, &o["particle"], 0)
-            }),
+                let model = o["image"].as_str().and_then(|m| files.json(m));
+                let material = model.and_then(|m| files.json(m["material"].as_str()?));
+                material.is_some_and(|m| is_lit(&m["passes"][0], &o["instance"]))
+            })
+            || is_deep(&root["general"])
+                && root["objects"].as_array().into_iter().flatten().any(|o| {
+                    let covers = |m: &str| m.starts_with("models/util/") && !m.contains("solidlayer");
+                    o["image"].as_str().is_some_and(|m| !covers(m) && files.json(m).is_some_and(|m| m["fullscreen"] != true))
+                        || !o["text"].is_null()
+                        || o["shape"] == "quad"
+                        || goes_deeper(&files, &o["particle"], 0)
+                }),
     ]
 }
 
