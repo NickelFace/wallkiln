@@ -15,7 +15,7 @@ use crate::particles::{Spawn, Sprite, System};
 use crate::path::{Bend, Lie, Path as Curve};
 use crate::pkg::{Node, PkgLayer, ScenePkg};
 use crate::puppet::{Play, Puppet};
-use crate::script::{Change, Scripts};
+use crate::script::{Change, Scripts, Shot};
 use crate::swarm::{Shell, Spots};
 use crate::swing::{Air, Swinging};
 use crate::tex;
@@ -69,6 +69,8 @@ const SWINGS_VERSION: u32 = 24;
 const GRADE_VERSION: u32 = 25;
 /// Scripts change values over time, copy layers and make shapes of their own.
 const CALLS_VERSION: u32 = 26;
+/// Cameras that are layers, and the zoom of flat scenes, were left out before this version.
+const LATER_VERSION: u32 = 27;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -783,6 +785,37 @@ struct Flight {
 /// How long the picture takes to go, and as long to come back, when the camera goes on to its next flight.
 /// Wallpaper Engine does not say how long it takes there.
 const CAMERA_FADE: f32 = 1.0;
+
+/// How a flat scene is looked at, in pixels of the canvas, when it is not seen just as it is.
+#[derive(Clone, Copy)]
+struct Window {
+    middle: [f32; 2],
+    /// How far the camera is from where it sees the whole scene.
+    at: [f32; 2],
+    zoom: f32,
+    /// How far the picture is turned.
+    turn: f32,
+}
+
+impl Window {
+    /// Where something at `p` is seen.
+    fn put(&self, p: [f32; 2]) -> [f32; 2] {
+        let [x, y] = Self::turned([0, 1].map(|i| p[i] - self.middle[i] - self.at[i]), self.turn);
+        [x * self.zoom + self.middle[0], y * self.zoom + self.middle[1]]
+    }
+
+    /// What is seen at `p`.
+    fn back(&self, p: [f32; 2]) -> [f32; 2] {
+        let [x, y] = Self::turned([0, 1].map(|i| (p[i] - self.middle[i]) / self.zoom), -self.turn);
+        [x + self.middle[0] + self.at[0], y + self.middle[1] + self.at[1]]
+    }
+
+    /// The rows of the canvas go down.
+    fn turned([x, y]: [f32; 2], by: f32) -> [f32; 2] {
+        let (sin, cos) = by.sin_cos();
+        [x * cos + y * sin, y * cos - x * sin]
+    }
+}
 
 /// How the scene is looked at, for drawing 3D models.
 struct Camera {
@@ -1657,6 +1690,10 @@ struct Renderer {
     behind: Target,
     /// Only scenes with 3D models need one.
     camera: Option<Camera>,
+    /// What the camera sees that is a layer and used instead.
+    shot: Option<Shot>,
+    /// The zoom of the scene's own camera, for flat scenes.
+    zoom: f32,
     /// The lights of the scene, for particles.
     lamps: Vec<Lamp>,
     /// Shadows, light in the air and dark corners, for scenes with models that need them.
@@ -1734,9 +1771,13 @@ impl Renderer {
     fn place(&self, program: glow::Program, l: &Layer) {
         // What covers the canvas would show its edges.
         let s = if l.full { self.follow(l.depth) } else { self.shift(l.depth) };
-        self.gpu.set(program, "u_center", &[l.center[0] + s[0], l.center[1] + s[1]]);
-        self.gpu.set(program, "u_size", &l.size);
-        self.gpu.set(program, "u_angle", &[l.angle]);
+        let (mut center, mut size, mut angle) = ([l.center[0] + s[0], l.center[1] + s[1]], l.size, l.angle);
+        if let Some(w) = self.window().filter(|_| !l.full) {
+            (center, size, angle) = (w.put(center), size.map(|n| n * w.zoom), angle + w.turn);
+        }
+        self.gpu.set(program, "u_center", &center);
+        self.gpu.set(program, "u_size", &size);
+        self.gpu.set(program, "u_angle", &[angle]);
         self.gpu.set(program, "u_canvas", &[self.canvas.tex.w as f32, self.canvas.tex.h as f32]);
     }
 
@@ -1756,6 +1797,19 @@ impl Renderer {
     /// Whether the scene is drawn in pixels, where particles have a place among lamps and models.
     fn is_flat(&self) -> bool {
         self.stage.scene.canvas_width > 0 && self.stage.scene.canvas_height > 0
+    }
+
+    /// How a flat scene is looked at; `None` when it is seen just as it is.
+    fn window(&self) -> Option<Window> {
+        if !self.is_flat() {
+            return None;
+        }
+        let (at, zoom, turn) = match &self.shot {
+            Some(s) => ([s.eye[0] * self.stage.k, -s.eye[1] * self.stage.k], s.zoom, s.up[0].atan2(s.up[1])),
+            None => ([0.0; 2], self.zoom, 0.0),
+        };
+        let middle = [self.canvas.tex.w as f32 / 2.0, self.canvas.tex.h as f32 / 2.0];
+        (at != [0.0; 2] || zoom != 1.0 || turn != 0.0).then_some(Window { middle, at, zoom, turn })
     }
 
     /// The light on something at a place on the canvas that looks at the viewer.
@@ -1852,10 +1906,13 @@ impl Renderer {
         let (sin, cos) = c.angle.sin_cos();
         let s = self.shift(c.depth);
         let origin = [c.origin[0] + s[0], c.origin[1] + s[1]];
+        let window = self.window();
         // The mouse in the system's own units: the inverse of the placing below.
         let mouse = self.has_pointer.get().then(|| {
             let [mx, my] = self.pointer.get();
-            let (dx, dy) = (mx * self.canvas.tex.w as f32 - origin[0], origin[1] - my * self.canvas.tex.h as f32);
+            let at = [mx * self.canvas.tex.w as f32, my * self.canvas.tex.h as f32];
+            let [mx, my] = window.map_or(at, |w| w.back(at));
+            let (dx, dy) = (mx - origin[0], origin[1] - my);
             let (x, y) = (dx * cos + dy * sin, -dx * sin + dy * cos);
             [x / c.scale[0].abs().max(1e-6) * c.scale[0].signum(), y / c.scale[1].abs().max(1e-6) * c.scale[1].signum()]
         });
@@ -1892,7 +1949,8 @@ impl Renderer {
                     gpu.set(program, "u_two_channel", &[r.two_channel as u8 as f32]);
                 }
                 let (x, y) = (p.pos[0] * c.scale[0], p.pos[1] * c.scale[1]);
-                gpu.set(program, "u_center", &[origin[0] + x * cos - y * sin, origin[1] - (x * sin + y * cos)]);
+                let center = [origin[0] + x * cos - y * sin, origin[1] - (x * sin + y * cos)];
+                gpu.set(program, "u_center", &window.map_or(center, |w| w.put(center)));
                 // The object's scale acts after the particle's turn: a turned quad
                 // under an uneven scale is squashed, not just resized. The quad
                 // keeps its width along the turned side and its area (no shear).
@@ -1902,13 +1960,14 @@ impl Renderer {
                 let across = [-sx * p.size[1] * s, sy * p.size[1] * co];
                 let width = along[0].hypot(along[1]).max(1e-6);
                 let height = (along[0] * across[1] - along[1] * across[0]).abs() / width;
-                gpu.set(program, "u_size", &[width, height]);
-                gpu.set(program, "u_angle", &[along[1].atan2(along[0]) + c.angle]);
+                let (zoom, turn) = window.map_or((1.0, 0.0), |w| (w.zoom, w.turn));
+                gpu.set(program, "u_size", &[width * zoom, height * zoom]);
+                gpu.set(program, "u_angle", &[along[1].atan2(along[0]) + c.angle + turn]);
                 gpu.set(program, "u_uv", &p.v);
                 let [r, g, b, a] = p.color;
                 let [r, g, b] = match style.lit {
                     Some(ambient) if flat => {
-                        let light = self.shine([origin[0] + x * cos - y * sin, origin[1] - (x * sin + y * cos)], ambient);
+                        let light = self.shine(center, ambient);
                         [r * light[0], g * light[1], b * light[2]]
                     }
                     _ => [r, g, b],
@@ -1924,6 +1983,12 @@ impl Renderer {
     fn sight(&self, cam: &Camera, deep: bool, time: f32) -> Sight {
         let (mut view, mut eye, right, up) = cam.view(time);
         let mut proj = cam.proj;
+        let (mut right, mut up) = (right, up);
+        if let Some(s) = self.shot.as_ref().filter(|_| cam.path.is_some()) {
+            (view, right, up) = model::look_at(s.eye, s.center, s.up);
+            eye = s.eye;
+            proj = perspective(&self.general, Some(s.fov), self.canvas.tex.w as f32, self.canvas.tex.h as f32);
+        }
         // How far from the scene the camera stands.
         let mut away = 1.0;
         if deep {
@@ -1946,6 +2011,12 @@ impl Renderer {
                 [x * unit, -y * unit]
             };
             view = model::mul(&model::translate(x, y, 0.0), &view);
+        }
+        if let Some(w) = self.window() {
+            // The same in units of the scene, whose y goes up.
+            let (k, [x, y]) = (self.stage.k, [self.stage.cw / 2.0, self.stage.ch / 2.0]);
+            let turn = model::mul(&model::rotate(0.0, 0.0, w.turn), &model::translate(-x - w.at[0] / k, -y + w.at[1] / k, 0.0));
+            view = model::mul(&view, &model::mul(&model::translate(x, y, 0.0), &model::mul(&model::scale(w.zoom, w.zoom, 1.0), &turn)));
         }
         Sight { view, proj, eye, right, up }
     }
@@ -2236,7 +2307,11 @@ impl Renderer {
             bloom.draw(gpu, self.canvas);
         }
         let fades = plain(&self.general["camerafade"]).as_bool() == Some(true);
-        let covered = self.camera.as_ref().filter(|_| fades).map_or(0.0, |c| c.covered(time));
+        let covered = match (&self.shot, &self.camera) {
+            (Some(s), _) => s.covered,
+            (None, Some(c)) if fades => c.covered(time),
+            _ => 0.0,
+        };
         if covered > 0.0 {
             // As its own shader for this does: the colour of the scheme, a little darker.
             let scheme = self.stage.loader.files.settings.get("schemecolor").map_or([0.0; 3], |v| vec3(v, [0.0; 3]));
@@ -2272,7 +2347,7 @@ impl Renderer {
                 let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
                 if let Some(camera) = &mut self.camera {
                     if camera.path.is_some() {
-                        camera.proj = perspective(general, w, h);
+                        camera.proj = perspective(general, None, w, h);
                     }
                     camera.ambient = vec3(&general["ambientcolor"], [0.3; 3]);
                     camera.skylight = vec3(&general["skylightcolor"], [0.3; 3]);
@@ -2519,8 +2594,10 @@ impl Renderer {
                         }
                     }
                 }
-                Change::Camera(eye, center, up, _) => {
-                    // A flat scene has no such camera.
+                Change::Shot(shot) => self.shot = shot,
+                Change::Camera(eye, center, up, zoom) => {
+                    self.zoom = zoom;
+                    // Of a flat scene only the zoom changes.
                     if let Some(path) = self.camera.as_mut().and_then(|c| c.path.as_mut()) {
                         *path = vec![Flight { looks: vec![Look { time: 0.0, eye, center, up }], length: 0.0 }];
                     }
@@ -2764,7 +2841,7 @@ impl Renderer {
     /// is what time a video pretends it is; `stored` what scripts kept.
     fn start_scripts(&mut self, root: &Value, clock: Option<f64>, stored: Value) -> Vec<Change> {
         let objects = &root["objects"];
-        if !moves(objects) && !moves(&root["general"]) {
+        if !moves(objects) && !moves(&root["general"]) && !crate::script::has_cameras(objects) {
             return Vec::new();
         }
         let sizes: HashMap<i64, (f32, f32)> = self.stage.scene.layers.iter().filter_map(|l| Some((l.id, l.size?))).collect();
@@ -2773,6 +2850,9 @@ impl Renderer {
             if let (true, Some((w, h))) = (o["size"].is_null(), o["id"].as_i64().and_then(|id| sizes.get(&id))) {
                 o["size"] = format!("{w} {h}").into();
             }
+        }
+        for o in objects.as_array_mut().into_iter().flatten().filter(|o| crate::script::is_camera(o)) {
+            o["paths"] = camera_paths(&self.stage.loader.files, o).into();
         }
         let films: HashMap<String, f64> =
             self.stage.film_of.iter().filter_map(|(id, name)| Some((id.to_string(), self.stage.loader.films.facts(name)?.1))).collect();
@@ -2811,6 +2891,8 @@ impl Renderer {
             "films": films,
             "gifs": gifs,
             "camera": root["camera"],
+            "flat": self.is_flat(),
+            "fade": CAMERA_FADE,
             "settings": files.settings.values(),
             "canvas": [self.stage.cw, self.stage.ch],
             "sizes": made,
@@ -3609,6 +3691,8 @@ void main() {
     let dot = soft_dot(&gpu)?;
     let scripted = root["objects"].as_array().into_iter().flatten().any(|o| !crate::clock::is_clock(o) && moves(o))
         || live && crate::script::has_scripts(&root["objects"])
+        // Scripts keep the time of such cameras.
+        || crate::script::has_cameras(&root["objects"])
         || moves(&root["general"]);
     let mut stage = Stage {
         gpu: gpu.clone(),
@@ -3706,13 +3790,15 @@ void main() {
     let bg = stage.scene.background;
     let background = [bg[0], bg[1], bg[2], 1.0];
     let shake = Shake::of(&root["general"]);
+    let zoom = crate::script::zoom_of(&root["general"]);
     let lamps = lights_of(&stage.objects);
     let all = root["objects"].as_array().into_iter().flatten().filter(|o| !o["pathfollow"].is_null());
     let followers: Vec<(i64, [f32; 3])> = all.filter_map(|o| Some((o["id"].as_i64()?, vec3(&o["angles"], [0.0; 3])))).collect();
     let (animated, loop_period, skipped) = (
         stage.animated + stage.loader.films.count() + shake.is_some() as usize + moves(&root["general"]) as usize
             // The still picture of a scene is made elsewhere, without them.
-            + grade.is_some() as usize,
+            + grade.is_some() as usize
+            + (zoom != 1.0) as usize,
         stage.loop_period.max(stage.loader.films.period()),
         std::mem::take(&mut stage.skipped),
     );
@@ -3754,6 +3840,8 @@ void main() {
             bend,
             behind,
             camera,
+            shot: None,
+            zoom,
             lamps,
             shades: None,
             ultra: false,
@@ -3878,6 +3966,18 @@ pub fn flights(files: &Files, camera: &Value) -> usize {
     camera_path(files, camera).len()
 }
 
+/// The paths of a camera that is a layer: written in the scene, or in files like those of the scene's own camera.
+pub fn camera_paths(files: &Files, object: &Value) -> Vec<Value> {
+    let listed = object["paths"].as_array().cloned().unwrap_or_default();
+    let all = listed.into_iter().chain([object["paths"].clone(), object["path"].clone()]);
+    all.flat_map(|p| match p.as_str() {
+        Some(file) => files.json(file).and_then(|f| f["paths"].as_array().cloned()).unwrap_or_default(),
+        None if p.is_object() => vec![p],
+        None => Vec::new(),
+    })
+    .collect()
+}
+
 /// The picture of a text, its size in units of the scene, and its letters.
 type Written = (Tex, (f32, f32), Vec<text::Letter>);
 
@@ -3959,10 +4059,11 @@ fn upside_down(proj: &Mat) -> Mat {
     model::mul(&model::scale(1.0, -1.0, 1.0), proj)
 }
 
-/// The view of a 3D scene by its settings.
-fn perspective(general: &Value, w: f32, h: f32) -> Mat {
+/// The view of a 3D scene by its settings. A camera may have a field of view of its own.
+fn perspective(general: &Value, fov: Option<f32>, w: f32, h: f32) -> Mat {
     let number = |k: &str, d: f32| numbers(&general[k]).first().copied().unwrap_or(d);
-    upside_down(&model::perspective(number("fov", 50.0), w / h, number("nearz", 0.01), number("farz", 10000.0)))
+    let fov = fov.map_or_else(|| number("fov", 50.0), |f| f.clamp(1.0, 170.0));
+    upside_down(&model::perspective(fov, w / h, number("nearz", 0.01), number("farz", 10000.0)))
 }
 
 /// The lamps among the objects of a scene that are switched on.
@@ -3980,7 +4081,7 @@ fn scene_camera(root: &Value, files: &Files, scene: &ScenePkg, w: f32, h: f32) -
     let (proj, path) = if flat {
         (upside_down(&model::ortho(0.0, w, 0.0, h, -10000.0, 10000.0)), None)
     } else {
-        (perspective(general, w, h), Some(camera_path(files, &root["camera"])))
+        (perspective(general, None, w, h), Some(camera_path(files, &root["camera"])))
     };
     Camera { proj, path, ambient: vec3(&general["ambientcolor"], [0.3; 3]), skylight: vec3(&general["skylightcolor"], [0.3; 3]) }
 }
@@ -4593,12 +4694,12 @@ fn looks_around(files: &Files, file: &Value, depth: u32) -> bool {
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
-/// whether bones swing, and whether scripts have calls of `CALLS_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
+/// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is what `LATER_VERSION` brought.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 14] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 13] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 14] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 13] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 14] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -4645,6 +4746,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
                 .any(|o| looks_around(&files, &o["particle"], 0) || !o["pathfollow"].is_null() || !o["pathdeform"].is_null())
             || models && root["objects"].as_array().into_iter().flatten().any(|o| o["light"].is_string())
             || models && FOGS.iter().any(|f| f.is_on(&root["general"])),
+        crate::script::looks_through_cameras(&root),
     ]
 }
 
@@ -4656,7 +4758,8 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later] =
+        uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -4693,6 +4796,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if calls {
         version = version.max(CALLS_VERSION);
+    }
+    if later {
+        version = version.max(LATER_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);
@@ -4932,27 +5038,27 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [true, false, false, false, false, false, false, false, false, false, false, false, false]
+            [true, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -4969,6 +5075,31 @@ mod tests {
         let key = |q| super::settings_key(&crate::we::Settings::from_project(&serde_json::json!({})), q);
         assert_ne!(key(q), key(super::Quality { ultra: true, ..q }));
         assert_ne!(of(zoom(1.0)), super::settings_key(&crate::we::Settings::from_project(&zoom(1.0)), smooth));
+    }
+
+    #[test]
+    fn a_window_shows_a_part_of_a_flat_scene() {
+        use std::f32::consts::FRAC_PI_2;
+        let near = |a: [f32; 2], b: [f32; 2]| assert!((a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3, "{a:?} {b:?}");
+        // The camera is 10 further right and turned a quarter to the left, so the picture turns to the right.
+        let w = super::Window { middle: [50.0, 25.0], at: [10.0, 0.0], zoom: 2.0, turn: -FRAC_PI_2 };
+        near(w.put([60.0, 25.0]), [50.0, 25.0]);
+        near(w.put([60.0, 15.0]), [70.0, 25.0]);
+        near(w.back(w.put([12.0, 34.0])), [12.0, 34.0]);
+    }
+
+    #[test]
+    fn paths_of_a_camera_are_in_the_scene_or_in_files() {
+        let file = serde_json::json!({"paths": [{"name": "a"}, {"name": "b"}]});
+        let files = super::Files {
+            pkg: std::collections::HashMap::from([("a.json".to_owned(), file.to_string().into_bytes())]),
+            assets: None,
+            settings: Default::default(),
+        };
+        let count = |o: super::Value| super::camera_paths(&files, &o).len();
+        assert_eq!(count(serde_json::json!({"paths": [{"name": "c"}, "a.json"]})), 3);
+        assert_eq!(count(serde_json::json!({"path": "a.json"})), 2);
+        assert_eq!(count(serde_json::json!({"camera": "x", "paths": "none.json"})), 0);
     }
 
     #[test]

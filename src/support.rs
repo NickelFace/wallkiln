@@ -396,6 +396,12 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
 
     // A camera with several flights takes minutes to come back to the first one.
     let tours = plain(&root["general"]["orthogonalprojection"]).is_null() && crate::animate::flights(&files, &root["camera"]) > 1;
+    let mut cameras = root["objects"].as_array().into_iter().flatten().filter(|o| crate::script::is_camera(o));
+    let tours = tours
+        || cameras.any(|o| {
+            let paths = crate::animate::camera_paths(&files, o);
+            paths.len() > 1 || paths.iter().any(|p| p.to_string().contains("timeofday"))
+        });
     let reacts = !sound.is_empty() || !mouse.is_empty() || !scripts.is_empty() || tours;
     let mut gaps = Vec::new();
     let mut line = |what: &str, names: BTreeSet<String>| {

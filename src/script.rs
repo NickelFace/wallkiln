@@ -34,6 +34,8 @@ pub enum Change {
     Scene(String, Value),
     /// The camera: where it is, what it looks at, which way is up, and its zoom.
     Camera([f32; 3], [f32; 3], [f32; 3], f32),
+    /// What a camera that is a layer sees now; `None`: back to the scene's own camera.
+    Shot(Option<Shot>),
     Create(Value),
     /// The shapes scripts made for models, by their number; `None`: no longer needed.
     Model(i64, Option<Vec<crate::model::Mesh>>),
@@ -56,6 +58,20 @@ pub enum Change {
     Open(String),
     /// `localStorage`, to be kept.
     Store(Value),
+}
+
+/// The view of a camera that is a layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shot {
+    pub eye: [f32; 3],
+    pub center: [f32; 3],
+    pub up: [f32; 3],
+    /// For flat scenes.
+    pub zoom: f32,
+    /// For 3D scenes, in degrees.
+    pub fov: f32,
+    /// How much of the picture is covered between two paths, 0..1.
+    pub covered: f32,
 }
 
 /// What the scripts get to know for one picture.
@@ -198,6 +214,8 @@ fn change(c: &Value) -> Option<Change> {
     let id = || c[1].as_i64();
     let index = |i: usize| c[i].as_u64().map(|n| n as usize);
     let text = |i: usize| c[i].as_str().map(str::to_owned);
+    let three = |i: usize| <[f32; 3]>::try_from(floats(&c[i])).ok();
+    let number = |i: usize| c[i].as_f64().map(|n| n as f32);
     Some(match c[0].as_str()? {
         "layer" => Change::Layer(id()?, text(2)?, c[3].clone()),
         "effect" => Change::Effect(id()?, index(2)?, c[3].as_bool()?),
@@ -206,13 +224,16 @@ fn change(c: &Value) -> Option<Change> {
             Change::Value(id()?, index(2)?, index(3)?, text(4)?, numbers)
         }
         "scene" => Change::Scene(text(1)?, c[2].clone()),
-        "camera" => {
-            let three = |i: usize| {
-                let v: Vec<f32> = c[i].as_array()?.iter().filter_map(Value::as_f64).map(|n| n as f32).collect();
-                <[f32; 3]>::try_from(v).ok()
-            };
-            Change::Camera(three(1)?, three(2)?, three(3)?, c[4].as_f64()? as f32)
-        }
+        "camera" => Change::Camera(three(1)?, three(2)?, three(3)?, number(4)?),
+        "shot" if c[1].is_null() => Change::Shot(None),
+        "shot" => Change::Shot(Some(Shot {
+            eye: three(1)?,
+            center: three(2)?,
+            up: three(3)?,
+            zoom: number(4)?,
+            fov: number(5)?,
+            covered: number(6)?,
+        })),
         "create" => Change::Create(c[1].clone()),
         "model" => {
             let shapes = c[2].as_array().map(|s| s.iter().map(shape).collect::<Result<Vec<_>>>());
@@ -317,6 +338,8 @@ const SCENE: &[&str] = &[
     "getAnimation",
     "getCameraTransforms",
     "setCameraTransforms",
+    "getActiveCamera",
+    "setActiveCamera",
     "bloom",
     "bloomstrength",
     "bloomthreshold",
@@ -428,6 +451,37 @@ pub fn has_new_calls(root: &Value) -> bool {
         let code = without_comments(s);
         NEW_CALLS.iter().any(|n| code.contains(n))
     })
+}
+
+/// Whether an object of a scene is a camera.
+pub fn is_camera(object: &Value) -> bool {
+    !object["camera"].is_null()
+}
+
+pub fn has_cameras(objects: &Value) -> bool {
+    objects.as_array().into_iter().flatten().any(is_camera)
+}
+
+/// Whether a scene has cameras that are layers, or a flat one may be zoomed: left out before `LATER_VERSION` of the videos.
+pub fn looks_through_cameras(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    crate::support::find_scripts(root, &mut scripts);
+    has_cameras(&root["objects"])
+        || zoom_of(&root["general"]) != 1.0
+        || scripts.iter().any(|s| {
+            let code = without_comments(s);
+            code.contains("setCameraTransforms") || code.contains("createLayer(") && code.contains("camera")
+        })
+}
+
+/// The zoom of a flat scene's own camera.
+pub fn zoom_of(general: &Value) -> f32 {
+    let zoom = crate::we::vec3(&general["zoom"], [1.0; 3])[0];
+    if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        1.0
+    }
 }
 
 /// Whether scripts of layers run their GIFs.
@@ -567,6 +621,143 @@ mod tests {
         // Nothing is told twice, and a plain scene is left alone.
         assert!(!s.frame(&at(0.5)).iter().any(|c| matches!(c, Change::Scene(n, _) if n == "clearcolor")));
         assert!(!changes_scene(&host(json!([{"id": 1, "origin": "1 2 3"}]))));
+    }
+
+    /// A camera with two paths of a second each, and a text that keeps what its script heard.
+    fn camera_scene(camera: Value, script: &str) -> Value {
+        let key = |frame: i32, value: f32| json!({"frame": frame, "value": value});
+        let heard = format!(
+            "const t = thisScene.getLayer('says'); let said = ''; const say = (x) => {{ said += x + ';'; t.text = said; }};
+            export function cameraEvent(e, value) {{ say(e.type + (e.path ? ' ' + e.path + e.pathid : '')); return value; }} {script}"
+        );
+        let mut object = json!({"id": 1, "name": "cam", "camera": "perspective", "origin": "0 0 5",
+            "visible": {"script": heard, "value": true}, "paths": [
+                {"id": 7, "options": {"name": "a", "fps": 10, "length": 10}, "fov": [key(0, 40.0)],
+                    "eye": {"c0": [key(0, 0.0), key(10, 10.0)], "c1": [key(0, 1.0)], "c2": [key(0, 2.0)]}},
+                {"id": 8, "name": "b", "duration": 1, "transforms": [
+                    {"timestamp": 0, "eye": "100 0 0", "center": "100 0 -9", "up": "0 1 0"},
+                    {"timestamp": 1, "eye": "200 0 0", "center": "200 0 -9", "up": "0 1 0"}]}]});
+        object.as_object_mut().unwrap().extend(camera.as_object().unwrap().clone());
+        let mut h = host(json!([{"id": 2, "name": "says", "text": ""}, object]));
+        h["fade"] = json!(0.5);
+        h
+    }
+
+    /// What was heard last, and where the camera is.
+    fn heard(out: &[Change]) -> (Option<String>, Option<Shot>) {
+        let text = out.iter().rev().find_map(|c| match c {
+            Change::Layer(2, _, v) => v.as_str().map(str::to_owned),
+            _ => None,
+        });
+        // Curves are met closely, not exactly.
+        let near = |v: [f32; 3]| v.map(|n| (n * 1000.0).round() / 1000.0);
+        let shot = out.iter().rev().find_map(|c| if let Change::Shot(s) = c { s.clone() } else { None });
+        (text, shot.map(|s| Shot { eye: near(s.eye), center: near(s.center), ..s }))
+    }
+
+    #[test]
+    fn a_camera_goes_along_its_paths_and_tells_its_script() {
+        let h = camera_scene(json!({"repeatsequence": false, "disableaftercompletion": true}), "");
+        let (s, first) = Scripts::start(&h).unwrap();
+        let (said, shot) = heard(&first);
+        assert_eq!(said.unwrap(), "pathstarted a7;cameraactivated;");
+        // It looks along -z, and its path says nothing of the way up.
+        let shot = shot.unwrap();
+        assert_eq!((shot.eye, shot.center, shot.up, shot.fov), ([0.0, 1.0, 2.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0], 40.0));
+        let shot = heard(&s.frame(&at(0.5))).1.unwrap();
+        assert!((shot.eye[0] - 5.0).abs() < 1e-3, "{shot:?}");
+        let (said, shot) = heard(&s.frame(&at(1.0)));
+        assert!(said.unwrap().ends_with("pathcompleted a7;pathstarted b8;"));
+        assert_eq!((shot.clone().unwrap().eye[0], shot.unwrap().fov), (100.0, 50.0));
+        s.frame(&at(1.5));
+        let last = s.frame(&at(2.0));
+        assert!(heard(&last).0.unwrap().ends_with("pathcompleted b8;allpathscompleted;cameradeactivated;"), "{last:?}");
+        assert!(last.contains(&Change::Layer(1, "visible".into(), json!(false))) && last.contains(&Change::Shot(None)), "{last:?}");
+        assert!(s.frame(&at(2.5)).is_empty());
+    }
+
+    #[test]
+    fn cameras_start_over_and_take_orders() {
+        let (s, _) = Scripts::start(&camera_scene(json!({"queuemode": "sequential"}), "")).unwrap();
+        let eyes: Vec<f32> = (1..=5).map(|i| heard(&s.frame(&at(i as f32 / 2.0))).1.unwrap().eye[0]).collect();
+        assert!(eyes.iter().zip([5.0, 100.0, 150.0, 0.0, 5.0]).all(|(a, b)| (a - b).abs() < 1e-2), "{eyes:?}");
+        // What it was told from a script, and what a script gets to know.
+        let orders = "export function update() { const c = thisLayer, t = engine.runtime;
+            if (t === 1) say([c.getPathCount(), c.queuePath('a'), c.queuePath('none'), c.playPath({id: '8'}), c.getPath(5), c.getCurrentPath().name].join());
+            if (t === 2) { const p = c.getCurrentPath(); p.pause(); p.setFrame(15); say([p.name, p.isPlaying(), p.fps, p.frameCount, p.duration, p.getFrame()].join()); }
+            if (t === 3) c.skipPath();
+            if (t === 4) c.restartSequence(); }";
+        let (s, _) = Scripts::start(&camera_scene(json!({}), orders)).unwrap();
+        let (said, shot) = heard(&s.frame(&at(1.0)));
+        assert!(said.unwrap().ends_with("2,true,false,true,,a;pathstarted b8;"));
+        assert_eq!(shot.unwrap().eye[0], 100.0);
+        let (said, shot) = heard(&s.frame(&at(2.0)));
+        assert!(said.unwrap().ends_with("b,false,30,30,1,15;"));
+        assert!((shot.unwrap().eye[0] - 150.0).abs() < 1e-2);
+        assert!(heard(&s.frame(&at(3.0))).0.unwrap().ends_with("pathstarted a7;"));
+        assert!(s.frame(&at(3.5)).iter().any(|c| matches!(c, Change::Shot(Some(s)) if (s.eye[0] - 5.0).abs() < 1e-2)));
+        assert!(heard(&s.frame(&at(4.0))).0.unwrap().ends_with("pathstarted a7;"));
+    }
+
+    #[test]
+    fn a_script_of_the_end_may_start_a_camera_again() {
+        let again = "export function update() {} let once = false;
+            const old = cameraEvent; cameraEvent = (e, v) => { old(e, v); if (e.type === CameraEvent.TYPE_ALL_PATHS_COMPLETED && !once) { once = true; thisLayer.restartSequence(); } };";
+        let h = camera_scene(json!({"repeatsequence": false, "disableaftercompletion": true}), again);
+        let (s, _) = Scripts::start(&h).unwrap();
+        let all: Vec<_> = (1..=4).map(|i| heard(&s.frame(&at(i as f32 / 2.0)))).collect();
+        assert!(all[3].0.as_ref().unwrap().ends_with("allpathscompleted;pathstarted a7;"), "{all:?}");
+        assert_eq!(all[3].1.as_ref().unwrap().eye[0], 0.0);
+    }
+
+    #[test]
+    fn the_picture_fades_between_the_paths_of_a_camera() {
+        let mut h = camera_scene(json!({}), "");
+        h["general"] = json!({"camerafade": true});
+        let (s, first) = Scripts::start(&h).unwrap();
+        let step = |time: f32| heard(&s.frame(&Input { dt: 0.25, time, ..Input::default() })).1.unwrap().covered;
+        assert_eq!(heard(&first).1.unwrap().covered, 0.0);
+        let covered: Vec<f32> = (1..=6).map(|i| step(i as f32 / 4.0)).collect();
+        assert!(covered.iter().zip([0.0, 0.0, 0.5, 1.0, 0.5, 0.0]).all(|(a, b)| (a - b).abs() < 1e-3), "{covered:?}");
+    }
+
+    #[test]
+    fn one_of_several_cameras_is_used() {
+        let script = "export function update() { const s = thisScene, t = engine.runtime, name = () => s.getActiveCamera()?.name;
+            if (t === 1) thisLayer.text = [name(), s.setActiveCamera('left'), name(), s.setActiveCamera('off'), s.setActiveCamera('says')].join();
+            if (t === 2) { thisLayer.text = name(); s.setActiveCamera(null); }
+            if (t === 3) { s.getLayer('left').visible = s.getLayer('right').visible = false; }
+            if (t === 4) { thisLayer.text = String(s.getActiveCamera()); s.createLayer({camera: 'x', origin: new Vec3(3, 0, 0), zoom: 2}); } }";
+        let objects = json!([{"id": 2, "name": "says", "text": {"script": script, "value": ""}},
+            {"id": 3, "name": "left", "camera": "a", "origin": "1 0 0"}, {"id": 4, "name": "right", "camera": "a", "origin": "2 0 0", "angles": "0 0 0.5"},
+            {"id": 5, "name": "off", "camera": "a", "visible": false}]);
+        let mut h = host(objects);
+        h["flat"] = json!(true);
+        assert!(has_cameras(&h["objects"]) && looks_through_cameras(&h));
+        assert!(!looks_through_cameras(&host(json!([{"id": 1, "image": "a.json"}]))));
+        assert!(missing(script).is_empty());
+        let (s, first) = Scripts::start(&h).unwrap();
+        let x = |out: &[Change]| heard(out).1.map(|s| s.eye[0]);
+        assert_eq!(x(&first), Some(2.0));
+        let out = s.frame(&at(1.0));
+        assert_eq!((heard(&out).0.unwrap().as_str(), x(&out)), ("right,true,right,false,false", Some(1.0)));
+        let out = s.frame(&at(2.0));
+        assert_eq!((heard(&out).0.unwrap().as_str(), x(&out)), ("left", Some(2.0)));
+        assert!(s.frame(&at(3.0)).contains(&Change::Shot(None)));
+        let out = s.frame(&at(4.0));
+        assert_eq!((heard(&out).0.unwrap().as_str(), heard(&out).1.unwrap().zoom), ("null", 2.0));
+    }
+
+    #[test]
+    fn the_mouse_is_where_the_camera_sees_it() {
+        let script = "export function update() { const p = input.cursorWorldPosition, s = input.cursorScreenPosition; thisLayer.text = [p.x, p.y, s.x, s.y].map(Math.round).join(); }";
+        let mut h = host(json!([{"id": 2, "text": {"script": script, "value": ""}},
+            {"id": 3, "camera": "a", "origin": "10 0 0", "zoom": 2, "angles": "0 0 1.5707963"}]));
+        h["flat"] = json!(true);
+        let (s, _) = Scripts::start(&h).unwrap();
+        // 20 to the right of the middle: with this turn that is 10 up in the scene.
+        let out = s.frame(&Input { mouse: Some([70.0, 25.0]), ..at(1.0) });
+        assert_eq!(heard(&out).0.unwrap(), "60,35,70,25");
     }
 
     #[test]

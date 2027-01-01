@@ -67,6 +67,8 @@ costs more.
 - Parallax: layers move by their depth when the mouse moves.
 - Camera shake, with the speed, strength and roughness of the scene.
 - Recorded flights of the camera in 3D scenes, one after the other, and the fade between them.
+- Cameras that are layers, in flat and 3D scenes: their place, turn, zoom, field of view and paths, played in order or at random.
+- The zoom of a flat scene.
 
 ### Puppets
 
@@ -121,6 +123,7 @@ Scripts run in a sandbox without files and network, with limits on time and memo
 - read and change layers, their effects, texts, sounds, particles, lamps and bones,
 - make, copy and remove layers, and build shapes of their own (`createModelData`),
 - change values over time (`engine.animate`),
+- choose the camera, run its paths and hear of them (`cameraEvent`),
 - change the settings of the scene: glow, colours, field of view, camera shake, parallax, fog,
 - follow the mouse and clicks, the sound, the time and the track that is playing,
 - keep values in `localStorage`.
@@ -153,11 +156,12 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles |
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
 | Camera fade | One second each way |
+| Cameras that are layers | How a scene stores them and their paths; that they look along -z; that the front one is used when several are shown; that in a flat scene the place 0 0 shows the whole scene |
 | Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach |
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
-We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, or with scripts that reach for
-bones. These parts were seen only on scenes of our own. If a scene looks wrong, please
+We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, or with scripts
+that reach for bones. These parts were seen only on scenes of our own. If a scene looks wrong, please
 [open an issue](https://github.com/NickelFace/wallkiln/issues) and name it.
 
 On Windows scenes are drawn by the same code. Its build and tests run there for every change, but most of the newer parts have not been looked

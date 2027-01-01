@@ -66,8 +66,9 @@ In scenes made for Wallpaper Engine:
 - Some particle steps. 51 kinds work. Particles do not hit pictures with bones, take no colours from the picture they come out
   of, and meet models and lamps only in flat scenes.
 - Paths whose points are animated, and layers bent along a path in 3D scenes.
-- Cameras that are layers of the scene, and `cameraEvent` in scripts.
-- Wind and gravity of a scene, and the zoom of a flat scene's camera, set from a script.
+- Cameras that are layers of the scene work, but no wallpaper with one was at hand: how they are stored is partly a guess.
+  Their paths do not follow animations shared by the whole scene, and events inside a path are not told to scripts.
+- Wind and gravity of a scene, set from a script.
 - In 3D scenes shadows of tubes, pictures that a lamp throws, and fog on particles. Models with Wallpaper Engine's older
   shaders take every lamp for a bulb and have no shadows. Lamps do not shine on the fluid effect.
 
