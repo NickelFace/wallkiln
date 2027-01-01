@@ -27,6 +27,7 @@ use serde_json::Value;
 use std::path::Path;
 
 const FLAG_ANIMATED: u32 = 4;
+const FLAG_VIDEO: u32 = 32;
 const MAX_SIDE: u32 = 16384;
 
 pub fn decode_tex(path: &Path) -> Result<DynamicImage> {
@@ -157,9 +158,10 @@ pub fn conditions(head: &[u8]) -> Vec<Condition> {
 fn block(format: u32) -> Result<(u32, usize)> {
     Ok(match format {
         0 => (1, 4),
-        4 | 6 => (4, 16),
+        4 | 6 | BC7 => (4, 16),
         7 => (4, 8),
         8 => (1, 2),
+        RG_HALVES => (1, 4),
         9 => (1, 1),
         other => bail!("unknown texture format {other}"),
     })
@@ -294,6 +296,49 @@ pub fn wants_point_filter(data: &[u8]) -> bool {
 /// Textures of this format keep two numbers a point, normal maps for one.
 pub const TWO_CHANNELS: u32 = 8;
 
+/// Textures of these keep numbers rather than colours, below 0 and above 1 too: two halves of a float a point, or one.
+const RG_HALVES: u32 = 10;
+const R_HALVES: u32 = 11;
+const BC7: u32 = 12;
+
+/// The numbers of a texture that keeps such: its width, its height, how many a point has, and the halves themselves.
+/// `None` for every other texture.
+pub fn halves(data: &[u8]) -> Option<(u32, u32, usize, Vec<u8>)> {
+    let channels = match format(data)? {
+        RG_HALVES => 2,
+        R_HALVES => 1,
+        _ => return None,
+    };
+    let (w, h, mut pixels) = first_mip(data)?;
+    let size = w as usize * h as usize * channels * 2;
+    (pixels.len() >= size).then(|| {
+        pixels.truncate(size);
+        (w, h, channels, pixels)
+    })
+}
+
+/// The first mip of the first picture of a texture without variants, unpacked.
+fn first_mip(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let read = || -> Result<(u32, u32, Vec<u8>)> {
+        let mut r = Reader { data, pos: 0 };
+        r.tag("TEXV")?;
+        r.tag("TEXI")?;
+        r.bytes(7 * 4)?;
+        let version = r.tag("TEXB")?;
+        // Pictures, and what kind of file they would be.
+        r.bytes(if version >= 3 { 8 } else { 4 })?;
+        ensure!(version < 4 || r.u32()? == 0, "it has records");
+        ensure!(r.u32()? >= 1, "no picture");
+        let (w, h) = (r.u32()?, r.u32()?);
+        ensure!(w >= 1 && h >= 1 && w <= MAX_SIDE && h <= MAX_SIDE, "bad size {w}x{h}");
+        let (lz4, raw_size) = if version >= 2 { (r.u32()? != 0, r.u32()?) } else { (false, 0) };
+        let size = r.u32()? as usize;
+        let pixels = r.bytes(size)?;
+        Ok((w, h, if lz4 { unpack(pixels, raw_size as usize)? } else { pixels.to_vec() }))
+    };
+    read().ok()
+}
+
 /// How the points of a texture are kept: the first number after the tags.
 pub fn format(data: &[u8]) -> Option<u32> {
     data.get(18..22).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes)
@@ -314,16 +359,33 @@ pub fn is_video(head: &[u8]) -> bool {
         let mut r = Reader { data: head, pos: 0 };
         r.tag("TEXV")?;
         r.tag("TEXI")?;
-        r.bytes(7 * 4)?;
+        r.u32()?;
+        let flags = r.u32()?;
+        r.bytes(5 * 4)?;
         let version = r.tag("TEXB")?;
         r.bytes(2 * 4)?;
         if version < 4 {
             return Ok(false);
         }
-        let count = r.u32()?;
-        Ok(count != 0 && records(&mut r, count)?.video)
+        // Without records, as most are, only the flags say so.
+        match r.u32()? {
+            0 => Ok(flags & FLAG_VIDEO != 0),
+            count => Ok(records(&mut r, count)?.video),
+        }
     };
     read().unwrap_or(false)
+}
+
+/// Whether it is a video without any record, which earlier versions took for a picture.
+pub fn is_bare_video(head: &[u8]) -> bool {
+    // After the tags, the seven numbers, the next tag and two more numbers.
+    is_video(head) && head.get(63..67) == Some(&[0; 4])
+}
+
+/// The size of the picture of a texture, without what pads it.
+pub fn size(head: &[u8]) -> Option<(u32, u32)> {
+    let at = |from: usize| head.get(from..from + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+    at(34).zip(at(38))
 }
 
 /// Where the MP4 file is in a video texture: its first byte and its length. `None` when it is
@@ -391,7 +453,7 @@ fn decode(data: &[u8], all_frames: bool) -> Result<Vec<Frame>> {
     let container = if version >= 3 { r.u32()? as i32 } else { -1 };
     let count = if version >= 4 { r.u32()? } else { 0 };
     let records = records(&mut r, count)?;
-    ensure!(!records.video, "a video (mp4)");
+    ensure!(!records.video && (count != 0 || flags & FLAG_VIDEO == 0), "a video (mp4)");
 
     // Animated textures are sprite sheets that may span several images.
     let wanted = if animated && all_frames { image_count as usize } else { 1 };
@@ -475,6 +537,7 @@ fn decode_pixels(format: u32, w: u32, h: u32, p: &[u8]) -> Result<RgbaImage> {
             p[..n * 4].to_vec()
         }
         4 | 6 | 7 => decode_dxt(format, w, h, p)?,
+        BC7 => decode_bc7(w, h, p)?,
         8 => {
             ensure!(p.len() >= n * 2, "RG88 data too short");
             p.as_chunks::<2>().0.iter().take(n).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect()
@@ -486,6 +549,24 @@ fn decode_pixels(format: u32, w: u32, h: u32, p: &[u8]) -> Result<RgbaImage> {
         other => bail!("unknown texture format {other}"),
     };
     RgbaImage::from_raw(w, h, buf).context("pixel buffer size")
+}
+
+fn decode_bc7(w: u32, h: u32, p: &[u8]) -> Result<Vec<u8>> {
+    let (w, h) = (w as usize, h as usize);
+    let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
+    ensure!(p.len() >= bw * bh * 16, "BC7 data too short");
+    let mut out = vec![0u8; w * h * 4];
+    let mut block = [0u8; 4 * 4 * 4];
+    for (i, b) in p.as_chunks::<16>().0.iter().take(bw * bh).enumerate() {
+        bcdec_rs::bc7(b, &mut block, 16);
+        let (x, y) = (i % bw * 4, i / bw * 4);
+        let wide = (w - x).min(4) * 4;
+        for (row, line) in block.as_chunks::<16>().0.iter().enumerate().take((h - y).min(4)) {
+            let at = ((y + row) * w + x) * 4;
+            out[at..at + wide].copy_from_slice(&line[..wide]);
+        }
+    }
+    Ok(out)
 }
 
 /// DXT1 (7), DXT3 (6) and DXT5 (4) block decompression.
@@ -686,6 +767,63 @@ pub mod tests {
         assert_eq!(video_part(&film(mp4, "", 1)), None);
         assert_eq!(video_part(&film(b"something else", "", 0)), None);
         assert_eq!(video_part(b"TEXV0005\0"), None);
+    }
+
+    #[test]
+    fn a_video_may_have_no_records() {
+        let put = |numbers: &[u32], t: &mut Vec<u8>| numbers.iter().for_each(|n| t.extend(n.to_le_bytes()));
+        let mp4 = b"\0\0\0\x18ftypisom and so on";
+        let bare = |flags: u32| {
+            let mut t = b"TEXV0005\0TEXI0001\0".to_vec();
+            put(&[0, flags, 64, 36, 64, 36, 0], &mut t);
+            t.extend(b"TEXB0004\0");
+            put(&[1, u32::MAX, 0, 1, 64, 36, 0, 0, mp4.len() as u32], &mut t);
+            t.extend(mp4);
+            t
+        };
+        let t = bare(34);
+        let (start, len) = video_part(&t).unwrap();
+        assert!(is_video(&t) && t[start..start + len] == *mp4);
+        assert!(super::is_bare_video(&t) && !super::is_bare_video(&film(mp4, "", 0)));
+        assert_eq!(super::size(&t), Some((64, 36)));
+        assert!(decode_tex_bytes(&t).unwrap_err().to_string().contains("a video"));
+        // Without the flag it is a picture.
+        assert!(!is_video(&bare(2)));
+    }
+
+    /// A texture of one picture whose points are kept as `format` says.
+    fn bare(format: u32, w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
+        let mut t = b"TEXV0005\0TEXI0001\0".to_vec();
+        for n in [format, 2, w, h, w, h, 0] {
+            t.extend(u32::to_le_bytes(n));
+        }
+        t.extend(b"TEXB0003\0");
+        for n in [1, u32::MAX, 1, w, h, 0, 0, pixels.len() as u32] {
+            t.extend(u32::to_le_bytes(n));
+        }
+        t.extend(pixels);
+        t
+    }
+
+    #[test]
+    fn bc7_is_unpacked() {
+        // Mode 6, both ends and every point the same: red and alpha 255, green and blue 0.
+        // Seven bits of mode, then seven of each end for red, green, blue and alpha, and a lowest bit for each end.
+        let bits = 1u128 << 6 | 0x3fff << 7 | 0x3fff << 49;
+        let block = bits.to_le_bytes();
+        let img = decode_tex_bytes(&bare(super::BC7, 6, 4, &[block, block].concat())).unwrap().to_rgba8();
+        assert_eq!((img.width(), img.height()), (6, 4));
+        assert!(img.pixels().all(|p| p.0 == [254, 0, 0, 254]), "{:?}", img.get_pixel(0, 0));
+        assert!(decode_tex_bytes(&bare(super::BC7, 6, 4, &block)).is_err());
+    }
+
+    #[test]
+    fn halves_are_given_as_they_are() {
+        let pixels: Vec<u8> = (0..24).collect();
+        assert_eq!(super::halves(&bare(10, 3, 2, &pixels)), Some((3, 2, 2, pixels.clone())));
+        assert_eq!(super::halves(&bare(11, 3, 2, &pixels)), Some((3, 2, 1, pixels[..12].to_vec())));
+        assert_eq!(super::halves(&bare(10, 4, 2, &pixels)), None);
+        assert_eq!(super::halves(&bare(0, 3, 2, &pixels)), None);
     }
 
     #[test]

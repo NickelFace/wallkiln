@@ -1299,7 +1299,14 @@
             const way = center.subtract(eye).normalize();
             let up = (look.up ? over.transformDirection(look.up) : own.up()).normalize();
             if (up.cross(way).length() < 1e-6) up = Math.abs(way.y) < 0.9 ? new Vec3(0, 1, 0) : new Vec3(0, 0, 1);
-            return [eye.toArray(), center.toArray(), up.toArray(), positive(look.zoom) ?? this.zoom, positive(look.fov) ?? this.fov, this._covered()];
+            return [eye.toArray(), center.toArray(), up.toArray(), positive(look.zoom) ?? this.zoom, positive(look.fov) ?? this.fov, this._covered(), ...this._hung()];
+        }
+        // The nearest thing it hangs on that goes along a path: the renderer knows where that is.
+        _hung() {
+            for (let l = this, left = 32; l && left; l = l.getParent(), left--) {
+                if (plain(l._object.pathfollow) === true || l._p.pathfollow === true) return [l.id, [...l.getTransformMatrix().m]];
+            }
+            return [];
         }
     }
     defineProperties(CameraLayer, CAMERA_PROPERTIES);
@@ -2020,8 +2027,18 @@
         const x = q.x - o.x, y = q.y - o.y;
         return new Vec3((x * Math.cos(a) - y * Math.sin(a)) / (s.x || 1e-9), (x * Math.sin(a) + y * Math.cos(a)) / (s.y || 1e-9), 0);
     }
+    // A place as it would be seen without parallax, which moves layers with the mouse and away from the middle.
+    function unmoved(layer, p) {
+        if (!host.flat || !settings.cameraparallax) return p;
+        const depth = layer.parallaxDepth, amount = +settings.cameraparallaxamount || 0, by = (+settings.cameraparallaxmouseinfluence || 0) * amount;
+        if (!amount || (!depth.x && !depth.y)) return p;
+        const at = layer.getTransformMatrix().translation(), [w, h] = host.canvas.map((n) => n / 2), [eye] = seen || [[0, 0]];
+        const s = input.cursorScreenPosition;
+        const x = depth.x * ((at.x - w - eye[0]) * amount + (w - s.x) * by), y = depth.y * ((at.y - h - eye[1]) * amount + (s.y - h) * by);
+        return new Vec3(p.x - x, p.y - y, 0);
+    }
     function under(layer, p) {
-        const q = local(layer, p), size = layer._size, al = layer._p.alignment;
+        const q = local(layer, unmoved(layer, p)), size = layer._size, al = layer._p.alignment;
         const cx = al.includes("left") ? size.x / 2 : al.includes("right") ? -size.x / 2 : 0;
         const cy = al.includes("top") ? -size.y / 2 : al.includes("bottom") ? size.y / 2 : 0;
         return Math.abs(q.x - cx) <= size.x / 2 && Math.abs(q.y - cy) <= size.y / 2;
@@ -2037,7 +2054,7 @@
         input.cursorScreenPosition = new Vec2(to.x, host.canvas[1] - to.y);
         const at = () => input.cursorWorldPosition.copy();
         const tell = (layer, event) => {
-            const e = { worldPosition: at(), localPosition: local(layer, at()), cursorWorldPosition: at() };
+            const e = { worldPosition: at(), localPosition: local(layer, unmoved(layer, at())), cursorWorldPosition: at() };
             layer._handlers.forEach((s) => call(s, event, e));
         };
         // From the front; a layer may keep the mouse from those behind it. A

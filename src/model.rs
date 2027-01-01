@@ -176,6 +176,8 @@ fn read(data: &[u8], per_mesh_flags: bool) -> Result<(Vec<Mesh>, usize)> {
     if count > 4096 {
         bail!("implausible number of meshes ({count})");
     }
+    // Six of them since `MDLV0023`, two in `MDLV0021`; no file of 22 was seen.
+    let between = if data[4..8] < b"0023"[..] { 2 } else { 6 };
     let mut layout = Layout::from_flags(flags);
     let mut meshes = Vec::new();
     for _ in 0..count {
@@ -208,9 +210,9 @@ fn read(data: &[u8], per_mesh_flags: bool) -> Result<(Vec<Mesh>, usize)> {
             bail!("triangles of {material} point past its vertices");
         }
         meshes.push(Mesh { material, skins, layout, vertices, indices });
-        // Six zero bytes close each mesh of the newer form; the last one's end may be cut.
+        // Zero bytes close each mesh of the newer form; the last one's end may be cut.
         if per_mesh_flags && meshes.len() < count as usize {
-            r.bytes(6)?;
+            r.bytes(between)?;
         }
     }
     Ok((meshes, r.at))
@@ -303,6 +305,20 @@ pub fn perspective(fov: f32, aspect: f32, near: f32, far: f32) -> Mat {
 pub fn ortho(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat {
     let (w, h, d) = (right - left, top - bottom, far - near);
     [2. / w, 0., 0., 0., 0., 2. / h, 0., 0., 0., 0., -2. / d, 0., -(right + left) / w, -(top + bottom) / h, -(far + near) / d, 1.]
+}
+
+/// What turns the normals of a thing that `world` places: they keep their length, however large the thing is made.
+/// Shaders count on that, and take longer ones for stronger light.
+pub fn normals(world: &Mat) -> Mat {
+    let back = inverse(world);
+    let turned: Mat = std::array::from_fn(|i| back[i % 4 * 4 + i / 4]);
+    let column = |c: usize| [turned[c * 4], turned[c * 4 + 1], turned[c * 4 + 2]];
+    let size = dot(column(0), cross(column(1), column(2))).abs().cbrt();
+    if size > 0.0 && size.is_finite() {
+        turned.map(|n| n / size)
+    } else {
+        turned
+    }
 }
 
 /// The inverse of a matrix, or the identity when there is none.
@@ -434,8 +450,8 @@ mod tests {
 
     #[test]
     fn reads_every_mesh_of_a_newer_model() {
-        // The ship of Ricepod: three meshes, six zero bytes after each.
-        let quad = |d: &mut Vec<u8>, name: &[u8]| {
+        // The ship of Ricepod: three meshes, six zero bytes after each. Older files have two.
+        let quad = |d: &mut Vec<u8>, name: &[u8], after: usize| {
             let v: Vec<f32> = (0..4).flat_map(|i| [i as f32, 0.0, 0.0, 0.5, 1.0]).collect();
             d.extend(name);
             d.extend(0u32.to_le_bytes());
@@ -445,22 +461,37 @@ mod tests {
             v.iter().for_each(|x| d.extend(x.to_le_bytes()));
             d.extend(12u32.to_le_bytes());
             [0u16, 1, 2, 0, 2, 3].iter().for_each(|i| d.extend(i.to_le_bytes()));
-            d.extend([0u8; 6]);
+            d.extend(vec![0u8; after]);
         };
-        let mut d = b"MDLV0026\0".to_vec();
-        for w in [9u32, 1, 3] {
-            d.extend(w.to_le_bytes());
+        for (version, after) in [(b"MDLV0026\0", 6), (b"MDLV0021\0", 2)] {
+            let mut d = version.to_vec();
+            for w in [9u32, 1, 3] {
+                d.extend(w.to_le_bytes());
+            }
+            for name in [&b"materials/a.json\0"[..], b"materials/b.json\0", b"materials/c.json\0"] {
+                quad(&mut d, name, after);
+            }
+            d.extend([0u8; 9]);
+            let meshes = parse(&d).unwrap();
+            assert_eq!(
+                meshes.iter().map(|m| m.material.as_str()).collect::<Vec<_>>(),
+                ["materials/a.json", "materials/b.json", "materials/c.json"]
+            );
+            assert!(meshes.iter().all(|m| m.indices.len() == 6 && m.vertices.len() == 20));
         }
-        for name in [&b"materials/a.json\0"[..], b"materials/b.json\0", b"materials/c.json\0"] {
-            quad(&mut d, name);
-        }
-        d.extend([0u8; 9]);
-        let meshes = parse(&d).unwrap();
-        assert_eq!(
-            meshes.iter().map(|m| m.material.as_str()).collect::<Vec<_>>(),
-            ["materials/a.json", "materials/b.json", "materials/c.json"]
-        );
-        assert!(meshes.iter().all(|m| m.indices.len() == 6 && m.vertices.len() == 20));
+    }
+
+    #[test]
+    fn normals_keep_their_length() {
+        let world = mul(&translate(3.0, -2.0, 7.0), &mul(&rotate(0.3, 0.8, -1.1), &scale(0.005, 0.005, 0.005)));
+        let m = normals(&world);
+        let n = [0.6, 0.0, 0.8];
+        let turned = put(&mul(&m, &IDENTITY), n);
+        // Only the upper left part counts.
+        let turned: [f32; 3] = std::array::from_fn(|i| turned[i] - m[12 + i]);
+        assert!((dot(turned, turned).sqrt() - 1.0).abs() < 1e-3);
+        let same = put(&rotate(0.3, 0.8, -1.1), n);
+        assert!((0..3).all(|i| (turned[i] - same[i]).abs() < 1e-3), "{turned:?} {same:?}");
     }
 
     #[test]

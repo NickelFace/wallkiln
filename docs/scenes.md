@@ -61,6 +61,11 @@ so do we. Layers that show what is behind them (`composelayer`, `fullscreenlayer
 ask for neither the colour nor the opacity of the layer (after 0.27.0). Shaders that an author wrote are compiled as they are. A layer whose shader cannot be compiled is shown without
 that effect.
 
+After 0.27.0 shaders of authors work in more scenes. Those written the way DirectX allows, for instance with numbers of different kinds
+in one sum or a vector cut short, are translated when the graphics driver does not take them. A shader that draws the picture itself gets the
+colour and the opacity of its layer and applies them as it likes. Effects on a layer larger than its picture are as sharp as the layer. An
+empty layer whose only effect cannot be compiled is not seen, where it used to be a white rectangle. Pictures in the formats BC7 and RG16f are read.
+
 ### Glow (bloom)
 
 Bright parts glow with the strength, threshold and tint of the author. HDR scenes get this glow as well. With **Settings → Scenes in
@@ -69,7 +74,8 @@ costs more.
 
 ### Camera
 
-- Parallax: layers move by their depth when the mouse moves.
+- Parallax: layers move by their depth when the mouse moves. After 0.27.0 it also moves layers that are not in the middle away from it, as in
+  Wallpaper Engine, so that such scenes look as their authors put them together.
 - Camera shake, with the speed, strength and roughness of the scene.
 - Recorded flights of the camera in 3D scenes, one after the other, and the fade between them.
 - Cameras that are layers, in flat and 3D scenes: their place, turn, zoom, field of view and paths, played in order or at random.
@@ -95,6 +101,8 @@ Limbs that reach for a point bend to the side the file says, and the last bone t
 All the usual emitters, and 52 kinds of steps: movement, turning, colours and sizes over the life of a particle, vortices, turbulence,
 points that attract, collisions with planes, balls, boxes, the edges of the scene and 3D models, flocks, values that follow other values. Particles
 can come out of a picture or a text, also in its colours, leave trails and ropes, start other particles, and be lit by the lamps of the scene.
+In a scene that becomes a video one system has up to 40,000 of them (until 0.27.0 it was 4,000). In one drawn live it is still 4,000, as more
+would take too long to work out.
 
 In 3D scenes particles stand in the scene among the models: they get smaller with distance, go behind things, collide with models, are lit by lamps
 and lie in their shadows, and fade in the fog. Since 0.24.0 they also come out of pictures, texts and paths there, travel along paths, and flock in
@@ -114,6 +122,7 @@ The points of a curve and their handles can move by an animation or a script, an
 a text bends along the curve among the models, in the plane of the curve or turned to the camera, and particles use its depth too.
 After 0.25.0 a layer on a curve is placed as in Wallpaper Engine: its place, angle and scale are counted from the curve, as if it were the curve's child,
 and a parent of its own does not count. Without `pathdeformsource` nothing of it is seen. A picture longer than an open curve is cut off and not squeezed.
+In 3D scenes a layer also turns along a curve that lies on the ground or slants (after 0.27.0).
 Letters and words keep their size, and one that does not quite fit on the curve is not seen. Automatic points are joined by arcs of circles.
 
 ### Animations
@@ -134,7 +143,8 @@ own camera follow a clock of the whole scene when they name one.
 ### Texts
 
 Texts of scripts and clocks, in the font of the scene, with outline, shadow, blur, a background, letter and line spacing, and lines stretched to the
-width of the text. They stay sharp at any size.
+width of the text. They stay sharp at any size. Letters that the font of the scene does not have, such as Chinese ones, come from a font of the
+system that has them (after 0.27.0).
 
 ### Videos and GIFs
 
@@ -143,7 +153,8 @@ moment and change its speed, and do the same with GIFs. The sound of such a vide
 
 ### 3D models
 
-Models with their materials, normal maps, metal and roughness, reflections in the floor, and a camera with perspective.
+Models with their materials, normal maps, metal and roughness, reflections in the floor, and a camera with perspective. After 0.27.0 light
+falls right on models that the scene makes larger or smaller, which used to have black or glaring parts.
 
 Since the version after 0.27.0 their bones move too: recorded animations, several on top of each other, with the speed and
 strength that scripts and keyframes give them, and bones that swing by themselves, such as hair. Other layers, models, lamps and
@@ -174,7 +185,8 @@ Since 0.22.0, for models with Wallpaper Engine's newer shaders (`generic4` and i
 - Shadows of bulbs, spotlights and suns. Tubes cast none, in Wallpaper Engine neither. There is room for 16 shadow pictures: a bulb takes six, a
   sun three, a spotlight one. Lamps that find no room shine without shadows.
 - Fog by distance and by height.
-- Light in the air: the beam of a spotlight, the shine around a bulb, rays of a sun, cut by shadows.
+- Light in the air: the beam of a spotlight, the shine around a bulb, rays of a sun, cut by shadows. After 0.27.0 fog dims it and it covers
+  what is behind it, as in Wallpaper Engine, so strong lamps no longer turn the whole picture white.
 - With **Scenes in Ultra quality**: softer shadows the further they fall, and darker corners where little light gets in.
 
 After 0.25.0 a spotlight can throw a picture (`usecookie`), as in Wallpaper Engine: a square as wide as its outer cone, which turns with
@@ -276,6 +288,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Blending of effects by scripts | Three and more effects on one layer: with two it was compared. As in Wallpaper Engine, the blending of the last one does nothing, and `depthtest`, `depthwrite` and `cullmode` have nothing to change there |
 | A picture that is never wiped (`clearenabled: false`) | That depth is not wiped either. Wallpaper Engine draws by turns on two pictures of the window, so what moves leaves stripes there and an unbroken trail here |
 | A layer as the picture a spotlight throws (`cookie`) | Seen only in the preview of one wallpaper: Wallpaper Engine 2.9.74 under Proton showed no light there at all |
+| Shaders of authors | That only the first shader of a layer gets its colour and opacity, and its effects get white; that a thing on a path does not lean when the path leaves its plane |
 | Camera fade | One second each way |
 | Cameras that are layers | How a scene stores them and their paths; that they look along -z; that the front one is used when several are shown; that in a flat scene the place 0 0 shows the whole scene |
 | Lamps, shadows, fog | Values that a file leaves out, how soft shadows are on Ultra, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes. Where lamps shine, their kinds on models, and the pictures they throw were compared with frames of Wallpaper Engine under Proton on scenes of our own. Not compared: which lamps the fluid sees |

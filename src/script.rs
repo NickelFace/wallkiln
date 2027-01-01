@@ -76,6 +76,8 @@ pub struct Shot {
     pub fov: f32,
     /// How much of the picture is covered between two paths, 0..1.
     pub covered: f32,
+    /// What it hangs on that goes along a path, and where scripts think that is.
+    pub hung: Option<(i64, [f32; 16])>,
 }
 
 /// What the scripts get to know for one picture.
@@ -257,6 +259,7 @@ fn change(c: &Value) -> Option<Change> {
             zoom: number(4)?,
             fov: number(5)?,
             covered: number(6)?,
+            hung: c[7].as_i64().zip(floats(&c[8]).try_into().ok()),
         })),
         "create" => Change::Create(c[1].clone()),
         "model" => {

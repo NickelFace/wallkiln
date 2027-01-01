@@ -20,6 +20,7 @@ mod i18n;
 mod address;
 mod animate;
 mod audio;
+mod cast;
 mod catalogue;
 mod check;
 mod clock;

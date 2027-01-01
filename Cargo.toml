@@ -55,6 +55,8 @@ getrandom = "0.2"
 
 # LZ4 decompression of Wallpaper Engine textures.
 lz4_flex = "0.11"
+# BC7, a format some of them are packed in.
+bcdec_rs = "0.2"
 # Headless OpenGL: runs the effect shaders that scenes bring with them.
 glow = "0.14"
 # Runs the scripts of scenes (QuickJS): no files, network or programs in there.

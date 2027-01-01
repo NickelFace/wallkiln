@@ -324,20 +324,43 @@ pub fn dress(picture: &mut RgbaImage, looks: &Looks, color: [f32; 3], em: f32, i
     }
 }
 
-/// A font of this computer, for letters the scene's font lacks.
-pub fn system_font() -> Option<FontVec> {
+/// A font of this computer that has most of `letters`, which the scene's font lacks.
+pub fn system_font(letters: &str) -> Option<FontVec> {
     #[cfg(windows)]
-    let path = Some(std::path::PathBuf::from(r"C:\Windows\Fonts\msyh.ttc"))
-        .filter(|p| p.exists())
-        .or_else(|| Some(r"C:\Windows\Fonts\arial.ttf".into()));
-    #[cfg(not(windows))]
-    let path = {
-        // A font with Chinese letters has the Latin ones as well.
-        let out = std::process::Command::new("fc-match").args(["-f", "%{file}", "sans-serif:lang=zh"]).output().ok()?;
-        Some(std::path::PathBuf::from(String::from_utf8(out.stdout).ok()?))
+    let found = {
+        // Latin and Chinese, Korean, Japanese, the languages of India, signs, and one that is always there.
+        const NAMES: [&str; 7] = ["msyh.ttc", "malgun.ttf", "YuGothM.ttc", "Nirmala.ttc", "seguisym.ttf", "segoeui.ttf", "arial.ttf"];
+        let fonts = NAMES.iter().filter_map(|n| read_font(&std::path::Path::new(r"C:\Windows\Fonts").join(n), 0));
+        let lacks = |f: &FontVec| letters.chars().filter(|c| f.glyph_id(*c).0 == 0).count();
+        let mut best: Option<(usize, FontVec)> = None;
+        for f in fonts {
+            let n = lacks(&f);
+            if best.as_ref().is_none_or(|b| n < b.0) {
+                best = Some((n, f));
+            }
+            if n == 0 {
+                break;
+            }
+        }
+        best.map(|b| b.1)
     };
-    let data = std::fs::read(path?).ok()?;
-    FontVec::try_from_vec_and_index(data, 0).ok()
+    #[cfg(not(windows))]
+    let found = {
+        // By the letters themselves: asked for a language, it may give the font of another one.
+        let codes: std::collections::BTreeSet<u32> = letters.chars().take(64).map(u32::from).collect();
+        let codes: Vec<String> = codes.iter().map(|c| format!("{c:x}")).collect();
+        let pattern = if codes.is_empty() { "sans-serif".into() } else { format!("sans-serif:charset={}", codes.join(" ")) };
+        let out = std::process::Command::new("fc-match").args(["-f", "%{file}\n%{index}", &pattern]).output().ok()?;
+        let out = String::from_utf8(out.stdout).ok()?;
+        let (path, index) = out.split_once('\n')?;
+        // Above these bits is which style of a font with many it is.
+        read_font(std::path::Path::new(path), index.trim().parse::<u32>().unwrap_or(0) & 0xffff)
+    };
+    found
+}
+
+fn read_font(path: &std::path::Path, index: u32) -> Option<FontVec> {
+    FontVec::try_from_vec_and_index(std::fs::read(path).ok()?, index).ok()
 }
 
 #[cfg(test)]
@@ -359,8 +382,20 @@ mod tests {
     }
 
     #[test]
+    fn the_system_has_a_font_for_the_letters() {
+        let letters = "\u{62b9}\u{53bb}\u{6211}";
+        let Some(font) = system_font(letters) else { return };
+        // A computer may have none with Chinese, then there is nothing to compare.
+        #[cfg(not(windows))]
+        if std::process::Command::new("fc-list").arg(":charset=62b9 53bb 6211").output().is_ok_and(|o| !o.stdout.is_empty()) {
+            assert!(letters.chars().all(|c| font.glyph_id(c).0 != 0));
+        }
+        let _ = font;
+    }
+
+    #[test]
     fn text_gets_the_size_wallpaper_engine_gives_it() {
-        let Some(font) = system_font() else { return };
+        let Some(font) = system_font("12:34") else { return };
         let em = font.height_unscaled() / font.units_per_em().unwrap() + font.line_gap_unscaled() / font.units_per_em().unwrap();
         let fonts = Fonts(vec![&font]);
         let (one, size, _) = draw(&style("12:34"), &fonts, 0.5, [10.0, 20.0]).unwrap();
@@ -376,7 +411,7 @@ mod tests {
 
     #[test]
     fn long_text_is_broken_and_cut() {
-        let Some(font) = system_font() else { return };
+        let Some(font) = system_font("12:34") else { return };
         let fonts = Fonts(vec![&font]);
         let mut s = style("one two three four five six");
         s.width = Some(fonts.width("one two three", 100.0, 0.0) + 1.0);

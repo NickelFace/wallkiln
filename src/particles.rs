@@ -242,6 +242,9 @@ struct Child {
 
 /// Step of a path through a force field, in seconds of the system's time.
 const STEP: f32 = 1.0 / 60.0;
+/// More particles than this are never alive at once, whatever their system allows: in a scene drawn once into a video, and
+/// in one drawn live. 36,000 that fly through a field take 160 ms a frame and 380 MB, 4,000 about 18 ms.
+const MOST: [f32; 2] = [40_000.0, 4000.0];
 
 /// A push along a curl-noise field (`turbulence`): the field drifts along x
 /// with time, so particles swirl instead of following fixed lines.
@@ -998,7 +1001,7 @@ impl System {
         let mut rate = num(&def["emitter"][0]["rate"], 5.0) * count;
         let longest = (life.0.max(life.1) * life_scale).max(0.01);
         // Never more alive at once than the system allows.
-        let most = num(&def["maxcount"], 100.0).clamp(1.0, 4000.0);
+        let most = num(&def["maxcount"], 100.0).clamp(1.0, MOST[live as usize]);
         let pulses = Pulses::of(&def["emitter"][0], seed);
         // An emitter that follows the sound puts out what it hears, as long as there is room.
         let hears = Hears::of(&def["emitter"][0], rate);
@@ -2946,5 +2949,13 @@ mod tests {
             s.sprites(step as f32 * 0.1, &mut out);
         }
         assert!((90..=101).contains(&out.len()), "{}", out.len());
+    }
+
+    #[test]
+    fn a_video_has_more_particles_than_a_live_scene() {
+        let def =
+            || json!({"maxcount": 100_000, "emitter": [{"rate": 9000}], "initializer": [{"name": "lifetimerandom", "min": 1, "max": 1}]});
+        let alive = |live: bool| System::new(def(), &json!({}), 1, live).unwrap().alive(5.0).len();
+        assert!((8900..9100).contains(&alive(false)) && (3900..4100).contains(&alive(true)), "{} {}", alive(false), alive(true));
     }
 }
