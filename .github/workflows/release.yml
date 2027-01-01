@@ -57,7 +57,7 @@ jobs:
           exit 1
       - name: Build the package
         run: docker run --rm -v "$PWD:/src" -w /src build-image packaging/deb/in-container.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: deb
           path: target/deb/*.deb
@@ -89,7 +89,7 @@ jobs:
           # A GNU build loads the WebView2 loader as a DLL; it comes with the webview2-com-sys crate.
           cp "$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -path '*webview2-com-sys-*/x64/WebView2Loader.dll' | head -n 1)" out/
           cd out && zip -q "../wallkiln-v${VERSION}-windows-x86_64.zip" wallkiln.exe WebView2Loader.dll LICENSE
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: wallkiln-*-windows-x86_64.zip
@@ -102,7 +102,7 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: windows
           path: in
@@ -156,7 +156,7 @@ jobs:
           if ($p.ExitCode) { throw "Setup failed with code $($p.ExitCode)" }
           $p = Start-Process "$env:LOCALAPPDATA\Programs\WallKiln\wallkiln.exe" doctor -Wait -PassThru
           if ($p.ExitCode) { throw "wallkiln doctor found something missing" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: installer
           path: windows/installer/output/*.exe
@@ -169,7 +169,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
