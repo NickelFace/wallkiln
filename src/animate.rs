@@ -4910,6 +4910,31 @@ pub mod shared {
     pub const DATA_AT: u64 = 64;
 }
 
+/// How long a live scene was drawn, without pauses.
+struct Played {
+    /// Finer than the others: after days a frame is less than the steps of an `f32`.
+    time: f64,
+    last: std::time::Instant,
+}
+
+impl Played {
+    fn new(now: std::time::Instant) -> Played {
+        Played { time: 0.0, last: now }
+    }
+
+    /// From one frame to the next, with the work of both. A long stop is not caught up with.
+    fn step(&mut self, now: std::time::Instant) -> f32 {
+        let dt = now.duration_since(self.last).as_secs_f32().min(0.25);
+        self.last = now;
+        self.time += f64::from(dt);
+        dt
+    }
+
+    fn pause(&mut self, now: std::time::Instant) {
+        self.last = now;
+    }
+}
+
 /// Draw a scene live into a window of its own inside the host's wallpaper
 /// window `parent`, reacting to the sound that is playing and to the mouse.
 /// The host pauses it with the window property `PAUSE_PROPERTY`; it ends
@@ -4984,7 +5009,7 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
     let media = r.scripts.is_some().then(crate::media::watch);
     let mut stored = Stored { file: stored_file(folder), waiting: None, since: start };
     // What scripts count: how long the scene was drawn, without pauses.
-    let (mut runtime, mut last) = (0.0f32, start);
+    let mut played = Played::new(start);
     let (mut held, mut resting) = (false, false);
     loop {
         let began = Instant::now();
@@ -5006,7 +5031,7 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
                 }
                 resting = true;
                 std::thread::sleep(Duration::from_millis(200));
-                last = Instant::now();
+                played.pause(Instant::now());
                 continue;
             }
         }
@@ -5057,9 +5082,8 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
         // about an hour of a busy system: start over every half hour.
         let time = start.elapsed().as_secs_f32() % WRAP;
         if let Some(scripts) = &r.scripts {
-            let mut input = crate::script::Input { dt: last.elapsed().as_secs_f32().min(0.25), ..Default::default() };
-            runtime += input.dt;
-            input.time = runtime;
+            let mut input = crate::script::Input { dt: played.step(Instant::now()), ..Default::default() };
+            input.time = played.time as f32;
             input.mouse = pointer.map(|[x, y]| [x * r.stage.cw, (1.0 - y) * r.stage.ch]);
             // A press counts on the desktop only; its release anywhere.
             // SAFETY: reads the state of a key.
@@ -5083,7 +5107,6 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
             }
             asked.extend(r.step(&input));
         }
-        last = Instant::now();
         for a in asked.drain(..) {
             match a {
                 Change::Sound(layer, what) => {
@@ -5146,7 +5169,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
     let media = r.scripts.is_some().then(crate::media::watch);
     let mut stored = Stored { file: stored_file(folder), waiting: None, since: start };
     // What scripts count: how long the scene was drawn, without pauses.
-    let (mut runtime, mut last) = (0.0f32, start);
+    let mut played = Played::new(start);
     let mut clicks = [0u32; 2];
     loop {
         let began = std::time::Instant::now();
@@ -5158,7 +5181,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
             2 => break,
             1 => {
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                last = std::time::Instant::now();
+                played.pause(std::time::Instant::now());
                 continue;
             }
             _ => {}
@@ -5173,9 +5196,8 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         r.set_pointer(mouse, 1.0 / quality.fps as f32);
         let time = start.elapsed().as_secs_f32() % WRAP;
         if let Some(scripts) = &r.scripts {
-            let mut input = crate::script::Input { dt: last.elapsed().as_secs_f32().min(0.25), ..Default::default() };
-            runtime += input.dt;
-            input.time = runtime;
+            let mut input = crate::script::Input { dt: played.step(std::time::Instant::now()), ..Default::default() };
+            input.time = played.time as f32;
             input.mouse = mouse.map(|[x, y]| [x * r.stage.cw, (1.0 - y) * r.stage.ch]);
             let mut counts = [0u32; 2];
             for (count, at) in counts.iter_mut().zip([shared::PRESSES_AT, shared::RELEASES_AT]) {
@@ -5198,7 +5220,6 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
             }
             asked.extend(r.step(&input));
         }
-        last = std::time::Instant::now();
         for a in asked.drain(..) {
             match a {
                 Change::Sound(layer, what) => {
@@ -5665,6 +5686,28 @@ mod tests {
     use super::{narrow_varyings, samplers_first, scene_id, sounds_dir, steps, uses, Shake, Step};
     use crate::we::relaxed;
     use std::collections::HashMap;
+
+    #[test]
+    fn time_of_scripts_keeps_up_with_the_clock() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut played = super::Played::new(start);
+        // Whatever the work of a frame costs, a second is a second.
+        let all: f32 = (1..=50).map(|i| played.step(at(i * 20))).sum();
+        assert!((all - 1.0).abs() < 1e-4 && (played.time - 1.0).abs() < 1e-4, "{all}");
+        // A pause does not count.
+        played.pause(at(5000));
+        assert!((played.step(at(5020)) - 0.02).abs() < 1e-4);
+        assert!((played.time - 1.02).abs() < 1e-4);
+        // Nor does more than a quarter of a second at once.
+        assert_eq!(played.step(at(9000)), 0.25);
+        // It goes on after a week as well.
+        played.time = 604_800.0;
+        (1..=50).for_each(|i| {
+            played.step(at(9000 + i * 20));
+        });
+        assert!((played.time - 604_801.0).abs() < 1e-3);
+    }
 
     #[test]
     fn button_counts_become_presses_and_releases() {
