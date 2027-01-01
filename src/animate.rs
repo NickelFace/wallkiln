@@ -174,6 +174,8 @@ const PRELUDE: &str = "#version 130
 #define CAST3(x) (vec3(x))
 #define CAST4(x) (vec4(x))
 #define CAST3X3(x) (mat3(x))
+#define CAST4U(x) (uvec4(x))
+#define CASTI(x) (int(x))
 #define CASTU(x) (uint(x))
 #define CASTF(x) (float(x))
 #define DECLARE_SAMPLER2D_PARAMETER(x) sampler2D x
@@ -185,6 +187,10 @@ const PRELUDE: &str = "#version 130
 #define ddx dFdx
 #define ddy(x) dFdy(x)
 #define fmod(a, b) mod(a, b)
+#define texSample2DGrad textureGrad
+#define texLoad2D(s, u, r) texelFetch(s, ivec2((u) * (r)), 0)
+#define MapTexCoordToFrameBuffer(u) (u)
+#define HINT_LOOP
 ";
 
 /// The combo that brings `LIGHTS` into a shader.
@@ -1690,9 +1696,15 @@ impl Loader {
             let lamps = |src: &str| if src.contains("gl_FragColor") { lamps.clone() } else { String::new() };
             let lenient = |src: &str| format!("{head}{}{LENIENT}{}", lamps(src), arguments_converted(&samplers_first(&converted(src))));
             let (vert, frag) = narrow_varyings(&vert, &frag);
-            self.gpu.program(&lenient(&vert), &lenient(&varyings_owned(&frag))).map_err(|e| {
+            let frag = varyings_owned(&frag);
+            self.gpu.program(&lenient(&vert), &lenient(&frag)).or_else(|e| {
                 log::debug!("in the lenient form: {e:#}");
-                strict
+                let typed = |src: &str| crate::cast::strict(&format!("{head}{}{}", lamps(src), samplers_first(src)));
+                let made = typed(&vert).and_then(|v| Ok((v, typed(&frag)?))).and_then(|(v, f)| self.gpu.program(&v, &f));
+                made.map_err(|e| {
+                    log::debug!("with its types worked out: {e:#}");
+                    strict
+                })
             })
         })?;
         Ok(Pass { program, inputs, target: None, uniforms, names, combos, moves_corners, blend: Blend::Replace, unseen: false })
@@ -4825,7 +4837,9 @@ impl Stage {
                 None => self.skipped.push(format!("{}: material of shader {shader} is missing", layer.name)),
             }
         }
-        self.add_effects(object, &layer.name, buffer, &mut effects, &wanted);
+        let whole = self.add_effects(object, &layer.name, buffer, &mut effects, &wanted);
+        // The effects of a plain colour are what gives it a shape: without one of them it would cover the scene.
+        let source = if solid && !whole { Source::Empty(self.loader.empty) } else { source };
         if on_canvas && effects.is_empty() && !used {
             return Ok(None);
         }
@@ -4914,14 +4928,24 @@ impl Stage {
         }
     }
 
-    fn add_effects(&mut self, object: &Value, name: &str, buffer: (u32, u32), effects: &mut Vec<Effect>, wanted: &dyn Fn(&Value) -> bool) {
+    /// Whether all that are to be seen work.
+    fn add_effects(
+        &mut self,
+        object: &Value,
+        name: &str,
+        buffer: (u32, u32),
+        effects: &mut Vec<Effect>,
+        wanted: &dyn Fn(&Value) -> bool,
+    ) -> bool {
         let before = effects.len();
+        let mut whole = true;
         for (index, e) in object["effects"].as_array().into_iter().flatten().enumerate().filter(|(_, e)| wanted(e)) {
             match self.loader.effect(e, index, object["id"].as_i64().unwrap_or(-1), buffer.0, buffer.1) {
                 Ok(e) => effects.push(e),
                 Err(err) => {
                     let file = e["file"].as_str().unwrap_or("?");
                     let why = format!("{err:#}");
+                    whole &= plain(&e["visible"]).as_bool() == Some(false);
                     self.skipped.push(format!(
                         "{name}: {file}: {}",
                         why.lines().filter(|l| l.contains("error")).chain(why.lines()).take(2).collect::<Vec<_>>().join(" ")
@@ -4930,6 +4954,7 @@ impl Stage {
             }
         }
         self.animated += effects.len() - before;
+        whole
     }
 
     /// A layer from its parts, not placed yet.
