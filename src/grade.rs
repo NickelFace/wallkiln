@@ -125,6 +125,32 @@ impl Grade {
     }
 }
 
+impl Grade {
+    /// The colours a video, a picture or a page is drawn with: brightness, contrast, saturation and hue from 0 to
+    /// 100 (50 changes nothing), a filter's key and how much of it. `None` when the colours stay.
+    pub fn new(values: [f64; 4], filter: &str, strength: f64) -> Option<Grade> {
+        let [brightness, contrast, saturation, hue] = values.map(|v| (v.clamp(0.0, 100.0) / 50.0) as f32);
+        let params = [brightness, contrast, saturation, (hue - 1.0) / 2.0];
+        let strength = (strength.clamp(0.0, 100.0) / 100.0) as f32;
+        let filter = FILTERS.iter().find(|f| f.key == filter).filter(|_| strength > 0.0);
+        (filter.is_some() || params != [1.0, 1.0, 1.0, 0.0]).then_some(Grade { params, filter, strength })
+    }
+
+    /// The numbers the plugin's shader (`plasma/shaders/grade.py`) draws with.
+    pub fn uniforms(&self) -> Value {
+        let f = self.filter;
+        json!({
+            "colour": self.params,
+            "filter": f.map_or([1.0, 1.0, 1.0, 0.0], |f| [f.saturation, f.contrast, f.gamma, self.strength]),
+            "shadows": f.map_or([0.0; 4], |f| {
+                let [r, g, b] = f.shadows;
+                [r, g, b, if f.key == "console" { 1.0 } else { 0.0 }]
+            }),
+            "lights": f.map_or([1.0; 4], |f| [f.lights[0], f.lights[1], f.lights[2], 1.0]),
+        })
+    }
+}
+
 /// The settings a scene gets besides its own, as `project.json` would describe them.
 pub fn settings() -> Vec<(&'static str, Value)> {
     let slider = |text: &str, value: i64, condition: &str| json!({"type": "slider", "text": text, "min": 0, "max": 100, "step": 1, "value": value, "condition": condition});

@@ -208,6 +208,18 @@ pub fn user_file(original: &Path) -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("wallkiln/properties").join(format!("{name}.json")))
 }
 
+/// Where the user keeps how one wallpaper is shown (`showing.rs`): beside the values of its settings, in a file of
+/// its own, as those change what a scene is rendered like.
+pub fn show_file(original: &Path) -> Option<PathBuf> {
+    let name = original.file_name()?.to_string_lossy().into_owned();
+    Some(dirs::config_dir()?.join("wallkiln/show").join(format!("{name}.json")))
+}
+
+/// The same for every wallpaper that has nothing of its own.
+pub fn show_defaults_file() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("wallkiln/show.json"))
+}
+
 fn read_values(file: &Path) -> Map<String, Value> {
     let Ok(text) = std::fs::read_to_string(file) else { return Map::new() };
     serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_else(|e| {

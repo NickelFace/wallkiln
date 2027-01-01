@@ -13,6 +13,8 @@ Item {
     property string properties
     property bool paused: false
     property bool muted: true
+    property real volume: 1
+    property int fps: 0
     property bool leads: true
     property string store: ""
     property string program: ""
@@ -96,6 +98,8 @@ Item {
             insets: remote.insets,
             part: remote.part,
             muted: remote.muted,
+            volume: remote.volume,
+            fps: remote.fps,
             leads: remote.leads,
             paused: remote.paused
         })
