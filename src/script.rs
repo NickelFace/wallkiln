@@ -394,6 +394,18 @@ pub fn turns_layers(objects: &Value) -> bool {
     })
 }
 
+/// Whether an animation in `v` counts from the value itself or leads back to its first key.
+pub fn has_new_animations(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => {
+            o.get("animation").is_some_and(|a| a["relative"] == true || a["options"]["wraploop"] == true)
+                || o.values().any(has_new_animations)
+        }
+        Value::Array(a) => a.iter().any(has_new_animations),
+        _ => false,
+    }
+}
+
 /// What scripts could not do before `CALLS_VERSION` of the videos. New layers took no vectors.
 const NEW_CALLS: &[&str] = &[
     "engine.animate",
@@ -687,6 +699,40 @@ mod tests {
         assert_eq!(s.frame(&at(4.0)), [says("1 4 false 1"), film(None, 2.0, true, false)]);
         assert_eq!(s.frame(&at(5.0)), [says("3 4 true 1"), film(Some(0.0), 2.0, false, false)]);
         assert!(missing(script).is_empty());
+    }
+
+    #[test]
+    fn points_of_a_path_move() {
+        let keys = |a: f32, b: f32| json!([{"frame": 0, "value": a}, {"frame": 10, "value": b}]);
+        let options = json!({"fps": 10, "length": 20, "mode": "loop", "wraploop": true});
+        let mut moving = json!({"c0": keys(0.0, 40.0), "c1": keys(0.0, 0.0), "c2": keys(0.0, 0.0), "options": options, "relative": true});
+        let points = json!([
+            {"id": 1, "mode": 1, "position": {"animation": moving, "value": "10 20 0"}, "outgoing": "5 0 0"},
+            {"id": 2, "mode": 0, "position": {"script": "export function update(v) { v.y += 1; return v; }", "value": "100 0 0"}}
+        ]);
+        let objects = json!([{"id": 1, "path": {"closed": false, "points": points}}]);
+        assert!(has_new_animations(&objects));
+        let (s, _) = Scripts::start(&host(objects)).unwrap();
+        // One change for the whole path. What did not move is as the scene says.
+        let points_at = |t: f32| match &s.frame(&Input { dt: 0.1, ..at(t) })[..] {
+            [Change::Layer(1, name, path)] if name == "path" => path["points"].clone(),
+            other => panic!("{other:?}"),
+        };
+        let x = |p: &Value| crate::we::vec3(&p["position"], [0.0; 3]);
+        points_at(0.0);
+        let all: Vec<Value> = (1..=20).map(|i| points_at(i as f32 / 10.0)).collect();
+        assert_eq!(all[0][0]["outgoing"], "5 0 0");
+        assert!(all[0][1]["incoming"].is_null());
+        // From its own place to 40 beside it, and back by the end of the loop.
+        let most = all.iter().map(|p| x(&p[0])[0]).fold(0.0, f32::max);
+        assert!((most - 50.0).abs() < 0.1, "{most}");
+        assert!(all.windows(2).all(|w| (x(&w[1][0])[0] - x(&w[0][0])[0]).abs() < 10.0), "{all:?}");
+        assert!(all.iter().all(|p| x(&p[0])[1] == 20.0));
+        assert!(x(&all[19][1])[1] > x(&all[0][1])[1]);
+        // Neither is new without the two words.
+        moving["relative"] = json!(false);
+        moving["options"]["wraploop"] = json!(false);
+        assert!(!has_new_animations(&json!({"origin": {"animation": moving, "value": "0 0 0"}})));
     }
 
     #[test]

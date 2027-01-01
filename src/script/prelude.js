@@ -246,7 +246,8 @@
     // ── Property animations (`{"animation": {"c0": [...]}}`) ───────────────
     const animations = [];
     class Animation {
-        constructor(def, apply) {
+        // `base`: what the keys of a `relative` animation are counted from.
+        constructor(def, apply, base) {
             const o = def.options || {};
             this.tracks = ["c0", "c1", "c2", "c3"].map((k) => def[k]).filter(Array.isArray);
             this.fps = +o.fps || 30;
@@ -257,7 +258,8 @@
             this.rate = 1;
             this.time = 0;
             this.playing = !o.startpaused;
-            this.apply = apply;
+            this.apply = def.relative === true ? (v) => apply(v.map((x, i) => x + (base[i] || 0))) : apply;
+            this.wraps = o.wraploop === true && this.mode === "loop";
         }
         play() { this.playing = true; }
         pause() { this.playing = false; }
@@ -266,6 +268,12 @@
         getFrame() { return this.time * this.fps; }
         setFrame(f) { this.time = f / this.fps; this.show(); }
         at(track, frame) {
+            const first = track[0], last = track[track.length - 1], all = this.frameCount;
+            // The last key leads back to the first one.
+            if (this.wraps && track.length > 1 && last.frame - first.frame < all) {
+                if (frame >= last.frame) return bezier(last, { ...first, frame: first.frame + all }, frame);
+                if (frame < first.frame) return bezier({ ...last, frame: last.frame - all }, first, frame);
+            }
             let a = track[0];
             for (const b of track) {
                 if (b.frame > frame) {
@@ -1277,11 +1285,41 @@
         scripts.push(script);
         if (layer && ["cursorEnter", "cursorLeave", "cursorMove", "cursorDown", "cursorUp", "cursorClick"].some((e) => script.exports[e])) layer._handlers.push(script);
     }
-    function animate(value, write) {
+    function animate(value, write, read) {
         if (!value || typeof value !== "object" || !value.animation) return undefined;
-        const a = new Animation(value.animation, (v) => write(v.length === 1 ? v[0] : v.length === 2 ? new Vec2(...v) : new Vec3(...v)));
+        const a = new Animation(value.animation, (v) => write(v.length === 1 ? v[0] : v.length === 2 ? new Vec2(...v) : new Vec3(...v)), numbers(String(read())));
         animations.push(a);
         return a;
+    }
+
+    // The place and the handles of every point of a path are values of their own. The renderer
+    // gets the whole path once a picture when one of them has changed.
+    const bentPaths = new Map();
+    function wirePath(layer) {
+        const path = plain(layer._object.path);
+        if (!path || !Array.isArray(path.points)) return;
+        const points = path.points.map((p) => ({ ...p }));
+        path.points.forEach((point, i) => {
+            for (const k of ["position", "incoming", "outgoing"]) {
+                const v = point && point[k];
+                if (!v || typeof v !== "object") continue;
+                points[i][k] = String(vec3(v, "0 0 0"));
+                const read = () => new Vec3(points[i][k]);
+                const write = (x) => {
+                    const to = new Vec3(x);
+                    if (!to.isFinite() || to.equals(read())) return;
+                    points[i][k] = String(to);
+                    bentPaths.set(layer.id, { ...path, points });
+                };
+                const animation = animate(v, write, read);
+                const self = animation ? Object.create(layer, { getAnimation: { value: () => animation } }) : layer;
+                attach(layer, v, `${k} of point ${i + 1}`, self, read, write);
+            }
+        });
+    }
+    function tellPaths() {
+        bentPaths.forEach((path, id) => { if (byId.has(id)) emit("layer", id, "path", path); });
+        bentPaths.clear();
     }
 
     function wire(layer) {
@@ -1290,11 +1328,13 @@
             const v = object[k];
             if (k === "effects" || !v || typeof v !== "object" || Array.isArray(v)) continue;
             const write = (x) => { layer[k] = x; };
-            const animation = animate(v, write);
+            const read = () => (k in layer ? layer[k] : shaderValue(v));
+            const animation = animate(v, write, read);
             // `thisObject` is the layer here, with the animation of its value.
             const self = animation ? Object.create(layer, { getAnimation: { value: () => animation } }) : layer;
-            attach(layer, v, k, self, () => (k in layer ? layer[k] : shaderValue(v)), k in layer._p ? write : () => {});
+            attach(layer, v, k, self, read, k in layer._p ? write : () => {});
         }
+        wirePath(layer);
         layer._effects.forEach((effect) => {
             const e = effect._object;
             attach(layer, e.visible, `effect ${effect._index} visible`, effect, () => effect.visible, (x) => { effect.visible = x; });
@@ -1303,7 +1343,7 @@
                 const material = effect.getMaterial(i);
                 for (const k of Object.keys(values)) {
                     const write = (x) => { material[k] = x; };
-                    const animation = animate(values[k], write);
+                    const animation = animate(values[k], write, () => material[k]);
                     const self = animation
                         ? new Proxy(material, { get: (m, p) => (p === "getAnimation" ? () => animation : m[p]), set: (m, p, x) => ((m[p] = x), true) })
                         : material;
@@ -1318,7 +1358,7 @@
         for (const k of Object.keys(general)) {
             if (!(k in SETTINGS)) continue;
             const write = (x) => { scene[k] = x; };
-            const animation = animate(general[k], write);
+            const animation = animate(general[k], write, () => scene[k]);
             if (animation) sceneAnimations.push({ setting: k, animation });
             const self = animation ? Object.create(scene, { getAnimation: { value: () => animation } }) : scene;
             attach(undefined, general[k], k, self, () => scene[k], write);
@@ -1434,6 +1474,7 @@
         for (const s of scripts.slice()) give(s, "init");
         for (const s of scripts.slice()) call(s, "applyUserProperties", engine.userProperties);
         puppets.forEach((p) => p.tell());
+        tellPaths();
         return take();
     };
 
@@ -1475,6 +1516,7 @@
         for (const s of scripts.slice()) if (s.exports.update) give(s, "update");
         gifs.forEach((g) => g._tell());
         puppets.forEach((p) => p.tell());
+        tellPaths();
         return take();
     };
     global.setTimeout = engine.setTimeout;

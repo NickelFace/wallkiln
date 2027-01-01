@@ -69,6 +69,8 @@ const SWINGS_VERSION: u32 = 24;
 const GRADE_VERSION: u32 = 25;
 /// Scripts change values over time, copy layers and make shapes of their own.
 const CALLS_VERSION: u32 = 26;
+/// Points of paths stood still, and layers did not bend along a path in 3D scenes, before this version.
+const LATER_VERSION: u32 = 27;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -1626,6 +1628,8 @@ struct Renderer {
     mix: glow::Program,
     /// `put` and `mix` for puppets.
     warped: [glow::Program; 2],
+    /// The same for what bends along a path in a 3D scene.
+    spaced: [glow::Program; 2],
     fps: u32,
     /// The mouse over the picture (0..1 from the top left), eased; the middle without one.
     pointer: std::cell::Cell<[f32; 2]>,
@@ -2195,12 +2199,16 @@ impl Renderer {
                 }
                 Item::Layer(l) => {
                     let Some(picture) = self.picture(l, time, &mut done, 0) else { continue };
-                    let ribbon = match self.bent(l) {
+                    let ribbon = match self.bent(l, time) {
                         Bent::No => None,
                         Bent::Along(mesh) => Some(mesh),
                         Bent::Gone => continue,
                     };
+                    // In a 3D scene a path lies among the models.
+                    let space = self.camera.as_ref().filter(|_| ribbon.is_some() && !self.is_flat());
+                    let depth = Depth { test: space.is_some(), ..Depth::NONE };
                     let program = match (ribbon.is_some() || l.puppet.is_some(), l.mode) {
+                        (true, mode) if space.is_some() => self.spaced[(mode != 0) as usize],
                         (true, mode) => self.warped[(mode != 0) as usize],
                         (false, 0) => self.put,
                         (false, _) => self.mix,
@@ -2209,10 +2217,14 @@ impl Renderer {
                         gpu.refill(p.mesh, &p.vertices(l, time, &self.general));
                     }
                     let draw = |textures: &[Tex], blend: Blend| match ribbon.or(l.puppet.as_ref().map(|p| p.mesh)) {
-                        Some(mesh) => gpu.draw_mesh(program, self.canvas, textures, blend, mesh, Depth::NONE),
+                        Some(mesh) => gpu.draw_mesh(program, self.canvas, textures, blend, mesh, depth),
                         None => gpu.draw(program, self.canvas, textures, blend),
                     };
                     self.place(program, l);
+                    if let Some(cam) = space {
+                        let sight = self.sight(cam, false, time);
+                        gpu.set(program, "u_see", &model::mul(&sight.proj, &sight.view));
+                    }
                     gpu.set(program, "u_tint", &l.tint);
                     gpu.set(program, "u_uv", &[0.0, 1.0]);
                     if l.mode == 0 {
@@ -2682,12 +2694,12 @@ impl Renderer {
     }
 
     /// The triangles of a layer that lies along a path.
-    fn bent(&self, l: &Layer) -> Bent {
+    fn bent(&self, l: &Layer, time: f32) -> Bent {
         let objects = &self.stage.objects;
         let Some(o) = objects.get(&l.id).filter(|o| plain(&o["pathdeform"]).as_bool() == Some(true)) else { return Bent::No };
         let source = numbers(&o["pathdeformsource"]).first().map(|n| *n as i64).filter(|n| *n != 0).or(o["parent"].as_i64());
         let (k, ch) = (self.stage.k, self.stage.ch);
-        let Some(curve) = source.and_then(|s| curve_of(objects, s)) else { return Bent::No };
+        let Some((id, curve)) = source.and_then(|s| Some((s, curve_of(objects, s)?))) else { return Bent::No };
         let number = |name: &str| numbers(&o[name]).first().copied().unwrap_or(0.0);
         let or = |n: f32, usual: f32| if n > 0.0 { n } else { usual / k };
         let mode = number("pathdeformmode") as i64;
@@ -2703,27 +2715,41 @@ impl Renderer {
             long: or(number("pathdeformlength"), l.size[0].abs()),
             feather: number("pathdeformfeather"),
         };
-        let (corners, triangles) = bend.mesh(&curve, &text::pieces(&l.letters, mode == 4));
+        // It lies in the plane of the path, or looks at the camera of a 3D scene.
+        let camera = self.camera.as_ref().filter(|_| !self.is_flat());
+        let eye = camera.filter(|_| number("pathdeformorientation") == 1.0).map(|c| self.sight(c, false, time).eye);
+        let plane = match (camera, objects.get(&id)) {
+            (Some(_), Some(path)) => {
+                let m = place_of(objects, path);
+                [m[8], m[9], m[10]]
+            }
+            _ => [0.0, 0.0, 1.0],
+        };
+        let front = |p: [f32; 3]| eye.map_or(plane, |e| std::array::from_fn(|i| e[i] - p[i]));
+        let (corners, triangles) = bend.mesh(&curve, &text::pieces(&l.letters, mode == 4), front);
         if triangles.is_empty() {
             return Bent::Gone;
         }
+        let parts: &[(u32, i32, usize)] = if camera.is_some() { &[(0, 3, 0), (1, 3, 3)] } else { &[(0, 3, 0), (1, 2, 3)] };
         // Into parts of the picture where it would lie unbent, which is how `place` takes them.
         let (sin, cos) = l.angle.sin_cos();
         let size = l.size.map(|s| if s.abs() < 1e-3 { 1e-3 } else { s });
-        let vertices: Vec<f32> = corners
-            .iter()
-            .flat_map(|(p, uv, gone)| {
-                let (dx, dy) = (p[0] * k - l.center[0], l.center[1] - (ch - p[1]) * k);
-                [(dx * cos + dy * sin) / size[0] + 0.5, 0.5 - (-dx * sin + dy * cos) / size[1], *gone, uv[0], uv[1]]
-            })
-            .collect();
+        let flat = |(p, uv, gone): &crate::path::Corner| {
+            let (dx, dy) = (p[0] * k - l.center[0], l.center[1] - (ch - p[1]) * k);
+            [(dx * cos + dy * sin) / size[0] + 0.5, 0.5 - (-dx * sin + dy * cos) / size[1], *gone, uv[0], uv[1]]
+        };
+        let vertices: Vec<f32> = if camera.is_some() {
+            corners.iter().flat_map(|(p, uv, gone)| [p[0], p[1], p[2], uv[0], uv[1], *gone]).collect()
+        } else {
+            corners.iter().flat_map(flat).collect()
+        };
         let mesh = match l.ribbon.get() {
             Some(mut mesh) => {
                 self.gpu.refill(mesh, &vertices);
                 self.gpu.reindex(&mut mesh, &triangles);
                 mesh
             }
-            None => match self.gpu.mesh(&vertices, 5, &[(0, 3, 0), (1, 2, 3)], &triangles) {
+            None => match self.gpu.mesh(&vertices, if camera.is_some() { 6 } else { 5 }, parts, &triangles) {
                 Ok(mesh) => mesh,
                 Err(e) => {
                     log::warn!("a layer cannot lie along its path: {e:#}");
@@ -3591,6 +3617,9 @@ void main() {
             1,
         )
     };
+    let space = "#version 130\nin vec3 a_Position, a_TexCoord; out vec2 v_uv; out float v_gone; uniform mat4 u_see;
+void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; gl_Position = u_see * vec4(a_Position, 1.0); }";
+    let spaced = [gpu.program(space, &fading(PUT))?, gpu.program(space, &fading(MIX))?];
     let warped = [gpu.program(&warp, &fading(PUT))?, gpu.program(&warp, &fading(MIX))?];
     let loader = Loader {
         // A script may switch it on later.
@@ -3689,6 +3718,13 @@ void main() {
         stage.animated += 1;
         items.push((index, Item::Model(model)));
     }
+    // What lies along a path needs the video even when it is still, and in a 3D scene the camera.
+    let laid = root["objects"].as_array().into_iter().flatten().filter(|o| !o["pathdeform"].is_null()).count();
+    stage.animated += laid;
+    if laid > 0 && camera.is_none() && (stage.scene.canvas_width == 0 || stage.scene.canvas_height == 0) {
+        gpu.add_depth(canvas)?;
+        camera = Some(scene_camera(&root, &stage.loader.files, &stage.scene, cw, ch));
+    }
     // A floor that shows the mirror image of the reflected models.
     let models = || items.iter().filter_map(|i| if let Item::Model(m) = &i.1 { Some(m) } else { None });
     let reflection = if models().any(|m| m.reflected) && models().flat_map(|m| &m.pieces).any(|p| p.reflection.is_some()) {
@@ -3733,6 +3769,7 @@ void main() {
             frame_of: HashMap::new(),
             mix,
             warped,
+            spaced,
             fps: quality.fps,
             pointer: std::cell::Cell::new([0.5, 0.5]),
             pointer_last: std::cell::Cell::new([0.5, 0.5]),
@@ -4593,12 +4630,13 @@ fn looks_around(files: &Files, file: &Value, depth: u32) -> bool {
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
-/// whether bones swing, and whether scripts have calls of `CALLS_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
+/// whether bones swing, and whether scripts have calls of `CALLS_VERSION`,
+/// and whether there is something of `LATER_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 14] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 13] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 14] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 13] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 14] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -4617,6 +4655,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
     let mut clouds = root["objects"].as_array().into_iter().flatten().map(|o| &o["particle"]);
     let puppets = pictures.iter().any(|m| m["puppet"].is_string()) || clouds.any(|p| has_new_opacity(&files, p, 0)) || texts || mended;
     let particles = root["objects"].as_array().into_iter().flatten().any(|o| takes_new_steps(&files, &o["particle"], 0));
+    let flat = root["general"]["orthogonalprojection"].is_object();
     let commands = files_of
         .into_iter()
         .filter_map(|f| files.json(f))
@@ -4645,6 +4684,8 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
                 .any(|o| looks_around(&files, &o["particle"], 0) || !o["pathfollow"].is_null() || !o["pathdeform"].is_null())
             || models && root["objects"].as_array().into_iter().flatten().any(|o| o["light"].is_string())
             || models && FOGS.iter().any(|f| f.is_on(&root["general"])),
+        crate::script::has_new_animations(&root)
+            || root["objects"].as_array().into_iter().flatten().any(|o| moves(&o["path"]) || !flat && !o["pathdeform"].is_null()),
     ]
 }
 
@@ -4656,7 +4697,8 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls] = uses(&base, &settings);
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later] =
+        uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
         version = version.max(BLOOM_VERSION);
@@ -4693,6 +4735,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if calls {
         version = version.max(CALLS_VERSION);
+    }
+    if later {
+        version = version.max(LATER_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);
@@ -4932,27 +4977,37 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [true, false, false, false, false, false, false, false, false, false, false, false, false]
+            [true, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
+        // Points of a path that move; layers bent along a path are new only in 3D scenes.
+        for (general, object, new) in [
+            ("{}", r#"{"path": {"points": [{"position": "0 0"}]}}"#, false),
+            ("{}", r#"{"path": {"points": [{"position": {"animation": {}, "value": "0 0"}}]}}"#, true),
+            ("{}", r#"{"pathdeform": true}"#, true),
+            (r#"{"orthogonalprojection": {"width": 9, "height": 9}}"#, r#"{"pathdeform": true}"#, false),
+        ] {
+            std::fs::write(dir.join("car.json"), format!(r#"{{"general": {general}, "objects": [{object}]}}"#)).unwrap();
+            assert_eq!(uses(&dir, &Default::default())[13], new, "{general} {object}");
+        }
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
