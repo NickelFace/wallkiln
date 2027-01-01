@@ -1226,7 +1226,8 @@ struct Shades {
     map: Option<Target>,
     /// How far everything in the picture is.
     seen: Option<Target>,
-    air: Option<glow::Program>,
+    /// Light in the air: how each lamp is drawn, how all of them come over the picture, and where they gather.
+    air: Option<([glow::Program; 2], Target)>,
     /// How open each place is, before and after smoothing.
     corners: Option<[Target; 2]>,
     draw_corners: Option<[glow::Program; 2]>,
@@ -3354,7 +3355,8 @@ impl Renderer {
             s.seen = Some(gpu.depth_target(w, h)?);
         }
         if air && s.air.is_none() {
-            s.air = Some(whole(&[light::SHADOWS, light::AIR].concat())?);
+            let programs = [whole(&[light::SHADOWS, light::FOG, light::AIR].concat())?, whole(light::OVER)?];
+            s.air = Some((programs, gpu.target_of(w, h, true)?));
         }
         if corners && s.corners.is_none() {
             s.draw_corners = Some([whole(light::CORNERS)?, whole(light::SMOOTH)?]);
@@ -3462,18 +3464,28 @@ impl Renderer {
     /// The light of lamps in the air, over everything.
     fn light_the_air(&self, time: f32) {
         let (Some(s), Some(cam)) = (&self.shades, &self.camera) else { return };
-        let (Some(program), Some(seen)) = (s.air, s.seen) else { return };
+        let (Some(([program, over], gathered)), Some(seen)) = (s.air, s.seen) else { return };
+        if self.lamps.iter().all(|l| l.air.is_none()) {
+            return;
+        }
         let gpu = &self.gpu;
         let sight = self.sight(cam, false, time);
         gpu.set(program, "u_back", &model::inverse(&model::mul(&sight.proj, &sight.view)));
+        gpu.set(program, "u_eye", &sight.eye);
+        let fogs = FOGS.map(|f| f.numbers(&self.general).1);
+        gpu.set(program, "u_foggy", &[FOGS.iter().any(|f| f.is_on(&self.general)) as u8 as f32]);
+        gpu.set(program, "g_FogDistanceParams", &fogs[0]);
+        gpu.set(program, "g_FogHeightParams", &fogs[1]);
         gpu.lend(program, "u_depth", 13, seen.tex);
+        gpu.clear(gathered, [0.0; 4]);
         for (i, lamp) in self.lamps.iter().enumerate() {
             let Some(air) = lamp.air else { continue };
             self.tell_lamps(program, &[i]);
             gpu.set(program, "u_lamp", &[0.0]);
             gpu.set(program, "u_air", &[air.density, air.bright, air.exponent, air.distance]);
-            gpu.draw(program, self.canvas, &[], Blend::Additive);
+            gpu.draw(program, gathered, &[], Blend::Additive);
         }
+        gpu.draw(over, self.canvas, &[gathered.tex], Blend::Alpha);
     }
 
     /// Draw a model into `target`, or its mirror image below the floor.

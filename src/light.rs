@@ -436,19 +436,27 @@ vec3 PerformLighting_V1(vec3 at, vec3 albedo, vec3 normal, vec3 view, vec3 tint,
 }
 ";
 
-/// Light in the air on the way from the viewer to what is seen: one lamp at a time.
+/// Light in the air on the way from the viewer to what is seen: one lamp at a time. Comes after `SHADOWS` and `FOG`:
+/// the fog of the scene dims it, as in Wallpaper Engine.
 pub const AIR: &str = "
 uniform sampler2D u_depth;
 uniform mat4 u_back;
 uniform int u_lamp;
 uniform vec4 u_air;
+uniform bool u_foggy;
 in vec2 v_uv;
+// How much of the light the fog lets through.
+float wk_through(vec3 at) {
+    vec2 thick = clamp(wk_thick_at(at), 0.0, 1.0);
+    float most = max(thick.x, thick.y);
+    return 1.0 - most * most;
+}
 void main() {
     vec2 ndc = v_uv * 2.0 - 1.0;
     vec4 a = u_back * vec4(ndc, -1.0, 1.0), b = u_back * vec4(ndc, texture2D(u_depth, v_uv).r * 2.0 - 1.0, 1.0);
     vec3 from = a.xyz / a.w, way = b.xyz / b.w - from;
-    float long = max(length(way), 1e-6), start = 0.0, stop = long;
-    way /= long;
+    float whole = max(length(way), 1e-6), start = 0.0, stop = whole;
+    way /= whole;
     vec3 lamp = u_lightAt[u_lamp].xyz;
     float radius = u_lightColor[u_lamp].w, kind = u_lightAt[u_lamp].w, thick;
     bool sun = kind > 2.5;
@@ -461,22 +469,40 @@ void main() {
         float mid = dot(to, way), half2 = radius * radius - dot(to, to) + mid * mid;
         if (half2 <= 0.0) discard;
         start = max(mid - sqrt(half2), 0.0);
-        stop = min(mid + sqrt(half2), long);
+        stop = min(mid + sqrt(half2), whole);
         thick = (stop - start) / radius * (kind < 0.5 ? 0.5 : 1.0);
     }
     if (stop <= start) discard;
     float shift = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     vec3 sum = vec3(0.0);
+    float open = 0.0;
     for (int i = 0; i < 48; i++) {
         vec3 at = from + way * mix(start, stop, (float(i) + shift) / 48.0);
+        float through = u_foggy ? wk_through(at) : 1.0;
+        open += through;
         vec3 out_ = at - lamp;
         float far = max(length(out_), 1e-4);
         float part = sun ? 1.0 : pow(clamp(1.0 - far / radius, 1e-5, 1.0), u_air.z) * wk_cone(u_lamp, out_ / far);
-        if (part > 0.001) sum += part * wk_shadow(u_lamp, at, vec3(0.0)) * wk_cookie(u_lamp, at, 1.05);
+        if (part > 0.001) {
+            part *= wk_shadow(u_lamp, at, vec3(0.0));
+            // Lamps, but not suns, count twice in fog there.
+            if (u_foggy) part *= sun ? through : part * through;
+            sum += part * wk_cookie(u_lamp, at, 1.05);
+        }
     }
-    vec3 seen = sum / 48.0;
-    if (sun) seen = pow(seen, vec3(1.5));
+    vec3 seen = sun ? pow(clamp(sum / max(open, 1e-4), 0.0, 1.0), vec3(1.5)) * open / 48.0 : sum / 48.0;
     gl_FragColor = vec4(u_lightColor[u_lamp].rgb * seen * (1.0 - exp(-u_air.x * thick)) * 0.25 * u_air.y, 1.0);
+}
+";
+
+/// Lays the light of all lamps in the air over the picture. It covers what is behind it and so never gets brighter than its colour.
+pub const OVER: &str = "
+uniform sampler2D g_Texture0;
+in vec2 v_uv;
+void main() {
+    vec3 light = texture2D(g_Texture0, v_uv).rgb;
+    float most = max(light.r, max(light.g, light.b));
+    gl_FragColor = vec4(light / max(most, 0.0001), 1.0 - exp(-most));
 }
 ";
 
