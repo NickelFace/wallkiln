@@ -121,7 +121,7 @@ impl WallkilnApp {
                 return;
             };
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            if ui.small_button("✕").on_hover_text(t!("Cancel the update")).clicked() {
+            if ui.small_button("✖").on_hover_text(t!("Cancel the update")).clicked() {
                 getting.stop.store(true, Ordering::Relaxed);
             }
             let part = getting.got.load(Ordering::Relaxed) as f32 / release.download_bytes() as f32;

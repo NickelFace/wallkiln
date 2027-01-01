@@ -64,6 +64,15 @@ struct State {
 }
 
 impl State {
+    fn rename(&mut self, old: &str, new: &str) {
+        if let Some(turn) = self.lists.remove(old) {
+            self.lists.insert(new.to_owned(), turn);
+        }
+        for slot in [&mut self.slot, &mut self.over].into_iter().flatten() {
+            *slot = renamed_slot(slot, old, new);
+        }
+    }
+
     fn turn(&mut self, key: &str) -> &mut Turn {
         if key.is_empty() {
             &mut self.main
@@ -369,6 +378,35 @@ pub fn open(asked: &str, screen: Option<u32>) -> Result<Vec<PathBuf>> {
         shown.extend(show(group, true, span)?);
     }
     Ok(shown)
+}
+
+/// Give a playlist another name. All that names it follows: the screens, the schedule, the rules for programs,
+/// the shortcuts, its turn and what a rule that holds now has to bring back.
+pub fn rename(old: &str, new: &str) -> Result<()> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    let chosen = config.hotkeys.iter().any(|k| k.action == "playlist" && k.target == old && !k.keys.is_empty());
+    anyhow::ensure!(config.rename_list(old, new), "the playlist {old} cannot be called {new}");
+    // Keys chosen in System Settings are kept there by the name: they are moved first, before the tray sees it.
+    if !chosen {
+        crate::hotkeys::renamed_playlist(old, new);
+    }
+    config.save(&path)?;
+    let mut state = read_state();
+    state.rename(old, new);
+    write_state(&state);
+    crate::programs::renamed_playlist(old, new)
+}
+
+/// A part of the schedule as `State` keeps it, with the playlist under its new name.
+fn renamed_slot(text: &str, old: &str, new: &str) -> String {
+    match serde_json::from_str::<Slot>(text) {
+        Ok(mut slot) if slot.wallpaper.is_none() && slot.playlist == old => {
+            slot.playlist = new.to_owned();
+            serde_json::to_string(&slot).unwrap_or_default()
+        }
+        _ => text.to_owned(),
+    }
 }
 
 /// Put the wallpaper in the named playlist, or take it out. Says whether it is in now.
@@ -843,6 +881,29 @@ mod tests {
         config.remove_list("Work");
         assert_eq!(told(&config, &[0, 1], None), [(String::new(), vec![Some(0), Some(1)])]);
         assert!(config.screen_playlists.is_empty() && config.active_playlist.is_empty());
+    }
+
+    #[test]
+    fn a_renamed_playlist_keeps_all_that_points_to_it() {
+        let mut config = two_lists();
+        config.active_playlist = "Work".into();
+        config.screen_playlists.insert("1".into(), "Work".into());
+        config.schedule = vec![Slot { playlist: "Work".into(), ..slot(&[], 8, 9) }];
+        config.programs = vec![crate::config::ProgramRule { program: "p".into(), playlist: Some("Work".into()), ..Default::default() }];
+        let key = |action: &str| crate::hotkeys::Hotkey { action: action.into(), target: "Work".into(), ..Default::default() };
+        config.hotkeys = vec![key("playlist"), key("profile")];
+        assert!(!config.rename_list("Work", "") && !config.rename_list("", "x") && !config.rename_list("gone", "x"));
+        let kept = serde_json::to_string(&config.schedule[0]).unwrap();
+        assert!(config.rename_list("Work", "Job"));
+        assert_eq!((config.list_of_screen(0), config.list_of_screen(1)), ("Job", "Job"));
+        assert_eq!((config.schedule[0].playlist.as_str(), config.programs[0].playlist.as_deref()), ("Job", Some("Job")));
+        assert_eq!((config.hotkeys[0].target.as_str(), config.hotkeys[1].target.as_str()), ("Job", "Work"));
+        let mut state = State { slot: Some(kept.clone()), over: Some(kept), ..State::default() };
+        state.turn("Work").changed = 7;
+        state.rename("Work", "Job");
+        assert_eq!((state.turn("Job").changed, state.lists.contains_key("Work")), (7, false));
+        assert_eq!(state.slot, Some(serde_json::to_string(&config.schedule[0]).unwrap()));
+        assert_eq!(state.over, state.slot);
     }
 
     #[test]

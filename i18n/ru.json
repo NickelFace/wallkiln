@@ -1207,5 +1207,7 @@
  "Show a wallpaper": "Показать обои",
  "Take a playlist": "Включить плейлист",
  "Take a profile": "Включить профиль",
- "They go on when the charger is plugged in. To keep them playing, change On battery in Settings, Playback and rules.": "Они продолжатся, когда подключат зарядное устройство. Чтобы они не останавливались, измените «От батареи» в Настройках, Воспроизведение и правила."
+ "They go on when the charger is plugged in. To keep them playing, change On battery in Settings, Playback and rules.": "Они продолжатся, когда подключат зарядное устройство. Чтобы они не останавливались, измените «От батареи» в Настройках, Воспроизведение и правила.",
+  "Name of a playlist": "Название плейлиста",
+  "Give this playlist the name typed here": "Дать этому плейлисту введённое здесь название"
 }

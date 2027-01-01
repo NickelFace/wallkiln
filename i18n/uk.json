@@ -1207,5 +1207,7 @@
  "Show a wallpaper": "Показати шпалери",
  "Take a playlist": "Увімкнути плейлист",
  "Take a profile": "Увімкнути профіль",
- "They go on when the charger is plugged in. To keep them playing, change On battery in Settings, Playback and rules.": "Вони продовжаться, коли під'єднають зарядний пристрій. Щоб вони не зупинялися, змініть «Від батареї» в Налаштуваннях, Відтворення та правила."
+ "They go on when the charger is plugged in. To keep them playing, change On battery in Settings, Playback and rules.": "Вони продовжаться, коли під'єднають зарядний пристрій. Щоб вони не зупинялися, змініть «Від батареї» в Налаштуваннях, Відтворення та правила.",
+  "Name of a playlist": "Назва списку",
+  "Give this playlist the name typed here": "Дати цьому списку введену тут назву"
 }

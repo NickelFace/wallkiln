@@ -58,6 +58,23 @@ impl Held {
     fn is_empty(&self) -> bool {
         self.switch().is_none() && self.actions.is_empty()
     }
+
+    fn renamed_playlist(&mut self, old: &str, new: &str) {
+        if let Some(name) = self.rule.as_mut().and_then(|r| r.playlist.as_mut()).filter(|n| *n == old) {
+            *name = new.to_owned();
+        }
+        let names = |v: &mut Value| {
+            if v == old {
+                *v = new.into();
+            }
+        };
+        if let Some(active) = self.lists.get_mut("active") {
+            names(active);
+        }
+        if let Some(screens) = self.lists.get_mut("screens").and_then(Value::as_object_mut) {
+            screens.values_mut().for_each(names);
+        }
+    }
 }
 
 fn held_path() -> Option<PathBuf> {
@@ -76,6 +93,13 @@ pub fn held_text() -> Option<String> {
 
 fn held() -> Option<Held> {
     serde_json::from_str(&held_text()?).ok()
+}
+
+/// A playlist has another name: so has it in what a rule that holds keeps.
+pub fn renamed_playlist(old: &str, new: &str) -> Result<()> {
+    let Some(mut held) = held() else { return Ok(()) };
+    held.renamed_playlist(old, new);
+    write_held(&held)
 }
 
 fn write_held(held: &Held) -> Result<()> {

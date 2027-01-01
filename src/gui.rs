@@ -1505,7 +1505,7 @@ impl WallkilnApp {
             if field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.search.clear();
             }
-            if !self.search.is_empty() && ui.small_button("✕").on_hover_text(t!("Clear the search")).clicked() {
+            if !self.search.is_empty() && ui.small_button("✖").on_hover_text(t!("Clear the search")).clicked() {
                 self.search.clear();
             }
             at_right(ui, |ui| {

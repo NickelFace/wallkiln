@@ -75,6 +75,7 @@ impl WallkilnApp {
         }
         let before = config.clone();
         let mut removed = None;
+        let mut renamed = None;
         let mut use_on: Option<Option<u32>> = None;
         let mut open = true;
         egui::Window::new(t!("Playlists")).open(&mut open).collapsible(false).min_width(460.0).show(ctx, |ui| {
@@ -95,9 +96,14 @@ impl WallkilnApp {
                         removed = Some(chosen.clone());
                     }
                     let typed = &mut self.lists_window.new_name;
-                    ui.add(egui::TextEdit::singleline(typed).hint_text(t!("Name of a new playlist")).desired_width(170.0));
+                    ui.add(egui::TextEdit::singleline(typed).hint_text(t!("Name of a playlist")).desired_width(170.0));
                     let name = typed.trim().to_owned();
                     let free = !name.is_empty() && config.list(&name).is_none();
+                    let explained = t!("Give this playlist the name typed here");
+                    if !chosen.is_empty() && ui.add_enabled(free, egui::Button::new(t!("Rename"))).on_hover_text(explained).clicked() {
+                        renamed = Some((chosen.clone(), name.clone()));
+                        typed.clear();
+                    }
                     if ui.add_enabled(free, egui::Button::new(t!("New"))).clicked() {
                         config.playlists.push(Playlist { name: name.clone(), minutes: 30, ..Playlist::default() });
                         *chosen = name;
@@ -141,6 +147,13 @@ impl WallkilnApp {
             config.remove_list(&name);
             if let Err(e) = config.save(&path) {
                 self.status_msg = tf!("Failed: {e}", e = format!("{e:#}"));
+            }
+            self.read_lists();
+        }
+        if let Some((old, new)) = renamed {
+            match crate::playlist::rename(&old, &new) {
+                Ok(()) => self.lists_window.list = new,
+                Err(e) => self.status_msg = tf!("Failed: {e}", e = format!("{e:#}")),
             }
             self.read_lists();
         }

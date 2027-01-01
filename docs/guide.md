@@ -158,7 +158,7 @@ ask the internet. On Windows enter them yourself: until then the day is from 07:
 
 **Settings → Playlists and schedule…** keeps further playlists with names of their own. Make one, then add wallpapers with
 **Add** for the one selected in the library, or with a right click and **Playlists**. **Show on** puts a playlist on all screens
-or on one, so each screen can have its own. The same from the tray's **Playlists**, or with `wallkiln playlist Work`
+or on one, so each screen can have its own. Type another name and press **Rename**: the screens, the schedule, the rules for programs and the shortcuts keep to the playlist under its new name. The same from the tray's **Playlists**, or with `wallkiln playlist Work`
 (`--screen 1` for the second screen, `wallkiln playlist main` to go back, `wallkiln playlist` to list them).
 
 Every playlist has its own time and order, and may:

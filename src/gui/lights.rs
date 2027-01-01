@@ -70,7 +70,7 @@ impl WallkilnApp {
         if self.state.settings.lights {
             let extras = &mut self.state.settings.extras;
             ui.label(t!("Colours of the lights from:"));
-            let name = |n: u32| tf!("Screen {n}", n = n + 1);
+            let name = |n: u32| tf!("Display {n}", n = n + 1);
             egui::ComboBox::from_id_salt("lights_screen_cb").selected_text(name(extras.lights_screen)).show_ui(ui, |ui| {
                 for &n in &self.found.screens {
                     ui.selectable_value(&mut extras.lights_screen, n, name(n));

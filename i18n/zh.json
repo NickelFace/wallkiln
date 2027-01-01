@@ -1207,5 +1207,7 @@
  "Show a wallpaper": "显示指定壁纸",
  "Take a playlist": "使用播放列表",
  "Take a profile": "使用配置",
- "They go on when the charger is plugged in. To keep them playing, change On battery in Settings, Playback and rules.": "接上电源后会继续播放。如需保持播放，请在设置的“播放和规则”中修改“使用电池时”。"
+ "They go on when the charger is plugged in. To keep them playing, change On battery in Settings, Playback and rules.": "接上电源后会继续播放。如需保持播放，请在设置的“播放和规则”中修改“使用电池时”。",
+  "Name of a playlist": "播放列表的名称",
+  "Give this playlist the name typed here": "将此播放列表改为这里输入的名称"
 }

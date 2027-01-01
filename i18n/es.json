@@ -1207,5 +1207,7 @@
  "Show a wallpaper": "Mostrar un fondo",
  "Take a playlist": "Usar una lista de reproducción",
  "Take a profile": "Usar un perfil",
- "They go on when the charger is plugged in. To keep them playing, change On battery in Settings, Playback and rules.": "Siguen cuando se conecta el cargador. Para que no se detengan, cambie «Con batería» en Ajustes, Reproducción y reglas."
+ "They go on when the charger is plugged in. To keep them playing, change On battery in Settings, Playback and rules.": "Siguen cuando se conecta el cargador. Para que no se detengan, cambie «Con batería» en Ajustes, Reproducción y reglas.",
+  "Name of a playlist": "Nombre de una lista",
+  "Give this playlist the name typed here": "Dar a esta lista el nombre escrito aquí"
 }

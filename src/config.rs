@@ -353,6 +353,26 @@ impl Config {
         }
     }
 
+    /// Give a named playlist another name, also in all that points to it. `false`: there is no such playlist, or
+    /// the new name is empty or taken.
+    pub fn rename_list(&mut self, old: &str, new: &str) -> bool {
+        if old.is_empty() || new.is_empty() || self.list(new).is_some() || self.list(old).is_none() {
+            return false;
+        }
+        let rename = |name: &mut String| {
+            if name == old {
+                *name = new.to_owned();
+            }
+        };
+        self.playlists.iter_mut().for_each(|l| rename(&mut l.name));
+        rename(&mut self.active_playlist);
+        self.screen_playlists.values_mut().for_each(rename);
+        self.schedule.iter_mut().filter(|s| s.wallpaper.is_none()).for_each(|s| rename(&mut s.playlist));
+        self.programs.iter_mut().filter_map(|r| r.playlist.as_mut()).for_each(rename);
+        self.hotkeys.iter_mut().filter(|k| k.action == "playlist").for_each(|k| rename(&mut k.target));
+        true
+    }
+
     /// Take a named playlist away, with what points to it.
     pub fn remove_list(&mut self, name: &str) {
         if name.is_empty() {
