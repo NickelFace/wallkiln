@@ -7,12 +7,14 @@
 //! (and `Right`): loudness of logarithmic frequency bands, about 0 to 1. Here
 //! the sound going to the default output is captured with `parec` (from its
 //! monitor) on Linux and through WASAPI loopback on Windows, cut into windows
-//! of 2048 samples and turned into those bands.
+//! of 2048 samples and turned into those bands. The settings may name another
+//! device to listen to, and a level under which a band counts as silent.
 
 use std::f32::consts::PI;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Band counts, in the order the values are kept: for each count its left
 /// bands, then its right bands.
@@ -28,13 +30,66 @@ const HOP: usize = 1024;
 const FLOOR_DB: f32 = 60.0;
 const LOWEST_HZ: f32 = 30.0;
 const HIGHEST_HZ: f32 = 16_000.0;
+/// How often the settings are looked at while listening.
+const LOOK: Duration = Duration::from_secs(2);
 
 /// The latest spectrum, kept up to date by a capture thread.
 pub struct Spectrum {
     values: Arc<Mutex<Vec<f32>>>,
-    capture: Option<Child>,
+    /// The `parec` that listens now.
+    capture: Arc<Mutex<Option<Child>>>,
     /// Tells a capture thread of this process to end.
     stop: Arc<AtomicBool>,
+    /// `Settings::audio_threshold`, as the capture thread last read it.
+    threshold: Arc<AtomicU32>,
+}
+
+/// The device and the threshold of the settings, read again when their file changes.
+struct Chosen {
+    path: std::path::PathBuf,
+    read: Option<SystemTime>,
+    looked: Instant,
+    device: String,
+    threshold: Arc<AtomicU32>,
+}
+
+impl Chosen {
+    fn new(threshold: Arc<AtomicU32>) -> Chosen {
+        let path = crate::config::Config::system_path();
+        let mut chosen = Chosen { path, read: None, looked: Instant::now(), device: String::new(), threshold };
+        chosen.load();
+        chosen
+    }
+
+    fn load(&mut self) {
+        self.looked = Instant::now();
+        let changed = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+        if changed == self.read {
+            return;
+        }
+        self.read = changed;
+        if let Ok(config) = crate::config::Config::load(&self.path) {
+            self.device = config.audio_device;
+            self.threshold.store(config.audio_threshold.min(100), Ordering::Relaxed);
+        }
+    }
+
+    /// Whether another device has been chosen meanwhile.
+    fn moved(&mut self) -> bool {
+        if self.looked.elapsed() < LOOK {
+            return false;
+        }
+        let before = self.device.clone();
+        self.load();
+        before != self.device
+    }
+}
+
+/// What the settings call quiet is silence. Wallpaper Engine has a "recording
+/// threshold"; that it cuts each band, and in parts of the scale, is a guess.
+fn gate(values: &mut [f32], threshold: u32) {
+    let least = threshold as f32 / 100.0;
+    values.iter_mut().filter(|v| **v < least).for_each(|v| *v = 0.0);
 }
 
 impl Spectrum {
@@ -53,50 +108,87 @@ impl Spectrum {
 
     #[cfg(not(windows))]
     fn parec() -> Option<Self> {
-        use std::io::Read;
-        use std::process::{Command, Stdio};
-        let mut capture = Command::new("parec")
-            .args(["--device=@DEFAULT_MONITOR@", "--format=float32le", "--channels=2", "--latency-msec=20"])
-            .arg(format!("--rate={RATE}"))
-            .args(["--client-name=WallKiln", "--stream-name=Wallpaper sound reaction"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| log::warn!("no sound reaction: parec: {e}"))
-            .ok()?;
-        let mut stream = capture.stdout.take()?;
         let values = Arc::new(Mutex::new(vec![0.0; VALUES]));
-        let shared = values.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let threshold = Arc::new(AtomicU32::new(0));
+        let mut chosen = Chosen::new(threshold.clone());
+        let capture = Arc::new(Mutex::new(Some(record(&chosen.device)?)));
+        let (shared, done, running) = (values.clone(), stop.clone(), capture.clone());
         std::thread::spawn(move || {
+            let lock = |m: &Mutex<Option<Child>>| m.lock().unwrap_or_else(|e| e.into_inner()).take();
             let mut analyser = Analyser::new();
             let mut bytes = vec![0u8; HOP * 8];
-            while stream.read_exact(&mut bytes).is_ok() {
-                let samples = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b));
-                let now = analyser.push(samples);
-                if let Ok(mut v) = shared.lock() {
-                    v.copy_from_slice(now);
+            let mut wanted = chosen.device.clone();
+            let mut wait = Duration::from_secs(1);
+            loop {
+                let stream = running.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|c| c.stdout.take());
+                let started = Instant::now();
+                let mut moved = false;
+                if let Some(mut stream) = stream {
+                    use std::io::Read;
+                    while !moved && stream.read_exact(&mut bytes).is_ok() {
+                        let samples = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b));
+                        let now = analyser.push(samples);
+                        if let Ok(mut v) = shared.lock() {
+                            v.copy_from_slice(now);
+                        }
+                        moved = chosen.moved();
+                    }
                 }
+                if let Some(mut old) = lock(&running) {
+                    let _ = old.kill();
+                    let _ = old.wait();
+                }
+                if let Ok(mut v) = shared.lock() {
+                    v.fill(0.0);
+                }
+                if moved {
+                    wanted = chosen.device.clone();
+                    wait = Duration::from_secs(1);
+                } else {
+                    // It ended by itself: the device is gone, or never was. The
+                    // default output then, and no storm of programs without sound at all.
+                    if started.elapsed() < Duration::from_secs(5) {
+                        if !wanted.is_empty() {
+                            log::warn!("the sound of {wanted} cannot be recorded; listening to the default output");
+                        }
+                        wanted.clear();
+                        wait = (wait * 2).min(Duration::from_secs(30));
+                    }
+                    std::thread::sleep(wait);
+                    if chosen.moved() {
+                        wanted = chosen.device.clone();
+                    }
+                }
+                // Under the lock, so that one started while this ends is not left behind.
+                let mut place = running.lock().unwrap_or_else(|e| e.into_inner());
+                if done.load(Ordering::Relaxed) {
+                    return;
+                }
+                *place = record(&wanted);
             }
         });
-        Some(Spectrum { values, capture: Some(capture), stop: Default::default() })
+        Some(Spectrum { values, capture, stop, threshold })
     }
 
-    /// Windows: what goes to the default output, through WASAPI loopback.
+    /// Windows: what goes to the default output, through WASAPI loopback, or the device chosen.
     #[cfg(windows)]
     fn loopback() -> Option<Self> {
         let values = Arc::new(Mutex::new(vec![0.0; VALUES]));
         let stop = Arc::new(AtomicBool::new(false));
+        let threshold = Arc::new(AtomicU32::new(0));
+        let mut chosen = Chosen::new(threshold.clone());
         let (shared, done) = (values.clone(), stop.clone());
         std::thread::spawn(move || {
             while !done.load(Ordering::Relaxed) {
-                // Ends when the output goes away or changes; then the new default is taken.
-                if let Err(e) = loopback::run(&shared, &done) {
+                // Ends when the output goes away or changes; then the new one is taken.
+                if let Err(e) = loopback::run(&shared, &done, &mut chosen) {
                     log::debug!("sound capture: {e}");
                 }
-                std::thread::sleep(std::time::Duration::from_secs(1));
+                std::thread::sleep(Duration::from_secs(1));
             }
         });
-        Some(Spectrum { values, capture: None, stop })
+        Some(Spectrum { values, capture: Default::default(), stop, threshold })
     }
 
     /// Two beats a second, loudest in the bass, as sine tones would give.
@@ -126,7 +218,9 @@ impl Spectrum {
                 std::thread::sleep(std::time::Duration::from_secs_f32(HOP as f32 / RATE as f32));
             }
         });
-        Some(Spectrum { values, capture: None, stop })
+        let threshold = Arc::new(AtomicU32::new(0));
+        Chosen::new(threshold.clone());
+        Some(Spectrum { values, capture: Default::default(), stop, threshold })
     }
 
     /// The bands of `count` (16, 32 or 64) for the left or right channel.
@@ -143,14 +237,68 @@ impl Spectrum {
     }
 
     pub fn now(&self) -> Vec<f32> {
-        self.values.lock().map(|v| v.clone()).unwrap_or_else(|_| vec![0.0; VALUES])
+        let mut values = self.values.lock().map(|v| v.clone()).unwrap_or_else(|_| vec![0.0; VALUES]);
+        gate(&mut values, self.threshold.load(Ordering::Relaxed));
+        values
     }
 }
+
+/// Start `parec` on the device of this name, or on what goes to the default output.
+#[cfg(not(windows))]
+fn record(device: &str) -> Option<Child> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new("parec");
+    // Asked for a device that is not there, PipeWire would take the default input instead: a microphone.
+    let there = !device.is_empty() && devices().iter().any(|(name, _)| name == device);
+    if there {
+        // Nor is it to be moved there when the device goes away.
+        command.arg(format!("--device={device}")).arg("--property=node.dont-fallback=true").arg("--property=node.dont-reconnect=true");
+    } else {
+        if !device.is_empty() {
+            log::warn!("{device} is not there; listening to the default output");
+        }
+        command.arg("--device=@DEFAULT_MONITOR@");
+    }
+    command
+        .args(["--format=float32le", "--channels=2", "--latency-msec=20"])
+        .arg(format!("--rate={RATE}"))
+        .args(["--client-name=WallKiln", "--stream-name=Wallpaper sound reaction"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| log::warn!("no sound reaction: parec: {e}"))
+        .ok()
+}
+
+/// Devices that can be listened to, as their name and a description: what goes
+/// to each output (`….monitor`), and the microphones and line inputs.
+#[cfg(not(windows))]
+pub fn devices() -> Vec<(String, String)> {
+    let Ok(out) = std::process::Command::new("pactl").args(["-f", "json", "list", "sources"]).output() else { return Vec::new() };
+    sources(&out.stdout)
+}
+
+#[cfg(any(not(windows), test))]
+fn sources(json: &[u8]) -> Vec<(String, String)> {
+    let all: serde_json::Value = serde_json::from_slice(json).unwrap_or_default();
+    all.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let name = s["name"].as_str()?.to_owned();
+            let description = s["description"].as_str().unwrap_or(&name).to_owned();
+            Some((name, description))
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+pub use loopback::devices;
 
 impl Drop for Spectrum {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(capture) = &mut self.capture {
+        if let Some(mut capture) = self.capture.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = capture.kill();
             let _ = capture.wait();
         }
@@ -160,20 +308,55 @@ impl Drop for Spectrum {
 /// WASAPI loopback: the mix going to the default output, as 48 kHz float stereo.
 #[cfg(windows)]
 mod loopback {
-    use super::{Analyser, HOP, RATE};
+    use super::{Analyser, Chosen, HOP, RATE};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::*;
 
-    pub fn run(shared: &Arc<Mutex<Vec<f32>>>, stop: &AtomicBool) -> windows::core::Result<()> {
+    /// The active outputs (what they play is recorded) and inputs, as id and name.
+    pub fn devices() -> Vec<(String, String)> {
+        // SAFETY: COM calls on objects made here, on this thread only; the id
+        // Windows hands out is freed after it is copied.
+        let all = || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let mut out = Vec::new();
+            for flow in [eRender, eCapture] {
+                let list = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
+                for i in 0..list.GetCount()? {
+                    let device = list.Item(i)?;
+                    let id = device.GetId()?;
+                    let text = id.to_string();
+                    CoTaskMemFree(Some(id.as_ptr() as _));
+                    let name = device.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?.to_string();
+                    if let Ok(text) = text {
+                        out.push((text, name));
+                    }
+                }
+            }
+            windows::core::Result::Ok(out)
+        };
+        all().unwrap_or_default()
+    }
+
+    pub(super) fn run(shared: &Arc<Mutex<Vec<f32>>>, stop: &AtomicBool, chosen: &mut Chosen) -> windows::core::Result<()> {
         // SAFETY: COM calls on objects made here, on this thread only; the
         // buffer WASAPI lends is read within its length and given back.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            // The chosen device, or the default output when it is not there.
+            let named = (!chosen.device.is_empty()).then(|| enumerator.GetDevice(&HSTRING::from(chosen.device.as_str())));
+            let device = match named {
+                Some(Ok(device)) => device,
+                _ => enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?,
+            };
+            // An output is recorded from what it plays; an input as it is.
+            let from = if device.cast::<IMMEndpoint>()?.GetDataFlow()? == eRender { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 };
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             // Windows converts the mix to this format itself.
             let format = WAVEFORMATEX {
@@ -187,7 +370,7 @@ mod loopback {
             };
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                from | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
                 2_000_000, // 200 ms, in units of 100 ns
                 0,
                 &format,
@@ -199,7 +382,7 @@ mod loopback {
             let mut pending: Vec<f32> = Vec::new();
             let mut heard = Instant::now();
             let hop = Duration::from_secs_f32(HOP as f32 / RATE as f32);
-            while !stop.load(Ordering::Relaxed) {
+            while !stop.load(Ordering::Relaxed) && !chosen.moved() {
                 std::thread::sleep(Duration::from_millis(10));
                 while capture.GetNextPacketSize()? > 0 {
                     let mut data = std::ptr::null_mut();
@@ -404,6 +587,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn quiet_bands_are_silence_under_the_threshold() {
+        let mut values = vec![0.05, 0.1, 0.5];
+        gate(&mut values, 10);
+        assert_eq!(values, [0.0, 0.1, 0.5]);
+        gate(&mut values, 0);
+        assert_eq!(values, [0.0, 0.1, 0.5]);
+    }
+
+    #[test]
+    fn sources_are_read_from_what_pactl_says() {
+        let said = br#"[{"name":"out.monitor","description":"Monitor of Speakers"},{"name":"mic"}]"#;
+        assert_eq!(sources(said), [("out.monitor".into(), "Monitor of Speakers".into()), ("mic".into(), "mic".into())]);
+    }
 
     #[test]
     fn a_tone_lights_its_band_on_its_side() {

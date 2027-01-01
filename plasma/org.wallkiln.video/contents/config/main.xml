@@ -70,6 +70,17 @@
     <entry name="Words" type="String">
       <default></default>
     </entry>
+    <!-- "1": the lights follow scenes and videos (FrameLights.qml). With it the number of the monitor
+         and the wallkiln program to start. -->
+    <entry name="Lights" type="String">
+      <default>0</default>
+    </entry>
+    <entry name="Monitor" type="String">
+      <default>0</default>
+    </entry>
+    <entry name="Program" type="String">
+      <default></default>
+    </entry>
     <!-- Columns x rows of a divided monitor, as "2x1". The settings of its first part are those above,
          the others have them with their number. -->
     <entry name="Split" type="String">

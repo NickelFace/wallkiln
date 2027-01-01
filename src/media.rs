@@ -3,12 +3,14 @@
 
 //! media.rs — what the media player is playing, for scenes that show it.
 //!
-//! Players tell it over D-Bus (MPRIS). Covers are only read from files:
-//! WallKiln does not go to the network for them.
+//! Players tell it over D-Bus (MPRIS). A cover is a file, or, unless the
+//! settings say otherwise, a picture fetched over https from the address the
+//! player names; that one is kept in the cache.
 
 use image::RgbaImage;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 use zbus::blocking::{Connection, Proxy};
@@ -20,6 +22,11 @@ const PATH: &str = "/org/mpris/MediaPlayer2";
 const EVERY: Duration = Duration::from_millis(700);
 /// Covers are shown small; a larger one is made this size.
 const COVER: u32 = 512;
+/// A cover from the network is no larger than this, in bytes and on each side.
+const MOST_BYTES: u64 = 5 << 20;
+const MOST_SIDE: u32 = 4096;
+/// Covers kept in the cache.
+const KEPT: usize = 64;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Now {
@@ -167,15 +174,85 @@ fn ask(bus: &Connection, name: &str) -> Option<Now> {
     })
 }
 
-/// The picture at `address`, if it is on this computer.
+/// The picture at `address`: a file of this computer, or from the network.
 fn cover(address: &str) -> Option<RgbaImage> {
-    let data = std::fs::read(unescape(address.strip_prefix("file://")?)).ok()?;
-    let picture = image::load_from_memory(&data).ok()?;
+    if address.starts_with("https://") {
+        let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+        let cache = dirs::cache_dir()?.join("wallkiln").join("covers");
+        return config.covers_online.then(|| fetched(address, &cache, download))?;
+    }
+    picture(&std::fs::read(unescape(address.strip_prefix("file://")?)).ok()?)
+}
+
+/// The cover at `address` from the cache, or else as `get` brings it.
+fn fetched(address: &str, cache: &Path, get: impl Fn(&str) -> Option<Vec<u8>>) -> Option<RgbaImage> {
+    use sha2::Digest;
+    let name: String = sha2::Sha256::digest(address.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let kept = cache.join(name);
+    if let Some(found) = std::fs::read(&kept).ok().and_then(|d| picture(&d)) {
+        return Some(found);
+    }
+    let data = get(address)?;
+    // Only what is a picture is kept.
+    let found = picture(&data)?;
+    if std::fs::create_dir_all(cache).and_then(|()| std::fs::write(&kept, &data)).is_ok() {
+        forget_old(cache);
+    }
+    Some(found)
+}
+
+/// Keep the newest covers of the cache only.
+fn forget_old(cache: &Path) {
+    let mut all: Vec<_> = std::fs::read_dir(cache)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    all.sort_by(|a, b| b.cmp(a));
+    for (_, path) in all.into_iter().skip(KEPT) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Get a picture over https with curl: nothing but https, also after a
+/// redirect, with no settings of the user, and not for long.
+fn download(address: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("curl")
+        .args(["--disable", "--silent", "--fail", "--globoff", "--proto", "=https", "--proto-redir", "=https"])
+        .args(["--location", "--max-redirs", "3", "--connect-timeout", "3", "--max-time", "6", "--user-agent", "WallKiln"])
+        .args(["--max-filesize", &MOST_BYTES.to_string(), "--output", "-", "--", address])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| log::debug!("no cover: curl: {e}"))
+        .ok()?;
+    let mut data = Vec::new();
+    // A server need not say how long its answer is.
+    let read = child.stdout.take()?.take(MOST_BYTES + 1).read_to_end(&mut data);
+    let short = data.len() as u64 <= MOST_BYTES;
+    if !short {
+        let _ = child.kill();
+    }
+    let done = child.wait().ok()?.success();
+    (read.is_ok() && short && done).then_some(data)
+}
+
+/// A png, jpeg or gif of a sensible size, no larger than covers are shown.
+fn picture(data: &[u8]) -> Option<RgbaImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(MOST_SIDE), Some(MOST_SIDE));
+    reader.limits(limits);
+    let picture = reader.decode().ok()?;
     Some(if picture.width().max(picture.height()) > COVER { picture.thumbnail(COVER, COVER).to_rgba8() } else { picture.to_rgba8() })
 }
 
 /// `%20` and the like in a file address.
-fn unescape(path: &str) -> String {
+pub(crate) fn unescape(path: &str) -> String {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -300,8 +377,24 @@ mod tests {
     }
 
     #[test]
-    fn covers_come_only_from_files() {
-        assert!(cover("https://example.com/a.png").is_none());
+    fn a_cover_of_the_network_is_fetched_once_and_must_be_a_picture() {
+        let cache = std::env::temp_dir().join(format!("wallkiln-covers-{}", std::process::id()));
+        let mut png = std::io::Cursor::new(Vec::new());
+        RgbaImage::from_pixel(1000, 500, image::Rgba([0, 255, 0, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        let c = fetched("https://example.com/a", &cache, |_| Some(png.clone())).unwrap();
+        assert_eq!((c.width(), c.height()), (512, 256));
+        // The second time from the cache.
+        assert!(fetched("https://example.com/a", &cache, |_| None).is_some());
+        assert!(fetched("https://example.com/b", &cache, |_| Some(b"<html>".to_vec())).is_none());
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    #[test]
+    fn covers_come_only_from_files_and_https() {
+        assert!(cover("http://example.com/a.png").is_none());
+        assert!(cover("data:image/png;base64,AAAA").is_none());
         let file = std::env::temp_dir().join(format!("wallkiln cover {}.png", std::process::id()));
         RgbaImage::from_pixel(20, 10, image::Rgba([255, 0, 0, 255])).save(&file).unwrap();
         let c = cover(&format!("file://{}", file.display()).replace(' ', "%20")).unwrap();

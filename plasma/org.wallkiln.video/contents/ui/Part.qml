@@ -483,6 +483,20 @@ Item {
         Span.say(root, "", true, null, null)
     }
 
+    // The lights of the keyboard and the case take their colours from a scene, a video or a picture
+    // (led.rs). A page that wants them sends its own pictures (WebView.qml).
+    Loader {
+        active: root.configuration.Lights === "1" && root.page === "" && !root.follows
+        source: "FrameLights.qml"
+        onStatusChanged: if (status === Loader.Error) console.warn("WallKiln lights: the org.wallkiln.live module is not available")
+        onLoaded: {
+            item.target = root
+            item.paused = Qt.binding(() => root.paused || root.off)
+            item.from = Qt.binding(() => "from " + (root.configuration.Monitor || "0") + " " + root.number + " " + root.own("Chosen"))
+            item.wallkiln = Qt.binding(() => root.configuration.Program || "wallkiln")
+        }
+    }
+
     // Loaded only when needed: the web engine costs a lot of memory.
     Loader {
         id: web

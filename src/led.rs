@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: WallKiln Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! led.rs — the lights of the keyboard, the mouse and the case follow a web
+//! led.rs — the lights of the keyboard, the mouse and the case follow the
 //! wallpaper, through OpenRGB.
 //!
 //! Wallpaper Engine gives pages `wpPlugins.led.setAllDevicesByImageData`: a
@@ -10,9 +10,15 @@
 //! most makers. OpenRGB must be running with its SDK server on (port 6742 of
 //! this computer), and *Settings → Lights follow the wallpaper* must be on.
 //!
-//! `wallkiln led` is started by the live module for a page that asks for the
-//! lights. It reads a picture a line from its input (`width height hex`) and
-//! writes a line of JSON when the lights are found. On Windows the tray does this itself (`win_web.rs`).
+//! Scenes and videos colour them too, from a small picture of what is shown.
+//!
+//! `wallkiln led` is started by the live module: for a page that asks for the
+//! lights, and for a scene or a video (`FrameLights.qml`). It reads a picture a
+//! line from its input (`width height hex`), and before them at most one line
+//! saying whose they are: `from <screen> <part> <folder>` or `from web
+//! <address>`. It writes a line of JSON when the lights are found, and one with
+//! no devices when they are no longer wanted. On Windows the tray does this
+//! itself (`win_web.rs`, `win.rs`).
 //!
 //! The protocol is version 0 of OpenRGB's SDK, which every server speaks:
 //! <https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/master/Documentation/OpenRGBSDK.md>.
@@ -20,6 +26,7 @@
 use anyhow::{Context, Result};
 use std::io::{BufRead, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const PORT: u16 = 6742;
@@ -198,6 +205,94 @@ fn picture_of(line: &str) -> Option<(usize, usize, Vec<u8>)> {
     Some((width, height, rgb))
 }
 
+/// What the settings do to every picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tone {
+    /// In percent.
+    pub brightness: u32,
+    pub boost: bool,
+}
+
+impl Tone {
+    pub fn of(config: &crate::config::Config) -> Tone {
+        Tone { brightness: config.lights_brightness.min(100), boost: config.lights_boost }
+    }
+
+    /// Boost makes colours purer and brighter; how much is a guess, Wallpaper
+    /// Engine does not say what its "Boost LED colors" does.
+    fn apply(self, rgb: &mut [u8]) {
+        for point in rgb.as_chunks_mut::<3>().0 {
+            if self.boost {
+                let most = f32::from(point.iter().copied().max().unwrap_or(0));
+                let brighter = (255.0 / most.max(1.0)).min(1.4);
+                for v in point.iter_mut() {
+                    let purer = (most - (most - f32::from(*v)) * 1.4).max(0.0);
+                    *v = (purer * brighter).round().min(255.0) as u8;
+                }
+            }
+            if self.brightness < 100 {
+                for v in point.iter_mut() {
+                    *v = (u32::from(*v) * self.brightness / 100) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Where the pictures of `wallkiln led` come from.
+#[derive(Debug, PartialEq)]
+enum Source {
+    /// A module from before says nothing.
+    Unknown,
+    /// A scene or a video on a screen, or on a part of a divided one.
+    Frames { screen: u32, part: u32, wallpaper: PathBuf },
+    /// A page, by its address.
+    Page(String),
+}
+
+impl Source {
+    /// `None` when the line is not one that says whose pictures follow.
+    fn of(line: &str) -> Option<Source> {
+        let rest = line.strip_prefix("from ")?;
+        if let Some(address) = rest.strip_prefix("web ") {
+            return Some(Source::Page(address.to_owned()));
+        }
+        let mut parts = rest.splitn(3, ' ');
+        let (screen, part) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        Some(Source::Frames { screen, part, wallpaper: parts.next().unwrap_or("").into() })
+    }
+
+    /// What the settings make of these pictures; `None` when they are not for the lights.
+    fn tone(&self, config: &crate::config::Config) -> Option<Tone> {
+        let wanted = config.lights
+            && match self {
+                Source::Unknown => true,
+                Source::Frames { screen, part, wallpaper } => {
+                    *screen == config.lights_screen && *part == 0 && !left_alone(&config.lights_off, wallpaper)
+                }
+                Source::Page(address) => !page_left_alone(&config.lights_off, address),
+            };
+        wanted.then(|| Tone::of(config))
+    }
+}
+
+/// Whether the wallpaper at `path` is one of those that leave the lights alone, or lies in one.
+pub fn left_alone(off: &[PathBuf], path: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    !path.as_os_str().is_empty() && off.iter().any(|o| real(path).starts_with(real(o)))
+}
+
+/// The same for a page by its address. Plasma shows a copy of it, in a folder
+/// `…/wallkiln/web/<name of the wallpaper's folder>` (`web::prepare`).
+fn page_left_alone(off: &[PathBuf], address: &str) -> bool {
+    let address = crate::media::unescape(address.split(['?', '#']).next().unwrap_or(""));
+    let copy = address.split_once("/wallkiln/web/").and_then(|(_, rest)| rest.split('/').next());
+    match copy {
+        Some(copy) => off.iter().any(|o| o.file_name().is_some_and(|n| n.to_str() == Some(crate::web::first_copy(copy)))),
+        None => left_alone(off, Path::new(address.strip_prefix("file://").unwrap_or(&address))),
+    }
+}
+
 struct Lights {
     server: TcpStream,
     devices: Vec<Device>,
@@ -270,11 +365,58 @@ impl Lights {
     }
 }
 
+/// The settings, read again when their file changes.
+struct Settings {
+    path: PathBuf,
+    read: Option<std::time::SystemTime>,
+    config: crate::config::Config,
+}
+
+impl Settings {
+    fn new() -> Settings {
+        let path = crate::config::Config::system_path();
+        Settings { path, read: None, config: Default::default() }
+    }
+
+    fn now(&mut self) -> &crate::config::Config {
+        let changed = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+        if changed != self.read {
+            self.read = changed;
+            // Half written: what was read before holds.
+            if let Ok(config) = crate::config::Config::load(&self.path) {
+                self.config = config;
+            }
+        }
+        &self.config
+    }
+}
+
+/// The tone of the settings as they are now, while the lights are on: for the tray of Windows.
+#[cfg(windows)]
+pub fn from_settings() -> impl FnMut() -> Option<Tone> {
+    let mut settings = Settings::new();
+    move || {
+        let config = settings.now();
+        config.lights.then(|| Tone::of(config))
+    }
+}
+
+/// A picture as `follow` reads it, from blue, green, red and a spare byte for each point.
+#[cfg(any(windows, test))]
+pub fn line_of(width: usize, height: usize, bgrx: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut line = format!("{width} {height} ");
+    for point in bgrx.as_chunks::<4>().0.iter().take(width * height) {
+        let _ = write!(line, "{:02x}{:02x}{:02x}", point[2], point[1], point[0]);
+    }
+    line
+}
+
 /// For the live module: show every picture that comes in on the lights, and
 /// say when they are found. Ends when nobody writes any more.
 pub fn tell() -> Result<()> {
-    let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
-    if !config.lights {
+    let mut settings = Settings::new();
+    if !settings.now().lights {
         return Ok(());
     }
     let (send, lines) = std::sync::mpsc::channel::<String>();
@@ -285,21 +427,52 @@ pub fn tell() -> Result<()> {
             }
         }
     });
-    follow(&lines, |devices| {
-        let mut out = std::io::stdout().lock();
-        let line = serde_json::json!({"event": "led", "value": {"devices": devices}});
-        writeln!(out, "{line}").and_then(|()| out.flush()).is_ok()
-    });
+    // It comes at once, before OpenRGB is asked for anything.
+    let source = lines.recv_timeout(Duration::from_millis(500)).ok().and_then(|line| Source::of(&line)).unwrap_or(Source::Unknown);
+    follow(
+        &lines,
+        || source.tone(settings.now()),
+        |devices| {
+            let mut out = std::io::stdout().lock();
+            let line = serde_json::json!({"event": "led", "value": {"devices": devices}});
+            writeln!(out, "{line}").and_then(|()| out.flush()).is_ok()
+        },
+    );
     Ok(())
 }
 
-/// Show every picture of `lines` on the lights, until nobody sends any more. `found` is told how many
-/// devices have lights, each time OpenRGB is found, and says whether to go on.
-pub fn follow(lines: &std::sync::mpsc::Receiver<String>, found_lights: impl Fn(usize) -> bool) {
+/// Show every picture of `lines` on the lights, until nobody sends any more. `tone` says before each
+/// one what to make of it, or that the lights are not wanted now: then OpenRGB is left alone. `found`
+/// is told how many devices have lights, each time OpenRGB is found, and 0 when they are let go; it
+/// says whether to go on.
+pub fn follow(lines: &std::sync::mpsc::Receiver<String>, mut tone: impl FnMut() -> Option<Tone>, found_lights: impl Fn(usize) -> bool) {
+    follow_at(port(), lines, &mut tone, found_lights);
+}
+
+/// OpenRGB's port; a debug build may be pointed at a stand-in, so that trying
+/// things out does not change the user's lights.
+fn port() -> u16 {
+    #[cfg(debug_assertions)]
+    if let Some(port) = std::env::var("WALLKILN_TEST_OPENRGB_PORT").ok().and_then(|p| p.parse().ok()) {
+        return port;
+    }
+    PORT
+}
+
+fn follow_at(
+    port: u16,
+    lines: &std::sync::mpsc::Receiver<String>,
+    tone: &mut impl FnMut() -> Option<Tone>,
+    found_lights: impl Fn(usize) -> bool,
+) {
     let mut lights: Option<Lights> = None;
     loop {
-        if lights.is_none() {
-            match Lights::connect(PORT) {
+        let wanted = tone().is_some();
+        if !wanted && lights.take().is_some() && !found_lights(0) {
+            return;
+        }
+        if wanted && lights.is_none() {
+            match Lights::connect(port) {
                 Ok(found) => {
                     let with_leds = found.devices.iter().filter(|d| d.leds > 0).count();
                     if !found_lights(with_leds) {
@@ -310,13 +483,15 @@ pub fn follow(lines: &std::sync::mpsc::Receiver<String>, found_lights: impl Fn(u
                 Err(e) => log::debug!("lights: {e:#}"),
             }
         }
-        // Without the lights: look for OpenRGB again in a while.
-        let line = match lines.recv_timeout(Duration::from_secs(if lights.is_some() { 3600 } else { 5 })) {
+        // Without the lights: look for OpenRGB, and at the settings, again in a while.
+        let line = match lines.recv_timeout(Duration::from_secs(if lights.is_some() { 2 } else { 5 })) {
             Ok(line) => line,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         };
-        let (Some(shown), Some((width, height, rgb))) = (lights.as_mut(), picture_of(&line)) else { continue };
+        let (Some(shown), Some((width, height, mut rgb))) = (lights.as_mut(), picture_of(&line)) else { continue };
+        let Some(tone) = tone() else { continue };
+        tone.apply(&mut rgb);
         if let Err(e) = shown.show(&Picture { width, height, rgb: &rgb }) {
             log::warn!("lights: {e}");
             lights = None;
@@ -448,5 +623,61 @@ mod tests {
         assert_eq!((*packet, data.len()), (UPDATE_LEDS, 6 + 10 * 4));
         assert_eq!(data[..6], [46, 0, 0, 0, 10, 0]);
         assert!(data[6..].chunks(4).all(|c| c == [10, 20, 30, 0]));
+    }
+
+    #[test]
+    fn a_picture_of_windows_becomes_a_line() {
+        assert_eq!(picture_of(&line_of(2, 1, &[0, 0, 255, 0, 128, 255, 0, 0])), Some((2, 1, vec![255, 0, 0, 0, 255, 128])));
+    }
+
+    #[test]
+    fn brightness_and_boost_change_the_picture() {
+        let mut rgb = [200, 100, 0, 0, 0, 0];
+        Tone { brightness: 50, boost: false }.apply(&mut rgb);
+        assert_eq!(rgb, [100, 50, 0, 0, 0, 0]);
+        let mut rgb = [100, 80, 60, 0, 0, 0];
+        Tone { brightness: 100, boost: true }.apply(&mut rgb);
+        // Brighter by 1.4, and farther apart.
+        assert_eq!(rgb, [140, 101, 62, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_settings_say_whose_pictures_reach_the_lights() {
+        let frames = Source::of("from 1 0 /lib/a scene").unwrap();
+        assert_eq!(frames, Source::Frames { screen: 1, part: 0, wallpaper: "/lib/a scene".into() });
+        let page = Source::of("from web file:///home/u/.local/share/wallkiln/web/a%20scene-2/index.html").unwrap();
+        assert!(Source::of("2 1 ff000000ff80").is_none());
+        let mut config = crate::config::Config { lights: true, lights_screen: 1, ..Default::default() };
+        assert!(frames.tone(&config).is_some() && page.tone(&config).is_some() && Source::Unknown.tone(&config).is_some());
+        // Another screen, and another part of that one, do not count.
+        assert!(Source::of("from 0 0 /lib/a scene").unwrap().tone(&config).is_none());
+        assert!(Source::of("from 1 1 /lib/a scene").unwrap().tone(&config).is_none());
+        config.lights_off = vec!["/lib/a scene".into()];
+        assert!(frames.tone(&config).is_none(), "the wallpaper is switched off");
+        assert!(Source::of("from 1 0 /lib/a scene/video.mp4").unwrap().tone(&config).is_none());
+        assert!(Source::of("from 1 0 /lib/a scene 2").unwrap().tone(&config).is_some());
+        config.lights = false;
+        assert!(Source::Unknown.tone(&config).is_none());
+    }
+
+    #[test]
+    fn a_page_is_known_by_the_copy_plasma_shows() {
+        let off = [PathBuf::from("/lib/Rain Room")];
+        assert!(page_left_alone(&off, "file:///d/wallkiln/web/Rain%20Room/index.html"));
+        assert!(page_left_alone(&off, "file:///d/wallkiln/web/Rain%20Room~2/index.html?a=1"));
+        assert!(!page_left_alone(&off, "file:///d/wallkiln/web/Rain%20Room%20two/index.html"));
+        assert!(page_left_alone(&off, "file:///lib/Rain%20Room/index.html"));
+    }
+
+    #[test]
+    fn lights_are_let_go_when_they_are_not_wanted() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (send, lines) = std::sync::mpsc::channel();
+        drop(send);
+        // Not wanted: OpenRGB is not even asked.
+        listener.set_nonblocking(true).unwrap();
+        follow_at(port, &lines, &mut || None, |_| panic!("nothing to tell"));
+        assert!(listener.accept().is_err());
     }
 }
