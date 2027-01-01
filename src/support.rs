@@ -22,6 +22,7 @@ const PARTICLE_STEPS: &[&str] = &[
     // emitters
     "sphererandom",
     "boxrandom",
+    "layerimage",
     // initializers
     "lifetimerandom",
     "sizerandom",
@@ -62,6 +63,9 @@ const PARTICLE_STEPS: &[&str] = &[
     "collisionsphere",
     "collisionquad",
     "collisionbounds",
+    "collisionmodel",
+    "collisionmodelstatic",
+    "boids",
     // renderers
     "sprite",
     "spritetrail",

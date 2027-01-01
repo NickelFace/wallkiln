@@ -14,6 +14,7 @@ use crate::particles::{Spawn, Sprite, System};
 use crate::pkg::{Node, PkgLayer, ScenePkg};
 use crate::puppet::{Play, Puppet};
 use crate::script::{Change, Scripts};
+use crate::swarm::{Shell, Spots};
 use crate::swing::{Air, Swinging};
 use crate::tex;
 use crate::text;
@@ -611,6 +612,8 @@ struct Style {
     /// How much of a particle's own opacity a shader of the wallpaper keeps.
     keeps: f32,
     refract: Option<Refract>,
+    /// Lit by the lamps of the scene; whether also by the light that is everywhere.
+    lit: Option<bool>,
 }
 
 /// A particle system placed on the canvas.
@@ -623,6 +626,12 @@ struct Cloud {
     system: System,
     /// The system's own style first, then those of its child systems.
     styles: Vec<Style>,
+    /// The layer its particles come out of, and when it was last looked at.
+    source: Option<i64>,
+    looked: std::cell::Cell<Option<f32>>,
+    /// Models its particles hit, and where those were when that was last worked out.
+    hits: Vec<i64>,
+    stood: RefCell<Vec<Mat>>,
     /// Canvas position of the origin, pixels per unit on each axis, rotation.
     origin: [f32; 2],
     scale: [f32; 2],
@@ -734,6 +743,8 @@ struct Model {
     world: Mat,
     /// Also seen in the floor's mirror (`reflected`).
     reflected: bool,
+    /// Its triangles in its own units and where they look, when particles hit it.
+    shell: Vec<([[f32; 3]; 3], [f32; 3])>,
     /// The number of the shapes a script made for it.
     made: Option<i64>,
     /// In a flat scene: drawn with depth (`perspective`), the scene itself being at 0.
@@ -771,6 +782,8 @@ struct Camera {
     lights: Vec<([f32; 3], [f32; 4])>,
 }
 
+// A scene has few of them.
+#[allow(clippy::large_enum_variant)]
 enum Item {
     Layer(Layer),
     Cloud(Cloud),
@@ -903,7 +916,9 @@ impl Loader {
         } else {
             None
         };
-        Ok(Style { texture, sheet, additive: pass["blending"] == "additive", overbright, keeps, refract })
+        let combo = |k: &str| pass["combos"][k].as_i64();
+        let lit = (combo("LIGHTING") == Some(1)).then(|| combo("AMBIENTLIGHTING") != Some(0));
+        Ok(Style { texture, sheet, additive: pass["blending"] == "additive", overbright, keeps, refract, lit })
     }
 
     fn texture(&mut self, name: &str) -> Tex {
@@ -1620,6 +1635,8 @@ struct Renderer {
     behind: Target,
     /// Only scenes with 3D models need one.
     camera: Option<Camera>,
+    /// The lights of the scene, for particles.
+    lamps: Vec<([f32; 3], [f32; 4])>,
     /// The reflected models seen in a mirror at the floor (height 0).
     reflection: Option<Target>,
     bloom: Option<Bloom>,
@@ -1708,6 +1725,93 @@ impl Renderer {
         gpu.draw(self.put, self.behind, &[self.canvas.tex], Blend::Replace);
     }
 
+    /// Whether the scene is drawn in pixels, where particles have a place among lamps and models.
+    fn is_flat(&self) -> bool {
+        self.stage.scene.canvas_width > 0 && self.stage.scene.canvas_height > 0
+    }
+
+    /// The light on something at a place on the canvas that looks at the viewer.
+    fn shine(&self, [x, y]: [f32; 2], ambient: bool) -> [f32; 3] {
+        let at = [x / self.stage.k, self.stage.ch - y / self.stage.k, 0.0];
+        let mut sum = if ambient { vec3(&self.general["ambientcolor"], [0.3; 3]) } else { [0.0; 3] };
+        for (lamp, [r, g, b, radius]) in &self.lamps {
+            let to: [f32; 3] = std::array::from_fn(|i| lamp[i] - at[i]);
+            let far = to.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-4);
+            let near = (1.0 - far / radius.max(1e-4)).clamp(0.0, 1.0);
+            // Without a picture of its bumps a particle is lit from both sides.
+            let part = near * near * (to[2] / far).abs();
+            sum = [sum[0] + r * part, sum[1] + g * part, sum[2] + b * part];
+        }
+        sum
+    }
+
+    /// Tell a particle system of the picture it comes out of and the models in its way.
+    fn surround(&self, c: &Cloud, time: f32, done: &mut HashMap<i64, Tex>) {
+        let (pictured, solid) = c.system.needs();
+        if !pictured && !solid || !self.is_flat() {
+            return;
+        }
+        let (sin, cos) = c.angle.sin_cos();
+        let unit = |x: f32, scale: f32| x / if scale.abs() < 1e-6 { 1e-6 } else { scale };
+        // A way on the canvas in the system's own units.
+        let way = |dx: f32, dy: f32| [unit(dx * cos - dy * sin, c.scale[0]), unit(-dx * sin - dy * cos, c.scale[1])];
+        let layer = c.source.filter(|_| pictured).and_then(|id| self.layer(id));
+        // Texts change; other pictures are looked at once.
+        let old = |l: &Layer| c.looked.get().is_none_or(|t| l.text.is_some() && !(0.0..1.0).contains(&(time - t)));
+        if let Some(l) = layer.filter(|l| old(l)) {
+            if let Some(spots) = self.picture(l, time, done, 0).and_then(|t| self.spots(t)) {
+                let (s, co) = l.angle.sin_cos();
+                let (w, h) = (l.size[0], l.size[1]);
+                // Its edges on the canvas, whose rows go down.
+                let (across, down) = ([w * co, -w * s], [h * s, h * co]);
+                let corner = [0, 1].map(|i| l.center[i] - (across[i] + down[i]) / 2.0 - c.origin[i]);
+                let lies = [way(corner[0], corner[1]), way(across[0], across[1]), way(down[0], down[1])];
+                c.system.set_spots(Spots::new(&spots.0, spots.1 as usize, spots.2 as usize, lies));
+                c.looked.set(Some(time));
+            }
+        }
+        if !solid {
+            return;
+        }
+        let models = || {
+            self.items
+                .iter()
+                .filter_map(|i| if let Item::Model(m) = i { Some(m) } else { None })
+                .filter(|m| !m.hidden && c.hits.contains(&m.id))
+        };
+        let mut stand: Vec<Mat> = models().map(|m| m.world).collect();
+        stand.push(std::array::from_fn(|i| [c.origin[0], c.origin[1], c.scale[0], c.scale[1], c.angle].get(i).copied().unwrap_or(0.0)));
+        if *c.stood.borrow() == stand {
+            return;
+        }
+        let k = self.stage.k;
+        let place = |m: &Mat, p: [f32; 3]| {
+            let [x, y, z]: [f32; 3] = std::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+            let [x, y] = way(x * k - c.origin[0], (self.stage.ch - y) * k - c.origin[1]);
+            [x, y, unit(z * k, c.scale[0].abs())]
+        };
+        let all = models().flat_map(|m| m.shell.iter().map(move |t| (m, t))).map(|(m, (corners, front))| {
+            let from = place(&m.world, corners[0]);
+            let tip = place(&m.world, std::array::from_fn(|i| corners[0][i] + front[i]));
+            (corners.map(|p| place(&m.world, p)), std::array::from_fn(|i| tip[i] - from[i]))
+        });
+        c.system.set_shell(Rc::new(Shell::new(all)));
+        *c.stood.borrow_mut() = stand;
+    }
+
+    /// A picture made small enough to look for its points: they, its width and its height.
+    fn spots(&self, picture: Tex) -> Option<(Vec<u8>, u32, u32)> {
+        let less = (512.0 / picture.w.max(picture.h) as f32).min(1.0);
+        let (w, h) = (((picture.w as f32 * less) as u32).max(1), ((picture.h as f32 * less) as u32).max(1));
+        let small = self.gpu.target_of(w, h, false).inspect_err(|e| log::warn!("particles cannot see their picture: {e:#}")).ok()?;
+        self.gpu.clear(small, [0.0; 4]);
+        self.gpu.draw(self.same, small, &[picture], Blend::Replace);
+        let mut rgba = vec![0; (w * h * 4) as usize];
+        self.gpu.read(small, &mut rgba);
+        self.gpu.forget_target(small);
+        Some((rgba, w, h))
+    }
+
     fn cloud(&self, c: &Cloud, time: f32, sprites: &mut Vec<Sprite>) {
         let gpu = &self.gpu;
         let (sin, cos) = c.angle.sin_cos();
@@ -1731,6 +1835,7 @@ impl Renderer {
         c.system.set_bounds([edge(0, f32::min), edge(1, f32::min), edge(0, f32::max), edge(1, f32::max)]);
         c.system.sprites(c.age(time), sprites);
         let canvas = [self.canvas.tex.w as f32, self.canvas.tex.h as f32];
+        let flat = self.is_flat();
         // Plain particles first; those that bend the picture see them.
         for bending in [false, true] {
             if !sprites.iter().any(|p| c.styles.get(p.picture).is_some_and(|l| l.refract.is_some() == bending)) {
@@ -1766,6 +1871,13 @@ impl Renderer {
                 gpu.set(program, "u_angle", &[along[1].atan2(along[0]) + c.angle]);
                 gpu.set(program, "u_uv", &p.v);
                 let [r, g, b, a] = p.color;
+                let [r, g, b] = match style.lit {
+                    Some(ambient) if flat => {
+                        let light = self.shine([origin[0] + x * cos - y * sin, origin[1] - (x * sin + y * cos)], ambient);
+                        [r * light[0], g * light[1], b * light[2]]
+                    }
+                    _ => [r, g, b],
+                };
                 let o = style.overbright;
                 gpu.set(program, "u_tint", &[r * o, g * o, b * o, a * style.keeps]);
                 gpu.draw(program, self.canvas, &textures, if style.additive { Blend::Additive } else { Blend::Alpha });
@@ -1909,7 +2021,10 @@ impl Renderer {
                         draw(&[picture, self.behind.tex], Blend::Replace);
                     }
                 }
-                Item::Cloud(c) if !c.hidden => self.cloud(c, time, &mut sprites),
+                Item::Cloud(c) if !c.hidden => {
+                    self.surround(c, time, &mut done);
+                    self.cloud(c, time, &mut sprites)
+                }
                 Item::Model(m) if !m.hidden => self.model(m, time, self.canvas, false),
                 _ => {}
             }
@@ -2698,9 +2813,9 @@ impl Stage {
     }
 
     /// An empty square its effects draw on (`"shape": "quad"`), as high as the scene.
-    fn quad(&mut self, object: &Value) -> Result<Option<Layer>> {
+    fn quad(&mut self, object: &Value, used: bool) -> Result<Option<Layer>> {
         let at = self.spot(object["id"].as_i64().unwrap_or(-1), object);
-        if !self.scripted && (!at.visible || world_transform(&self.scene, &at).is_none()) {
+        if !self.scripted && !used && (!at.visible || world_transform(&self.scene, &at).is_none()) {
             return Ok(None);
         }
         let size = match numbers(&object["size"])[..] {
@@ -2719,10 +2834,10 @@ impl Stage {
         Ok(Some(made))
     }
 
-    /// A text layer.
-    fn writing(&mut self, object: &Value) -> Result<Option<Layer>> {
+    /// A text layer. `used`: something else shows it, even when it is hidden.
+    fn writing(&mut self, object: &Value, used: bool) -> Result<Option<Layer>> {
         let at = self.spot(object["id"].as_i64().unwrap_or(-1), object);
-        if !self.scripted && (!at.visible || at.opacity <= 0.0 || world_transform(&self.scene, &at).is_none()) {
+        if !self.scripted && !used && (!at.visible || at.opacity <= 0.0 || world_transform(&self.scene, &at).is_none()) {
             return Ok(None);
         }
         let text = Writing::of(object);
@@ -2893,7 +3008,7 @@ impl Stage {
         } else if object["particle"].is_string() {
             self.cloud(id, &object, time).map(Item::Cloud)
         } else if !object["text"].is_null() {
-            self.writing(&object)?.map(Item::Layer)
+            self.writing(&object, false)?.map(Item::Layer)
         } else if let Some(made) = object["model"]["made"].as_i64() {
             let shapes = self.made.get(&made).cloned().context("its shapes are gone")?;
             self.solid(&object, &shapes, Some(made)).map(Item::Model)
@@ -2938,6 +3053,7 @@ impl Stage {
             hidden: world.is_none(),
             pieces,
             world: world.unwrap_or(model::IDENTITY),
+            shell: Vec::new(),
             reflected: object["reflected"].as_bool().unwrap_or(false),
             made,
             deep: made.is_some() && flat && object["perspective"] == true,
@@ -3056,6 +3172,10 @@ impl Stage {
             id,
             hidden: false,
             start,
+            source: depends_on(object, true).next(),
+            looked: Default::default(),
+            hits: depends_on(object, false).collect(),
+            stood: RefCell::default(),
             system,
             styles,
             origin: [0.0; 2],
@@ -3197,7 +3317,10 @@ void main() {
         .flat_map(|(o, e)| e["passes"].as_array().into_iter().flatten().map(move |p| (o, p)))
         .flat_map(|(o, p)| p["textures"].as_array().into_iter().flatten().map(move |t| (o, t)))
         .filter_map(|(o, t)| composite(t.as_str()?).filter(|id| o["id"].as_i64() != Some(*id)))
+        // And those that particles come out of.
+        .chain(depends(&root["objects"], true))
         .collect();
+    let struck: HashSet<i64> = depends(&root["objects"], false).collect();
     // In the order of the scene, which is the drawing order.
     let mut items: Vec<(usize, Item)> = Vec::new();
     let mut pictures = stage.scene.layers.clone().into_iter();
@@ -3208,9 +3331,9 @@ void main() {
         } else if object["particle"].is_string() {
             stage.cloud(object["id"].as_i64().unwrap_or(index as i64), object, 0.0).map(Item::Cloud)
         } else if object["shape"] == "quad" {
-            stage.quad(object)?.map(Item::Layer)
+            stage.quad(object, used.contains(&id))?.map(Item::Layer)
         } else if !object["text"].is_null() && (live || !crate::clock::is_clock(object)) {
-            stage.writing(object)?.map(Item::Layer)
+            stage.writing(object, used.contains(&id))?.map(Item::Layer)
         } else {
             None
         };
@@ -3230,7 +3353,10 @@ void main() {
                 continue;
             }
         };
-        let Some(model) = stage.solid(object, &meshes, None) else { continue };
+        let Some(mut model) = stage.solid(object, &meshes, None) else { continue };
+        if struck.contains(&model.id) {
+            model.shell = shell_of(&meshes);
+        }
         if camera.is_none() {
             gpu.add_depth(canvas)?;
             camera = Some(scene_camera(&root, &stage.loader.files, &stage.objects, &stage.scene, cw, ch));
@@ -3256,6 +3382,7 @@ void main() {
     let bg = stage.scene.background;
     let background = [bg[0], bg[1], bg[2], 1.0];
     let shake = Shake::of(&root["general"]);
+    let lamps = lights_of(&root["objects"], &stage.objects);
     let (animated, loop_period, skipped) = (
         stage.animated + stage.loader.films.count() + shake.is_some() as usize + moves(&root["general"]) as usize
             // The still picture of a scene is made elsewhere, without them.
@@ -3300,6 +3427,7 @@ void main() {
             bend,
             behind,
             camera,
+            lamps,
             reflection,
             bloom,
             colours,
@@ -3409,6 +3537,35 @@ pub fn flights(files: &Files, camera: &Value) -> usize {
     camera_path(files, camera).len()
 }
 
+/// What particle systems among `objects` depend on: layers they come out of, or anything else (models they hit).
+fn depends(objects: &Value, pictures: bool) -> impl Iterator<Item = i64> + '_ {
+    let systems = objects.as_array().into_iter().flatten().filter(|o| o["particle"].is_string());
+    systems.flat_map(move |o| depends_on(o, pictures))
+}
+
+fn depends_on(object: &Value, pictures: bool) -> impl Iterator<Item = i64> + '_ {
+    let all = object["dependencies"].as_array().into_iter().flatten();
+    all.filter(move |d| (d["type"] == "emitterimage") == pictures).filter_map(|d| d["id"].as_i64())
+}
+
+/// The triangles of a model and where they look.
+fn shell_of(meshes: &[model::Mesh]) -> Vec<([[f32; 3]; 3], [f32; 3])> {
+    let mut out = Vec::new();
+    for m in meshes {
+        let part = |i: u32, at: usize| -> [f32; 3] { std::array::from_fn(|k| m.vertices[i as usize * m.layout.stride + at + k]) };
+        for t in m.indices.as_chunks::<3>().0 {
+            let corners = [part(t[0], 0), part(t[1], 0), part(t[2], 0)];
+            let less = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|i| a[i] - b[i]);
+            let front = match m.layout.normal {
+                Some(at) => t.iter().map(|i| part(*i, at)).fold([0.0; 3], |s, n| [0, 1, 2].map(|i| s[i] + n[i])),
+                None => crate::swarm::cross(less(corners[1], corners[0]), less(corners[2], corners[0])),
+            };
+            out.push((corners, front));
+        }
+    }
+    out
+}
+
 /// The camera's recorded flights (`camera.paths`), or where it stands.
 fn camera_path(files: &Files, camera: &Value) -> Vec<Flight> {
     let look = |t: &Value, time: f32| Look {
@@ -3445,18 +3602,9 @@ fn perspective(general: &Value, w: f32, h: f32) -> Mat {
     upside_down(&model::perspective(number("fov", 50.0), w / h, number("nearz", 0.01), number("farz", 10000.0)))
 }
 
-/// The scene's camera: a flat one over the canvas when the scene is drawn in
-/// pixels, otherwise a perspective one from `camera`.
-fn scene_camera(root: &Value, files: &Files, objects: &HashMap<i64, Value>, scene: &ScenePkg, w: f32, h: f32) -> Camera {
-    let general = &root["general"];
-    let flat = scene.canvas_width > 0 && scene.canvas_height > 0;
-    let (proj, path) = if flat {
-        (upside_down(&model::ortho(0.0, w, 0.0, h, -10000.0, 10000.0)), None)
-    } else {
-        (perspective(general, w, h), Some(camera_path(files, &root["camera"])))
-    };
-    let lights = root["objects"]
-        .as_array()
+/// Position, then colour and radius, of the lights among `list`.
+fn lights_of(list: &Value, objects: &HashMap<i64, Value>) -> Vec<([f32; 3], [f32; 4])> {
+    list.as_array()
         .into_iter()
         .flatten()
         .filter(|o| o["light"].is_string())
@@ -3468,7 +3616,20 @@ fn scene_camera(root: &Value, files: &Files, objects: &HashMap<i64, Value>, scen
             Some(([m[12], m[13], m[14]], [r * k, g * k, b * k, radius]))
         })
         .take(MOST_LIGHTS)
-        .collect();
+        .collect()
+}
+
+/// The scene's camera: a flat one over the canvas when the scene is drawn in
+/// pixels, otherwise a perspective one from `camera`.
+fn scene_camera(root: &Value, files: &Files, objects: &HashMap<i64, Value>, scene: &ScenePkg, w: f32, h: f32) -> Camera {
+    let general = &root["general"];
+    let flat = scene.canvas_width > 0 && scene.canvas_height > 0;
+    let (proj, path) = if flat {
+        (upside_down(&model::ortho(0.0, w, 0.0, h, -10000.0, 10000.0)), None)
+    } else {
+        (perspective(general, w, h), Some(camera_path(files, &root["camera"])))
+    };
+    let lights = lights_of(&root["objects"], objects);
     Camera { proj, path, ambient: vec3(&general["ambientcolor"], [0.3; 3]), skylight: vec3(&general["skylightcolor"], [0.3; 3]), lights }
 }
 
@@ -4062,6 +4223,19 @@ fn takes_new_steps(files: &Files, file: &Value, depth: u32) -> bool {
         || def["children"].as_array().into_iter().flatten().any(|c| takes_new_steps(files, &c["name"], depth + 1))
 }
 
+/// Whether particles see each other, models, a picture or lamps, or come in portions, before `CALLS_VERSION` not done.
+fn looks_around(files: &Files, file: &Value, depth: u32) -> bool {
+    let Some(def) = file.as_str().filter(|_| depth < 4).and_then(|f| files.json(f)) else { return false };
+    let steps = def["operator"].as_array().into_iter().flatten().filter_map(|s| s["name"].as_str());
+    let emitter = &def["emitter"][0];
+    let lit = || files.json(def["material"].as_str()?).map(|m| m["passes"][0]["combos"]["LIGHTING"] == 1);
+    steps.into_iter().any(|n| n == "boids" || n.starts_with("collisionmodel"))
+        || emitter["name"] == "layerimage"
+        || emitter["flags"].as_i64().unwrap_or(0) & 4 != 0
+        || lit() == Some(true)
+        || def["children"].as_array().into_iter().flatten().any(|c| looks_around(files, &c["name"], depth + 1))
+}
+
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes,
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
@@ -4109,6 +4283,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 13] {
         swings,
         // Or more lights than were drawn before that version.
         crate::script::has_new_calls(&root)
+            || root["objects"].as_array().into_iter().flatten().any(|o| looks_around(&files, &o["particle"], 0))
             || root["objects"].as_array().into_iter().flatten().filter(|o| o["light"].is_string()).count() > 4,
     ]
 }
