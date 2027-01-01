@@ -200,7 +200,8 @@ impl Window {
     /// The names a rule may call its program by.
     fn names(&self, processes: &[Process]) -> Vec<String> {
         let app = plain(&self.app);
-        // As `org.kde.dolphin`.
+        // Plasma says `org.kde.dolphin.desktop`.
+        let app = app.strip_suffix(".desktop").unwrap_or(&app).to_owned();
         let last = app.rsplit('.').next().unwrap_or_default().to_owned();
         let own = processes.iter().filter(|p| p.pid == self.pid).flat_map(|p| p.names.iter().cloned());
         own.chain([app, last]).filter(|n| !n.is_empty()).collect()
@@ -406,6 +407,8 @@ fn change(now: Held, wanted: Wanted) -> Result<()> {
 pub fn watch(changed: impl Fn()) {
     let mut missing = false;
     let mut screens = Screens::default();
+    // What the plugin of Plasma was told of `[playback]`; the file may be changed by hand.
+    let mut told = None;
     // What a tray before this one, or an older version, left on the desktops.
     if let Err(e) = crate::plasma::set_paused(crate::playlist::paused()).and_then(|()| crate::plasma::set_rules(&actions())) {
         log::debug!("the rules for programs: {e:#}");
@@ -414,6 +417,14 @@ pub fn watch(changed: impl Fn()) {
         let mut wait = LOOK_EVERY;
         if let Ok(config) = Config::load(&Config::system_path()) {
             let rules = &config.programs;
+            let watches = rules.iter().any(|r| r.when != When::Running);
+            let says = Some((config.playback.told(config.pause_on_battery, watches), config.pause_on_lock));
+            if told != says {
+                match crate::plasma::set_playback() {
+                    Ok(()) => told = says,
+                    Err(e) => log::debug!("the plugin was not told: {e:#}"),
+                }
+            }
             let now = held().unwrap_or_default();
             // Without rules nothing is looked at.
             let wanted = if rules.is_empty() {
@@ -501,7 +512,7 @@ mod tests {
     #[test]
     fn a_rule_about_a_window_holds_on_its_screen() {
         let window = |pid, app: &str, focused, fullscreen| Window { pid, app: app.into(), focused, fullscreen, maximized: false };
-        let windows = Windows::from([(0, vec![window(7, "org.kde.konsole", true, false)]), (1, vec![window(8, "", false, true)])]);
+        let windows = Windows::from([(0, vec![window(7, "org.kde.konsole.desktop", true, false)]), (1, vec![window(8, "", false, true)])]);
         let processes = [runs(7, &["konsole"]), runs(8, &["mpv"])];
         let when = |program: &str, when, action| ProgramRule { when, action, ..rule(program) };
         let rules = [when("konsole", When::Focused, Action::Keep), when("mpv", When::Fullscreen, Action::Stop)];
@@ -514,6 +525,8 @@ mod tests {
         assert_eq!(decide(&[when("mpv", When::Focused, Action::Mute)], &processes, &windows, &[0, 1], false), Wanted::default());
         let by_app = decide(&[when("org.kde.konsole", When::Focused, Action::Mute)], &[], &windows, &[0, 1], false);
         assert_eq!(by_app.actions.keys().collect::<Vec<_>>(), [&0]);
+        let by_last = decide(&[when("Konsole", When::Focused, Action::Mute)], &[], &windows, &[0, 1], false);
+        assert_eq!(by_last.actions.keys().collect::<Vec<_>>(), [&0]);
     }
 
     #[test]

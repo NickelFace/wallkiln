@@ -289,7 +289,7 @@ fn draw_keys(ui: &mut egui::Ui, draft: &mut Draft, library: &[LibEntry], profile
                 });
             }
             let wrong = !key.keys.is_empty() && Chord::read(&key.keys).is_none();
-            let field = egui::TextEdit::singleline(&mut key.keys).hint_text("Ctrl+Alt+P").desired_width(110.0);
+            let field = egui::TextEdit::singleline(&mut key.keys).hint_text("Ctrl+Alt+…").desired_width(110.0);
             let field = field.text_color_opt(wrong.then_some(theme::FLAME));
             let field = ui.add(field);
             if wrong {
