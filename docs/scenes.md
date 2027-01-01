@@ -56,7 +56,7 @@ water caustics and cloud motion. Effects that remember the last picture work too
 mouse stirs in a live scene. Pictures with the shader `genericimage2` take colour, brightness and opacity from the layer only if their material has the
 combo `VERSION`. Without it the `Alpha` and `Brightness` of the material count, as in Wallpaper Engine (after 0.24.0). The older
 `genericimage` never asks the layer: its `Alpha` and `Bright` count (after 0.25.0). The `brightness` of a layer does something only when the scene is
-drawn in HDR, that is, when it has `hdr` and bloom and the wide glow is switched on in Settings. Wallpaper Engine forgets it otherwise, and since 0.25.0
+drawn in HDR, that is, when it has `hdr` and bloom and the wide glow is switched on in Settings. Wallpaper Engine forgets it otherwise, and since 0.26.0
 so do we. Shaders that an author wrote are compiled as they are. A layer whose shader cannot be compiled is shown without
 that effect.
 
