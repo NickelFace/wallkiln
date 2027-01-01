@@ -672,7 +672,7 @@ impl Moving {
     }
 
     fn vertices(&self, l: &Layer, time: f32, general: &Value) -> Vec<f32> {
-        self.puppet.vertices(&self.bones(l, time, general), l.own)
+        self.puppet.vertices(&self.bones(l, time, general), &self.puppet.looks(&self.plays, time), l.own)
     }
 }
 
@@ -685,12 +685,29 @@ struct Limbs {
     swaying: Swaying,
     /// Where they are, seen from the model, and at which time.
     now: Option<(f32, Vec<Mat>)>,
+    /// The meshes that have blend shapes as they are in the file, by their places there, and the weights they have now.
+    shaped: Vec<(usize, model::Mesh, Vec<f32>)>,
+    /// What a script makes of some of those in the next picture.
+    weighed: Vec<(usize, f32)>,
     /// How the points of the model were turned last, and whether that was for this picture.
     turned: Vec<Mat>,
     moved: bool,
 }
 
 impl Limbs {
+    /// The new vertices of the meshes whose blend shapes weigh otherwise at `time` than before.
+    fn bend(&mut self, time: f32) -> Vec<(usize, Vec<f32>)> {
+        let mut out = Vec::new();
+        for (shape, mesh, before) in &mut self.shaped {
+            let weights = self.skeleton.weights(&self.plays, &self.weighed, time, *shape);
+            if *before != weights {
+                out.push((*shape, self.skeleton.shapes[*shape].bend(mesh, &weights)));
+                *before = weights;
+            }
+        }
+        out
+    }
+
     /// Work out where the bones are at `time` on a model that stands at `world`; whether its points have to be turned anew.
     fn go(&mut self, time: f32, world: &Mat, general: &Value) -> bool {
         self.moved = false;
@@ -2009,6 +2026,24 @@ void main() {
     gl_FragColor = vec4(u_mode == 31 ? under.rgb + top * a : mix(under.rgb, mixed(clamp(under.rgb, 0.0, 1.0), top), a), under.a);
 }";
 
+/// Places a picture that is made of triangles on a flat canvas.
+fn warp() -> String {
+    format!("#version 130\nin vec3 a_Position, a_TexCoord; out vec2 v_uv; out float v_gone;\n{PLACE}void main() {{ v_uv = a_TexCoord.xy; v_gone = a_Position.z + a_TexCoord.z; gl_Position = vec4(place(a_Position.xy) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}")
+}
+
+/// The same in a 3D scene.
+const SPACE: &str = "#version 130\nin vec3 a_Position, a_TexCoord; out vec2 v_uv; out float v_gone; out vec3 v_at; uniform mat4 u_see, u_world;
+void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec4(a_Position, 1.0)).xyz; gl_Position = u_see * vec4(a_Position, 1.0); }";
+
+/// `PUT` or `MIX` for triangles. What bends along a path may fade at its end, and what bones move with them.
+fn fading(shader: &str) -> String {
+    shader.replacen("in vec2 v_uv;", "in vec2 v_uv; in float v_gone;", 1).replacen(
+        "texture2D(g_Texture0, v_uv) * u_tint;",
+        "texture2D(g_Texture0, v_uv) * u_tint; if (v_gone > 0.0) c.a *= 1.0 - v_gone;",
+        1,
+    )
+}
+
 /// `PUT` or `MIX` with the fog, which comes last, also over what was mixed with what is behind. Light that is only
 /// added gets it before.
 fn foggy(shader: &str) -> String {
@@ -2770,8 +2805,8 @@ impl Renderer {
             self.shades = Some(Shades {
                 far: gpu.program(far, "#version 130\nvoid main() {}")?,
                 cut: gpu.program(
-                    "#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; uniform mat4 u_see;\nvoid main() { v_uv = a_TexCoord; gl_Position = u_see * vec4(a_Position, 1.0); }",
-                    "#version 130\nuniform sampler2D u_picture; uniform float u_solid; in vec2 v_uv;\nvoid main() { if (texture2D(u_picture, v_uv).a * u_solid < 0.5) discard; }",
+                    "#version 130\nin vec3 a_Position, a_TexCoord; out vec2 v_uv; out float v_gone; uniform mat4 u_see;\nvoid main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; gl_Position = u_see * vec4(a_Position, 1.0); }",
+                    "#version 130\nuniform sampler2D u_picture; uniform float u_solid; in vec2 v_uv; in float v_gone;\nvoid main() { if (texture2D(u_picture, v_uv).a * u_solid * (1.0 - v_gone) < 0.5) discard; }",
                 )?,
                 map: None,
                 seen: None,
@@ -3000,7 +3035,12 @@ impl Renderer {
             let hooks: Vec<(i64, Option<Mat>)> = match &mut self.items[n] {
                 Item::Model(m) => {
                     let Some(limbs) = m.limbs.as_mut().filter(|_| !m.hidden) else { continue };
-                    if limbs.go(time, &m.world, &self.general) {
+                    let bent = limbs.bend(time);
+                    for p in &m.pieces {
+                        bent.iter().filter(|b| b.0 == p.shape).for_each(|b| self.gpu.refill(p.buf, &b.1));
+                    }
+                    if limbs.go(time, &m.world, &self.general) || !bent.is_empty() {
+                        limbs.moved = true;
                         self.gpu.turn(m.pieces.iter().filter_map(|p| p.skin), &limbs.turned);
                     }
                     let Some((list, (_, bones))) = fixed.get(&m.id).zip(limbs.now.as_ref()) else { continue };
@@ -3427,7 +3467,7 @@ impl Renderer {
     /// renderer cannot do itself (sounds, programs, storage) is returned.
     fn step(&mut self, input: &crate::script::Input) -> Vec<Change> {
         let Some(scripts) = &self.scripts else { return Vec::new() };
-        let mut bones = serde_json::Map::new();
+        let (mut bones, mut shapes) = (serde_json::Map::new(), serde_json::Map::new());
         if scripts.bones {
             let hung = self.stage.objects.values().filter(|o| !scripts.all_bones && crate::script::is_hung(o));
             let carry: HashSet<i64> = hung.filter_map(|o| o["parent"].as_i64()).collect();
@@ -3437,6 +3477,9 @@ impl Renderer {
                     Item::Model(Model { id, hidden: false, limbs: Some(l), .. }) => (id, &*l.skeleton, &l.plays),
                     _ => continue,
                 };
+                if scripts.shapes && !skeleton.shapes.is_empty() {
+                    shapes.insert(id.to_string(), serde_json::json!(skeleton.named_weights(plays, input.time)));
+                }
                 // Telling all of them takes longer than drawing them.
                 if !scripts.all_bones && !carry.contains(id) {
                     continue;
@@ -3447,7 +3490,7 @@ impl Renderer {
         if self.stage.live {
             self.pace = Some(input.time);
         }
-        let changes = scripts.frame_with(input, bones.into());
+        let changes = scripts.frame_with(input, bones.into(), shapes.into());
         self.change(changes, input.time)
     }
 
@@ -3489,6 +3532,7 @@ impl Renderer {
                             }
                             Order::Push(bone, by, turn) => l.swaying.push(*bone, *by, *turn),
                             Order::Still(bone) => l.swaying.still(*bone),
+                            Order::Weigh(weights) => l.weighed.clone_from(weights),
                         }
                     }
                     let layers = self.items.iter_mut().filter_map(|i| match i {
@@ -3502,6 +3546,7 @@ impl Renderer {
                             Order::Force(bones) => p.puppet.force(bones.clone()),
                             Order::Push(bone, by, turn) => p.swinging.get_mut().bones.push(*bone, [by[0], by[1]], turn[2]),
                             Order::Still(bone) => p.swinging.get_mut().bones.still(*bone),
+                            Order::Weigh(weights) => p.puppet.weigh(weights.clone()),
                         }
                     }
                 }
@@ -4151,8 +4196,8 @@ impl Stage {
         let data = self.loader.files.get(file).with_context(|| format!("missing {file}"));
         let made = data.and_then(|d| Puppet::read(&d)).and_then(|puppet| {
             let plays = Play::all(object);
-            let vertices = puppet.vertices(&puppet.bones(&plays, 0.0, None), (1.0, 1.0));
-            let mesh = self.gpu.mesh(&vertices, 7, &[(0, 3, 0), (1, 2, 3), (crate::fx::TURN, 2, 5)], &puppet.indices)?;
+            let vertices = puppet.vertices(&puppet.bones(&plays, 0.0, None), &puppet.looks(&plays, 0.0), (1.0, 1.0));
+            let mesh = self.gpu.mesh(&vertices, 8, &[(0, 3, 0), (1, 3, 3), (crate::fx::TURN, 2, 6)], &puppet.indices)?;
             Ok(Moving { puppet, plays, mesh, swinging: RefCell::default() })
         });
         match made {
@@ -4568,6 +4613,8 @@ impl Stage {
         let skeleton = file.and_then(|f| self.skeleton(f));
         let mut limbs = None;
         if let Some(skeleton) = skeleton {
+            let shaped = skeleton.shapes.iter().enumerate().filter(|(i, s)| !s.shapes.is_empty() && *i < meshes.len());
+            let shaped = shaped.map(|(i, _)| (i, meshes[i].clone(), Vec::new())).collect();
             match self.skins(&mut pieces, meshes, skeleton.bones.len()) {
                 Ok(()) => {
                     let plays = Play::all(object);
@@ -4580,6 +4627,8 @@ impl Stage {
                         forced: Vec::new(),
                         swaying: Swaying::default(),
                         now: None,
+                        shaped,
+                        weighed: Vec::new(),
                         turned: Vec::new(),
                         moved: false,
                     });
@@ -4830,18 +4879,8 @@ void main() {
         &format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; uniform vec2 u_uv;\n{PLACE}void main() {{ v_uv = a_TexCoord; gl_Position = vec4(place(a_TexCoord) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}"),
         MIX,
     )?;
-    let warp = format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; out float v_gone;\n{PLACE}void main() {{ v_uv = a_TexCoord; v_gone = a_Position.z; gl_Position = vec4(place(a_Position.xy) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}");
-    // What bends along a path may fade at its end.
-    let fading = |s: &str| {
-        s.replacen("in vec2 v_uv;", "in vec2 v_uv; in float v_gone;", 1).replacen(
-            "texture2D(g_Texture0, v_uv) * u_tint;",
-            "texture2D(g_Texture0, v_uv) * u_tint; if (v_gone > 0.0) c.a *= 1.0 - v_gone;",
-            1,
-        )
-    };
-    let space = "#version 130\nin vec3 a_Position, a_TexCoord; out vec2 v_uv; out float v_gone; out vec3 v_at; uniform mat4 u_see, u_world;
-void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec4(a_Position, 1.0)).xyz; gl_Position = u_see * vec4(a_Position, 1.0); }";
-    let spaced = [gpu.program(space, &foggy(&fading(PUT)))?, gpu.program(space, &foggy(&fading(MIX)))?];
+    let warp = warp();
+    let spaced = [gpu.program(SPACE, &foggy(&fading(PUT)))?, gpu.program(SPACE, &foggy(&fading(MIX)))?];
     let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(|[u, v]| [u, v, 0.0, u, v]);
     let square = gpu.mesh(corners.as_flattened(), 5, &[(0, 3, 0), (1, 2, 3)], &[0, 1, 2, 2, 1, 3])?;
     let warped = [gpu.program(&warp, &fading(PUT))?, gpu.program(&warp, &fading(MIX))?];

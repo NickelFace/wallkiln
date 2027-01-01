@@ -19,6 +19,17 @@ struct Point {
     uv: [f32; 2],
     /// Up to four bones with how much each one pulls.
     pulls: [(usize, f32); 4],
+    /// Its place in the blend shapes, from 1; 0 when none moves it.
+    morph: usize,
+}
+
+/// What animations and scripts change of a puppet besides its bones.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Looks {
+    /// Of every bone, when some are not opaque.
+    opacities: Option<Vec<f32>>,
+    /// Of every blend shape.
+    weights: Vec<f32>,
 }
 
 pub struct Puppet {
@@ -27,6 +38,8 @@ pub struct Puppet {
     pub indices: Vec<u32>,
     /// Where a script puts bones in the next picture, seen from their parents.
     forced: Vec<(usize, Mat)>,
+    /// The weights of blend shapes in it.
+    weighed: Vec<(usize, f32)>,
 }
 
 impl Puppet {
@@ -37,19 +50,35 @@ impl Puppet {
         let skeleton = Skeleton::read(data)?.context("a puppet without a skeleton")?;
         let points = mesh.vertices.chunks_exact(mesh.layout.stride).map(|v| {
             let pulls = std::array::from_fn(|i| (v[pull + i].to_bits() as usize, v[pull + 4 + i]));
-            Point { at: [v[0], v[1]], uv: [v[uv], v[uv + 1]], pulls }
+            let morph = mesh.layout.morph.map_or(0, |at| v[at].max(0.0) as usize);
+            Point { at: [v[0], v[1]], uv: [v[uv], v[uv + 1]], pulls, morph }
         });
         let points: Vec<_> = points.collect();
         if points.iter().flat_map(|p| p.pulls).any(|(bone, weight)| bone >= skeleton.bones.len() && weight != 0.0) {
             bail!("the triangles follow bones that are not there");
         }
-        Ok(Puppet { skeleton, points, indices: mesh.indices.clone(), forced: Vec::new() })
+        Ok(Puppet { skeleton, points, indices: mesh.indices.clone(), forced: Vec::new(), weighed: Vec::new() })
     }
 
     /// Take a bone's place from a script, if there is such a bone.
     pub fn force(&mut self, forced: Vec<(usize, Mat)>) {
         self.forced = forced;
         self.forced.retain(|(bone, m)| *bone < self.skeleton.bones.len() && m.iter().all(|v| v.is_finite()));
+    }
+
+    /// Take the weights of blend shapes from a script.
+    pub fn weigh(&mut self, weighed: Vec<(usize, f32)>) {
+        self.weighed = weighed;
+        self.weighed.retain(|w| w.1.is_finite());
+    }
+
+    /// What else changes at `time`.
+    pub fn looks(&self, plays: &[Play], time: f32) -> Looks {
+        if !self.skeleton.changes_looks() && self.weighed.is_empty() {
+            return Looks::default();
+        }
+        let weights = self.skeleton.weights(plays, &self.weighed, time, 0);
+        Looks { opacities: self.skeleton.opacities(plays, time), weights }
     }
 
     pub fn swings(&self) -> bool {
@@ -76,12 +105,22 @@ impl Puppet {
         }
     }
 
-    /// The points as `x y z u v` and how they are turned, the position in parts of a picture of this size,
+    /// The points as `x y z u v`, how clear they are and how they are turned, the position in parts of a picture of this size,
     /// from its top left. The turn is where the way to the right leads, less that way itself. `bones` is what `bones` gave.
-    pub fn vertices(&self, bones: &[Mat], size: (f32, f32)) -> Vec<f32> {
+    pub fn vertices(&self, bones: &[Mat], looks: &Looks, size: (f32, f32)) -> Vec<f32> {
         let bones: Vec<Mat> = bones.iter().zip(&self.skeleton.bones).map(|(w, b)| model::mul(w, &b.unbind)).collect();
-        let mut out = Vec::with_capacity(self.points.len() * 7);
-        for Point { at: [x, y], uv, pulls } in &self.points {
+        let mut out = Vec::with_capacity(self.points.len() * 8);
+        let shapes = self.skeleton.shapes.first();
+        for Point { at: [x, y], uv, pulls, morph } in &self.points {
+            let (way, mut opacity) = match morph {
+                0 => ([0.0; 3], 1.0),
+                n => shapes.map_or(([0.0; 3], 1.0), |s| s.at(n - 1, &looks.weights)),
+            };
+            let (x, y) = (x + way[0], y + way[1]);
+            if let Some(all) = &looks.opacities {
+                let sum: f32 = pulls.iter().filter_map(|(bone, weight)| Some(all.get(*bone)? * weight)).sum();
+                opacity *= sum.clamp(0.0, 1.0);
+            }
             let (mut to, mut right) = ([0.0; 2], [0.0; 2]);
             for (bone, weight) in pulls.iter().filter(|p| p.1 != 0.0) {
                 let m = &bones[*bone];
@@ -90,7 +129,7 @@ impl Puppet {
                 right[0] += m[0] * weight;
                 right[1] += m[1] * weight;
             }
-            out.extend([to[0] / size.0 + 0.5, 0.5 - to[1] / size.1, 0.0, uv[0], uv[1], right[0] - 1.0, right[1]]);
+            out.extend([to[0] / size.0 + 0.5, 0.5 - to[1] / size.1, 0.0, uv[0], uv[1], 1.0 - opacity, right[0] - 1.0, right[1]]);
         }
         out
     }
@@ -167,9 +206,9 @@ pub(crate) mod tests {
 
     /// Where the top right corner is, in points of the square from its middle.
     fn corner(p: &Puppet, plays: &[Play], time: f32) -> [f32; 2] {
-        let v = p.vertices(&p.bones(plays, time, None), (100.0, 100.0));
+        let v = p.vertices(&p.bones(plays, time, None), &p.looks(plays, time), (100.0, 100.0));
         assert_eq!((v[0], v[1]), (0.0, 0.0), "the left half stays");
-        [(v[7] - 0.5) * 100.0, (0.5 - v[8]) * 100.0].map(|v| (v * 100.0).round() / 100.0)
+        [(v[8] - 0.5) * 100.0, (0.5 - v[9]) * 100.0].map(|v| (v * 100.0).round() / 100.0)
     }
 
     #[test]
@@ -233,8 +272,8 @@ pub(crate) mod tests {
         assert_eq!(corner(&p, &[], 0.0), [50.0, 50.0]);
         // A quarter to the left: what led to the right leads up.
         p.force(vec![(1, model::rotate(0.0, 0.0, std::f32::consts::FRAC_PI_2))]);
-        let v = p.vertices(&p.bones(&[], 0.0, None), (100.0, 100.0));
-        assert_eq!(v[5..7], [0.0, 0.0]);
-        assert!((v[12] + 1.0).abs() < 1e-5 && (v[13] - 1.0).abs() < 1e-5);
+        let v = p.vertices(&p.bones(&[], 0.0, None), &Looks::default(), (100.0, 100.0));
+        assert_eq!(v[5..8], [0.0, 0.0, 0.0]);
+        assert!((v[14] + 1.0).abs() < 1e-5 && (v[15] - 1.0).abs() < 1e-5);
     }
 }
