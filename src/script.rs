@@ -55,7 +55,7 @@ pub enum Change {
     /// The video a layer shows is told where to be and how to play.
     Film(i64, crate::film::Order),
     /// What scripts do with the bones of a layer.
-    Bones(i64, crate::puppet::Order),
+    Bones(i64, crate::skeleton::Order),
     /// A particle system is told to play, pause, stop, or emit that many at once.
     Particles(i64, crate::particles::Order),
     /// Open what the user chose for a setting of kind `usershortcut`.
@@ -102,8 +102,10 @@ pub struct Scripts {
     deadline: Rc<Cell<Instant>>,
     /// Some script asked for the sound spectrum.
     pub listens: bool,
-    /// Some script asks for bones or their animations.
+    /// Some script asks where bones are.
     pub bones: bool,
+    /// Of any layer, and not only of those that others are fixed to.
+    pub all_bones: bool,
 }
 
 /// Whether any value in `v` has a script.
@@ -146,7 +148,18 @@ impl Scripts {
             Ok((Persistent::save(&ctx, frame), text))
         })?;
         let listens = ["objects", "general"].iter().any(|k| host[*k].to_string().contains("registerAudioBuffers"));
-        Ok((Scripts { frame: Some(frame), context, _runtime: runtime, deadline, listens, bones: moves_bones(host) }, changes(&text)))
+        Ok((
+            Scripts {
+                frame: Some(frame),
+                context,
+                _runtime: runtime,
+                deadline,
+                listens,
+                bones: sees_bones(host),
+                all_bones: asks(host, &["Bone", "ttachment"]),
+            },
+            changes(&text),
+        ))
     }
 
     /// Run what is due for one picture.
@@ -267,7 +280,7 @@ fn change(c: &Value) -> Option<Change> {
             crate::film::Order { to: c[2].as_f64(), rate: c[3].as_f64()?, playing: c[4].as_bool()?, looped: c[5].as_bool()? },
         ),
         "bones" => {
-            use crate::puppet::{Order, Play};
+            use crate::skeleton::{Order, Play};
             let bone = || c[3].as_u64().map(|n| n as usize);
             let matrix = |v: &Value| Some((v[0].as_u64()? as usize, <[f32; 16]>::try_from(floats(&v[1])).ok()?));
             Change::Bones(
@@ -275,7 +288,7 @@ fn change(c: &Value) -> Option<Change> {
                 match c[2].as_str()? {
                     "plays" => Order::Plays(Play::all(&json!({"animationlayers": c[3]}))),
                     "force" => Order::Force(c[3].as_array()?.iter().filter_map(matrix).collect()),
-                    "push" => Order::Push(bone(), <[f32; 2]>::try_from(floats(&c[4])).ok()?, c[5].as_f64()? as f32),
+                    "push" => Order::Push(bone(), <[f32; 3]>::try_from(floats(&c[4])).ok()?, <[f32; 3]>::try_from(floats(&c[5])).ok()?),
                     _ => Order::Still(bone()),
                 },
             )
@@ -419,10 +432,6 @@ pub fn changes_scene(root: &Value) -> bool {
 const INPUT: &[&str] = &["cursorWorldPosition", "cursorScreenPosition", "cursorLeftDown"];
 /// Methods Wallpaper Engine has and the prelude does not.
 const METHODS: &[&str] = &[
-    "getAttachmentMatrix",
-    "getAttachmentOrigin",
-    "getAttachmentAngles",
-    "getAttachmentIndex",
     "getBlendShapeIndex",
     "getBlendShapeWeight",
     "setBlendShapeWeight",
@@ -561,20 +570,39 @@ pub fn changes_materials(root: &Value) -> bool {
     })
 }
 
-/// Whether scripts ask for bones or their animations.
+/// Whether scripts ask for bones or their animations, or sit on those, or layers that scripts may look at are fixed to bones.
 pub fn moves_bones(root: &Value) -> bool {
+    let objects = || root["objects"].as_array().into_iter().flatten();
+    asks(root, &["Bone", "AnimationLayer", "playSingleAnimation", "animationEvent", "ttachment"])
+        || objects().any(|o| has_scripts(&o["animationlayers"]) || has_animations(&o["animationlayers"]))
+        || objects().any(is_hung) && has_scripts(&root["objects"])
+}
+
+/// Whether scripts ask where bones are in every picture, or layers are fixed to some.
+pub fn sees_bones(root: &Value) -> bool {
+    asks(root, &["Bone", "ttachment"]) || root["objects"].as_array().into_iter().flatten().any(is_hung)
+}
+
+/// Whether an object is fixed to a bone of its parent.
+pub fn is_hung(object: &Value) -> bool {
+    let hook = crate::we::plain(&object["attachment"]);
+    !hook.is_null() && hook != "" && !object["parent"].is_null()
+}
+
+/// Whether one of these words is in the scripts of a scene.
+fn asks(root: &Value, words: &[&str]) -> bool {
     let mut scripts = Vec::new();
     for part in ["objects", "general"] {
         crate::support::find_scripts(&root[part], &mut scripts);
     }
     scripts.iter().any(|s| {
         let code = without_comments(s);
-        code.contains("Bone") || code.contains("AnimationLayer") || code.contains("playSingleAnimation")
+        words.iter().any(|w| code.contains(w))
     })
 }
 
 pub fn has_new_calls(root: &Value) -> bool {
-    if moves_bones(root) {
+    if asks(root, &["Bone", "AnimationLayer", "playSingleAnimation"]) {
         return true;
     }
     let mut scripts = Vec::new();
@@ -1092,7 +1120,7 @@ mod tests {
 
     #[test]
     fn scripts_reach_bones_and_their_animations() {
-        use crate::puppet::{Order, Play};
+        use crate::skeleton::{Order, Play};
         let script = "let a; export function init() { a = thisLayer.getAnimationLayer('Idle'); thisLayer.playSingleAnimation('Jump', {blend: 0.5}); }
             export function update() {
                 if (engine.runtime === 1) { a.rate = 2; a.setFrame(3); }
@@ -1120,9 +1148,64 @@ mod tests {
         let out = s.frame_with(&Input { dt: 1.0, ..at(2.0) }, json!({"1": [still(0.0), still(20.0)]}));
         let text = Change::Layer(1, "text".into(), json!("1 3 2 1 0 120 0 0"));
         let force = Change::Bones(1, Order::Force(vec![(1, crate::model::translate(1.0, 2.0, 0.0))]));
-        assert_eq!(out, vec![text, Change::Bones(1, Order::Push(Some(1), [3.0, 4.0], std::f32::consts::PI)), force]);
+        assert_eq!(out, vec![text, Change::Bones(1, Order::Push(Some(1), [3.0, 4.0, 0.0], [0.0, 0.0, std::f32::consts::PI])), force]);
         // What was set counts for one picture.
         assert_eq!(s.frame(&at(2.5)), vec![Change::Bones(1, Order::Force(Vec::new()))]);
+    }
+
+    #[test]
+    fn animated_angles_are_in_radians() {
+        let turn = json!({"value": "0 0 3.1415927", "animation": {"relative": true, "c0": [{"frame": 0, "value": 0}], "c1": [{"frame": 0, "value": 2.5}],
+            "c2": [{"frame": 0, "value": -1}], "options": {"fps": 1, "length": 1, "mode": "loop"}}});
+        let (s, _) = Scripts::start(&host(json!([{"id": 1, "angles": turn}]))).unwrap();
+        let out = s.frame(&at(0.5));
+        let Some(Change::Layer(1, _, v)) = out.iter().find(|c| matches!(c, Change::Layer(1, k, _) if k == "angles")) else {
+            panic!("{out:?}")
+        };
+        let now: Vec<f64> = v.as_array().unwrap().iter().map(|v| (v.as_f64().unwrap() * 1e3).round() / 1e3).collect();
+        assert_eq!(now, [0.0, 2.5, 2.142]);
+    }
+
+    #[test]
+    fn scripts_reach_models_and_places_on_their_bones() {
+        let at_hand = "let w; export function init() { w = thisScene.getLayer('sword'); }
+            export function animationEvent(e) { w.text = [w.text ?? '', e.name, e.frame].join(' '); }
+            export function update() {
+                if (engine.runtime !== 2) return;
+                const o = thisLayer.getAttachmentOrigin('hand'), a = thisLayer.getAttachmentAngles(0);
+                shared.fades = thisLayer.getAnimationLayer(0).getAnimation('blink').name;
+                shared.seen = [shared.fades, thisLayer.getAttachmentIndex('hand'), thisLayer.getAttachmentIndex('tail'), o.x, o.y, o.z, a.z,
+                    w.getTransformMatrix().translation().x].map((v) => v === 'blink' ? v : Math.round(v * 100) / 100).join(' ');
+                w.alpha = 0.5; w.text = shared.seen;
+                w.setParent(thisLayer, 'hand', true);
+                w.setParent(thisLayer, false);
+            }";
+        let plays = json!([{"animation": 7, "name": "Walk", "rate": {"script": "export function update(v) { return engine.runtime > 2 ? 3 : v; }", "value": 1.0},
+            "blend": {"value": 1.0, "animation": {"c0": [{"frame": 0, "value": 0.25}], "options": {"fps": 1, "length": 1, "mode": "loop", "name": "blink"}}}}]);
+        let mut host = host(json!([
+            {"id": 1, "model": "models/man.mdl", "origin": "100 0 0", "scale": "2 2 2", "animationlayers": plays,
+                "visible": {"script": at_hand, "value": true}},
+            {"id": 2, "name": "sword", "text": "", "parent": 1, "attachment": "hand", "origin": "1 0 0", "angles": "0 0 0"}
+        ]));
+        let still = |x: f32| crate::model::translate(x, 0.0, 0.0);
+        let turned = crate::model::rotate(0.0, 0.0, std::f32::consts::FRAC_PI_2);
+        host["puppets"] = json!({"models/man.mdl": {"bones": [["", -1, still(0.0)], ["arm", 0, still(10.0)]],
+            "hooks": [["hand", 1, turned]], "animations": [
+            {"id": 7, "name": "Walk", "mode": "loop", "fps": 10.0, "frames": 20, "events": [{"frame": 5.0, "name": "step"}]}]}});
+        assert!(moves_bones(&host) && sees_bones(&host));
+        let (s, _) = Scripts::start(&host).unwrap();
+        let out = s.frame_with(&at(1.0), json!({"1": [still(0.0), still(10.0)]}));
+        assert!(out.contains(&Change::Layer(2, "text".into(), json!(" step 5"))), "{out:?}");
+        let out = s.frame_with(&at(2.0), json!({"1": [still(0.0), still(20.0)]}));
+        assert!(out.contains(&Change::Layer(2, "text".into(), json!("blink 0 -1 140 0 0 90 140"))), "{out:?}");
+        let hung: Vec<_> = out.iter().filter(|c| matches!(c, Change::Layer(2, k, _) if k == "attachment" || k == "parent")).collect();
+        assert_eq!(hung.last(), Some(&&Change::Layer(2, "parent".into(), json!(1))), "{out:?}");
+        assert!(hung.contains(&&Change::Layer(2, "attachment".into(), json!(""))), "{out:?}");
+        // A script of the animation itself, which finds what moves its values by name.
+        let plays = |out: &[Change]| {
+            out.iter().any(|c| matches!(c, Change::Bones(1, crate::skeleton::Order::Plays(p)) if p[0].rate == 3.0 && p[0].blend == 0.25))
+        };
+        assert!(!plays(&out) && plays(&s.frame_with(&at(3.0), json!({}))));
     }
 
     #[test]

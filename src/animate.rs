@@ -7,16 +7,18 @@
 //! GPU; afterwards a weak PC only has to play a video.
 
 use crate::compose::{package_path, transform, world_transform};
-use crate::fx::{Blend, Depth, Gpu, MeshBuf, Target, Tex};
+use crate::fx::{Blend, Depth, Gpu, MeshBuf, Skin, Target, Tex};
 use crate::grade::Grade;
 use crate::light::{self, Lamp, FOGS};
 use crate::model::{self, Mat};
 use crate::particles::{Facing, Spawn, Sprite, System};
 use crate::path::{Bend, Lie, Path as Curve};
 use crate::pkg::{Node, PkgLayer, ScenePkg};
-use crate::puppet::{Play, Puppet};
+use crate::puppet::Puppet;
 use crate::script::{Change, Scripts, Shot};
+use crate::skeleton::{self, Play, Skeleton};
 use crate::swarm::{Shell, Spots};
+use crate::sway::Swaying;
 use crate::swing::{Air, Swinging};
 use crate::tex;
 use crate::text;
@@ -92,10 +94,17 @@ const THROWS_VERSION: u32 = 30;
 /// Before this version scripts had no `clamp`, `fract`, `mod` and other methods of vectors, no end of an animation,
 /// heard no general settings, and `conditions` of the buffers of an effect were not minded.
 const SCRIPT_CALLS_VERSION: u32 = 31;
+/// Before this version 3D models stood as they were bound to their bones, nothing was fixed to a bone, limbs did not reach
+/// for their goals, scripts on animations of bones did not run, and pictures with blend shapes were not bent at all.
+const BONES_VERSION: u32 = 32;
 /// Before this version materials knew two ways of blending, solid pictures were as opaque as their picture, see-through
 /// things of 3D scenes were never sorted, flat scenes saw models as wide as 3D scenes do, pictures had no depth there,
 /// more than 32 lamps went dark, nothing got soft near other things and fur had one shell. 31 and 32 went to other changes.
 const MATERIALS_VERSION: u32 = 33;
+/// The places on bones that layers are fixed to are nodes of their own, numbered from here.
+const HOOKS: i64 = i64::MIN / 2;
+/// So many parents above each other at most.
+const DEEPEST: usize = 32;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -617,6 +626,8 @@ struct Layer {
     angle: f32,
     tint: [f32; 4],
     look: Meets,
+    /// Shows what is behind it: its shader asks for no colour and no opacity of the layer.
+    clear: bool,
     /// Drawn with depth in a flat scene (`perspective`).
     deep: bool,
     /// How far the layer moves with the mouse (`parallaxDepth`).
@@ -650,6 +661,8 @@ struct Moving {
 /// What swinging bones remember, and how the layer they are on has moved.
 #[derive(Default)]
 struct Hanging {
+    /// Where the bones are, and at which time.
+    now: Option<(f32, Vec<Mat>)>,
     bones: Swinging,
     center: Option<[f32; 2]>,
     /// In points of the picture.
@@ -664,19 +677,73 @@ impl Layer {
 }
 
 impl Moving {
-    fn vertices(&self, l: &Layer, time: f32, general: &Value) -> Vec<f32> {
-        if !self.puppet.swings() {
-            return self.puppet.vertices(&self.plays, time, l.own, None);
-        }
+    /// Where its bones are, seen from the middle of the picture in its own points.
+    fn bones(&self, l: &Layer, time: f32, general: &Value) -> Vec<Mat> {
         let mut hanging = self.swinging.borrow_mut();
         let hanging = &mut *hanging;
-        let before = hanging.center.replace(l.center).unwrap_or(l.center);
-        let (dx, dy) = (l.center[0] - before[0], l.center[1] - before[1]);
-        let (sin, cos) = l.angle.sin_cos();
-        let points = |v: f32, own: f32, shown: f32| if shown.abs() < 1e-3 { 0.0 } else { v * own / shown };
-        hanging.way[0] += points(dx * cos - dy * sin, l.own.0, l.size[0]);
-        hanging.way[1] -= points(dx * sin + dy * cos, l.own.1, l.size[1]);
-        self.puppet.vertices(&self.plays, time, l.own, Some((&mut hanging.bones, hanging.way, &Air::of(general))))
+        if let Some((_, bones)) = hanging.now.as_ref().filter(|n| n.0 == time) {
+            return bones.clone();
+        }
+        let bones = if self.puppet.swings() {
+            let before = hanging.center.replace(l.center).unwrap_or(l.center);
+            let (dx, dy) = (l.center[0] - before[0], l.center[1] - before[1]);
+            let (sin, cos) = l.angle.sin_cos();
+            let points = |v: f32, own: f32, shown: f32| if shown.abs() < 1e-3 { 0.0 } else { v * own / shown };
+            hanging.way[0] += points(dx * cos - dy * sin, l.own.0, l.size[0]);
+            hanging.way[1] -= points(dx * sin + dy * cos, l.own.1, l.size[1]);
+            self.puppet.bones(&self.plays, time, Some((&mut hanging.bones, hanging.way, &Air::of(general))))
+        } else {
+            self.puppet.bones(&self.plays, time, None)
+        };
+        hanging.now = Some((time, bones.clone()));
+        bones
+    }
+
+    fn vertices(&self, l: &Layer, time: f32, general: &Value) -> Vec<f32> {
+        self.puppet.vertices(&self.bones(l, time, general), l.own)
+    }
+}
+
+/// The bones of a 3D model.
+struct Limbs {
+    skeleton: Rc<Skeleton>,
+    plays: Vec<Play>,
+    /// Where a script puts bones in the next picture, seen from their parents.
+    forced: Vec<(usize, Mat)>,
+    swaying: Swaying,
+    /// Where they are, seen from the model, and at which time.
+    now: Option<(f32, Vec<Mat>)>,
+    /// How the points of the model were turned last, and whether that was for this picture.
+    turned: Vec<Mat>,
+    moved: bool,
+}
+
+impl Limbs {
+    /// Work out where the bones are at `time` on a model that stands at `world`; whether its points have to be turned anew.
+    fn go(&mut self, time: f32, world: &Mat, general: &Value) -> bool {
+        self.moved = false;
+        if self.now.as_ref().is_some_and(|n| n.0 == time) {
+            return false;
+        }
+        let (skeleton, plays, forced) = (&self.skeleton, &self.plays, &self.forced);
+        let parents = skeleton.parents();
+        let own = |t: f32| {
+            let mut own = skeleton.posed(plays, t);
+            forced.iter().for_each(|(bone, m)| own[*bone] = *m);
+            own
+        };
+        let bones = if skeleton.sways.iter().any(Option::is_some) {
+            let strength = numbers(&general["gravitystrength"]).first().copied().unwrap_or(1.0);
+            let gravity = vec3(&general["gravitydirection"], [0.0, -1.0, 0.0]).map(|v| v * strength);
+            self.swaying.at(time, world, gravity, &parents, &skeleton.sways, own)
+        } else {
+            skeleton::whole(&parents, &own(time))
+        };
+        let turned: Vec<Mat> = bones.iter().zip(&skeleton.bones).map(|(w, b)| model::mul(w, &b.unbind)).collect();
+        self.moved = turned != self.turned;
+        self.turned = turned;
+        self.now = Some((time, bones));
+        self.moved
     }
 }
 
@@ -950,6 +1017,8 @@ struct Refract {
 /// One mesh of a 3D model with its material.
 struct Piece {
     buf: MeshBuf,
+    /// Its points go with the bones of the model.
+    skin: Option<Skin>,
     /// Which shape of its model it is.
     shape: usize,
     pass: Pass,
@@ -1004,6 +1073,7 @@ struct Model {
     made: Option<i64>,
     /// In a flat scene: drawn with depth (`perspective`), the scene itself being at 0.
     deep: bool,
+    limbs: Option<Limbs>,
 }
 
 /// What draws particles in a 3D scene.
@@ -1647,7 +1717,7 @@ impl Loader {
         let holes = holes || !solid;
         let casts = if solid { def["castshadow"] != false } else { def["castshadowalphatocoverage"] == true };
         let ball = ball_around(&mesh.vertices, l.stride);
-        Ok(Piece { buf, shape, pass, textures, reflection, far, layers, blend, depth, shells, casts, holes, ball })
+        Ok(Piece { buf, skin: None, shape, pass, textures, reflection, far, layers, blend, depth, shells, casts, holes, ball })
     }
 
     fn effect(&mut self, object: &Value, index: usize, own: i64, w: u32, h: u32) -> Result<Effect> {
@@ -2158,6 +2228,8 @@ struct Renderer {
     pointer_last: std::cell::Cell<[f32; 2]>,
     /// A live scene has seen the mouse.
     has_pointer: std::cell::Cell<bool>,
+    /// The clock of the scripts of a live scene.
+    pace: Option<f32>,
     parallax: Option<Parallax>,
     shake: Option<Shake>,
     /// Seconds after which the shake starts over.
@@ -2878,7 +2950,7 @@ impl Renderer {
         gpu.draw(program, shine.out, &inputs, Blend::Replace);
         if let Some(p) = &l.puppet {
             // Over the picture at rest, so that the edges of the triangles have something beside them.
-            gpu.refill(p.mesh, &p.vertices(l, time, &self.general));
+            gpu.refill(p.mesh, &p.vertices(l, self.bones_at(time), &self.general));
             gpu.set(program, "g_AltModelMatrix", &by_parts(&world, l.own));
             gpu.draw_mesh(program, shine.out, &inputs, Blend::Replace, p.mesh, Depth::NONE);
         }
@@ -3036,10 +3108,11 @@ impl Renderer {
                 .chain(self.models().filter(casts).map(|m| m.world))
                 .chain(pictures.iter().flat_map(|(l, place)| [*place, [l.tint[3]; 16]]))
                 .collect();
-            if *s.drawn.borrow() != now || self.models().any(|m| m.made.is_some()) || pictures.iter().any(|(l, _)| moving(l)) {
+            let bent = |m: &Model| m.made.is_some() || m.limbs.as_ref().is_some_and(|l| l.moved);
+            if *s.drawn.borrow() != now || self.models().any(bent) || pictures.iter().any(|(l, _)| moving(l)) {
                 for (l, _) in &pictures {
                     if let Some(p) = &l.puppet {
-                        gpu.refill(p.mesh, &p.vertices(l, time, &self.general));
+                        gpu.refill(p.mesh, &p.vertices(l, self.bones_at(time), &self.general));
                     }
                 }
                 gpu.clear_depth(map);
@@ -3222,7 +3295,102 @@ impl Renderer {
         solid.chain(clear.into_iter().map(|c| c.0)).collect()
     }
 
-    fn frame(&self, time: f32) {
+    /// Move the bones, and with them the layers that are fixed to them.
+    fn go_with_bones(&mut self, time: f32) {
+        let objects = &self.stage.objects;
+        let mut fixed: HashMap<i64, Vec<(i64, Value)>> = HashMap::new();
+        for (id, o) in objects {
+            let hook = plain(&o["attachment"]);
+            if let Some(parent) = o["parent"].as_i64().filter(|_| !hook.is_null() && hook != "") {
+                fixed.entry(parent).or_default().push((*id, hook.clone()));
+            }
+        }
+        // First those that others with bones may be fixed to.
+        let above = |id: i64| {
+            let parent = |id: &i64| objects.get(id)?["parent"].as_i64();
+            std::iter::successors(Some(id), parent).take(DEEPEST).count()
+        };
+        let mut order: Vec<(usize, usize)> = (self.items.iter().enumerate())
+            .filter(|(_, i)| match i {
+                Item::Model(m) => m.limbs.is_some(),
+                Item::Layer(l) => l.puppet.is_some() && fixed.contains_key(&l.id),
+                Item::Cloud(_) => false,
+            })
+            .map(|(n, i)| (if fixed.is_empty() { 0 } else { above(i.id()) }, n))
+            .collect();
+        order.sort_unstable();
+        let mut moved = HashSet::new();
+        for (_, n) in order {
+            // It may itself have gone along with a bone.
+            if goes_with(&self.stage.objects, self.items[n].id(), &moved) {
+                self.stage.arrange(&mut self.items[n]);
+            }
+            let hooks: Vec<(i64, Option<Mat>)> = match &mut self.items[n] {
+                Item::Model(m) => {
+                    let Some(limbs) = m.limbs.as_mut().filter(|_| !m.hidden) else { continue };
+                    if limbs.go(time, &m.world, &self.general) {
+                        self.gpu.turn(m.pieces.iter().filter_map(|p| p.skin), &limbs.turned);
+                    }
+                    let Some((list, (_, bones))) = fixed.get(&m.id).zip(limbs.now.as_ref()) else { continue };
+                    let at = |which: &Value| limbs.skeleton.hook(which).map(|h| model::mul(&bones[h.bone], &h.at));
+                    list.iter().map(|(id, which)| (*id, at(which))).collect()
+                }
+                Item::Layer(l) => {
+                    // What is fixed to one that is only transparent is still seen.
+                    let gone = l.hidden && l.at.opacity > 0.0;
+                    let Some((p, list)) = l.puppet.as_ref().zip(fixed.get(&l.id)).filter(|_| !gone) else { continue };
+                    let bones = p.bones(l, time, &self.general);
+                    let middle = model::translate(l.anchor[0], l.anchor[1], 0.0);
+                    let at = |h: &skeleton::Hook| model::mul(&middle, &model::mul(&bones[h.bone], &h.at));
+                    list.iter().map(|(id, which)| (*id, p.puppet.skeleton.hook(which).map(at))).collect()
+                }
+                Item::Cloud(_) => continue,
+            };
+            for (id, at) in hooks {
+                if self.stage.hang(id, at) {
+                    moved.insert(id);
+                }
+            }
+        }
+        if moved.is_empty() {
+            return;
+        }
+        let paths = !self.followers.is_empty();
+        if paths {
+            self.go_along_paths();
+        }
+        for item in &mut self.items {
+            if !paths && !goes_with(&self.stage.objects, item.id(), &moved) {
+                continue;
+            }
+            if let Some(n) = self.stage.scene.nodes.get(&item.id()) {
+                match item {
+                    Item::Layer(l) => l.at.parent = n.parent,
+                    Item::Cloud(c) => c.at.parent = n.parent,
+                    Item::Model(_) => {}
+                }
+            }
+            self.stage.arrange(item);
+        }
+        let objects = &self.stage.objects;
+        if !self.lamps.is_empty() && objects.iter().any(|(id, o)| o["light"].is_string() && (paths || goes_with(objects, *id, &moved))) {
+            self.lamps = lights_of(&self.stage.objects);
+            self.cookies = self.stage.cookies_of(&self.lamps);
+        }
+    }
+
+    fn frame(&mut self, time: f32) {
+        // Scripts that run animations tell their times by their own clock, which stops in a pause.
+        self.go_with_bones(self.pace.unwrap_or(time));
+        self.draw(time);
+    }
+
+    /// The time bones go by.
+    fn bones_at(&self, time: f32) -> f32 {
+        self.pace.unwrap_or(time)
+    }
+
+    fn draw(&self, time: f32) {
         let gpu = &self.gpu;
         self.stage.loader.films.show(time, !self.stage.live);
         self.swing.set(self.shake.map_or([0.0; 2], |s| s.at(time, self.shake_period)));
@@ -3284,7 +3452,7 @@ impl Renderer {
                     };
                     // A lit one has been bent already, to see how the light falls on it.
                     if let Some(p) = l.puppet.as_ref().filter(|_| l.shine.is_none()) {
-                        gpu.refill(p.mesh, &p.vertices(l, time, &self.general));
+                        gpu.refill(p.mesh, &p.vertices(l, self.bones_at(time), &self.general));
                     }
                     let mesh = ribbon.or(l.puppet.as_ref().map(|p| p.mesh)).or((space.is_some() || hazy.is_some()).then_some(self.square));
                     let draw = |textures: &[Tex], blend: Blend| match mesh {
@@ -3409,10 +3577,14 @@ impl Renderer {
     /// Let such effects get going on the first frame.
     /// Whether bones swing, which goes on from picture to picture.
     fn swings(&self) -> bool {
-        self.items.iter().any(|i| matches!(i, Item::Layer(l) if l.puppet.as_ref().is_some_and(|p| p.puppet.swings())))
+        self.items.iter().any(|i| match i {
+            Item::Layer(l) => l.puppet.as_ref().is_some_and(|p| p.puppet.swings()),
+            Item::Model(m) => m.limbs.as_ref().is_some_and(|l| l.skeleton.sways.iter().any(Option::is_some)),
+            Item::Cloud(_) => false,
+        })
     }
 
-    fn warm_up(&self) {
+    fn warm_up(&mut self) {
         if self.glass.is_some() {
             // Reflections need a picture before the first.
             self.frame(0.0);
@@ -3617,11 +3789,23 @@ impl Renderer {
         let Some(scripts) = &self.scripts else { return Vec::new() };
         let mut bones = serde_json::Map::new();
         if scripts.bones {
+            let hung = self.stage.objects.values().filter(|o| !scripts.all_bones && crate::script::is_hung(o));
+            let carry: HashSet<i64> = hung.filter_map(|o| o["parent"].as_i64()).collect();
             for item in &self.items {
-                if let Item::Layer(Layer { id, puppet: Some(p), .. }) = item {
-                    bones.insert(id.to_string(), serde_json::json!(p.puppet.posed(&p.plays, input.time)));
+                let (id, skeleton, plays) = match item {
+                    Item::Layer(Layer { id, puppet: Some(p), .. }) => (id, &p.puppet.skeleton, &p.plays),
+                    Item::Model(Model { id, hidden: false, limbs: Some(l), .. }) => (id, &*l.skeleton, &l.plays),
+                    _ => continue,
+                };
+                // Telling all of them takes longer than drawing them.
+                if !scripts.all_bones && !carry.contains(id) {
+                    continue;
                 }
+                bones.insert(id.to_string(), serde_json::json!(skeleton.posed(plays, input.time)));
             }
+        }
+        if self.stage.live {
+            self.pace = Some(input.time);
         }
         let changes = scripts.frame_with(input, bones.into());
         self.change(changes, input.time)
@@ -3650,16 +3834,33 @@ impl Renderer {
                 }
                 Change::Function(id, index, name) => self.run_function(id, index, &name),
                 Change::Bones(id, order) => {
-                    use crate::puppet::Order;
+                    use crate::skeleton::Order;
+                    for item in &mut self.items {
+                        let Item::Model(Model { id: this, limbs: Some(l), .. }) = item else { continue };
+                        if *this != id {
+                            continue;
+                        }
+                        l.now = None;
+                        match &order {
+                            Order::Plays(plays) => l.plays.clone_from(plays),
+                            Order::Force(bones) => {
+                                l.forced.clone_from(bones);
+                                l.forced.retain(|(bone, m)| *bone < l.skeleton.bones.len() && m.iter().all(|v| v.is_finite()));
+                            }
+                            Order::Push(bone, by, turn) => l.swaying.push(*bone, *by, *turn),
+                            Order::Still(bone) => l.swaying.still(*bone),
+                        }
+                    }
                     let layers = self.items.iter_mut().filter_map(|i| match i {
                         Item::Layer(l) if l.id == id => l.puppet.as_mut(),
                         _ => None,
                     });
                     for p in layers {
+                        p.swinging.get_mut().now = None;
                         match &order {
                             Order::Plays(plays) => p.plays.clone_from(plays),
                             Order::Force(bones) => p.puppet.force(bones.clone()),
-                            Order::Push(bone, by, turn) => p.swinging.get_mut().bones.push(*bone, *by, *turn),
+                            Order::Push(bone, by, turn) => p.swinging.get_mut().bones.push(*bone, [by[0], by[1]], turn[2]),
                             Order::Still(bone) => p.swinging.get_mut().bones.still(*bone),
                         }
                     }
@@ -3765,6 +3966,7 @@ impl Renderer {
                         }
                     }
                     self.stage.scene.nodes.remove(&id);
+                    self.stage.scene.nodes.remove(&(HOOKS + id));
                     self.stage.objects.remove(&id);
                 }
                 Change::Order(ids) => {
@@ -4032,6 +4234,16 @@ impl Renderer {
                     puppets.insert(name.clone(), p.facts());
                 }
             }
+            let makes = objects.to_string().contains("createLayer(");
+            for name in files.pkg.keys().filter(|n| n.ends_with(".mdl")) {
+                let used = || makes || objects.as_array().into_iter().flatten().any(|o| o["model"] == name.as_str());
+                let facts = match self.stage.skeletons.get(name) {
+                    Some(known) => known.as_ref().map(|s| s.facts()),
+                    None if used() => files.get(name).and_then(|d| Skeleton::read(&d).ok()?).map(|s| s.facts()),
+                    None => None,
+                };
+                puppets.extend(facts.map(|f| (name.clone(), f)));
+            }
         }
         let host = serde_json::json!({
             "puppets": puppets,
@@ -4092,6 +4304,8 @@ struct Stage {
     made: HashMap<i64, Vec<model::Mesh>>,
     /// The scene's `camera`.
     look: Value,
+    /// Bones of models already read, by their files.
+    skeletons: HashMap<String, Option<Rc<Skeleton>>>,
     fonts: HashMap<String, Option<FontVec>>,
     spare_font: OnceCell<Option<FontVec>>,
     skipped: Vec<String>,
@@ -4148,7 +4362,9 @@ impl Stage {
     /// A picture layer with its effects. `used`: another layer needs it.
     /// `None` when it is not drawn.
     fn image(&mut self, layer: &PkgLayer, object: &Value, used: bool) -> Result<Option<Layer>> {
-        let keep = self.scripted || used;
+        // One that is not seen may have others on its bones that are.
+        let carries = |o: &Value| o["parent"] == layer.id && crate::script::is_hung(o);
+        let keep = self.scripted || used || layer.opacity <= 0.0 && self.objects.values().any(carries);
         if !keep && (!layer.visible || layer.opacity <= 0.0 || world_transform(&self.scene, layer).is_none()) {
             return Ok(None);
         }
@@ -4255,6 +4471,7 @@ impl Stage {
             made.puppet = self.puppet(&model, object, &layer.name);
             made.shine = self.shine(&model, instance, &layer.name, buffer);
         }
+        made.clear = on_canvas && !fullscreen;
         made.full = fullscreen || layer.model.contains("fullscreenlayer");
         if !on_canvas {
             let material = model["material"].as_str().and_then(|m| self.loader.files.json(m)).unwrap_or(Value::Null);
@@ -4313,7 +4530,7 @@ impl Stage {
         let data = self.loader.files.get(file).with_context(|| format!("missing {file}"));
         let made = data.and_then(|d| Puppet::read(&d)).and_then(|puppet| {
             let plays = Play::all(object);
-            let vertices = puppet.vertices(&plays, 0.0, (1.0, 1.0), None);
+            let vertices = puppet.vertices(&puppet.bones(&plays, 0.0, None), (1.0, 1.0));
             let mesh = self.gpu.mesh(&vertices, 7, &[(0, 3, 0), (1, 2, 3), (crate::fx::TURN, 2, 5)], &puppet.indices)?;
             Ok(Moving { puppet, plays, mesh, swinging: RefCell::default() })
         });
@@ -4321,7 +4538,7 @@ impl Stage {
             Ok(m) => {
                 // Even one that stands still may do so in another pose than the picture.
                 self.animated += 1;
-                self.loop_period = self.loop_period.max(m.puppet.period(&m.plays));
+                self.loop_period = self.loop_period.max(m.puppet.skeleton.period(&m.plays));
                 Some(m)
             }
             Err(err) => {
@@ -4386,6 +4603,7 @@ impl Stage {
             angle: 0.0,
             tint: [1.0; 4],
             look: if at.additive { Meets { blend: Blend::Additive, ..Meets::USUAL } } else { Meets::USUAL },
+            clear: false,
             deep: false,
             depth: at.parallax_depth,
             stands: None,
@@ -4519,7 +4737,7 @@ impl Stage {
         // Wallpaper Engine forgets the brightness where light cannot be brighter than white.
         let bright = if self.gpu.hdr.get() { l.brightness } else { 1.0 };
         let [r, g, b] = rgb.map(|c| c * bright);
-        l.tint = [r, g, b, l.at.opacity];
+        l.tint = if l.clear { [1.0; 4] } else { [r, g, b, l.at.opacity] };
     }
 
     fn arrange(&self, item: &mut Item) {
@@ -4560,10 +4778,59 @@ impl Stage {
         if let Some(o) = self.objects.get_mut(&id).filter(|o| {
             name.starts_with("path")
                 || o["light"].is_string()
-                || ["origin", "scale", "angles", "visible", "parent", "sortorder", "attenuation", "mindistance"].contains(&name)
+                || ["origin", "scale", "angles", "visible", "parent", "sortorder", "attachment", "attenuation", "mindistance"]
+                    .contains(&name)
         }) {
+            if ["parent", "attachment"].contains(&name) {
+                // It goes along with no bone until the next picture.
+                o["hooked"] = Value::Null;
+            }
             o[name] = if list.is_empty() { value.clone() } else { list.iter().map(f32::to_string).collect::<Vec<_>>().join(" ").into() };
         }
+    }
+
+    /// Fix an object to a bone: `at` is where that is, seen from the parent of the object, which has the bone. Whether it moved.
+    fn hang(&mut self, id: i64, at: Option<Mat>) -> bool {
+        let Some(o) = self.objects.get_mut(&id) else { return false };
+        // Its places are found in two ways: of objects by `local_place`, and of pictures by their nodes.
+        let now = at.map_or(Value::Null, |m| serde_json::json!(m));
+        if o["hooked"] == now {
+            return false;
+        }
+        o["hooked"] = now;
+        let parent = o["parent"].as_i64();
+        let Some(node) = self.scene.nodes.get_mut(&id) else { return true };
+        let Some(m) = at else {
+            node.parent = parent;
+            return true;
+        };
+        let between = HOOKS + id;
+        node.parent = Some(between);
+        let flipped = if m[0] * m[5] - m[1] * m[4] < 0.0 { -1.0 } else { 1.0 };
+        let hook = Node {
+            x: m[12],
+            y: m[13],
+            scale_x: m[0].hypot(m[1]),
+            scale_y: m[4].hypot(m[5]) * flipped,
+            angle: m[1].atan2(m[0]),
+            visible: true,
+            parent,
+        };
+        self.scene.nodes.insert(between, hook);
+        true
+    }
+
+    /// The bones of a model file, if it has any.
+    fn skeleton(&mut self, file: &str) -> Option<Rc<Skeleton>> {
+        if let Some(known) = self.skeletons.get(file) {
+            return known.clone();
+        }
+        let read = self.loader.files.get(file).map_or(Ok(None), |d| Skeleton::read(&d));
+        let made = read.unwrap_or_else(|err| {
+            self.skipped.push(format!("{file}: bones: {err:#}"));
+            None
+        });
+        self.skeletons.entry(file.to_owned()).or_insert(made.map(Rc::new)).clone()
     }
 
     /// What a script changed of a layer's looks.
@@ -4681,9 +4948,32 @@ impl Stage {
     fn solid(&mut self, object: &Value, meshes: &[model::Mesh], made: Option<i64>) -> Option<Model> {
         let name = object["name"].as_str().filter(|n| !n.is_empty()).or(object["model"].as_str()).unwrap_or("a model");
         let world = object_matrix(&self.objects, object);
-        let pieces = self.pieces(meshes, object["skin"].as_u64().unwrap_or(0) as usize, name);
+        let mut pieces = self.pieces(meshes, object["skin"].as_u64().unwrap_or(0) as usize, name);
         if pieces.is_empty() {
             return None;
+        }
+        let file = object["model"].as_str().filter(|_| made.is_none() && meshes.iter().any(|m| m.layout.bones.is_some()));
+        let skeleton = file.and_then(|f| self.skeleton(f));
+        let mut limbs = None;
+        if let Some(skeleton) = skeleton {
+            match self.skins(&mut pieces, meshes, skeleton.bones.len()) {
+                Ok(()) => {
+                    let plays = Play::all(object);
+                    if !self.scripted {
+                        self.loop_period = self.loop_period.max(skeleton.period(&plays));
+                    }
+                    limbs = Some(Limbs {
+                        skeleton,
+                        plays,
+                        forced: Vec::new(),
+                        swaying: Swaying::default(),
+                        now: None,
+                        turned: Vec::new(),
+                        moved: false,
+                    });
+                }
+                Err(err) => self.skipped.push(format!("{name}: bones: {err:#}")),
+            }
         }
         Some(Model {
             id: object["id"].as_i64().unwrap_or(-1),
@@ -4694,12 +4984,28 @@ impl Stage {
             reflected: object["reflected"].as_bool().unwrap_or(false),
             made,
             deep: self.seen_deep(object),
+            limbs,
         })
+    }
+
+    /// Let the points of a model go with its bones.
+    fn skins(&self, pieces: &mut [Piece], meshes: &[model::Mesh], bones: usize) -> Result<()> {
+        for p in pieces {
+            let mesh = &meshes[p.shape];
+            let (l, Some(at)) = (mesh.layout, mesh.layout.bones) else { continue };
+            let lost = |v: &[f32]| (0..4).any(|i| v[at + i].to_bits() as usize >= bones && v[at + 4 + i] != 0.0);
+            if mesh.vertices.chunks_exact(l.stride).any(lost) {
+                bail!("the triangles follow bones that are not there");
+            }
+            p.skin = Some(self.gpu.skin(p.buf, l.stride, mesh.vertices.len() / l.stride, [l.normal, l.tangent], at)?);
+        }
+        Ok(())
     }
 
     fn release_pieces(&self, pieces: Vec<Piece>) {
         for p in pieces {
             self.gpu.forget_mesh(p.buf);
+            p.skin.into_iter().for_each(|s| self.gpu.forget_skin(s));
             self.gpu.forget_program(p.pass.program);
         }
     }
@@ -4981,6 +5287,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
         version: root["version"].clone(),
         pictures: HashMap::new(),
         film_of: HashMap::new(),
+        skeletons: HashMap::new(),
         fonts: HashMap::new(),
         spare_font: OnceCell::new(),
         skipped: Vec::new(),
@@ -5024,7 +5331,8 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
     for (index, object) in root["objects"].as_array().into_iter().flatten().enumerate() {
         let Some(file) = object["model"].as_str().filter(|f| f.ends_with(".mdl")) else { continue };
         let name = object["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(file);
-        if object_matrix(&stage.objects, object).is_none() {
+        // A script may show it later.
+        if !scripted && object_matrix(&stage.objects, object).is_none() {
             continue;
         }
         let meshes = match stage.loader.files.get(file).with_context(|| format!("missing {file}")).and_then(|d| model::parse(&d)) {
@@ -5119,6 +5427,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
             pointer: std::cell::Cell::new([0.5, 0.5]),
             pointer_last: std::cell::Cell::new([0.5, 0.5]),
             has_pointer: std::cell::Cell::new(false),
+            pace: None,
             parallax: Parallax::of(&root["general"]),
             shake,
             shake_period: WRAP,
@@ -5202,23 +5511,32 @@ fn is_screensaver() -> bool {
 fn object_matrix(objects: &HashMap<i64, Value>, object: &Value) -> Option<Mat> {
     let parent = |o: &Value| o["parent"].as_i64().and_then(|p| objects.get(&p));
     let seen = |o: &Value| o["visible"].as_bool().or_else(|| o["visible"]["value"].as_bool()).unwrap_or(true);
-    let hidden = std::iter::successors(Some(object), |o| parent(o)).take(16).any(|o| !seen(o));
+    let hidden = std::iter::successors(Some(object), |o| parent(o)).take(DEEPEST).any(|o| !seen(o));
     (!hidden).then(|| place_of(objects, object))
 }
 
-/// Where an object is among those next to it.
+/// Whether an object or one that it belongs to is among `moved`.
+fn goes_with(objects: &HashMap<i64, Value>, id: i64, moved: &HashSet<i64>) -> bool {
+    let parent = |id: &i64| objects.get(id)?["parent"].as_i64();
+    !moved.is_empty() && std::iter::successors(Some(id), parent).take(DEEPEST).any(|id| moved.contains(&id))
+}
+
+/// Where an object is among those next to it, or seen from its parent when it is fixed to a bone of that.
 fn local_place(object: &Value) -> Mat {
     let [x, y, z] = vec3(&object["origin"], [0.0; 3]);
     let [sx, sy, sz] = vec3(&object["scale"], [1.0; 3]);
     let [ax, ay, az] = vec3(&object["angles"], [0.0; 3]);
-    model::mul(&model::translate(x, y, z), &model::mul(&model::rotate(ax, ay, az), &model::scale(sx, sy, sz)))
+    let own = model::mul(&model::translate(x, y, z), &model::mul(&model::rotate(ax, ay, az), &model::scale(sx, sy, sz)));
+    let Some(hook) = object["hooked"].as_array() else { return own };
+    let hook: Mat = std::array::from_fn(|i| hook.get(i).and_then(Value::as_f64).unwrap_or(0.0) as f32);
+    model::mul(&hook, &own)
 }
 
 /// The same for what may be hidden.
 fn place_of(objects: &HashMap<i64, Value>, object: &Value) -> Mat {
     let mut m = model::IDENTITY;
     let mut current = object;
-    for _ in 0..16 {
+    for _ in 0..DEEPEST {
         m = model::mul(&local_place(current), &m);
         match current["parent"].as_i64().and_then(|p| objects.get(&p)) {
             Some(p) => current = p,
@@ -6310,7 +6628,18 @@ fn has_new_materials(files: &Files, root: &Value) -> bool {
             picture.and_then(|m| files.json(m["material"].as_str()?)).is_some_and(|m| fresh(&m))
                 || !deep && !o["particle"].is_string() && plain(&o["perspective"]).as_bool() == Some(true)
                 || !deep && o["image"].is_string() && is_tilted(o)
+                || has_idle_tint(o)
                 || has_new_grains(files, &o["particle"], 0)
+        })
+}
+
+/// Whether a layer that shows what is behind it was given a colour or an opacity, which counted before `MATERIALS_VERSION`.
+fn has_idle_tint(object: &Value) -> bool {
+    let over = ["util/composelayer", "util/projectlayer", "util/fullscreenlayer"];
+    object["image"].as_str().is_some_and(|m| over.iter().any(|o| m.contains(o)))
+        && ["color", "alpha", "brightness"].iter().any(|k| {
+            let value = &object[*k];
+            value.is_object() || numbers(value).iter().any(|n| *n != 1.0)
         })
 }
 
@@ -6332,12 +6661,12 @@ fn has_new_grains(files: &Files, name: &Value, depth: u32) -> bool {
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
 /// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION`, of `THROWS_VERSION`, of
-/// `SCRIPT_CALLS_VERSION` or of `MATERIALS_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 20] {
+/// `SCRIPT_CALLS_VERSION`, of `BONES_VERSION` or of `MATERIALS_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 21] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 20] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 21] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 20] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 21] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -6418,8 +6747,28 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 20] {
         has_flat_pictures(&files, &root),
         has_new_light(&files, &root),
         crate::script::has_added_calls(&root) || has_conditional_buffers(&files, &root),
+        has_new_bones(&files, &root),
         models || has_new_materials(&files, &root),
     ]
+}
+
+/// Whether bones move something in a scene that they did not move before `BONES_VERSION`.
+fn has_new_bones(files: &Files, root: &Value) -> bool {
+    use crate::script::{has_animations, has_scripts, is_hung};
+    root["objects"].as_array().into_iter().flatten().any(|o| {
+        let bones = |file: &str| files.get(file).and_then(|d| Some((Skeleton::read(&d).ok()??, d)));
+        let plays = &o["animationlayers"];
+        is_hung(o)
+            // Animated angles were taken for degrees.
+            || has_animations(&o["angles"])
+            || has_scripts(plays)
+            || has_animations(plays)
+            || o["model"].as_str().is_some_and(|m| bones(m).is_some())
+            || o["image"].as_str().and_then(|i| files.json(i)).and_then(|i| bones(i["puppet"].as_str()?)).is_some_and(|(s, d)| {
+                let raised = |m: &model::Mesh| m.layout.normal.is_some_and(|n| n > 3);
+                s.reaches() || model::parse(&d).is_ok_and(|m| m.iter().any(raised))
+            })
+    })
 }
 
 /// Where the video of a scene with its present settings belongs, and where
@@ -6430,7 +6779,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, materials] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, materials] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -6483,6 +6832,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if throws {
         version = version.max(THROWS_VERSION);
+    }
+    if bones {
+        version = version.max(BONES_VERSION);
     }
     if calls_of_31 {
         version = version.max(SCRIPT_CALLS_VERSION);
@@ -6802,7 +7154,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
@@ -6810,7 +7162,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, true
+                false, false, false, true
             ]
         );
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
@@ -6828,7 +7180,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
@@ -6836,7 +7188,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
@@ -6844,7 +7196,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ]
         );
         std::fs::create_dir_all(dir.join("materials")).unwrap();
@@ -7101,12 +7453,14 @@ mod tests {
         let of = |general: &str, object: &str, blending: &str| {
             std::fs::write(dir.join("scene.json"), format!(r#"{{"general": {{{general}}}, "objects": [{{"id": 1, {object}}}]}}"#)).unwrap();
             std::fs::write(dir.join("materials/a.json"), format!(r#"{{"passes": [{{"blending": "{blending}"}}]}}"#)).unwrap();
-            uses(&dir, &Default::default())[19]
+            uses(&dir, &Default::default())[20]
         };
         let (flat, picture) = (r#""orthogonalprojection": {"width": 9, "height": 9}"#, r#""image": "a.json""#);
         assert!(!of(flat, picture, "translucent") && !of("", picture, "additive"));
         assert!(of(flat, picture, "normal") && of(flat, picture, "screen"));
         assert!(of(r#""transparentsorting": true"#, picture, "translucent"));
+        let over = |more: &str| format!(r#""image": "models/util/fullscreenlayer.json"{more}"#);
+        assert!(of(flat, &over(r#", "color": "0 0 0""#), "translucent") && !of(flat, &over(r#", "alpha": 1"#), "translucent"));
         assert!(of(flat, r#""image": "a.json", "perspective": true"#, "translucent"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
