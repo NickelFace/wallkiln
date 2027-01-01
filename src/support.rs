@@ -41,6 +41,7 @@ const PARTICLE_STEPS: &[&str] = &[
     "positionoffsetrandom",
     "remapinitialvalue",
     "inheritinitialvaluefromevent",
+    "inheritcontrolpointvelocity",
     // operators
     "movement",
     "alphafade",
@@ -375,12 +376,14 @@ fn analyse(folder: &Path) -> (Vec<String>, bool) {
                 material_shaders(&files, m, &Value::Null, &mut shaders);
                 video |= material_has_video(&files, m);
             }
-            if def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0 {
+            // A control point linked to the mouse moves with it, and so does an emitter that sits on it.
+            let held = |c: &Value| c["flags"].as_i64().unwrap_or(0) & 1 != 0 || c["locktopointer"] == true;
+            if crate::particles::follows_mouse(&def) || def["controlpoint"].as_array().into_iter().flatten().any(held) {
                 mouse.insert(name.clone());
             }
-            // A control point linked to the mouse moves with it.
-            if def["controlpoint"].as_array().into_iter().flatten().any(|c| c["flags"].as_i64().unwrap_or(0) & 1 != 0) {
-                mouse.insert(name.clone());
+            // Emitters may put particles out with the sound.
+            if def["emitter"][0]["audioprocessingmode"].as_i64().is_some_and(|m| (1..=3).contains(&m)) {
+                sound.insert(name.clone());
             }
             // Child systems of a kind not known are not drawn.
             if def["children"].as_array().into_iter().flatten().any(|c| crate::particles::Spawn::from_type(c["type"].as_str()).is_none()) {

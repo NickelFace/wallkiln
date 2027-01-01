@@ -7,7 +7,7 @@
 //! Wallpaper Engine leaves out settings that have their usual value, and does not say what that is. Those
 //! marked "a guess" below come from the examples in its assets.
 
-use crate::particles::{axis, dot, mix, noise, num, random, vec3, Point};
+use crate::particles::{axis, dot, mix, noise, num, random, vec3, Held, Point};
 use crate::swarm::Shell;
 use serde_json::Value;
 
@@ -28,22 +28,25 @@ pub struct State {
     pub alpha: f32,
     pub color: Vec3,
     pub angle: f32,
-    pub mouse: Option<[f32; 3]>,
+    /// How fast it turns, in radians a second.
+    pub spin: f32,
+    pub held: Held,
 }
 
 /// How much of a step counts at `done`: it may come in and go out over the life.
+#[derive(Clone, Copy)]
 pub struct Weight {
     start: (f32, f32),
     end: (f32, f32),
 }
 
 impl Weight {
-    fn of(step: &Value) -> Self {
+    pub fn of(step: &Value) -> Self {
         let at = |k: &str, or: f32| num(&step[k], or);
         Self { start: (at("blendinstart", 0.0), at("blendinend", 0.0)), end: (at("blendoutstart", 1.0), at("blendoutend", 1.0)) }
     }
 
-    fn at(&self, done: f32) -> f32 {
+    pub fn at(&self, done: f32) -> f32 {
         let ramp =
             |(from, to): (f32, f32)| if to > from { ((done - from) / (to - from)).clamp(0.0, 1.0) } else { (done >= to) as u8 as f32 };
         ramp(self.start) * if self.end.0 >= 1.0 { 1.0 } else { 1.0 - ramp(self.end) }
@@ -67,6 +70,13 @@ enum Input {
     Control,
     Delta,
     Direction,
+    /// The part of the day that is over.
+    Day,
+    /// How far it is from the scene's camera.
+    Camera,
+    /// Where the layer stands in the scene.
+    Origin,
+    Spin,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -141,6 +151,10 @@ impl Remap {
             "controlpoint" => Input::Control,
             "deltatocontrolpoint" => Input::Delta,
             "directiontocontrolpoint" => Input::Direction,
+            "timeofday" => Input::Day,
+            "distancetocamera" => Input::Camera,
+            "layerorigin" => Input::Origin,
+            "angularspeed" => Input::Spin,
             _ => return None,
         };
         // That the size is meant when nothing is said is a guess.
@@ -194,13 +208,14 @@ impl Remap {
     }
 
     fn read(&self, s: &State) -> Option<Vec3> {
-        let point = |i: usize| self.points[i].now(s.mouse);
+        let point = |i: usize| self.points[i].now(&s.held);
         let length = |v: Vec3| dot(v, v).sqrt();
         let to = |p: Vec3| -> Vec3 { std::array::from_fn(|i| p[i] - s.pos[i]) };
         Some(match self.input {
             Input::Done => [s.done; 3],
             Input::Life => [s.life; 3],
-            Input::Size => [s.size; 3],
+            // A remap sees half of what `sizerandom` says, which is the width on screen.
+            Input::Size => [s.size / 2.0; 3],
             Input::Opacity => [s.alpha; 3],
             Input::Rotation => [s.angle; 3],
             Input::Color => s.color,
@@ -208,6 +223,10 @@ impl Remap {
             Input::Velocity => s.velocity,
             Input::Position => s.pos,
             Input::Time => [s.time; 3],
+            Input::Day => [s.held.day; 3],
+            Input::Camera => [s.held.camera_distance(s.pos); 3],
+            Input::Origin => s.held.place.map_or([0.0; 3], |p| p.origin),
+            Input::Spin => [s.spin; 3],
             Input::Distance => [length(to(point(0)?)); 3],
             Input::Between => {
                 let (a, b) = (point(0)?, point(1)?);
@@ -271,7 +290,7 @@ impl Remap {
 
     pub fn apply(&self, s: &mut State) {
         match self.output {
-            Output::Size => s.size = self.turn([s.size; 3], s)[0].max(0.0),
+            Output::Size => s.size = 2.0 * self.turn([s.size / 2.0; 3], s)[0].max(0.0),
             Output::Opacity => s.alpha = self.turn([s.alpha; 3], s)[0],
             Output::Rotation => s.angle = self.turn([s.angle; 3], s)[2],
             Output::Color => s.color = self.turn(s.color, s).map(|c| c.max(0.0)),
@@ -316,6 +335,9 @@ pub enum Solid {
     Shell,
 }
 
+/// Bit of a collision step's `flags`: the particle is kept off by its radius, not by its middle.
+const BY_RADIUS: i64 = 4;
+
 /// A step that has a say in the way of a particle.
 pub enum Rule {
     Remap(Remap),
@@ -338,7 +360,8 @@ pub enum Rule {
     Between(Point, Point),
     /// Around a point without coming nearer or leaving (`vortex_v2` that keeps the distance).
     Orbit(Point),
-    Solid(Solid, Hit),
+    /// The last says whether the particle's radius counts.
+    Solid(Solid, Hit, bool),
 }
 
 const RULES: [&str; 12] = [
@@ -416,14 +439,15 @@ impl Rule {
             "delete" => Hit::Delete,
             _ => return None,
         };
-        Some(Rule::Solid(solid, hit))
+        // Which flag "Use particle radius" is, is from Wallpaper Engine's frames; models are met with the middle.
+        Some(Rule::Solid(solid, hit, step["flags"].as_i64().unwrap_or(0) & BY_RADIUS != 0))
     }
 
     fn by_mouse(&self) -> bool {
         match self {
             Rule::Near { point, .. } | Rule::Keep { point, .. } | Rule::Orbit(point) => point.mouse,
             Rule::Between(a, b) => a.mouse || b.mouse,
-            Rule::Solid(Solid::Plane { point, .. } | Solid::Sphere { point, .. }, _) => point.mouse,
+            Rule::Solid(Solid::Plane { point, .. } | Solid::Sphere { point, .. }, ..) => point.mouse,
             _ => false,
         }
     }
@@ -433,7 +457,7 @@ impl Rule {
         match self {
             Rule::Remap(r) => r.apply(s),
             Rule::Near { point, distance, reduction } => {
-                let Some(p) = point.now(s.mouse) else { return };
+                let Some(p) = point.now(&s.held) else { return };
                 let d: Vec3 = std::array::from_fn(|i| p[i] - s.pos[i]);
                 let far = dot(d, d).sqrt();
                 let part = ((far - distance.0) / (distance.1 - distance.0).max(1e-3)).clamp(0.0, 1.0);
@@ -455,7 +479,7 @@ impl Rule {
     pub fn hold(&self, s: &mut State, before: Vec3, step: f32, bounds: Option<[f32; 4]>, shell: &Shell) {
         match self {
             Rule::Keep { point, distance, strength } => {
-                let Some(p) = point.now(s.mouse) else { return };
+                let Some(p) = point.now(&s.held) else { return };
                 let out: Vec3 = std::array::from_fn(|i| s.pos[i] - p[i]);
                 let far = dot(out, out).sqrt();
                 if far < 1e-3 {
@@ -470,7 +494,7 @@ impl Rule {
                 }
             }
             Rule::Orbit(point) => {
-                let Some(p) = point.now(s.mouse) else { return };
+                let Some(p) = point.now(&s.held) else { return };
                 let from = [before[0] - p[0], before[1] - p[1]];
                 let far = from[0].hypot(from[1]);
                 if far < 1e-3 {
@@ -487,7 +511,7 @@ impl Rule {
                 (s.velocity[0], s.velocity[1]) = (out[0] * away - out[1] * around, out[1] * away + out[0] * around);
             }
             Rule::Between(a, b) => {
-                let (Some(a), Some(b)) = (a.now(s.mouse), b.now(s.mouse)) else { return };
+                let (Some(a), Some(b)) = (a.now(&s.held), b.now(&s.held)) else { return };
                 let line: Vec3 = std::array::from_fn(|i| b[i] - a[i]);
                 let length = dot(line, line).sqrt();
                 if length < 1e-3 {
@@ -504,10 +528,11 @@ impl Rule {
                     }
                 }
             }
-            Rule::Solid(Solid::Plane { point, offset, normal, width }, hit) => {
-                let Some(p) = point.now(s.mouse) else { return };
+            Rule::Solid(Solid::Plane { point, offset, normal, width }, hit, by_radius) => {
+                let Some(p) = point.now(&s.held) else { return };
                 let from = |pos: Vec3| -> Vec3 { std::array::from_fn(|i| pos[i] - p[i] - offset[i]) };
-                let deep = -dot(from(s.pos), *normal);
+                let radius = if *by_radius { s.size / 4.0 } else { 0.0 };
+                let deep = radius - dot(from(s.pos), *normal);
                 if deep <= 0.0 {
                     return;
                 }
@@ -520,31 +545,33 @@ impl Rule {
                 }
                 hit.on(s, *normal, deep);
             }
-            Rule::Solid(Solid::Sphere { point, offset, radius }, hit) => {
-                let Some(p) = point.now(s.mouse) else { return };
+            Rule::Solid(Solid::Sphere { point, offset, radius }, hit, by_radius) => {
+                let Some(p) = point.now(&s.held) else { return };
                 let out: Vec3 = std::array::from_fn(|i| s.pos[i] - p[i] - offset[i]);
                 let far = dot(out, out).sqrt();
-                if far < *radius && far > 1e-3 {
+                let radius = radius + if *by_radius { s.size / 4.0 } else { 0.0 };
+                if far < radius && far > 1e-3 {
                     hit.on(s, out.map(|x| x / far), radius - far);
                 }
             }
-            Rule::Solid(Solid::Shell, hit) => {
+            Rule::Solid(Solid::Shell, hit, _) => {
                 if let Some((at, normal)) = shell.met(before, s.pos) {
                     // A little in front, so that the next move meets it again.
                     let deep = dot(std::array::from_fn(|i| at[i] - s.pos[i]), normal) + shell.gap;
                     hit.on(s, normal, deep);
                 }
             }
-            Rule::Solid(Solid::Bounds, hit) => {
+            Rule::Solid(Solid::Bounds, hit, by_radius) => {
                 let Some([left, bottom, right, top]) = bounds else { return };
+                let r = if *by_radius { s.size / 4.0 } else { 0.0 };
                 for (normal, deep) in [
                     ([1.0, 0.0, 0.0], left - s.pos[0]),
                     ([-1.0, 0.0, 0.0], s.pos[0] - right),
                     ([0.0, 1.0, 0.0], bottom - s.pos[1]),
                     ([0.0, -1.0, 0.0], s.pos[1] - top),
                 ] {
-                    if deep > 0.0 {
-                        hit.on(s, normal, deep);
+                    if deep + r > 0.0 {
+                        hit.on(s, normal, deep + r);
                     }
                 }
             }

@@ -57,7 +57,8 @@ mouse stirs in a live scene. Pictures with the shader `genericimage2` take colou
 combo `VERSION`. Without it the `Alpha` and `Brightness` of the material count, as in Wallpaper Engine (after 0.24.0). The older
 `genericimage` never asks the layer: its `Alpha` and `Bright` count (after 0.25.0). The `brightness` of a layer does something only when the scene is
 drawn in HDR, that is, when it has `hdr` and bloom and the wide glow is switched on in Settings. Wallpaper Engine forgets it otherwise, and since 0.26.0
-so do we. Shaders that an author wrote are compiled as they are. A layer whose shader cannot be compiled is shown without
+so do we. Layers that show what is behind them (`composelayer`, `fullscreenlayer`)
+ask for neither the colour nor the opacity of the layer (after 0.27.0). Shaders that an author wrote are compiled as they are. A layer whose shader cannot be compiled is shown without
 that effect.
 
 ### Glow (bloom)
@@ -87,14 +88,19 @@ themselves do so, with the gravity and wind of the scene, and lag behind when th
 
 ### Particles
 
-All the usual emitters, and 51 kinds of steps: movement, turning, colours and sizes over the life of a particle, vortices, turbulence,
+All the usual emitters, and 52 kinds of steps: movement, turning, colours and sizes over the life of a particle, vortices, turbulence,
 points that attract, collisions with planes, balls, boxes, the edges of the scene and 3D models, flocks, values that follow other values. Particles
 can come out of a picture or a text, also in its colours, leave trails and ropes, start other particles, and be lit by the lamps of the scene.
 
 In 3D scenes particles stand in the scene among the models: they get smaller with distance, go behind things, collide with models, are lit by lamps
 and lie in their shadows, and fade in the fog. Since 0.24.0 they also come out of pictures, texts and paths there, travel along paths, and flock in
 all directions. They face the viewer, lie in a fixed direction or stand upright around an axis, as the author chose. In flat scenes lamps throw no
-shadows on particles, and there is no fog on them.
+shadows on particles. The fog of such a scene covers them, as it covers pictures.
+
+Particles also follow the sound (an emitter that puts out as much as it hears), go with the time of day and with the distance from the camera,
+take over how their control point moves, take the places of their parent's particles as control points, and in a flat scene may come nearer and
+move away with perspective. Ropes are curves through their particles. Scripts can change `instance` of a particle layer: `lifetime`, `colorn`,
+`controlpoint0` to `controlpoint7` and their angles.
 
 ### Paths
 
@@ -140,11 +146,27 @@ strength that scripts and keyframes give them, and bones that swing by themselve
 particles can be fixed to a bone of a model or of a picture and go along with it. Scripts can ask where such a place is,
 fix a layer to it, and hear the events of an animation.
 
+After 0.27.0 materials of models, pictures and particles do more, as it was measured in Wallpaper Engine:
+
+- All of its blending modes: besides the usual ones also screen, multiply, subtractive, exclusion, lighten, darken, modulate 2x, negative tint, inverse
+  multiply, modulated additive, and alpha to coverage (holes with a hard edge at half opacity). What is solid (`normal`) does not ask how opaque its
+  picture is. A material can also leave only its depth (`colorwrite`).
+- `transparentsorting` of a 3D scene: first everything solid, then see-through things by their `sortorder` and from far to near. Without it
+  everything is drawn in the order of the scene.
+- Soft edges where particles or models with `generic4` touch something (`SOFTBLENDING`), fur made of shells, and pictures that end at their edges.
+- Pictures of other layers on a model (`_rt_imageLayerComposite_…`), with the effects and the colour of the layer. They end at their edges unless the layer
+  says `clampuvs: false`.
+- See-through models throw shadows when their material asks for it (`castshadowalphatocoverage`).
+
+In a flat scene a model or picture with `perspective` is seen from a point in front of the middle, by `perspectiveoverridefov`, or 95 degrees when the
+scene does not say. A picture without it that is turned out of the plane only gets narrower.
+
 ### Light, shadows and fog
 
 Since 0.22.0, for models with Wallpaper Engine's newer shaders (`generic4` and its kin):
 
-- Up to 32 lamps: bulbs, spotlights with a soft edge, tubes and suns.
+- Bulbs, spotlights with a soft edge, tubes and suns. Up to 64 of them light one thing. If a scene has more, those that reach it count, and of them
+  those nearest to the camera. Until 0.27.0 a scene had its first 32.
 - Shadows of bulbs, spotlights and suns. Tubes cast none, in Wallpaper Engine neither. There is room for 16 shadow pictures: a bulb takes six, a
   sun three, a spotlight one. Lamps that find no room shine without shadows.
 - Fog by distance and by height.
@@ -195,6 +217,8 @@ Scripts run in a sandbox without files and network, with limits on time and memo
 - change values over time (`engine.animate`),
 - choose the camera, run its paths and hear of them (`cameraEvent`),
 - change the settings of the scene: glow, colours, field of view, camera shake, parallax, fog, wind and gravity,
+- change, after 0.27.0, how a material of an effect is drawn (`blending`, `colorwrite`), the `sortorder` of a layer, `transparentsorting`,
+  `perspectiveoverridefov`, and whether the picture is wiped before each frame (`clearenabled`),
 - find an animation by its name, run it, and hear of its events (`getAnimation`, `animationEvent`),
 - follow the mouse and clicks, the sound, the time and the track that is playing,
 - hear of the end of an animation of bones, learn the program's language (`applyGeneralSettings`) and whether they run as the screensaver, and run the
@@ -232,6 +256,8 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Limbs that reach for a point | Which way they bend: they keep to the side they are bent to in the animation |
 | Placed sounds | How loud they are at a distance and on each side. Wallpaper Engine does not publish it; we do what the sound library it uses, miniaudio, does by default, and take a missing `attenuation` and `mindistance` as 1. In flat scenes sounds are not placed |
 | Particles | Values that a file leaves out, such as how close a flock keeps. Which setting in the file gives them the colours of a picture, and that these tint the particle's own colour |
+| Particles that follow the sound | The values a file leaves out (where the response begins and ends, which bands), as the test runs of Wallpaper Engine were silent |
+| Particles, some settings | What `lift` and `maxdownwardspeed` of a point that pulls do exactly; that the values a script sets count for particles already there; angles of control points from scripts are taken in radians |
 | Particles and pictures with bones | They pass through them. Wallpaper Engine says that they can hit boxes around the bones, but with the one picture with bones that we tried they passed through there too, in a flat scene. A wallpaper where they do not is needed |
 | Particles in 3D scenes | That those out of a picture or a path fly off to all sides; that an axis is counted in the system's own directions and is its upright one when the file has none; that they turn to where the camera looks, not each to the camera itself |
 | Pictures in 3D scenes | That one point of a picture is one unit of the scene before its scale; that models hide a picture only if its material asks for it, and a text always |
@@ -241,6 +267,10 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Events of animations | That every script of the layer hears them; that frames skipped by a script are silent |
 | Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles; that particles which only came out of a path stay behind when it moves; that models hide what is bent along a path in a 3D scene; what an automatic end does next to a point that is not automatic, and letters on a closed path. Place, length, soft edge and shape were compared with Wallpaper Engine under Proton on scenes of our own |
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
+| Materials | Which lamps are left out when more than 64 reach one thing: Wallpaper Engine drew 200 on one wall. That a picture turned by a script, and not in the file, stays flat |
+| Blending of effects by scripts | Three and more effects on one layer: with two it was compared. As in Wallpaper Engine, the blending of the last one does nothing, and `depthtest`, `depthwrite` and `cullmode` have nothing to change there |
+| A picture that is never wiped (`clearenabled: false`) | That depth is not wiped either. Wallpaper Engine draws by turns on two pictures of the window, so what moves leaves stripes there and an unbroken trail here |
+| A layer as the picture a spotlight throws (`cookie`) | Seen only in the preview of one wallpaper: Wallpaper Engine 2.9.74 under Proton showed no light there at all |
 | Camera fade | One second each way |
 | Cameras that are layers | How a scene stores them and their paths; that they look along -z; that the front one is used when several are shown; that in a flat scene the place 0 0 shows the whole scene |
 | Lamps, shadows, fog | Values that a file leaves out, how soft shadows are on Ultra, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes. Where lamps shine, their kinds on models, and the pictures they throw were compared with frames of Wallpaper Engine under Proton on scenes of our own. Not compared: which lamps the fluid sees |

@@ -48,6 +48,8 @@ pub enum Change {
     Sound(i64, String),
     /// A function of an effect is to be run: layer, effect, name.
     Function(i64, usize, String),
+    /// How a pass of an effect is drawn: blending, `colorwrite` and the like.
+    Look(i64, usize, usize, String, String),
     /// Which picture of its GIF a layer shows; `None`: the one that goes with the time.
     Gif(i64, Option<usize>),
     /// The video a layer shows is told where to be and how to play.
@@ -271,6 +273,7 @@ fn change(c: &Value) -> Option<Change> {
         "order" => Change::Order(c[1].as_array()?.iter().filter_map(Value::as_i64).collect()),
         "sound" => Change::Sound(id()?, text(2)?),
         "function" => Change::Function(id()?, index(2)?, text(3)?),
+        "look" => Change::Look(id()?, index(2)?, index(3)?, text(4)?, text(5)?),
         "gif" => Change::Gif(id()?, c[2].as_u64().map(|n| n as usize)),
         "film" => Change::Film(
             id()?,
@@ -299,6 +302,7 @@ fn change(c: &Value) -> Option<Change> {
                     "pause" => Order::Pause,
                     "stop" => Order::Stop,
                     "emit" => Order::Emit(c[3].as_f64()? as u32),
+                    "set" => Order::Set(setting(c[3].as_str()?)?, <[f32; 3]>::try_from(floats(&c[4])).ok()?),
                     _ => return None,
                 },
             )
@@ -363,6 +367,9 @@ const SCENE: &[&str] = &[
     "bloomstrength",
     "bloomthreshold",
     "bloomtint",
+    "perspectiveoverridefov",
+    "transparentsorting",
+    "clearenabled",
     "clearcolor",
     "ambientcolor",
     "skylightcolor",
@@ -436,6 +443,17 @@ const METHODS: &[&str] = &[
     "resetBlendParameters",
     "requestTarget",
 ];
+/// The name of a value of `instance` of a particle layer.
+fn setting(name: &str) -> Option<crate::particles::Setting> {
+    use crate::particles::Setting;
+    let point = |prefix: &str| name.strip_prefix(prefix)?.parse().ok().filter(|n| *n < 8);
+    match name {
+        "lifetime" => Some(Setting::Lifetime),
+        "colorn" => Some(Setting::Color),
+        _ => point("controlpointangle").map(Setting::Angle).or_else(|| point("controlpoint").map(Setting::Point)),
+    }
+}
+
 /// What scripts could not do with layers and particles before `LAYERS_VERSION` of the videos.
 const LAYER_CALLS: &[&str] = &["emitParticles", "lookAt", "lookAtYaw", "getTransformMatrix", "rotateObjectSpace", "play", "pause", "stop"];
 /// Whether scripts of layers call one of `LAYER_CALLS` or use matrices.
@@ -547,6 +565,20 @@ pub fn has_added_calls(root: &Value) -> bool {
     scripts.iter().any(|s| {
         let code = without_comments(s);
         ADDED_CALLS.iter().any(|n| code.contains(n))
+    })
+}
+
+/// What scripts could not do with materials and the order of things before `MATERIALS_VERSION` of the videos.
+const LOOKS: &[&str] = &["blending", "colorwrite", "sortorder", "transparentsorting", "perspectiveoverridefov", "clearenabled"];
+/// Whether scripts change how materials are drawn, or in what order.
+pub fn changes_materials(root: &Value) -> bool {
+    let mut scripts = Vec::new();
+    for part in ["objects", "general"] {
+        crate::support::find_scripts(&root[part], &mut scripts);
+    }
+    scripts.iter().any(|s| {
+        let code = without_comments(s);
+        LOOKS.iter().any(|n| code.contains(n))
     })
 }
 
@@ -978,9 +1010,10 @@ mod tests {
 
     #[test]
     fn scripts_run_particle_systems() {
-        use crate::particles::Order;
+        use crate::particles::{Order, Setting};
         let script = "export function init() { const p = thisScene.getLayer('p'); p.emitParticles(); p.emitParticles(20.7); p.pause();
-            thisLayer.text = String(p.isPlaying()); p.stop(); p.play(); thisLayer.emitParticles(5); thisScene.getLayer('s').stop(); }";
+            thisLayer.text = String(p.isPlaying()); p.stop(); p.play(); thisLayer.emitParticles(5); thisScene.getLayer('s').stop();
+            p.instance.lifetime = 2; p.instance.controlpoint3 = new Vec3(p.instance.lifetime, 4, 5); }";
         let (_, out) = Scripts::start(&host(json!([{"id": 1, "text": {"script": script, "value": ""}},
             {"id": 2, "name": "p", "particle": "particles/a.json"}, {"id": 3, "name": "s", "sound": ["a.mp3"]}])))
         .unwrap();
@@ -988,7 +1021,17 @@ mod tests {
         let told = Change::Layer(1, "text".into(), json!("false"));
         assert_eq!(
             out,
-            [p(Order::Emit(1)), p(Order::Emit(20)), p(Order::Pause), told, p(Order::Stop), p(Order::Play), Change::Sound(3, "stop".into())]
+            [
+                p(Order::Emit(1)),
+                p(Order::Emit(20)),
+                p(Order::Pause),
+                told,
+                p(Order::Stop),
+                p(Order::Play),
+                Change::Sound(3, "stop".into()),
+                p(Order::Set(Setting::Lifetime, [2.0; 3])),
+                p(Order::Set(Setting::Point(3), [2.0, 4.0, 5.0]))
+            ]
         );
     }
 
@@ -1210,6 +1253,32 @@ mod tests {
         let (_, out) = Scripts::start(&host(json!([{"id": 1, "text": {"script": checks, "value": ""}}]))).unwrap();
         assert!(out.is_empty(), "{out:?}");
         assert!(has_added_calls(&json!({"objects": [{"visible": {"script": checks, "value": true}}]})));
+    }
+
+    #[test]
+    fn scripts_change_how_materials_are_drawn() {
+        let script = "export function init() {
+                const m = thisLayer.getEffect(0).getMaterial(0);
+                if (m.blending === 'normal') m.blending = IMaterial.BLEND_ADDITIVE;
+                m.blending = 'nonsense';
+                m.colorwrite = IMaterial.COLOR_WRITE_ENABLED;
+                m.cullmode = 'normal';
+                thisLayer.sortorder = 3;
+                thisScene.clearenabled = false;
+                thisScene.perspectiveoverridefov = 40;
+            }";
+        let objects = json!([{"id": 1, "image": "a.json", "effects": [{"file": "e.json", "passes": [{}]}], "visible": {"script": script, "value": true}}]);
+        let (_, out) = Scripts::start(&host(objects.clone())).unwrap();
+        let look = |name: &str, to: &str| Change::Look(1, 0, 0, name.into(), to.into());
+        let looks: Vec<&Change> = out.iter().filter(|c| matches!(c, Change::Look(..))).collect();
+        assert_eq!(looks, [&look("blending", "additive"), &look("cullmode", "normal")]);
+        assert!(out.iter().any(|c| matches!(c, Change::Layer(1, n, v) if n == "sortorder" && v.as_f64() == Some(3.0))), "{out:?}");
+        assert!(out.iter().any(|c| matches!(c, Change::Scene(n, v) if n == "clearenabled" && *v == false)), "{out:?}");
+        assert!(
+            out.iter().any(|c| matches!(c, Change::Scene(n, v) if n == "perspectiveoverridefov" && v.as_f64() == Some(40.0))),
+            "{out:?}"
+        );
+        assert!(changes_materials(&json!({"objects": objects})) && !changes_materials(&json!({"objects": [{"id": 1}]})));
     }
 
     #[test]

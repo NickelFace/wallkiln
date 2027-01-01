@@ -142,6 +142,20 @@ impl Files {
         std::fs::read(self.assets.as_ref()?.join(name)).ok()
     }
 
+    /// The first bytes of a texture, which say what kind it is.
+    pub fn head(&self, texture: &str) -> Option<[u8; 26]> {
+        let name = format!("materials/{texture}.tex");
+        if let Some(d) = self.pkg.get(&name) {
+            return d.get(..26)?.try_into().ok();
+        }
+        if name.contains("..") {
+            return None;
+        }
+        let mut head = [0; 26];
+        std::io::Read::read_exact(&mut std::fs::File::open(self.assets.as_ref()?.join(name)).ok()?, &mut head).ok()?;
+        Some(head)
+    }
+
     pub fn text(&self, name: &str) -> Option<String> {
         self.get(name).map(|d| String::from_utf8_lossy(&d).into_owned())
     }
