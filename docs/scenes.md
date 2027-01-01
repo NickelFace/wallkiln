@@ -10,7 +10,7 @@ Engine and without Steam. This page says what a scene can use, and how sure we a
 - [How a scene gets on the screen](#how-a-scene-gets-on-the-screen)
 - [Looking at a scene first](#looking-at-a-scene-first)
 - [What works](#what-works): [pictures and effects](#pictures-and-effects), [glow](#glow-bloom), [camera](#camera),
-  [puppets](#puppets), [particles](#particles), [paths](#paths), [texts](#texts), [videos and GIFs](#videos-and-gifs),
+  [puppets](#puppets), [particles](#particles), [paths](#paths), [animations](#animations), [texts](#texts), [videos and GIFs](#videos-and-gifs),
   [3D models](#3d-models), [light](#light-shadows-and-fog), [scripts](#scripts), [colours](#colours-of-your-own), [sound](#sound)
 - [What was compared and what is a guess](#what-was-compared-and-what-is-a-guess)
 - [What is missing](#what-is-missing)
@@ -22,7 +22,7 @@ A scene is drawn in one of two ways. WallKiln chooses by itself.
 | | When | What it costs |
 | --- | --- | --- |
 | Rendered video | Nothing in the scene depends on you | Minutes the first time, then as little as any video |
-| Drawn live | It reacts to sound or the mouse, has scripts that need to run, or several flights of the camera | The graphics card works all the time |
+| Drawn live | It reacts to sound or the mouse, has scripts that need to run, follows the time of day, or has several flights of the camera | The graphics card works all the time |
 
 The rendered videos are kept, so a scene that you show again starts at once. **Settings → Keep rendered scenes** says how much disk
 they may take, and **Scene smoothness** and **Scene size** how they are made. **Prepare video** renders a scene before you need
@@ -82,15 +82,27 @@ points that attract, collisions with planes, balls, boxes, the edges of the scen
 can come out of a picture or a text, also in its colours, leave trails and ropes, start other particles, and be lit by the lamps of the scene.
 
 In 3D scenes particles stand in the scene among the models: they get smaller with distance, go behind things, collide with models, are lit by lamps
-and lie in their shadows, and fade in the fog. They face the viewer there; those that Wallpaper Engine ties to an axis do so too. Particles do not come
-out of pictures or paths in 3D scenes, and flocks keep to one plane. In flat scenes lamps throw no shadows on particles, and there is no fog on them.
+and lie in their shadows, and fade in the fog. Since 0.24.0 they also come out of pictures, texts and paths there, travel along paths, and flock in
+all directions. They face the viewer, lie in a fixed direction or stand upright around an axis, as the author chose. In flat scenes lamps throw no
+shadows on particles, and there is no fog on them.
 
 ### Paths
 
 A layer can go along a curve at an even speed and turn with it. A picture or a text can lie along a curve, a text also letter by
 letter or word by word. Particles can come out of a curve, travel along it or be drawn to it.
 The points of a curve and their handles can move by an animation or a script, and everything on the curve follows. In 3D scenes a picture or
-a text bends along the curve among the models, in the plane of the curve or turned to the camera; particles do not use curves there.
+a text bends along the curve among the models, in the plane of the curve or turned to the camera, and particles use its depth too.
+
+### Animations
+
+Animations of places, colours, opacity and the values of effects, once, in a loop or there and back. Since 0.24.0 also:
+
+- a speed of their own (`rate`),
+- one clock for several values, of the whole scene (`scope: global`): a script that stops one of them stops all,
+- a whole day as their length (`timeofday`): such a scene is always drawn live,
+- events at a frame, which scripts of the same layer hear (`animationEvent`). What the script gives back is the new value.
+
+Paths of cameras that are layers can do the same.
 
 ### Texts
 
@@ -121,8 +133,12 @@ Models with the older shaders take every lamp for a bulb, know four of them and 
 
 Since 0.23.0 pictures in flat scenes are lit too, if their material asks for it: by normal maps, maps of metal, roughness, reflection and
 glow, and the light that is everywhere. Parts turned by bones catch the light the way they are turned. Shiny pictures reflect the picture as it was a frame
-before. Light comes before the effects of the layer. Pictures throw and get no shadows. With `genericimage2` and `genericimage3` every lamp is a
+before. Light comes before the effects of the layer. With `genericimage2` and `genericimage3` every lamp is a
 bulb, and `genericimage2` knows four. A picture bent along a path is lit as if it were flat.
+
+Since 0.24.0 pictures are lit in 3D scenes as well, where they stand among the models. Pictures with `genericimage4` throw shadows and get them, from
+each other and from models, in both kinds of scenes. The shadow has the outline of the picture, cut where it is half transparent. Pictures with the
+older shaders do neither. There is no fog on pictures in 3D scenes.
 
 Since 0.23.0 the lamps also shine on the fluid simulation when its "Lighting" is switched on. Before, such a fluid was drawn without light.
 In older scenes the fluid takes every lamp for a bulb, knows four of them and gets no shadows.
@@ -138,7 +154,8 @@ Scripts run in a sandbox without files and network, with limits on time and memo
 - make, copy and remove layers, and build shapes of their own (`createModelData`),
 - change values over time (`engine.animate`),
 - choose the camera, run its paths and hear of them (`cameraEvent`),
-- change the settings of the scene: glow, colours, field of view, camera shake, parallax, fog,
+- change the settings of the scene: glow, colours, field of view, camera shake, parallax, fog, wind and gravity,
+- find an animation by its name, run it, and hear of its events (`getAnimation`, `animationEvent`),
 - follow the mouse and clicks, the sound, the time and the track that is playing,
 - keep values in `localStorage`.
 
@@ -167,16 +184,20 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Wide glow on Ultra | Its strength, matched on frames of one scene |
 | Swinging bones | How strong gravity, wind and a push from a script are |
 | Particles | Values that a file leaves out, such as how close a flock keeps. Which setting in the file gives them the colours of a picture, and that these tint the particle's own colour |
+| Particles in 3D scenes | That those out of a picture or a path fly off to all sides; that an axis is counted in the system's own directions and is its upright one when the file has none; that they turn to where the camera looks, not each to the camera itself |
+| Pictures in 3D scenes | That one point of a picture is one unit of the scene before its scale; that models hide a picture only if its material asks for it, and a text always |
+| Shared animations | Where a scene keeps them: we read `globalanimations` next to its camera and objects, or among its settings. That the speed belongs to the shared one |
+| Events of animations | That every script of the layer hears them; that frames skipped by a script are silent |
 | Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles; that particles which only came out of a path stay behind when it moves; that models hide what is bent along a path in a 3D scene |
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
 | Camera fade | One second each way |
 | Cameras that are layers | How a scene stores them and their paths; that they look along -z; that the front one is used when several are shown; that in a flat scene the place 0 0 shows the whole scene |
 | Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes |
-| Lit pictures | How much roughness blurs a reflection, matched on frames of one scene with `genericimage2`. `genericimage3` and `genericimage4` were seen only on copies of it that we changed, without frames to compare |
+| Lit pictures | How much roughness blurs a reflection, matched on frames of one scene with `genericimage2`. `genericimage3` and `genericimage4` were seen only on copies of it that we changed, without frames to compare. That pictures throw shadows unless the file says no, and that a shadow is cut at half opacity |
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
-We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, or with scripts
-that reach for bones. These parts were seen only on scenes of our own. If a scene looks wrong, please
+We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, with pictures
+standing in a 3D scene, with shared animations, events or a day as the length, or with scripts that reach for bones or change the wind. These parts were seen only on scenes of our own. If a scene looks wrong, please
 [open an issue](https://github.com/NickelFace/wallkiln/issues) and name it.
 
 On Windows scenes are drawn by the same code. Its build and tests run there for every change, but most of the newer parts have not been looked
