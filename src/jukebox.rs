@@ -4,7 +4,9 @@
 //! jukebox.rs: the sounds of a scene that is drawn live, on Windows.
 //!
 //! Every sound layer has an mpv without a window, told over a pipe what to play. In Plasma `SoundPlayer.qml`
-//! does this, with the same rules. A thread of its own waits for the answers, so the picture never does.
+//! does this, with the same rules, except for spatialised sounds of 3D scenes: those this plays there too,
+//! as it can make one channel louder than the other. A thread of its own waits for the answers, so the
+//! picture never does. An mpv starts when its layer first sounds: scenes have dozens that rarely do.
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
@@ -21,6 +23,10 @@ trait Deck {
     fn stop(&mut self);
     /// Whether the file has come to its end.
     fn over(&mut self) -> bool;
+    /// It will not sound again before it is told to.
+    fn release(&mut self) {}
+    /// How loud the left and the right channel are, each 0..1 of the layer's own volume.
+    fn mix(&mut self, _left: f32, _right: f32) {}
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -119,6 +125,7 @@ impl<D: Deck> Track<D> {
             _ => {
                 self.state = State::Finished;
                 self.deck.stop();
+                self.deck.release();
             }
         }
     }
@@ -150,7 +157,10 @@ impl<D: Deck> Track<D> {
                     self.play();
                 }
                 "random" => self.wait(now),
-                _ => self.state = State::Finished,
+                _ => {
+                    self.state = State::Finished;
+                    self.deck.release();
+                }
             },
             _ => {}
         }
@@ -169,29 +179,39 @@ struct Mpv {
     files: Vec<PathBuf>,
     /// What has come over the pipe after the last whole line.
     rest: Vec<u8>,
+    /// The layer's own volume, and what the place of the sound makes of each channel.
+    volume: f64,
+    mix: [f32; 2],
+    /// Whether it has the filter that weighs the channels.
+    placed: bool,
     /// Since when a file should play: right after it was given, mpv still says that it has none.
     loaded: Instant,
     seen: bool,
 }
 
 impl Mpv {
-    fn start(said: &Value, output: &str, files: Vec<PathBuf>) -> Result<Mpv> {
+    fn start(said: &Value, output: &str, files: Vec<PathBuf>, mix: [f32; 2]) -> Result<Mpv> {
         static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let number = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("wallkiln-sound-{}-{number}", std::process::id());
         let address =
             if cfg!(windows) { format!(r"\\.\pipe\{name}") } else { std::env::temp_dir().join(name).to_string_lossy().into_owned() };
-        // The steps of mpv's volume are cubic, those of a scene are not.
-        let volume = said["volume"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0).cbrt() * 100.0;
+        let volume = said["volume"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0);
+        let placed = said["spatial"] == true;
         let mut command = crate::desktop::tool("mpv");
         command
             .arg(format!("--input-ipc-server={address}"))
-            .arg(format!("--volume={volume:.1}"))
+            .arg(format!("--volume={:.1}", steps(volume, mix)))
             .args(["--no-config", "--idle=yes", "--no-video", "--force-window=no", "--terminal=no", "--stop-screensaver=no"])
             .args(["--audio-client-name=WallKiln", "--gapless-audio=yes"]);
         // One file in a loop is played without a gap.
         if files.len() == 1 && said["mode"].as_str().unwrap_or("loop") == "loop" {
             command.arg("--loop-file=inf");
+        }
+        if placed {
+            // A mono file stays as loud on both sides; `aformat` would make it 3 dB weaker.
+            let both = "pan=stereo|FL=FL+FC|FR=FR+FC";
+            command.arg(format!("--af=@place:lavfi=[{both},stereotools=balance_out={:.3}]", balance(mix)));
         }
         if !output.is_empty() {
             command.arg(format!("--audio-device={output}"));
@@ -202,7 +222,7 @@ impl Mpv {
             .stderr(Stdio::null())
             .spawn()
             .context("cannot start mpv for the sounds of the scene")?;
-        let mut mpv = Mpv { child, pipe: None, address, files, rest: Vec::new(), loaded: Instant::now(), seen: false };
+        let mut mpv = Mpv { child, pipe: None, address, files, rest: Vec::new(), volume, mix, placed, loaded: Instant::now(), seen: false };
         for _ in 0..100 {
             if let Ok(pipe) = mpv.open() {
                 mpv.pipe = Some(pipe);
@@ -253,7 +273,34 @@ impl Mpv {
     }
 }
 
+/// mpv's volume for a sound of this volume with these channels. The steps of mpv's are cubic, those of
+/// a scene are not.
+fn steps(volume: f64, [left, right]: [f32; 2]) -> f64 {
+    (volume * f64::from(left.max(right).clamp(0.0, 1.0))).cbrt() * 100.0
+}
+
+/// `balance_out` of ffmpeg's `stereotools`, which makes the other channel weaker: -1 only left, 1 only right.
+fn balance([left, right]: [f32; 2]) -> f32 {
+    let loud = left.max(right);
+    if loud > 0.0 {
+        ((right - left) / loud).clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 impl Deck for Mpv {
+    fn mix(&mut self, left: f32, right: f32) {
+        let mix = [left, right];
+        // Only what can be heard is told: mpv answers every time.
+        if !self.placed || mix.iter().zip(self.mix).all(|(a, b)| (a - b).abs() < 0.01) {
+            return;
+        }
+        self.mix = mix;
+        self.ask(json!(["set_property", "volume", steps(self.volume, mix)]));
+        self.ask(json!(["af-command", "place", "balance_out", format!("{:.3}", balance(mix))]));
+    }
+
     fn load(&mut self, file: usize) {
         let Some(path) = self.files.get(file).map(|p| p.to_string_lossy().into_owned()) else { return };
         self.ask(json!(["loadfile", path]));
@@ -285,9 +332,95 @@ impl Drop for Mpv {
     }
 }
 
+/// An mpv that starts when there is something to play.
+struct Later {
+    said: Value,
+    output: String,
+    files: Vec<PathBuf>,
+    mix: [f32; 2],
+    mpv: Option<Mpv>,
+    /// It could not be started, which is not tried again.
+    failed: bool,
+    // Every program started here ends with this one, however that ends.
+    #[cfg(windows)]
+    family: Option<crate::win::Family>,
+}
+
+impl Later {
+    fn new(said: &Value, output: &str) -> Later {
+        let files = said["files"].as_array().into_iter().flatten().filter_map(|f| file_path(f.as_str()?)).collect();
+        Later {
+            said: said.clone(),
+            output: output.to_owned(),
+            files,
+            mix: [1.0; 2],
+            mpv: None,
+            failed: false,
+            #[cfg(windows)]
+            family: None,
+        }
+    }
+}
+
+impl Deck for Later {
+    fn load(&mut self, file: usize) {
+        if self.mpv.is_none() && !self.failed {
+            match Mpv::start(&self.said, &self.output, self.files.clone(), self.mix) {
+                Ok(mpv) => {
+                    #[cfg(windows)]
+                    {
+                        self.family = Some(crate::win::Family::of(&mpv.child));
+                    }
+                    self.mpv = Some(mpv);
+                }
+                Err(e) => {
+                    log::warn!("{e:#}");
+                    self.failed = true;
+                }
+            }
+        }
+        if let Some(m) = &mut self.mpv {
+            m.load(file);
+        }
+    }
+
+    fn pause(&mut self, paused: bool) {
+        if let Some(m) = &mut self.mpv {
+            m.pause(paused);
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(m) = &mut self.mpv {
+            m.stop();
+        }
+    }
+
+    fn over(&mut self) -> bool {
+        self.mpv.as_mut().is_some_and(Deck::over)
+    }
+
+    fn release(&mut self) {
+        self.mpv = None;
+        #[cfg(windows)]
+        {
+            self.family = None;
+        }
+    }
+
+    fn mix(&mut self, left: f32, right: f32) {
+        self.mix = [left, right];
+        if let Some(m) = &mut self.mpv {
+            m.mix(left, right);
+        }
+    }
+}
+
 enum Order {
     Layer(i64, String),
     Rest(bool),
+    /// Layers and how loud their left and right channels are.
+    Heard(Vec<(i64, [f32; 2])>),
 }
 
 /// All sounds of a scene. They end when it is dropped.
@@ -311,33 +444,55 @@ impl Jukebox {
     pub fn rest(&self, rests: bool) {
         let _ = self.0.send(Order::Rest(rests));
     }
+
+    /// Where spatialised sounds are heard from now.
+    pub fn heard(&self, all: Vec<(i64, [f32; 2])>) {
+        let _ = self.0.send(Order::Heard(all));
+    }
 }
 
 fn play(tracks: &[Value], output: &str, orders: &Receiver<Order>) {
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
-    let mut all: Vec<Track<Mpv>> = Vec::new();
-    // Every program started here ends with this one, however that ends.
-    #[cfg(windows)]
-    let mut families = Vec::new();
-    for (i, said) in tracks.iter().enumerate() {
-        let files = said["files"].as_array().into_iter().flatten().filter_map(|f| file_path(f.as_str()?)).collect();
-        match Mpv::start(said, output, files) {
-            Ok(mpv) => {
-                #[cfg(windows)]
-                families.push(crate::win::Family::of(&mpv.child));
-                all.push(Track::new(said, mpv, Instant::now(), seed.wrapping_add(i as u64 * 7919)));
-            }
-            Err(e) => log::warn!("{e:#}"),
-        }
-    }
-    loop {
-        match orders.recv_timeout(Duration::from_millis(100)) {
-            Ok(Order::Layer(layer, what)) => all.iter_mut().filter(|t| t.layer == Some(layer)).for_each(|t| t.command(&what)),
-            Ok(Order::Rest(rests)) => all.iter_mut().for_each(|t| t.rest(rests, Instant::now())),
+    // What is heard is told soon after the start; a sound that begins at once waits for it.
+    let mut first = Vec::new();
+    if tracks.iter().any(|t| t["spatial"] == true) {
+        match orders.recv_timeout(Duration::from_millis(500)) {
+            Ok(order) => first.push(order),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        all.iter_mut().for_each(|t| t.step(Instant::now()));
+    }
+    let heard = first.iter().find_map(|o| if let Order::Heard(all) = o { Some(all.clone()) } else { None }).unwrap_or_default();
+    let mut all: Vec<Track<Later>> = tracks
+        .iter()
+        .enumerate()
+        .map(|(i, said)| {
+            let mut deck = Later::new(said, output);
+            if let Some((_, [left, right])) = heard.iter().find(|h| said["id"].as_i64() == Some(h.0)) {
+                deck.mix(*left, *right);
+            }
+            Track::new(said, deck, Instant::now(), seed.wrapping_add(i as u64 * 7919))
+        })
+        .collect();
+    let every = Duration::from_millis(100);
+    let mut looked = Instant::now();
+    loop {
+        match orders.recv_timeout(every) {
+            Ok(Order::Layer(layer, what)) => all.iter_mut().filter(|t| t.layer == Some(layer)).for_each(|t| t.command(&what)),
+            Ok(Order::Rest(rests)) => all.iter_mut().for_each(|t| t.rest(rests, Instant::now())),
+            Ok(Order::Heard(heard)) => {
+                for (layer, [left, right]) in heard {
+                    all.iter_mut().filter(|t| t.layer == Some(layer)).for_each(|t| t.deck.mix(left, right));
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        // Places come with every picture; mpv is not to be asked that often.
+        if looked.elapsed() >= every {
+            looked = Instant::now();
+            all.iter_mut().for_each(|t| t.step(looked));
+        }
     }
 }
 
@@ -459,7 +614,7 @@ mod tests {
         wav.resize(wav.len() + samples as usize * 2, 0);
         std::fs::write(&file, wav).unwrap();
         let said = json!({"mode": "single", "volume": 0.5});
-        if let Ok(mut mpv) = Mpv::start(&said, "null", vec![file]) {
+        if let Ok(mut mpv) = Mpv::start(&said, "null", vec![file], [1.0; 2]) {
             mpv.load(0);
             assert!(!mpv.over());
             mpv.pause(true);
