@@ -133,7 +133,12 @@ moment and change its speed, and do the same with GIFs. The sound of such a vide
 
 ### 3D models
 
-Models with their materials, normal maps, metal and roughness, reflections in the floor, and a camera with perspective. Their bones do not move.
+Models with their materials, normal maps, metal and roughness, reflections in the floor, and a camera with perspective.
+
+Since the version after 0.27.0 their bones move too: recorded animations, several on top of each other, with the speed and
+strength that scripts and keyframes give them, and bones that swing by themselves, such as hair. Other layers, models, lamps and
+particles can be fixed to a bone of a model or of a picture and go along with it. Scripts can ask where such a place is,
+fix a layer to it, and hear the events of an animation.
 
 ### Light, shadows and fog
 
@@ -223,7 +228,8 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | --- | --- |
 | Camera shake | How far one step of the setting moves the picture |
 | Wide glow on Ultra | Its strength, matched on frames of one scene |
-| Swinging bones | How strong gravity, wind and a push from a script are |
+| Swinging bones | How strong gravity, wind and a push from a script are. For 3D models also in which units the farthest way is, and that the wind does not reach them |
+| Limbs that reach for a point | Which way they bend: they keep to the side they are bent to in the animation |
 | Placed sounds | How loud they are at a distance and on each side. Wallpaper Engine does not publish it; we do what the sound library it uses, miniaudio, does by default, and take a missing `attenuation` and `mindistance` as 1. In flat scenes sounds are not placed |
 | Particles | Values that a file leaves out, such as how close a flock keeps. Which setting in the file gives them the colours of a picture, and that these tint the particle's own colour |
 | Particles and pictures with bones | They pass through them. Wallpaper Engine says that they can hit boxes around the bones, but with the one picture with bones that we tried they passed through there too, in a flat scene. A wallpaper where they do not is needed |
@@ -243,7 +249,7 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
 We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, with pictures
-standing in a 3D scene, with shared or linked animations, events or a day as the length, with camera flights that follow a shared clock, or with scripts that reach for bones or change the wind. These parts were seen only on scenes of our own.
+standing in a 3D scene, with shared or linked animations, events or a day as the length, with camera flights that follow a shared clock, or with scripts that change the wind. These parts were seen only on scenes of our own.
 Variants of textures were seen in four wallpapers, but not compared with frames of Wallpaper Engine. If a scene looks wrong, please
 [open an issue](https://github.com/NickelFace/wallkiln/issues) and name it.
 
@@ -252,5 +258,5 @@ at on a Windows desktop.
 
 ## What is missing
 
-The list is in the [README](../README.md#not-done-yet), so that it is kept in one place. The parts you are most likely to meet: bones of 3D models
-do not move, and ropes and limbs of puppets that reach for a point only follow the other bones.
+The list is in the [README](../README.md#not-done-yet), so that it is kept in one place. The parts you are most likely to meet: single bones
+of a puppet do not fade, and blend shapes do not change.
