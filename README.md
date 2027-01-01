@@ -19,7 +19,7 @@ On Linux it needs KDE Plasma 6 on Wayland. Other desktops are not supported yet.
 This is a learning project and still early. It is used on two machines: KDE Plasma 6 on Wayland with two monitors, and
 Windows 10. Not every new part has been tried on both.
 
-The [documentation](docs/README.md) has a guide, the editor, code in wallpapers, AI assistants and the command line.
+The [documentation](docs/README.md) ([по-русски](docs/README.ru.md)) has a list of [all functions](docs/features.md), a guide, the editor, code in wallpapers, AI assistants and the command line.
 
 ## What it does
 

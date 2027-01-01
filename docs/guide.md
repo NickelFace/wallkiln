@@ -1,5 +1,7 @@
 # Using WallKiln
 
+**English** · [Русский](guide.ru.md)
+
 ## First steps
 
 1. Install WallKiln, see [Install](../README.md#install) for Linux and [Windows](../README.md#windows).
@@ -33,7 +35,8 @@ An archive or folder may have up to 4 GB and 20,000 files.
 
 - **Video and picture** are played or shown as they are.
 - **Scene** comes from Wallpaper Engine. It is rendered to a short video the first time, which can take minutes. Scenes that
-  react to sound or the mouse are drawn live. `wallkiln check <folder>` says which parts of a scene are not supported.
+  react to sound or the mouse are drawn live. `wallkiln check <folder>` says which parts of a scene are not supported. More in
+  [Scenes made for Wallpaper Engine](scenes.md).
 - **Web page** runs in an embedded browser. It sees only its own files. A page reaches the internet only when you allow it in its
   settings on Windows. On Linux see [Plasma plugins](plugins.md).
 - **Program** (`.exe`) is not run: a program can do anything on the computer. The library shows it as not supported.
@@ -45,9 +48,16 @@ on the desktop at once, except in rendered scenes, which are rendered again. **R
 
 ## Several monitors
 
-Choose the screen before you apply a wallpaper, or leave it at every screen. Each one can have its own.
+With two monitors or more WallKiln opens with a map of them, **Your displays**. Each has its own buttons: change the wallpaper, turn
+its sound off, take the wallpaper off. A click on the picture of a display chooses a wallpaper for it too: the library opens, and a
+double click puts a wallpaper there.
 
-**Across all screens** shows one wallpaper over all of them together, and each screen has its part. A wallpaper is cut to the
+At the top you choose the arrangement: a wallpaper for each display, the same one on all, or one across all. When you go back to
+a wallpaper for each display, those from before return. **Profiles** keep which wallpaper is on which display under a name.
+
+Untick **Show on start** if you do not want the map at every start. **Displays**, at the bottom of the window, opens it any time.
+
+**One wallpaper across all displays** shows one wallpaper over all of them together, and each screen has its part. A wallpaper is cut to the
 shape of all screens, so with two monitors side by side the top and the bottom of a usual one are missing. For a sharp scene
 choose a larger **Settings → Scene size**.
 
@@ -123,6 +133,7 @@ signature fits the key built into WallKiln.
 | Sound output | Where it plays |
 | Pause on battery, Pause when locked | Save power. A paused wallpaper keeps its last picture; on Windows a notification says when the battery is why |
 | Scene smoothness, Scene size | How scenes are rendered: 30 or 60 fps, and the longer side in pixels |
+| Scenes in Ultra quality | Wide glow in HDR scenes, softer shadows and darker corners in 3D scenes. Needs more from the graphics card. Off at first. See [Scenes](scenes.md) |
 | Keep rendered scenes | How much disk space their videos may take |
 | Start at login | The wallpaper is back after a restart |
 | Screensaver | After so many minutes without the mouse and the keyboard the wallpapers come before all windows, without sound of their own. Any key, click or move of the mouse ends it. It waits while a program keeps the screen on, such as a video player, and while the wallpapers are paused. It needs the tray icon, and on Linux a Wayland session. It does not lock the screen: that stays with the settings of the system |

@@ -1,5 +1,7 @@
 # AI assistants
 
+**English** · [Русский](ai-assistants.ru.md)
+
 An assistant that knows the Model Context Protocol (MCP) can choose wallpapers for you and make new ones. You say "make me a
 calm wallpaper with rain and a clock", and it builds the layers, looks at a picture of the result and saves it.
 
