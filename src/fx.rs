@@ -34,6 +34,7 @@ pub struct MeshBuf {
     vao: glow::VertexArray,
     vertices: glow::Buffer,
     indices: glow::Buffer,
+    from: i32,
     count: i32,
 }
 
@@ -53,6 +54,11 @@ impl MeshBuf {
     /// Only the first so many of its corners.
     pub fn first(self, count: usize) -> MeshBuf {
         MeshBuf { count: self.count.min(count as i32), ..self }
+    }
+
+    /// Only `count` of its corners, `from` the first.
+    pub fn part(self, from: usize, count: usize) -> MeshBuf {
+        MeshBuf { from: from as i32, count: count as i32, ..self }
     }
 
     pub fn corners(self) -> usize {
@@ -468,7 +474,7 @@ impl Gpu {
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(indices), glow::STATIC_DRAW);
             gl.bind_vertex_array(Some(self.quad));
-            Ok(MeshBuf { vao, vertices: vbo, indices: ibo, count: indices.len() as i32 })
+            Ok(MeshBuf { vao, vertices: vbo, indices: ibo, from: 0, count: indices.len() as i32 })
         }
     }
 
@@ -636,7 +642,7 @@ void main() {
                 gl.cull_face(glow::BACK);
             }
             gl.bind_vertex_array(Some(mesh.vao));
-            gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_INT, 0);
+            gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_INT, mesh.from * 4);
             gl.bind_vertex_array(Some(self.quad));
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
@@ -692,7 +698,7 @@ void main() {
                 gl.polygon_offset(2.0, 4.0);
             }
             gl.bind_vertex_array(Some(mesh.vao));
-            gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_INT, 0);
+            gl.draw_elements(glow::TRIANGLES, mesh.count, glow::UNSIGNED_INT, mesh.from * 4);
             gl.bind_vertex_array(Some(self.quad));
             gl.disable(glow::POLYGON_OFFSET_FILL);
             gl.disable(glow::DEPTH_TEST);

@@ -14,7 +14,7 @@ use crate::model::{self, Mat};
 use crate::particles::{Facing, Spawn, Sprite, System};
 use crate::path::{Bend, Lie, Path as Curve};
 use crate::pkg::{Node, PkgLayer, ScenePkg};
-use crate::puppet::Puppet;
+use crate::puppet::{Puppet, Run, Stroke, Through};
 use crate::script::{Change, Scripts, Shot};
 use crate::skeleton::{self, Play, Skeleton};
 use crate::swarm::{Shell, Spots};
@@ -634,6 +634,8 @@ struct Moving {
     puppet: Puppet,
     plays: Vec<Play>,
     mesh: MeshBuf,
+    /// The masks by which its parts cut one another.
+    masks: Vec<Tex>,
     swinging: RefCell<Hanging>,
 }
 
@@ -669,6 +671,11 @@ impl Moving {
         };
         hanging.now = Some((time, bones.clone()));
         bones
+    }
+
+    /// How to draw its triangles, if not all at once.
+    fn steps(&self, time: f32) -> Option<Vec<Stroke>> {
+        self.puppet.steps(&self.puppet.looks(&self.plays, time))
     }
 
     fn vertices(&self, l: &Layer, time: f32, general: &Value) -> Vec<f32> {
@@ -738,6 +745,14 @@ impl Limbs {
 
 fn to_opacity(img: &mut image::RgbaImage) {
     img.pixels_mut().for_each(|p| p.0 = [255, 255, 255, p[0]]);
+}
+
+/// Where parts of pictures with bones are seen that others cut.
+struct Masks {
+    /// What draws those others, in a flat scene and in space.
+    programs: [glow::Program; 2],
+    /// Half as large as the picture, as Wallpaper Engine has them. The second is for those that are cut themselves.
+    seen: [Target; crate::puppet::MASKS],
 }
 
 /// How the particles of one system are drawn: their material.
@@ -2035,14 +2050,33 @@ fn warp() -> String {
 const SPACE: &str = "#version 130\nin vec3 a_Position, a_TexCoord; out vec2 v_uv; out float v_gone; out vec3 v_at; uniform mat4 u_see, u_world;
 void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec4(a_Position, 1.0)).xyz; gl_Position = u_see * vec4(a_Position, 1.0); }";
 
-/// `PUT` or `MIX` for triangles. What bends along a path may fade at its end, and what bones move with them.
+/// `PUT` or `MIX` for triangles. What bends along a path may fade at its end, and what bones move with them; parts of the latter
+/// may be seen only through a mask.
 fn fading(shader: &str) -> String {
-    shader.replacen("in vec2 v_uv;", "in vec2 v_uv; in float v_gone;", 1).replacen(
+    shader.replacen("in vec2 v_uv;", &format!("in vec2 v_uv; in float v_gone; {SEEN}"), 1).replacen(
         "texture2D(g_Texture0, v_uv) * u_tint;",
-        "texture2D(g_Texture0, v_uv) * u_tint; if (v_gone > 0.0) c.a *= 1.0 - v_gone;",
+        "texture2D(g_Texture0, v_uv) * u_tint; if (v_gone > 0.0) c.a *= 1.0 - v_gone; if (u_through.z > 0.0) c.a *= seen();",
         1,
     )
 }
+
+/// How much is seen through a mask (`Renderer::cut`).
+const SEEN: &str = "uniform sampler2D u_seen; uniform vec3 u_through;
+float seen() { float m = texture2D(u_seen, gl_FragCoord.xy * u_through.xy).r; return u_through.z > 1.5 ? 1.0 - m : m; }";
+
+/// Draws a part that others are seen through: red where they are, as `clippingmaskimage4` of Wallpaper Engine does. Where the
+/// picture of the mask is black the part hides what is below it.
+const MASK: &str = "#version 130
+uniform sampler2D g_Texture0, g_Texture1, u_seen; uniform vec3 u_through; in vec2 v_uv; in float v_gone;
+void main() {
+    float a = clamp(texture2D(g_Texture0, v_uv).a, 0.0, 1.0), mask = texture2D(g_Texture1, v_uv).r;
+    a = mix(pow(a, 4.0), a, mask) * (1.0 - v_gone);
+    if (u_through.z > 0.0) {
+        float m = texture2D(u_seen, gl_FragCoord.xy * u_through.xy).r;
+        a *= u_through.z > 1.5 ? 1.0 - m : m;
+    }
+    gl_FragColor = vec4(mask * a, 0.0, 0.0, a);
+}";
 
 /// `PUT` or `MIX` with the fog, which comes last, also over what was mixed with what is behind. Light that is only
 /// added gets it before.
@@ -2104,6 +2138,8 @@ struct Renderer {
     plain: glow::Program,
     bend: glow::Program,
     standing: Option<Standing>,
+    /// Only scenes where parts of a picture cut others have them.
+    masks: Option<Masks>,
     /// A copy of the canvas for particles that read what is behind them.
     behind: Target,
     /// Only scenes with 3D models, or with particles in 3D, need one.
@@ -2797,6 +2833,51 @@ impl Renderer {
         }
     }
 
+    /// Make what parts of pictures with bones need that are seen only where others are, once there are some.
+    fn need_masks(&mut self) {
+        let wanted = self.items.iter().any(|i| matches!(i, Item::Layer(Layer { puppet: Some(p), .. }) if !p.masks.is_empty()));
+        if !wanted || self.masks.is_some() {
+            return;
+        }
+        let make = || -> Result<Masks> {
+            let (w, h) = (self.canvas.tex.w.div_ceil(2), self.canvas.tex.h.div_ceil(2));
+            Ok(Masks {
+                programs: [self.gpu.program(&warp(), MASK)?, self.gpu.program(SPACE, MASK)?],
+                seen: [self.gpu.target_of(w, h, false)?, self.gpu.target_of(w, h, false)?],
+            })
+        };
+        match make() {
+            Ok(m) => self.masks = Some(m),
+            Err(e) => log::warn!("parts of pictures cannot be cut: {e:#}"),
+        }
+    }
+
+    /// Draw where the parts that cut others are into the mask of this depth. `ready` tells a program where the picture is.
+    fn look_through(&self, p: &Moving, t: &Through, picture: Tex, space: bool, ready: &dyn Fn(glow::Program), deep: usize) {
+        let Some(masks) = &self.masks else { return };
+        let Some(mask) = p.masks.get(t.clip) else { return };
+        let (gpu, program) = (&self.gpu, masks.programs[space as usize]);
+        gpu.clear(masks.seen[deep], [0.0; 4]);
+        for (run, through) in &t.by {
+            let under = masks.seen.get(deep + 1).filter(|_| through.is_some());
+            if let (Some(t), Some(_)) = (through, under) {
+                self.look_through(p, t, picture, space, ready, deep + 1);
+            }
+            ready(program);
+            self.cut(program, under.map(|u| u.tex).zip(through.as_ref()), masks.seen[deep].tex);
+            gpu.draw_mesh(program, masks.seen[deep], &[picture, *mask], Blend::Alpha, p.mesh.part(run.0, run.1), Depth::NONE);
+        }
+    }
+
+    /// Tell a program through which mask it draws into something of the size of `onto`, or through none.
+    fn cut(&self, program: glow::Program, mask: Option<(Tex, &Through)>, onto: Tex) {
+        let how = mask.map_or(0.0, |(_, t)| if t.inside_out { 2.0 } else { 1.0 });
+        self.gpu.set(program, "u_through", &[1.0 / onto.w as f32, 1.0 / onto.h as f32, how]);
+        if let Some((mask, _)) = mask {
+            self.gpu.lend(program, "u_seen", 12, mask);
+        }
+    }
+
     fn make_shades(&mut self, shadows: bool, air: bool, corners: bool) -> Result<()> {
         let gpu = self.gpu.clone();
         let (w, h) = (self.canvas.tex.w, self.canvas.tex.h);
@@ -2883,7 +2964,14 @@ impl Renderer {
                         gpu.set(s.cut, "u_solid", &[l.tint[3]]);
                         gpu.lend(s.cut, "u_picture", 13, picture);
                         let mesh = l.puppet.as_ref().map_or(self.square, |p| p.mesh);
-                        gpu.draw_depth(s.cut, map, [x, y, light::TILE, light::TILE], mesh, true);
+                        // What is seen only through a mask throws none.
+                        let steps = l.puppet.as_ref().and_then(|p| p.steps(self.bones_at(time)));
+                        let runs =
+                            steps.map(|s| s.into_iter().filter_map(|s| if let Stroke::Draw(r) = s { Some(r) } else { None }).flatten());
+                        let runs = runs.map_or_else(|| vec![(0, mesh.corners())], Iterator::collect);
+                        for (from, count) in runs {
+                            gpu.draw_depth(s.cut, map, [x, y, light::TILE, light::TILE], mesh.part(from, count), true);
+                        }
                     }
                 }
                 *s.drawn.borrow_mut() = now;
@@ -3157,19 +3245,20 @@ impl Renderer {
                         gpu.refill(p.mesh, &p.vertices(l, self.bones_at(time), &self.general));
                     }
                     let mesh = ribbon.or(l.puppet.as_ref().map(|p| p.mesh)).or((space.is_some() || hazy.is_some()).then_some(self.square));
-                    let draw = |textures: &[Tex], blend: Blend| match mesh {
-                        Some(mesh) => gpu.draw_mesh(program, self.canvas, textures, blend, mesh, depth),
-                        None => gpu.draw(program, self.canvas, textures, blend),
+                    let ready = |program| {
+                        self.place(program, l);
+                        if let Some(cam) = space {
+                            let sight = self.sight(cam, false, time);
+                            let see = model::mul(&sight.proj, &sight.view);
+                            // A path is in the places of the scene already.
+                            let world = stands.map_or(model::translate(0.0, 0.0, 0.0), |w| by_parts(&w, l.own));
+                            gpu.set(program, "u_see", &model::mul(&see, &world));
+                            gpu.set(program, "u_world", &world);
+                            gpu.set(program, "u_eye", &sight.eye);
+                        }
                     };
-                    self.place(program, l);
-                    if let Some(cam) = space {
-                        let sight = self.sight(cam, false, time);
-                        let see = model::mul(&sight.proj, &sight.view);
-                        // A path is in the places of the scene already.
-                        let world = stands.map_or(model::translate(0.0, 0.0, 0.0), |w| by_parts(&w, l.own));
-                        gpu.set(program, "u_see", &model::mul(&see, &world));
-                        gpu.set(program, "u_world", &world);
-                        gpu.set(program, "u_eye", &sight.eye);
+                    ready(program);
+                    if space.is_some() {
                         self.fog(program, l.fog);
                     } else if hazy.is_some() {
                         let scene = &self.stage.scene;
@@ -3183,12 +3272,39 @@ impl Renderer {
                     let tint = if l.shine.is_some() { [1.0, 1.0, 1.0, l.tint[3]] } else { l.tint };
                     gpu.set(program, "u_tint", &tint);
                     gpu.set(program, "u_uv", &[0.0, 1.0]);
-                    if l.mode == 0 {
-                        draw(&[picture], if l.additive { Blend::Additive } else { Blend::Alpha });
-                    } else {
-                        self.copy_behind();
-                        gpu.set(program, "u_mode", &[l.mode as f32]);
-                        draw(&[picture, self.behind.tex], Blend::Replace);
+                    let all = mesh.map_or(0, MeshBuf::corners);
+                    // Parts of a picture with bones may have an order of their own, or cut others.
+                    let steps = l.puppet.as_ref().filter(|_| ribbon.is_none()).and_then(|p| Some((p, p.steps(self.bones_at(time))?)));
+                    let draw = |runs: &[Run], light: bool| {
+                        let blend = if l.additive || light { Blend::Additive } else { Blend::Alpha };
+                        let (textures, blend) =
+                            if l.mode == 0 { (&[picture][..], blend) } else { (&[picture, self.behind.tex][..], Blend::Replace) };
+                        if l.mode != 0 {
+                            self.copy_behind();
+                            gpu.set(program, "u_mode", &[l.mode as f32]);
+                        }
+                        match mesh {
+                            Some(m) => {
+                                runs.iter().for_each(|r| gpu.draw_mesh(program, self.canvas, textures, blend, m.part(r.0, r.1), depth))
+                            }
+                            None => gpu.draw(program, self.canvas, textures, blend),
+                        }
+                    };
+                    let Some((p, steps)) = steps else {
+                        draw(&[(0, all)], false);
+                        continue;
+                    };
+                    for step in &steps {
+                        match step {
+                            Stroke::Draw(runs) => draw(runs, false),
+                            Stroke::Cut(runs, through, light) => {
+                                self.look_through(p, through, picture, space.is_some(), &ready, 0);
+                                let Some(masks) = &self.masks else { continue };
+                                self.cut(program, Some((masks.seen[0].tex, through)), self.canvas.tex);
+                                draw(runs, *light);
+                                self.cut(program, None, self.canvas.tex);
+                            }
+                        }
                     }
                 }
                 Item::Cloud(c) if !c.hidden => {
@@ -3661,6 +3777,7 @@ impl Renderer {
             self.cookies = self.stage.cookies_of(&self.lamps);
             self.need_shades();
             self.need_glass();
+            self.need_masks();
         }
         rest
     }
@@ -4198,7 +4315,8 @@ impl Stage {
             let plays = Play::all(object);
             let vertices = puppet.vertices(&puppet.bones(&plays, 0.0, None), &puppet.looks(&plays, 0.0), (1.0, 1.0));
             let mesh = self.gpu.mesh(&vertices, 8, &[(0, 3, 0), (1, 3, 3), (crate::fx::TURN, 2, 6)], &puppet.indices)?;
-            Ok(Moving { puppet, plays, mesh, swinging: RefCell::default() })
+            let masks = puppet.clips.iter().map(|c| self.loader.texture(&c.mask)).collect();
+            Ok(Moving { puppet, plays, mesh, masks, swinging: RefCell::default() })
         });
         match made {
             Ok(m) => {
@@ -5103,6 +5221,7 @@ void main() {
             ultra: false,
             followers,
             glass: None,
+            masks: None,
             reflection,
             bloom,
             colours,
@@ -5118,6 +5237,7 @@ void main() {
     built.renderer.ultra = ultra;
     built.renderer.need_shades();
     built.renderer.need_glass();
+    built.renderer.need_masks();
     if !built.renderer.followers.is_empty() {
         built.renderer.go_along_paths();
         let r = &mut built.renderer;
