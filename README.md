@@ -179,8 +179,10 @@ monitor (the `WorkerW` window Explorer makes for wallpapers) and shows the wallp
 | Web page | the WebView2 runtime, with the wallpaper's settings, the mouse, the sound spectrum and what the media controls show (title, artist, album art, playing or paused, position), files and folders you choose for it, and the lights through OpenRGB. No internet unless you allow it for that page |
 | Preset whose wallpaper is missing | its own video, when it brought one |
 
-- The installer (`WallKiln-Setup-<version>.exe`) brings `mpv.exe`, `ffmpeg.exe` and
-  `WebView2Loader.dll`. Built by hand, put all three next to `wallkiln.exe`.
+- The installer (`WallKiln-Setup-<version>.exe`) brings `WebView2Loader.dll` and downloads `mpv.exe`
+  and `ffmpeg.exe` when neither its folder nor `PATH` has a copy that works. An update leaves them as they
+  are. Their versions and addresses are in `windows/installer/tools.iss`. Built by hand, put all three next
+  to `wallkiln.exe`.
 - `wallkiln.exe gui` opens the library. The first wallpaper you apply starts the tray process,
   which keeps the wallpapers on screen. It pauses a monitor while a maximized or fullscreen window covers
   it, and every monitor on battery and on the lock screen when Settings say so.

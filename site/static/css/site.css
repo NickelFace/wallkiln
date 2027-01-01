@@ -101,6 +101,9 @@ section:not(.hero){padding-block:clamp(4rem,9vw,7.5rem)}
 .cmd button{position:absolute;right:.5rem;top:.5rem;min-height:36px;padding:0 .8rem;border-radius:8px;background:var(--shelf);color:var(--ash);font-size:.95rem}
 .cmd button:hover{background:var(--line)}
 .cmd pre{padding-top:3.2rem}
+#tools{margin-top:3rem;max-width:46em;scroll-margin-top:1rem}
+#tools>*+*{margin-top:1rem}
+#tools>p{color:var(--smoke)}
 .more{margin:3rem 0 .8rem;max-width:46em}
 
 footer{padding-block:3rem;display:grid;grid-template-columns:1fr 2fr auto;gap:1.5rem 3rem;color:var(--smoke);align-items:start}

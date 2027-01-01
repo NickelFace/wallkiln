@@ -171,14 +171,14 @@ pub fn checks() -> Vec<Check> {
         Check {
             ok: output(mpv).is_some(),
             what: "mpv: plays the wallpapers",
-            hint: "Put mpv.exe next to wallkiln.exe or on PATH.",
+            hint: "Run Setup again, which downloads it, or put mpv.exe next to wallkiln.exe or on PATH.",
             group: Group::Required,
             apt: &[],
         },
         Check {
             ok: runs("ffmpeg"),
             what: "ffmpeg: renders scenes, imports GIFs",
-            hint: "Put ffmpeg.exe next to wallkiln.exe or on PATH.",
+            hint: "Run Setup again, which downloads it, or put ffmpeg.exe next to wallkiln.exe or on PATH.",
             group: Group::Required,
             apt: &[],
         },

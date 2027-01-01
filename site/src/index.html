@@ -144,7 +144,7 @@ function cursorClick() {
       <article>
         <h3>Windows 10 and 11</h3>
         <p><a class="button" id="get-exe" href="{{EXE}}">Installer, {{EXE_SIZE}}</a></p>
-        <p>The video player and encoder it needs come with it. Windows does not know the publisher yet, so SmartScreen may warn you. You can compare the file with <a href="{{SUMS}}">SHA256SUMS</a>.</p>
+        <p>It needs FFmpeg and mpv. If your computer lacks one, the installer downloads it once, and updates do not fetch it again. You can also <a href="#tools">get them yourself</a>. Windows does not know the publisher yet, so SmartScreen may warn you. You can compare the file with <a href="{{SUMS}}">SHA256SUMS</a>.</p>
       </article>
       <article>
         <h3>Kubuntu with Plasma 6</h3>
@@ -154,6 +154,15 @@ function cursorClick() {
 wallkiln setup
 wallkiln gui</code></pre><button type="button" data-copy hidden>Copy</button></div>
       </article>
+    </div>
+    <div id="tools">
+      <h3>FFmpeg and mpv for Windows</h3>
+      <p>WallKiln uses two free programs made by others. The installer looks for them on your computer and fetches what is missing. To do it by hand, unpack <code>ffmpeg.exe</code> and <code>mpv.exe</code> into the folder of <code>wallkiln.exe</code>, or put them on PATH before you start the installer.</p>
+      <dl class="kinds">
+        <div><dt>FFmpeg {{FFMPEG_VERSION}}</dt><dd>Renders scenes to video and converts GIFs. <a href="{{FFMPEG_URL}}">Download, {{FFMPEG_SIZE}}</a>. Built by <a href="https://www.gyan.dev/ffmpeg/builds/">gyan.dev</a>, under the GPL 3 or later. <a href="https://ffmpeg.org">ffmpeg.org</a> has the source.</dd></div>
+        <div><dt>mpv, build of {{MPV_VERSION}}</dt><dd>Plays the wallpapers. <a href="{{MPV_URL}}">Download, {{MPV_SIZE}}</a>. Built by <a href="https://github.com/shinchiro/mpv-winbuild-cmake">shinchiro</a>, under the GPL 2 or later. <a href="https://mpv.io">mpv.io</a> has the source.</dd></div>
+      </dl>
+      <p>Both are .7z archives, exactly as their builders made them. <a href="https://www.7-zip.org">7-Zip</a> opens them on any Windows.</p>
     </div>
     <p class="more">On Linux WallKiln needs KDE Plasma 6. Other desktops are not supported. For Arch there is a <a href="https://github.com/NickelFace/wallkiln/blob/main/packaging/arch/PKGBUILD">PKGBUILD</a> that has not been tried on Arch yet, and you can always <a href="https://github.com/NickelFace/wallkiln#from-source">build from source</a>.</p>
     <p><a href="{{NOTES}}">What changed in {{VERSION}}</a></p>
