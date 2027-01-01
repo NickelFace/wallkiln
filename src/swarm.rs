@@ -234,7 +234,7 @@ pub struct Spots {
 }
 
 /// Where in a picture a particle is born, and the colour there.
-pub type Spot = ([f32; 2], Vec3);
+pub type Spot = (Vec3, Vec3);
 
 impl Spots {
     /// `rgba` of `w` by `h` points, the top row first. `tint`: the colour the layer itself is drawn with.
@@ -257,7 +257,7 @@ impl Spots {
         let [u, v] = [0, 1].map(|k| self.places[i].0[k] + r[k + 1] * self.point[k]);
         let [from, across, down] = self.lies;
         Some((
-            [0, 1].map(|k| from[k] + across[k] * u + down[k] * v),
+            [from[0] + across[0] * u + down[0] * v, from[1] + across[1] * u + down[1] * v, 0.0],
             std::array::from_fn(|k| self.places[i].2[k] as f32 / 255.0 * self.tint[k]),
         ))
     }
@@ -305,7 +305,7 @@ mod tests {
         let mut rgba = [0u8; 16];
         (rgba[14], rgba[15]) = (255, 255);
         let spots = Spots::new(&rgba, 2, 2, [[-10.0, 10.0], [20.0, 0.0], [0.0, -20.0]], [1.0, 1.0, 0.5]);
-        assert_eq!(spots.pick([0.7, 0.5, 0.5]), Some(([5.0, -5.0], [0.0, 0.0, 0.5])));
+        assert_eq!(spots.pick([0.7, 0.5, 0.5]), Some(([5.0, -5.0, 0.0], [0.0, 0.0, 0.5])));
         assert_eq!(Spots::new(&[0; 16], 2, 2, [[0.0; 2]; 3], [1.0; 3]).pick([0.5; 3]), None);
     }
 }
