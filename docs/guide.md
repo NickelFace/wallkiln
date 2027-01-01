@@ -46,6 +46,12 @@ An archive or folder may have up to 4 GB and 20,000 files.
 The panel on the right shows what a wallpaper lets you change: switches, sliders, colours, texts, files. A change is seen
 on the desktop at once, except in rendered scenes, which are rendered again. **Reset** brings the original values back. Only what you changed is kept.
 
+## How a wallpaper is shown
+
+**Display**, in the panel on the right, says how the picked wallpaper is shown: fill, fit, stretch or centre and a shift, its volume, the speed of a
+video or a scene, a limit of frames, colours of videos, pictures and web pages, and the mouse parallax of a scene. A change is seen at once. **Use for
+all wallpapers** gives every wallpaper with nothing of its own the same alignment, volume, speed, frame limit and parallax.
+
 ## Several monitors
 
 With two monitors or more WallKiln opens with a map of them, **Your displays**. Each has its own buttons: change the wallpaper, turn
@@ -88,7 +94,7 @@ mosaic or a wipe there.
 ## A display as in a mirror
 
 In **Displays** the button with the two arrows turns the wallpaper of a display around, so that two displays side by side can
-mirror each other. It is on Linux only, and not for one wallpaper across all displays.
+mirror each other. It is not for one wallpaper across all displays.
 
 ## Colours of a scene
 

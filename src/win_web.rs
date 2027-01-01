@@ -135,7 +135,10 @@ const SHIM: &str = r#"
         to.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code: code, key: key, bubbles: true, cancelable: true, composed: true, view: window }));
     };
     window.wallkilnMouse = function (kind, x, y, down) {
+        // Seen as in a mirror, what lies under the cursor is what the engine finds there, but its own place
+        // across the page is the other way round.
         let t = document.elementFromPoint(x, y);
+        if (window.wallkilnMirror) x = innerWidth - x;
         // Into the page's own frames; one from elsewhere stays shut.
         while (t && t.tagName === 'IFRAME') {
             let inner = null;
@@ -184,6 +187,24 @@ const SHIM: &str = r#"
 
 /// The files and folders the user chose for a page, and the lights.
 const FILES_SHIM: &str = include_str!("win_files.js");
+
+/// The volume of a page, the same code as the Plasma plugin gives its pages.
+fn levels() -> &'static str {
+    let file = include_str!("../plasma/org.wallkiln.video/contents/ui/PageLevels.js");
+    file.split('`').nth(1).unwrap_or_default()
+}
+
+/// The language as Wallpaper Engine names it to pages.
+fn their_language(code: &str) -> &'static str {
+    match code.split('-').next().unwrap_or_default() {
+        "es" => "es-es",
+        "it" => "it-it",
+        "zh" => "zh-chs",
+        "uk" => "uk-ua",
+        "ru" => "ru-ru",
+        _ => "en-us",
+    }
+}
 
 /// Whether pages may colour the lights (the user's setting), and how often OpenRGB was found.
 static LIGHTS_ON: AtomicBool = AtomicBool::new(false);
@@ -434,6 +455,11 @@ pub struct Web {
     view: ICoreWebView2,
     events: Rc<Events>,
     properties: String,
+    /// What the page is told of how the user wants it shown, and how many frames it is asked to keep to (0: 30).
+    dressed: String,
+    fps: u32,
+    /// Its picture is mirrored: the mouse is told of that.
+    mirrored: bool,
     /// What the user chose for the page, as `places` found it.
     places: Vec<(String, PathBuf, String)>,
     mouse_on: bool,
@@ -628,7 +654,12 @@ impl Web {
                 &mut token,
             )?;
             // The language of WallKiln, a code from its own list.
-            let shim = HSTRING::from(format!("window.wallkilnLanguage = '{}';\n{SHIM}\n{FILES_SHIM}", crate::i18n::current()));
+            let shim = HSTRING::from(format!(
+                "window.wallkilnLanguage = '{}';\n{SHIM}\n{FILES_SHIM}\n{}\n{}",
+                crate::i18n::current(),
+                levels(),
+                crate::showing::PAGE_COLOURS
+            ));
             let added = view.clone();
             AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
                 Box::new(move |handler| {
@@ -647,6 +678,9 @@ impl Web {
                 view,
                 events,
                 properties: page.properties.clone(),
+                dressed: String::new(),
+                fps: 0,
+                mirrored: false,
                 places,
                 mouse_on: page.mouse,
                 corner: POINT { x: area.left, y: area.top },
@@ -678,7 +712,16 @@ impl Web {
         }
     }
 
+    /// Its volume, colours and mirror (`showing::Showing::page_script`) and its frame limit.
+    pub fn dress(&mut self, script: String, fps: u32, mirrored: bool) {
+        self.dressed = script;
+        self.fps = fps;
+        self.mirrored = mirrored;
+        self.configure();
+    }
+
     fn configure(&self) {
+        self.run(&self.dressed);
         // JSON is also a JavaScript value.
         let user = serde_json::from_str::<serde_json::Value>(&self.properties).ok().filter(|v| v.is_object());
         let mut user = user.unwrap_or_else(|| serde_json::json!({}));
@@ -692,10 +735,12 @@ impl Web {
             self.places.iter().map(|(from, folder, rest)| (from.clone(), format!("https://{}/{rest}", host_name(folder)).into())).collect();
         self.run(&format!(
             "if (window.wallkilnPlaces) window.wallkilnPlaces({}); if (window.wallpaperPropertyListener) {{ const l = window.wallpaperPropertyListener; \
-             if (l.applyGeneralProperties) l.applyGeneralProperties({{fps: 30}}); \
+             if (l.applyGeneralProperties) l.applyGeneralProperties({{fps: {}, language: \"{}\"}}); \
              if (l.applyUserProperties) l.applyUserProperties({user}); if (l.setLeads) l.setLeads({}); }} \
              if (window.wallkilnDirectories) window.wallkilnDirectories({});",
             serde_json::Value::from(hosts),
+            if self.fps == 0 { 30 } else { self.fps },
+            their_language(crate::i18n::current()),
             self.leads,
             serde_json::Value::from(folders)
         ));

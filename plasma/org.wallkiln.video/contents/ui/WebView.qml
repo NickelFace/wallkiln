@@ -5,6 +5,7 @@
 // without that module it gets no network at all.
 import QtQuick
 import QtWebEngine
+import "PageLevels.js" as Levels
 
 Item {
     id: web
@@ -15,6 +16,17 @@ Item {
     // Silent until told otherwise: on the desktop it is heard while sound is on
     // in WallKiln, and a game in its own window always.
     property bool muted: true
+    // How loud the page's sounds are, 0 to 1, and how many frames a second it is asked to keep to (0: 30).
+    property real volume: 1
+    property int fps: 0
+    onVolumeChanged: {
+        prepare()
+        view.runJavaScript(tellVolume())
+    }
+    onFpsChanged: tellGeneral()
+    function tellVolume() {
+        return "if (window.wallkilnLevel) window.wallkilnLevel(" + volume + ");"
+    }
     // Whether the page is shown as the screensaver.
     property bool saver: false
     // Whether this is the screen that plays the music of the page.
@@ -160,7 +172,7 @@ Item {
     function prepare() {
         view.userScripts.collection = [{
             name: "wallkiln",
-            sourceCode: web.shim + "\n" + web.tellPart() + web.tellInsets() + web.tellLanguage()
+            sourceCode: web.shim + "\n" + Levels.code + web.tellVolume() + web.tellPart() + web.tellInsets() + web.tellLanguage()
                 + (kept === "" ? "" : "if (window === window.top) { window.wallkilnWindow = true; const kept = " + kept
                     + "; for (const k in kept) localStorage.setItem(k, kept[k]); }"),
             injectionPoint: WebEngineScript.DocumentCreation,
@@ -397,11 +409,17 @@ Item {
             folders[name] = { files: p.wallkilnFiles || [], all: p.mode === "fetchall" }
             delete p.wallkilnFiles
         }
+        tellGeneral()
         call("const l = window.wallpaperPropertyListener;"
-             + "if (l.applyGeneralProperties) l.applyGeneralProperties({fps: 30, language: "
-             + JSON.stringify(theirLanguage()) + "});"
              + "if (l.applyUserProperties) l.applyUserProperties(" + JSON.stringify(user) + ");")
         view.runJavaScript("if (window.wallkilnDirectories) window.wallkilnDirectories(" + JSON.stringify(folders) + ")")
+    }
+
+    // The settings of the program a page may follow.
+    function tellGeneral() {
+        call("const g = window.wallpaperPropertyListener;"
+             + "if (g.applyGeneralProperties) g.applyGeneralProperties({fps: " + (fps > 0 ? fps : 30) + ", language: "
+             + JSON.stringify(theirLanguage()) + "});")
     }
 
     property point pointer

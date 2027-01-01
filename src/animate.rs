@@ -11,7 +11,7 @@ use crate::fx::{Blend, Depth, Gpu, MeshBuf, Skin, Target, Tex};
 use crate::grade::Grade;
 use crate::light::{self, Lamp, FOGS};
 use crate::model::{self, Mat};
-use crate::particles::{Facing, Spawn, Sprite, System};
+use crate::particles::{Facing, Place, Spawn, Sprite, System};
 use crate::path::{Bend, Lie, Path as Curve};
 use crate::pkg::{Node, PkgLayer, ScenePkg};
 use crate::puppet::Puppet;
@@ -101,6 +101,10 @@ const BONES_VERSION: u32 = 32;
 const HOOKS: i64 = i64::MIN / 2;
 /// So many parents above each other at most.
 const DEEPEST: usize = 32;
+/// Before this version the emitter did not sit on its control point, control points went by their `id`, ropes had
+/// another picture and no curves, trails faded, and particles knew no audio, no fog in flat scenes, no perspective
+/// there, and fewer settings.
+const POINTS_VERSION: u32 = 34;
 /// Textures with variants are shown, with the one the settings ask for.
 const VARIANTS_VERSION: u32 = 35;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
@@ -1239,6 +1243,27 @@ impl Loader {
         t
     }
 
+    /// The same picture with its edges going on beyond it, if its file asks for that. Ropes run their pictures past
+    /// the edges; elsewhere particles show them whole.
+    fn clamped(&mut self, name: &str) -> Option<Tex> {
+        let key = format!("{name}#clamped");
+        if let Some(t) = self.textures.get(&key) {
+            return Some(*t);
+        }
+        let data = self.files.get(&format!("materials/{name}.tex"))?;
+        let img = tex::clamps(&data).then(|| tex::decode_tex_bytes(&data).ok())??.to_rgba8();
+        let t = self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), false).ok()?;
+        self.textures.insert(key, t);
+        Some(t)
+    }
+
+    fn clamp_rope(&mut self, rope: bool, material: &Value, style: &mut Style) {
+        let picture = material["passes"][0]["textures"][0].as_str().filter(|_| rope && style.sheet.is_empty());
+        if let Some(t) = picture.and_then(|p| self.clamped(p)) {
+            style.texture = t;
+        }
+    }
+
     /// What a `usertextures` entry comes to: the picture the user chose for a
     /// setting, the player's cover, or the icon of a program.
     fn user_texture(&mut self, entry: &Value, without: &Input) -> Option<Input> {
@@ -1949,6 +1974,17 @@ fn asks_for_bloom(general: &Value) -> bool {
 /// How far in front of a flat scene its fog takes the viewer to be.
 const FLAT_EYE: f32 = 2000.0;
 
+/// `place` for a piece of a ribbon, whose ends are turned to meet its neighbours: `u_join` is what a turned width
+/// loses and gains at the top end and at the bottom end, nothing for a plain rectangle.
+const JOINED: &str = "uniform vec4 u_join;
+vec2 joined(vec2 uv) {
+    vec2 l = vec2(uv.x - 0.5, 0.5 - uv.y) * u_size, turn = uv.y < 0.5 ? u_join.xy : u_join.zw;
+    l = vec2(l.x * (1.0 - turn.x), l.y + l.x * turn.y);
+    float c = cos(u_angle), s = sin(u_angle);
+    return u_center + vec2(l.x * c - l.y * s, -(l.x * s + l.y * c));
+}
+";
+
 const PUT: &str = "#version 130\nuniform sampler2D g_Texture0; uniform vec4 u_tint; in vec2 v_uv;\nvoid main() { vec4 c = texture2D(g_Texture0, v_uv) * u_tint; gl_FragColor = vec4(c.rgb, clamp(c.a, 0.0, 1.0)); }";
 
 /// Mixes a layer with what is behind it, by Wallpaper Engine's numbers for
@@ -2037,6 +2073,8 @@ struct Renderer {
     warped: [glow::Program; 2],
     /// The same with the fog of a flat scene, if it has some.
     hazy: Option<[glow::Program; 2]>,
+    /// `put` with that fog, for particles.
+    misty: Option<glow::Program>,
     /// The same for what bends along a path or stands in a 3D scene.
     spaced: [glow::Program; 2],
     /// A whole picture as triangles, in parts of its width and height.
@@ -2048,6 +2086,8 @@ struct Renderer {
     pointer_last: std::cell::Cell<[f32; 2]>,
     /// A live scene has seen the mouse.
     has_pointer: std::cell::Cell<bool>,
+    /// The user turned the mouse parallax of this scene off (`showing.rs`).
+    unmoved: std::cell::Cell<bool>,
     /// The clock of the scripts of a live scene.
     pace: Option<f32>,
     parallax: Option<Parallax>,
@@ -2132,7 +2172,7 @@ impl Renderer {
 
     /// How far something at `depth` moves with the mouse, in canvas pixels.
     fn follow(&self, depth: [f32; 2]) -> [f32; 2] {
-        let Some(p) = self.parallax.filter(|_| self.has_pointer.get()) else { return [0.0; 2] };
+        let Some(p) = self.parallax.filter(|_| self.has_pointer.get() && !self.unmoved.get()) else { return [0.0; 2] };
         let [mx, my] = self.pointer.get();
         let k = p.amount * p.influence;
         [(0.5 - mx) * self.canvas.tex.w as f32 * k * depth[0], (0.5 - my) * self.canvas.tex.h as f32 * k * depth[1]]
@@ -2158,6 +2198,7 @@ impl Renderer {
         let influence = self.parallax.map_or(1.0, |p| p.influence);
         self.gpu.set(program, "g_PointerPosition", &[mx, my]);
         self.gpu.set(program, "g_PointerPositionLast", &self.pointer_last.get());
+        let influence = if self.unmoved.get() { 0.0 } else { influence };
         self.gpu.set(program, "g_ParallaxPosition", &[0.5 + (mx - 0.5) * influence, 0.5 + (0.5 - my) * influence]);
     }
 
@@ -2355,7 +2396,11 @@ impl Renderer {
     }
 
     fn cloud(&self, c: &Cloud, time: f32, sprites: &mut Vec<Sprite>) {
+        c.system.set_audio(&self.audio.borrow());
+        // A video is rendered once: its time of day stays at noon, as for the shaders.
+        let day = if self.stage.live { part_of_day() } else { 0.5 };
         if let Some(world) = &c.world {
+            c.system.set_place(None, c.age(time), day);
             self.cloud_in_depth(c, world, time, sprites);
             return;
         }
@@ -2374,6 +2419,16 @@ impl Renderer {
             [x / c.scale[0].abs().max(1e-6) * c.scale[0].signum(), y / c.scale[1].abs().max(1e-6) * c.scale[1].signum(), 0.0]
         });
         c.system.set_mouse(mouse);
+        let (k, high) = (self.stage.k.max(1e-6), self.stage.ch);
+        let stands = self.stage.objects.get(&c.id).map_or([0.0; 3], |o| vec3(&o["origin"], [0.0; 3]));
+        let place = Place {
+            at: [origin[0] / k, high - origin[1] / k],
+            angle: c.angle,
+            scale: c.scale.map(|s| s / k),
+            camera: [self.stage.cw / 2.0, high / 2.0, FLAT_EYE],
+            origin: stands,
+        };
+        c.system.set_place(Some(place), c.age(time), day);
         // The edges of the scene in those units; around them when the system is turned.
         let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(|[u, v]| {
             let (dx, dy) = (u * self.canvas.tex.w as f32 - c.origin[0], c.origin[1] - v * self.canvas.tex.h as f32);
@@ -2385,6 +2440,9 @@ impl Renderer {
         c.system.sprites(c.age(time), sprites);
         let canvas = [self.canvas.tex.w as f32, self.canvas.tex.h as f32];
         let flat = self.is_flat();
+        // Particles of a flat scene that leave its plane are seen from this far, in canvas pixels.
+        let fov = numbers(&self.general["perspectiveoverridefov"]).first().copied().filter(|f| *f > 0.0).unwrap_or(95.0);
+        let away = high / 2.0 / (fov.clamp(1.0, 170.0).to_radians() / 2.0).tan() * k;
         // Plain particles first; those that bend the picture see them.
         for bending in [false, true] {
             if !sprites.iter().any(|p| c.styles.get(p.picture).is_some_and(|l| l.refract.is_some() == bending)) {
@@ -2397,6 +2455,13 @@ impl Renderer {
                 self.put
             };
             gpu.set(program, "u_canvas", &canvas);
+            let misty = self.misty.filter(|_| !bending && flat);
+            if let Some(misty) = misty {
+                gpu.set(misty, "u_canvas", &canvas);
+                gpu.set(misty, "u_scene", &self.scene_of_canvas(0.0));
+                gpu.set(misty, "u_eye", &[self.stage.cw / 2.0, high / 2.0, FLAT_EYE]);
+                self.fog(misty, true);
+            }
             for p in sprites.iter() {
                 let Some(style) = c.styles.get(p.picture).filter(|l| l.refract.is_some() == bending) else { continue };
                 let mut textures = vec![style.sheet.get(p.frame).copied().unwrap_or(style.texture)];
@@ -2406,7 +2471,18 @@ impl Renderer {
                     gpu.set(program, "u_two_channel", &[r.two_channel as u8 as f32]);
                 }
                 let (x, y) = (p.pos[0] * c.scale[0], p.pos[1] * c.scale[1]);
-                let center = [origin[0] + x * cos - y * sin, origin[1] - (x * sin + y * cos)];
+                let mut center = [origin[0] + x * cos - y * sin, origin[1] - (x * sin + y * cos)];
+                // Only systems with `flags` bit 4 leave the plane of a flat scene.
+                let mut near = 1.0;
+                if flat && p.pos[2] != 0.0 {
+                    let far = away - p.pos[2] * k;
+                    if far < away * 0.01 {
+                        continue;
+                    }
+                    near = away / far;
+                    center = std::array::from_fn(|i| canvas[i] / 2.0 + (center[i] - canvas[i] / 2.0) * near);
+                }
+                let program = misty.filter(|_| style.fog).unwrap_or(program);
                 gpu.set(program, "u_center", &window.map_or(center, |w| w.put(center)));
                 // The object's scale acts after the particle's turn: a turned quad
                 // under an uneven scale is squashed, not just resized. The quad
@@ -2418,7 +2494,9 @@ impl Renderer {
                 let width = along[0].hypot(along[1]).max(1e-6);
                 let height = (along[0] * across[1] - along[1] * across[0]).abs() / width;
                 let (zoom, turn) = window.map_or((1.0, 0.0), |w| (w.zoom, w.turn));
-                gpu.set(program, "u_size", &[width * zoom, height * zoom]);
+                gpu.set(program, "u_size", &[width * zoom * near, height * zoom * near]);
+                let [top, top_side, bottom, bottom_side] = p.bend;
+                gpu.set(program, "u_join", &[1.0 - top, top_side, 1.0 - bottom, bottom_side]);
                 gpu.set(program, "u_angle", &[along[1].atan2(along[0]) + c.angle + turn]);
                 gpu.set(program, "u_uv", &p.v);
                 let [r, g, b, a] = p.color;
@@ -4658,11 +4736,11 @@ impl Stage {
             return None;
         };
         let material = def["material"].as_str().and_then(|m| self.loader.files.json(m)).unwrap_or(Value::Null);
-        if !self.live && def["emitter"][0]["flags"].as_i64().unwrap_or(0) & 2 != 0 {
+        if !self.live && crate::particles::follows_mouse(&def) {
             self.skipped.push(format!("{name}: follows the mouse pointer"));
             return None;
         }
-        let style = match self.loader.style(&material, self.dot) {
+        let mut style = match self.loader.style(&material, self.dot) {
             Ok(style) => style,
             Err(why) => {
                 self.skipped.push(format!("{name}: {why}"));
@@ -4675,10 +4753,12 @@ impl Stage {
             .flatten()
             .filter_map(|c| Some((self.loader.files.json(c["name"].as_str()?)?, Spawn::from_type(c["type"].as_str())?, c.clone())))
             .collect();
+        let is_rope = def["renderer"][0]["name"] == "rope";
         let Some(mut system) = System::new(def, object, id as u64, self.live) else {
             self.skipped.push(format!("{name}: unknown kind of particle"));
             return None;
         };
+        self.loader.clamp_rope(is_rope, &material, &mut style);
         system.aspect = style.texture.h as f32 / style.texture.w as f32;
         system.frames = style.sheet.len().max(1);
         system.deep = self.deep;
@@ -4703,7 +4783,7 @@ impl Stage {
                 continue;
             }
             let child_material = child["material"].as_str().and_then(|m| self.loader.files.json(m)).unwrap_or(Value::Null);
-            let style = match self.loader.style(&child_material, self.dot) {
+            let mut style = match self.loader.style(&child_material, self.dot) {
                 Ok(style) => style,
                 Err(why) => {
                     self.skipped.push(format!("{name}: child {}: {why}", link["name"].as_str().unwrap_or("?")));
@@ -4715,8 +4795,10 @@ impl Stage {
             // them through the parent's time.
             let mut inherited = serde_json::json!({"instanceoverride": object["instanceoverride"].clone()});
             if let Some(o) = inherited["instanceoverride"].as_object_mut() {
-                o.remove("rate");
+                // Nor do its control points: a child has its own.
+                o.retain(|key, _| key != "rate" && !key.starts_with("controlpoint"));
             }
+            self.loader.clamp_rope(child["renderer"][0]["name"] == "rope", &child_material, &mut style);
             if let Some(mut c) = System::new(child, &inherited, id as u64 + 1000 + i as u64, self.live) {
                 c.aspect = style.texture.h as f32 / style.texture.w as f32;
                 c.frames = style.sheet.len().max(1);
@@ -4725,6 +4807,7 @@ impl Stage {
                 let probability = link["probability"].as_f64().unwrap_or(1.0) as f32;
                 // Sprites name their style by the child's place among those attached.
                 system.attach(c, spawn, [origin[0], origin[1], if self.deep { origin[2] } else { 0.0 }], probability);
+                system.link(&link);
                 styles.push(style);
             }
         }
@@ -4798,7 +4881,7 @@ fn build(original: &Path, quality: Quality, live: bool) -> Result<Built> {
     let canvas = gpu.target(even(cw * k), even(ch * k))?;
     let white = gpu.texture(1, 1, Some(&[255; 4]), true)?;
     let put = gpu.program(
-        &format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; uniform vec2 u_uv;\n{PLACE}void main() {{ v_uv = vec2(a_TexCoord.x, u_uv.x + a_TexCoord.y * u_uv.y); gl_Position = vec4(place(a_TexCoord) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}"),
+        &format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; uniform vec2 u_uv;\n{PLACE}{JOINED}void main() {{ v_uv = vec2(a_TexCoord.x, u_uv.x + a_TexCoord.y * u_uv.y); gl_Position = vec4(joined(a_TexCoord) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}"),
         PUT,
     )?;
     let grab = gpu.program(
@@ -4807,7 +4890,7 @@ fn build(original: &Path, quality: Quality, live: bool) -> Result<Built> {
     )?;
 
     let bend = gpu.program(
-        &format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; out vec2 v_turn; uniform vec2 u_uv;\n{PLACE}void main() {{ v_uv = vec2(a_TexCoord.x, u_uv.x + a_TexCoord.y * u_uv.y); v_turn = vec2(cos(u_angle), sin(u_angle)); gl_Position = vec4(place(a_TexCoord) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}"),
+        &format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; out vec2 v_turn; uniform vec2 u_uv;\n{PLACE}{JOINED}void main() {{ v_uv = vec2(a_TexCoord.x, u_uv.x + a_TexCoord.y * u_uv.y); v_turn = vec2(cos(u_angle), sin(u_angle)); gl_Position = vec4(joined(a_TexCoord) / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}"),
         "#version 130
 uniform sampler2D g_Texture0, g_Texture1, g_Texture2; uniform vec4 u_tint; uniform vec2 u_canvas; uniform float u_amount, u_two_channel;
 in vec2 v_uv; in vec2 v_turn;
@@ -4858,6 +4941,18 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
         let warp =
             warp.replacen("gl_Position =", "vec2 at = place(a_Position.xy); v_at = (u_scene * vec4(at, 0.0, 1.0)).xyz; gl_Position =", 1);
         Some([gpu.program(&warp, &foggy(&fading(PUT)))?, gpu.program(&warp, &foggy(&fading(MIX)))?])
+    } else {
+        None
+    };
+    let misty = if hazy.is_some() {
+        let vert = format!("#version 130\nin vec3 a_Position; in vec2 a_TexCoord; out vec2 v_uv; out vec3 v_at; uniform vec2 u_uv; uniform mat4 u_scene;\n{PLACE}{JOINED}void main() {{ v_uv = vec2(a_TexCoord.x, u_uv.x + a_TexCoord.y * u_uv.y); vec2 at = joined(a_TexCoord); v_at = (u_scene * vec4(at, 0.0, 1.0)).xyz; gl_Position = vec4(at / u_canvas * 2.0 - 1.0, 0.0, 1.0); }}");
+        // Particles also fade in it, as `ApplyFogAlpha` of Wallpaper Engine has it.
+        let frag = foggy(PUT).replacen(
+            "clamp(c.a, 0.0, 1.0)",
+            "clamp(c.a * (1.0 - pow(clamp(max(thick.x, thick.y), 0.0, 1.0), 2.0)), 0.0, 1.0)",
+            1,
+        );
+        Some(gpu.program(&vert, &frag)?)
     } else {
         None
     };
@@ -5034,12 +5129,14 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
             mix,
             warped,
             hazy,
+            misty,
             spaced,
             square,
             fps: quality.fps,
             pointer: std::cell::Cell::new([0.5, 0.5]),
             pointer_last: std::cell::Cell::new([0.5, 0.5]),
             has_pointer: std::cell::Cell::new(false),
+            unmoved: Default::default(),
             pace: None,
             parallax: Parallax::of(&root["general"]),
             shake,
@@ -5550,6 +5647,35 @@ impl Placed {
     }
 }
 
+/// The time of a live scene: the clock's since it started, faster or slower as the user set the speed.
+struct Clock {
+    /// Finer than what is drawn with: after days a frame is less than the steps of an `f32`.
+    time: f64,
+    last: std::time::Instant,
+}
+
+impl Clock {
+    fn new(now: std::time::Instant) -> Clock {
+        Clock { time: 0.0, last: now }
+    }
+
+    fn tick(&mut self, now: std::time::Instant, rate: f32) -> f32 {
+        self.time += now.duration_since(self.last).as_secs_f64() * f64::from(rate);
+        self.last = now;
+        // Particle numbers grow with time and lose precision in f32 after
+        // about an hour of a busy system: start over every half hour.
+        (self.time % f64::from(WRAP)) as f32
+    }
+}
+
+/// Where the picture of a scene lies in a window of `window` pixels: left, top, width and height.
+#[cfg(windows)]
+fn lies(shown: &crate::showing::Showing, window: (i32, i32), canvas: (f32, f32)) -> [f32; 4] {
+    let window = [f64::from(window.0), f64::from(window.1)];
+    let source = [f64::from(canvas.0), f64::from(canvas.1)];
+    crate::showing::place(window, source, &shown.align, shown.x, shown.y).map(|v| v as f32)
+}
+
 /// How long a live scene was drawn, without pauses.
 struct Played {
     /// Finer than the others: after days a frame is less than the steps of an `f32`.
@@ -5563,8 +5689,8 @@ impl Played {
     }
 
     /// From one frame to the next, with the work of both. A long stop is not caught up with.
-    fn step(&mut self, now: std::time::Instant) -> f32 {
-        let dt = now.duration_since(self.last).as_secs_f32().min(0.25);
+    fn step(&mut self, now: std::time::Instant, rate: f32) -> f32 {
+        let dt = now.duration_since(self.last).as_secs_f32().min(0.25) * rate;
         self.last = now;
         self.time += f64::from(dt);
         dt
@@ -5644,7 +5770,9 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
     let output = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default().sound_output;
     let mut jukebox: Option<crate::jukebox::Jukebox> = None;
     let start = Instant::now();
-    let step = Duration::from_secs_f32(1.0 / quality.fps as f32);
+    let mut shown = crate::showing::Watch::new(folder);
+    let mut clock = Clock::new(start);
+    let mirror: Vec<u16> = format!("{}\0", crate::win::FLIP_PROPERTY).encode_utf16().collect();
     let (cw, ch) = (r.canvas.tex.w as f32, r.canvas.tex.h as f32);
     let media = r.scripts.is_some().then(crate::media::watch);
     let mut stored = Stored { file: stored_file(folder), waiting: None, since: start };
@@ -5653,6 +5781,11 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
     let (mut held, mut resting) = (false, false);
     loop {
         let began = Instant::now();
+        let changed = shown.poll(began);
+        let (rate, fps) = (shown.now.rate as f32, shown.now.frames(quality.fps));
+        r.unmoved.set(!shown.now.parallax);
+        // SAFETY: only asks for a property of a window.
+        let flipped = unsafe { !GetPropW(parent, mirror.as_ptr()).is_null() };
         // SAFETY: the usual message loop and window queries of this thread.
         unsafe {
             if IsWindow(parent) == 0 {
@@ -5684,6 +5817,11 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
             jukebox = None;
         } else if jukebox.is_none() {
             jukebox = tracks.as_deref().and_then(|t| crate::jukebox::Jukebox::start(t, &output));
+            if let Some(j) = &jukebox {
+                j.level(shown.now.volume / 100.0);
+            }
+        } else if let Some(j) = jukebox.as_ref().filter(|_| changed) {
+            j.level(shown.now.volume / 100.0);
         }
         if std::mem::take(&mut resting) {
             if let Some(j) = &jukebox {
@@ -5712,19 +5850,16 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
             }
         }
         .then(|| {
-            let scale = (w as f32 / cw).max(h as f32 / ch);
-            let (x, y) = ((at.x - corner.x) as f32, (at.y - corner.y) as f32);
-            let u = ((cw - w as f32 / scale) / 2.0 + x / scale) / cw;
-            let v = ((ch - h as f32 / scale) / 2.0 + y / scale) / ch;
-            [u, v]
+            let [left, top, width, height] = lies(&shown.now, (w, h), (cw, ch));
+            let x = (at.x - corner.x) as f32;
+            let x = if flipped { w as f32 - x } else { x };
+            [(x - left) / width, ((at.y - corner.y) as f32 - top) / height]
         })
         .filter(|[u, v]| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v));
-        r.set_pointer(pointer, 1.0 / quality.fps as f32);
-        // Particle numbers grow with time and lose precision in f32 after
-        // about an hour of a busy system: start over every half hour.
-        let time = start.elapsed().as_secs_f32() % WRAP;
+        r.set_pointer(pointer, 1.0 / fps as f32);
+        let time = clock.tick(Instant::now(), rate);
         if let Some(scripts) = &r.scripts {
-            let mut input = crate::script::Input { dt: played.step(Instant::now()), screensaver, ..Default::default() };
+            let mut input = crate::script::Input { dt: played.step(Instant::now(), rate), screensaver, ..Default::default() };
             input.time = played.time as f32;
             input.mouse = pointer.map(|[x, y]| [x * r.stage.cw, (1.0 - y) * r.stage.ch]);
             // A press counts on the desktop only; its release anywhere.
@@ -5769,8 +5904,8 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
         }
         stored.write(false);
         r.frame(time);
-        r.gpu.present(&screen, r.canvas, w, h);
-        if let Some(rest) = step.checked_sub(began.elapsed()) {
+        r.gpu.present(&screen, r.canvas, w, h, lies(&shown.now, (w, h), (cw, ch)), flipped);
+        if let Some(rest) = Duration::from_secs_f32(1.0 / fps as f32).checked_sub(began.elapsed()) {
             std::thread::sleep(rest);
         }
     }
@@ -5810,7 +5945,8 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
     let spectrum = crate::audio::Spectrum::start();
     let parent = std::os::unix::process::parent_id();
     let start = std::time::Instant::now();
-    let step = std::time::Duration::from_secs_f32(1.0 / quality.fps as f32);
+    let mut shown = crate::showing::Watch::new(folder);
+    let mut clock = Clock::new(start);
     let mut px = vec![0u8; frame_len as usize];
     let mut seq = 0u64;
     let mut word = [0u8; 4];
@@ -5839,6 +5975,9 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
             _ => {}
         }
         sounds.rest(false);
+        shown.poll(began);
+        let (rate, fps) = (shown.now.rate as f32, shown.now.frames(quality.fps));
+        r.unmoved.set(!shown.now.parallax);
         file.read_exact_at(&mut word, shared::VOLUME_AT)?;
         let volume = f32::from_le_bytes(word);
         if let Some(s) = &spectrum {
@@ -5848,10 +5987,10 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         file.read_exact_at(&mut xy, shared::POINTER_AT)?;
         let (x, y) = (f32::from_le_bytes([xy[0], xy[1], xy[2], xy[3]]), f32::from_le_bytes([xy[4], xy[5], xy[6], xy[7]]));
         let mouse = (x >= 0.0 && y >= 0.0).then_some([x.min(1.0), y.min(1.0)]);
-        r.set_pointer(mouse, 1.0 / quality.fps as f32);
-        let time = start.elapsed().as_secs_f32() % WRAP;
+        r.set_pointer(mouse, 1.0 / fps as f32);
+        let time = clock.tick(std::time::Instant::now(), rate);
         if let Some(scripts) = &r.scripts {
-            let mut input = crate::script::Input { dt: played.step(std::time::Instant::now()), screensaver, ..Default::default() };
+            let mut input = crate::script::Input { dt: played.step(std::time::Instant::now(), rate), screensaver, ..Default::default() };
             input.time = played.time as f32;
             input.mouse = mouse.map(|[x, y]| [x * r.stage.cw, (1.0 - y) * r.stage.ch]);
             let mut counts = [0u32; 2];
@@ -5897,7 +6036,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         seq += 1;
         file.write_all_at(&px, shared::DATA_AT + (seq % 2) * frame_len)?;
         file.write_all_at(&seq.to_le_bytes(), shared::SEQ_AT)?;
-        if let Some(rest) = step.checked_sub(began.elapsed()) {
+        if let Some(rest) = std::time::Duration::from_secs_f32(1.0 / fps as f32).checked_sub(began.elapsed()) {
             std::thread::sleep(rest);
         }
     }
@@ -6187,12 +6326,12 @@ fn has_new_light(files: &Files, root: &Value) -> bool {
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
 /// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION`, of `THROWS_VERSION`, of
-/// `SCRIPT_CALLS_VERSION` or of `BONES_VERSION`, and whether a texture has variants.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 21] {
+/// `SCRIPT_CALLS_VERSION`, of `BONES_VERSION` or of `POINTS_VERSION`, and whether a texture has variants.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 22] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 21] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 22] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 21] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 22] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -6275,6 +6414,11 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 21] {
         crate::script::has_added_calls(&root) || has_conditional_buffers(&files, &root),
         has_new_bones(&files, &root),
         files.pkg.iter().any(|(n, d)| n.ends_with(".tex") && !tex::conditions(d).is_empty()),
+        root["objects"].as_array().into_iter().flatten().any(|o| {
+            has_new_particles(&files, o, &o["particle"], 0)
+                || root["objects"].to_string().contains(".instance.")
+                || o["particle"].is_string() && flat && FOGS.iter().any(|f| f.is_on(&root["general"]))
+        }),
     ]
 }
 
@@ -6297,6 +6441,44 @@ fn has_new_bones(files: &Files, root: &Value) -> bool {
     })
 }
 
+/// Whether a particle layer is drawn otherwise since `POINTS_VERSION`.
+fn has_new_particles(files: &Files, object: &Value, file: &Value, depth: u32) -> bool {
+    let Some(def) = file.as_str().filter(|_| depth < 4).and_then(|f| files.json(f)) else { return false };
+    let list = |key: &str| def[key].as_array().map(Vec::as_slice).unwrap_or_default();
+    let resized = numbers(&object["instanceoverride"]["size"]).first().is_some_and(|s| *s != 1.0);
+    let moved = |c: &Value| numbers(&c["offset"]).iter().any(|v| *v != 0.0) || c["flags"].as_i64().unwrap_or(0) != 0;
+    let step = |s: &Value| {
+        let name = s["name"].as_str().unwrap_or_default();
+        name == "inheritcontrolpointvelocity"
+            || name == "mapsequencearoundcontrolpoint"
+            || name == "sizechange" && resized
+            || name == "movement" && !s["gravityspeedlimit"].is_null()
+            || ["turbulence", "controlpointattract", "oscillateposition", "oscillatealpha"].contains(&name)
+                && (!s["blendinstart"].is_null() || !s["blendoutstart"].is_null())
+            || !s["exponent"].is_null()
+            || s["onlywhenmoving"] == true
+            || !s["arcamount"].is_null()
+            || name.starts_with("collision") && s["flags"].as_i64().unwrap_or(0) & 4 != 0
+            || name.starts_with("remap")
+    };
+    def["controlpoint"]
+        .as_array()
+        .is_some_and(|c| c.iter().any(moved) || c.iter().enumerate().any(|(i, c)| c["id"].as_u64() != Some(i as u64)))
+        || list("initializer").iter().chain(list("operator")).any(step)
+        || list("renderer").iter().any(|r| r["name"] == "rope" || r["name"] == "ropetrail")
+        || list("emitter").iter().any(|e| !e["audioprocessingmode"].is_null() || e["flags"].as_i64().unwrap_or(0) & 2 != 0)
+        || def["flags"].as_i64().unwrap_or(0) & 5 != 0
+        || list("children")
+            .iter()
+            .any(|c| c["flags"].as_i64().unwrap_or(0) & 1 != 0 || has_new_particles(files, object, &c["name"], depth + 1))
+}
+
+/// The part of the local day that is over.
+fn part_of_day() -> f32 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    (now + crate::journal::offset_seconds()).rem_euclid(86_400) as f32 / 86_400.0
+}
+
 /// Where the video of a scene with its present settings belongs, and where
 /// versions before 0.3.3 kept it: they named it by the folder of the scene and
 /// the time the scene changed.
@@ -6305,7 +6487,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, variants] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, variants, points] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -6367,6 +6549,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if variants {
         version = version.max(VARIANTS_VERSION);
+    }
+    if points {
+        version = version.max(POINTS_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);
@@ -6467,20 +6652,26 @@ mod tests {
         let at = |ms: u64| start + std::time::Duration::from_millis(ms);
         let mut played = super::Played::new(start);
         // Whatever the work of a frame costs, a second is a second.
-        let all: f32 = (1..=50).map(|i| played.step(at(i * 20))).sum();
+        let all: f32 = (1..=50).map(|i| played.step(at(i * 20), 1.0)).sum();
         assert!((all - 1.0).abs() < 1e-4 && (played.time - 1.0).abs() < 1e-4, "{all}");
         // A pause does not count.
         played.pause(at(5000));
-        assert!((played.step(at(5020)) - 0.02).abs() < 1e-4);
+        assert!((played.step(at(5020), 1.0) - 0.02).abs() < 1e-4);
         assert!((played.time - 1.02).abs() < 1e-4);
         // Nor does more than a quarter of a second at once.
-        assert_eq!(played.step(at(9000)), 0.25);
+        assert_eq!(played.step(at(9000), 1.0), 0.25);
         // It goes on after a week as well.
         played.time = 604_800.0;
         (1..=50).for_each(|i| {
-            played.step(at(9000 + i * 20));
+            played.step(at(9000 + i * 20), 1.0);
         });
         assert!((played.time - 604_801.0).abs() < 1e-3);
+        // Twice as fast: two seconds in one.
+        let mut fast = super::Played::new(start);
+        assert!((fast.step(at(100), 2.0) - 0.2).abs() < 1e-4 && (fast.time - 0.2).abs() < 1e-4);
+        let mut clock = super::Clock::new(start);
+        assert!((clock.tick(at(1000), 0.5) - 0.5).abs() < 1e-4);
+        assert!((clock.tick(at(2000), 2.0) - 2.5).abs() < 1e-4);
     }
 
     #[test]
@@ -6680,7 +6871,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
@@ -6688,7 +6879,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ]
         );
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
@@ -6706,7 +6897,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
@@ -6714,7 +6905,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
@@ -6722,7 +6913,7 @@ mod tests {
             uses(&dir, &Default::default()),
             [
                 false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ]
         );
         std::fs::create_dir_all(dir.join("materials")).unwrap();

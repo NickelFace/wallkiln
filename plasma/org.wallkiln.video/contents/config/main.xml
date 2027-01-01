@@ -60,6 +60,10 @@
     <entry name="Flip" type="String">
       <default>0</default>
     </entry>
+    <!-- How the wallpaper is shown (showing.rs), as JSON; empty: as usual. -->
+    <entry name="Look" type="String">
+      <default></default>
+    </entry>
     <entry name="Span" type="String">
       <default>0</default>
     </entry>
@@ -128,6 +132,9 @@
     <entry name="Image2" type="String">
       <default></default>
     </entry>
+    <entry name="Look2" type="String">
+      <default></default>
+    </entry>
     <entry name="VideoUrl3" type="String">
       <default></default>
     </entry>
@@ -170,6 +177,9 @@
     <entry name="Image3" type="String">
       <default></default>
     </entry>
+    <entry name="Look3" type="String">
+      <default></default>
+    </entry>
     <entry name="VideoUrl4" type="String">
       <default></default>
     </entry>
@@ -210,6 +220,9 @@
       <default>0</default>
     </entry>
     <entry name="Image4" type="String">
+      <default></default>
+    </entry>
+    <entry name="Look4" type="String">
       <default></default>
     </entry>
   </group>

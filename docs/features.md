@@ -20,6 +20,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 | [Screensaver](#screensaver) | [Day and night](#day-and-night) | [Export](#export) | [Presets](#presets) |
 | [Pausing](#pausing-by-itself) | [Rules for programs](#rules-for-programs) | [Catalogue of your own](#a-catalogue-of-your-own) | [Export as a scene](#export-as-a-scene) |
 | [Sound](#sound) | | | |
+| [How a wallpaper is shown](#how-a-wallpaper-is-shown) | | | |
 | [Lights of the keyboard](#lights-of-the-keyboard) | | | |
 | [Games on the desktop](#games-on-the-desktop) | | | |
 
@@ -82,7 +83,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Use:** **Displays**, the button with the two arrows.
 - **Example:** With a lake on both displays the shore goes on across the gap.
 - **Limits:** Not for one wallpaper across all displays. Letters are mirrored too.
-- **Linux and Windows:** Linux only.
+- **Linux and Windows:** Both. The Windows part has not been seen by a person yet.
 
 ### Divided display
 
@@ -141,6 +142,19 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Album covers:** Wallpapers can show what a media player plays. On Linux a player that names the cover by a web address, such
   as Spotify, gets it fetched over https (at most 5 MB, kept in the cache). **Settings → Album covers from the internet** turns that off.
 - **Linux and Windows:** Sounds that scripts of a scene play are heard on Windows from 0.22.0 on.
+
+### How a wallpaper is shown
+
+- **Problem:** A wallpaper does not have the shape of the screen, is too loud or too fast, or does not suit the colours of the desktop.
+- **How it works:** Each wallpaper of the library keeps its own choices: fill, fit, stretch or centre, and a shift right and down; its volume; the speed
+  of videos and scenes; a limit of frames for live scenes and web pages (a page is told it too); brightness, contrast, saturation, hue and 25 colour
+  filters for videos, pictures and web pages (scenes have [their own](#colours-of-a-scene)); mouse parallax of a scene on or off.
+- **Use:** Pick a wallpaper and open **Display** in the panel on the right. A change is seen on the desktop at once. **Use for all wallpapers** makes
+  alignment, volume, speed, frame limit and parallax the values of every wallpaper with none of its own. **Settings → Frame limit** sets the limit for all.
+- **Limits:** A web page has its own layout, so it has no alignment. Its volume turns down the sounds it plays through `<audio>`, `<video>` and Web
+  Audio. Colours on Linux need Qt drawing with OpenGL, the usual. In a game's own window these choices are not applied.
+- **Linux and Windows:** On Linux, after an update Plasma has to be restarted once and `live/install.sh` run again for the module (otherwise live scenes
+  are cut to the screen). On Windows the colours of pages differ a little in saturation, and none of this has been tried by a person there yet.
 
 ### Lights of the keyboard
 
@@ -219,7 +233,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **How it works:** The finished picture goes through one of 25 filters, or through brightness, contrast, saturation and hue.
 - **Use:** Pick a scene, **Colour filter** or **Change the colours**, then **Apply to desktop**.
 - **Example:** The filter **Moonlit** makes a day scene fit a dark desktop.
-- **Limits:** Scenes only. For a picture or a video open the editor.
+- **Limits:** Scenes only. Videos, pictures and web pages are coloured in [How a wallpaper is shown](#how-a-wallpaper-is-shown).
 - **Linux and Windows:** The same.
 
 ### Playlist

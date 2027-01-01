@@ -249,6 +249,10 @@ struct Shown {
     /// `all` is one wallpaper over all monitors instead of a copy on each.
     #[serde(default)]
     span: bool,
+    /// The wallpaper the user chose for each of them ("all", or the monitor's number), by which the choices of
+    /// how it is shown are found (`showing.rs`). Missing in lists written by earlier versions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    chosen: BTreeMap<String, PathBuf>,
 }
 
 impl Shown {
@@ -281,6 +285,24 @@ impl Shown {
         self.screens.get(&screen).or(self.all.as_ref())
     }
 
+    /// The wallpaper the user chose for a monitor; without it, what its files say.
+    fn chosen_for(&self, screen: u32) -> Option<PathBuf> {
+        let key = if self.screens.contains_key(&screen) { screen.to_string() } else { "all".to_owned() };
+        if let Some(folder) = self.chosen.get(&key) {
+            return Some(folder.clone());
+        }
+        let show = self.get(screen)?;
+        show.scene().map(Path::to_path_buf).or_else(|| match show {
+            Show::Page { page, .. } => {
+                let web = dirs::data_dir()?.join("wallkiln").join("web");
+                let copy = page.strip_prefix(&web).ok()?.components().next()?.as_os_str().to_string_lossy().into_owned();
+                Some(web.join(crate::web::first_copy(&copy)))
+            }
+            Show::File(file) => file.parent().map(Path::to_path_buf),
+            _ => None,
+        })
+    }
+
     fn save(&self) -> Result<()> {
         let path = Self::path();
         std::fs::create_dir_all(path.parent().context("bad path")?)?;
@@ -293,9 +315,21 @@ impl Shown {
 }
 
 /// Write down what one monitor, or all of them, shows.
-pub fn set_shown(screen: Option<u32>, show: Show, span: bool) -> Result<()> {
+pub fn set_shown(screen: Option<u32>, show: Show, span: bool, chosen: Option<&Path>) -> Result<()> {
     let mut shown = Shown::load();
     shown.span = span && screen.is_none();
+    if screen.is_none() {
+        shown.chosen.clear();
+    }
+    let key = screen.map_or("all".to_owned(), |n| n.to_string());
+    match chosen {
+        Some(folder) => {
+            shown.chosen.insert(key, folder.to_path_buf());
+        }
+        None => {
+            shown.chosen.remove(&key);
+        }
+    }
     match screen {
         Some(n) => {
             shown.screens.insert(n, show);
@@ -587,6 +621,8 @@ pub const PAUSE_PROPERTY: &str = "WallKilnPause";
 pub const MUTE_PROPERTY: &str = "WallKilnMute";
 /// Set while the window is shown as the screensaver.
 pub const SAVER_PROPERTY: &str = "WallKilnSaver";
+/// On the window of a live scene: it is shown as in a mirror.
+pub const FLIP_PROPERTY: &str = "WallKilnFlip";
 
 fn class_name(window: HWND) -> String {
     let mut class = [0u16; 64];
@@ -789,6 +825,8 @@ struct Slot {
     rect: RECT,
     paused: bool,
     muted: bool,
+    /// How it is shown, as it was last told.
+    dress: Dress,
     started: Instant,
     /// What showed the same scene before, seen until this one has drawn.
     before: Option<Box<Slot>>,
@@ -875,6 +913,56 @@ struct Start<'a> {
     rect: RECT,
     job: HANDLE,
     config: &'a crate::config::Config,
+    dress: &'a Dress,
+}
+
+/// How the wallpaper of one monitor is shown (`showing.rs`, and the mirror of the settings).
+#[derive(Clone, Default, PartialEq)]
+struct Dress {
+    shown: crate::showing::Showing,
+    flipped: bool,
+}
+
+impl Dress {
+    /// The shader of mpv for `show`, written where it finds it; empty when there is nothing for it to do. A
+    /// scene's video has its colours already.
+    fn shader(&self, show: &Show) -> String {
+        let colours = show.scene().is_none();
+        let Some(source) = self.shown.shader(colours, self.flipped) else { return String::new() };
+        let hash = source.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+        let Some(file) = dirs::data_local_dir().map(|d| d.join("wallkiln/shaders").join(format!("{hash:08x}.glsl"))) else {
+            return String::new();
+        };
+        let written = file.is_file()
+            || file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) && std::fs::write(&file, source).is_ok();
+        if !written {
+            return String::new();
+        }
+        file.to_string_lossy().into_owned()
+    }
+
+    /// Tell a running view, whose window is `window`. `false`: it could not be told yet.
+    fn put(&self, view: &mut View, window: HWND, show: &Show) -> bool {
+        match view {
+            View::Mpv { pipe, .. } => {
+                let mut all: Vec<(&str, String)> = self.shown.mpv(self.flipped).to_vec();
+                all.push(("glsl-shaders", self.shader(show)));
+                all.iter().all(|(name, value)| {
+                    let command = serde_json::json!({"command": ["set_property", name, value]});
+                    mpv_command(pipe, &command.to_string())
+                })
+            }
+            View::Web(web) => {
+                web.dress(self.shown.page_script(self.flipped), self.shown.fps, self.flipped);
+                true
+            }
+            // It reads the rest itself.
+            View::Live { .. } => {
+                flag(window, FLIP_PROPERTY, self.flipped);
+                true
+            }
+        }
+    }
 }
 
 impl Slot {
@@ -901,8 +989,8 @@ impl Slot {
         };
         anyhow::ensure!(!window.is_null(), "cannot make a window behind the desktop icons");
         let muted = !start.config.sound;
-        let view = match show {
-            Show::File(file) | Show::Scene { file, .. } => Self::mpv(window, file, start),
+        let mut view = match show {
+            Show::File(file) | Show::Scene { file, .. } => Self::mpv(window, file, show, start),
             Show::Page { page, folders, properties, mouse, internet, .. } => {
                 let page = crate::win_web::Page {
                     folders: folders.clone(),
@@ -916,10 +1004,15 @@ impl Slot {
                     .map(|w| View::Web(Box::new(w)))
             }
             Show::Live { live, .. } => Self::live(window, live, start),
-        };
+        }?;
+        // A page is told when it has loaded, too.
+        if matches!(view, View::Web(_)) {
+            start.dress.put(&mut view, window, show);
+        }
         let window = OwnedWindow(window);
         Ok(Self {
-            view: view?,
+            view,
+            dress: start.dress.clone(),
             show: show.clone(),
             rect,
             paused: false,
@@ -935,6 +1028,7 @@ impl Slot {
     fn live(window: HWND, folder: &Path, start: &Start) -> Result<View> {
         let exe = std::env::current_exe().context("where is wallkiln.exe")?;
         flag(window, MUTE_PROPERTY, !start.config.sound);
+        flag(window, FLIP_PROPERTY, start.dress.flipped);
         let child = std::process::Command::new(exe)
             .arg("live")
             .arg(folder)
@@ -1008,7 +1102,7 @@ impl Slot {
             return;
         }
         log::warn!("the scene {} cannot be drawn live here; its video plays", live.display());
-        match Self::mpv(self.window.0, &video, start) {
+        match Self::mpv(self.window.0, &video, &self.show, start) {
             Ok(view) => {
                 self.view = view;
                 self.paused = false;
@@ -1018,7 +1112,7 @@ impl Slot {
         }
     }
 
-    fn mpv(window: HWND, file: &Path, start: &Start) -> Result<View> {
+    fn mpv(window: HWND, file: &Path, show: &Show, start: &Start) -> Result<View> {
         // Two may play at one monitor for a moment (`begin_behind`).
         static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let pipe = format!(r"\\.\pipe\wallkiln-{}-{}", std::process::id(), STARTED.fetch_add(1, Ordering::Relaxed));
@@ -1032,8 +1126,6 @@ impl Slot {
                 // A wallpaper does not keep the screen on, nor the screensaver away.
                 "--stop-screensaver=no",
                 "--image-display-duration=inf",
-                // Fill the monitor like Plasma's PreserveAspectCrop.
-                "--panscan=1.0",
                 "--hwdec=auto-safe",
                 "--osc=no",
                 "--osd-level=0",
@@ -1045,6 +1137,14 @@ impl Slot {
             ]);
         if !start.config.sound_output.is_empty() {
             command.arg(format!("--audio-device={}", start.config.sound_output));
+        }
+        // As chosen for this wallpaper: filling the monitor, as Plasma's PreserveAspectCrop, unless changed.
+        for (name, value) in start.dress.shown.mpv(start.dress.flipped) {
+            command.arg(format!("--{name}={value}"));
+        }
+        let shader = start.dress.shader(show);
+        if !shader.is_empty() {
+            command.arg(format!("--glsl-shaders={shader}"));
         }
         let child = command
             .arg("--")
@@ -1108,6 +1208,16 @@ impl Slot {
     }
 
     /// Run the page's timers and mouse.
+    /// Show it as chosen now, if that changed.
+    fn wear(&mut self, dress: &Dress) {
+        if self.dress != *dress && dress.put(&mut self.view, self.window.0, &self.show) {
+            self.dress = dress.clone();
+        }
+        if let Some(before) = &mut self.before {
+            before.wear(dress);
+        }
+    }
+
     /// `false` when the view has died.
     fn tick(&mut self, now: Instant) -> bool {
         self.come_forward();
@@ -1270,8 +1380,14 @@ impl Host {
         self.slots.resize_with(monitors.len().max(self.slots.len()), || None);
         self.slots.truncate(monitors.len());
         for (i, rect) in monitors.iter().enumerate() {
+            let dress = Dress {
+                shown: shown.chosen_for(i as u32).map_or_else(crate::showing::Showing::shared, |f| crate::showing::Showing::of(&f)),
+                // One over all screens is never turned.
+                flipped: whole.is_none() && self.settings.config.flipped_screens.contains(&(i as u32)),
+            };
             if let Some(slot) = &mut self.slots[i] {
-                slot.fall_back(&Start { worker, rect: *rect, job: self.job, config: &self.settings.config });
+                slot.fall_back(&Start { worker, rect: *rect, job: self.job, config: &self.settings.config, dress: &dress });
+                slot.wear(&dress);
             }
             let asked = shown.get(i as u32);
             let wanted = asked.filter(|s| s.there());
@@ -1316,7 +1432,7 @@ impl Host {
                 log::debug!("tray: screen {}: failed less than a minute ago, not tried again yet", i + 1);
                 continue;
             }
-            let start = Start { worker, rect: *rect, job: self.job, config: &self.settings.config };
+            let start = Start { worker, rect: *rect, job: self.job, config: &self.settings.config, dress: &dress };
             log::info!("tray: screen {}: showing {}", i + 1, describe(Some(show)));
             match Slot::new(&start, show) {
                 Ok(mut slot) => {
@@ -2211,6 +2327,7 @@ mod tests {
             }),
             screens: [(2, Show::File("C:\\p\\sheep.mp4".into()))].into(),
             span: false,
+            chosen: Default::default(),
         };
         let back: Shown = serde_json::from_str(&serde_json::to_string(&shown).unwrap()).unwrap();
         assert_eq!(back.all, shown.all);
@@ -2238,7 +2355,7 @@ mod tests {
         let scene = Path::new("C:\\scene");
         let video = |n: &str| Show::Scene { scene: scene.into(), file: n.into() };
         let other = Show::File("other.mp4".into());
-        let mut shown = Shown { all: Some(video("a.mp4")), screens: [(1, other.clone())].into(), span: false };
+        let mut shown = Shown { all: Some(video("a.mp4")), screens: [(1, other.clone())].into(), span: false, chosen: Default::default() };
         assert_eq!(shown.try_live(Path::new("C:\\else"), 1), Tried::NotShown);
         assert_eq!(shown.try_live(scene, 1), Tried::UntilRendered);
         let first = shown.all.clone().unwrap();

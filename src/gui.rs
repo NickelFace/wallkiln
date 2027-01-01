@@ -27,6 +27,7 @@ mod lights;
 mod programs;
 mod progress;
 pub mod properties;
+mod showing;
 mod storage;
 mod theme;
 mod update;
@@ -85,6 +86,9 @@ struct GuiSettings {
     /// Rendered scenes: frames per second (30 or 60) and the longer side.
     render_fps: u32,
     render_size: u32,
+    /// Frames a second at most of live scenes and pages with nothing of their own (`showing.rs`); 0: as above.
+    #[serde(skip)]
+    frame_limit: u32,
     /// HDR scenes glow as with post-processing on Ultra.
     hdr_glow: bool,
     /// How many gigabytes rendered scenes may take.
@@ -123,6 +127,7 @@ impl Default for GuiSettings {
             pause_on_battery: true,
             pause_on_lock: true,
             render_fps: 30,
+            frame_limit: 0,
             render_size: 1920,
             hdr_glow: false,
             video_cache_gb: 2,
@@ -278,11 +283,12 @@ pub struct WallkilnApp {
     discover: discover::Discover,
     displays: displays::Displays,
     update: update::Update,
-    previews: Previews,               // pictures decoded off the drawing thread
-    plugin_updated: bool,             // Plasma still runs an older copy of the plugin
-    props: Option<properties::Panel>, // settings of the selected wallpaper
-    logo: Option<TextureHandle>,      // for the top bar and the empty library
-    hovered: Option<usize>,           // card under the mouse in the last frame
+    previews: Previews,                // pictures decoded off the drawing thread
+    plugin_updated: bool,              // Plasma still runs an older copy of the plugin
+    props: Option<properties::Panel>,  // settings of the selected wallpaper
+    display: Option<showing::Section>, // how it is shown
+    logo: Option<TextureHandle>,       // for the top bar and the empty library
+    hovered: Option<usize>,            // card under the mouse in the last frame
 }
 
 /// What an editor window tells this one.
@@ -378,6 +384,7 @@ impl WallkilnApp {
             previews: Previews::start(cc.egui_ctx.clone()),
             plugin_updated: crate::plasma::plugin_waits_for_restart(),
             props: None,
+            display: None,
             logo,
             hovered: None,
             state: state.clone(),
@@ -977,24 +984,38 @@ impl WallkilnApp {
         if self.props.as_ref().map(|p| &p.folder) != selected.as_ref() {
             self.props = selected.as_deref().and_then(properties::Panel::load);
         }
+        if self.display.as_ref().map(|d| &d.folder) != selected.as_ref() {
+            let kind = self.selected.and_then(|i| self.library.get(i)).map(|e| e.kind.as_str()).unwrap_or_default();
+            self.display = selected.as_deref().and_then(|folder| showing::Section::load(folder, kind));
+        }
         let Some(entry) = self.selected.and_then(|i| self.library.get(i)) else { return };
         let mut action = properties::Action::None;
         let mut asked = Asked::Nothing;
+        let mut redressed = false;
         egui::SidePanel::right("properties").default_width(320.0).min_width(240.0).resizable(true).show(ctx, |ui| {
             asked = draw_details(ui, entry);
+            if let Some(display) = self.display.as_mut() {
+                ui.add_space(6.0);
+                redressed = display.draw(ui);
+            }
             if let Some(panel) = self.props.as_mut() {
                 ui.add_space(10.0);
                 action = panel.draw(ui);
             }
         });
         let path = entry.path.clone();
+        let title = entry.title.clone();
+        let picture = entry.kind == "image" && self.state.last_applied.as_ref() == Some(&path);
+        if redressed {
+            self.follow_display(picture.then_some(path.as_path()));
+        }
         match asked {
             Asked::Nothing => {}
             Asked::Apply => return self.apply_wallpaper(&path),
             Asked::Edit => return self.open_editor(ctx, Some(&path)),
             Asked::Keep => return self.keep_from_steam(&path),
             Asked::Rename => {
-                self.renaming = Some((path, entry.title.clone()));
+                self.renaming = Some((path, title));
                 return;
             }
         }
@@ -1024,6 +1045,17 @@ impl WallkilnApp {
             properties::Action::Reload if shown => self.apply_wallpaper(&folder),
             #[cfg(windows)]
             properties::Action::Reload => {}
+        }
+    }
+
+    /// Tell the desktop how wallpapers are shown now. A picture Plasma shows by itself is shown anew, through
+    /// WallKiln's plugin, which knows how to.
+    fn follow_display(&mut self, picture: Option<&Path>) {
+        if let Err(e) = crate::plasma::set_showing() {
+            log::warn!("the desktop keeps showing the wallpaper as before: {e:#}");
+        }
+        if let Some(picture) = picture {
+            self.apply_wallpaper(picture);
         }
     }
 
@@ -1829,6 +1861,12 @@ impl WallkilnApp {
                     });
                     ui.end_row();
 
+                    ui.label(t!("Frame limit:")).on_hover_text(t!(
+                        "For live scenes and web wallpapers that have none of their own"
+                    ));
+                    ui.add(showing::frames(&mut self.state.settings.frame_limit));
+                    ui.end_row();
+
                     ui.label(t!("Scene size:"));
                     egui::ComboBox::from_id_salt("render_size_cb")
                         .selected_text(format!("{} px", self.state.settings.render_size))
@@ -2593,6 +2631,7 @@ fn load_gui_state() -> GuiState {
         state.settings.hdr_glow = cfg.hdr_glow;
         state.settings.programs = cfg.programs;
     }
+    state.settings.frame_limit = crate::showing::Showing::shared().fps;
     state
 }
 
@@ -2617,6 +2656,13 @@ fn save_gui_state(state: &GuiState) {
 /// Save the settings; a message for the user when something more is needed.
 fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
     let mut message = None;
+    let mut shared = crate::showing::Showing::shared();
+    if shared.fps != settings.frame_limit {
+        shared.fps = if settings.frame_limit == 0 { 0 } else { settings.frame_limit.max(5) };
+        if let Err(e) = shared.save_for_all().and_then(|()| crate::plasma::set_showing()) {
+            log::warn!("the frame limit cannot be set: {e:#}");
+        }
+    }
     // Every output, Bluetooth too, needs Qt's PulseAudio backend in Plasma.
     #[cfg(target_os = "linux")]
     if settings.sound {

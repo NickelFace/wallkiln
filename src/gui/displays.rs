@@ -445,7 +445,7 @@ impl WallkilnApp {
             if let Some(texture) = entry.and_then(|e| e.texture.as_ref()) {
                 let part = if self.displays.spanned { whole } else { place };
                 let mut uv = seen(texture.size_vec2(), part, place);
-                if self.displays.flipped.contains(&n) && !self.displays.spanned && cfg!(target_os = "linux") {
+                if self.displays.flipped.contains(&n) && !self.displays.spanned {
                     (uv.min.x, uv.max.x) = (uv.max.x, uv.min.x);
                 }
                 painter.image(texture.id(), place, uv, Color32::WHITE);
@@ -552,8 +552,7 @@ impl WallkilnApp {
                     *todo = Some(Do::Sound(n));
                 }
             }
-            // Windows shows them as they are.
-            if cfg!(target_os = "linux") && !self.displays.spanned && (!narrow || small.len() > 3) {
+            if !self.displays.spanned && (!narrow || small.len() > 3) {
                 let on = self.displays.flipped.contains(&n);
                 let hint = if on { t!("Show it as it is") } else { t!("Show it as in a mirror") };
                 let button = dark("⬌").fill(if on { theme::EMBER } else { Color32::from_black_alpha(200) });

@@ -20,6 +20,18 @@ pub fn set_target_screen(screen: u32) {
     let _ = SCREEN.set(screen);
 }
 
+/// The wallpaper the user chose, whatever is made of it to show it.
+static CHOSEN: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_chosen(wallpaper: &Path) {
+    let _ = CHOSEN.set(wallpaper.canonicalize().unwrap_or_else(|_| wallpaper.to_path_buf()));
+}
+
+/// The tray reads how each wallpaper is to be shown by itself.
+pub fn set_showing() -> Result<()> {
+    Ok(())
+}
+
 /// One wallpaper over all monitors instead of a copy on each.
 static SPAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -82,7 +94,8 @@ fn show(what: Show) -> Result<()> {
     if let (true, Some(scene)) = (REFRESH.load(std::sync::atomic::Ordering::Relaxed), scene) {
         return crate::win::replace_scene(scene, &what);
     }
-    crate::win::set_shown(SCREEN.get().copied(), what, SPAN.load(std::sync::atomic::Ordering::Relaxed))?;
+    let chosen = CHOSEN.get().map(PathBuf::as_path);
+    crate::win::set_shown(SCREEN.get().copied(), what, SPAN.load(std::sync::atomic::Ordering::Relaxed), chosen)?;
     crate::win::ensure_host();
     Ok(())
 }
@@ -246,7 +259,7 @@ const SCENE_PAGE: &str = r#"<!DOCTYPE html>
 <meta http-equiv="Content-Security-Policy" content="default-src https: data: blob: 'unsafe-inline'">
 <style>
 html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
-video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+video { position: fixed; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; }
 canvas { position: fixed; }
 </style></head>
 <body>
@@ -309,15 +322,41 @@ function segments(g, digit, w, h) {
         g.closePath(); g.fill();
     }
 }
+// How the user wants it shown: where the picture lies (as `showing::place`), and how fast it plays.
+let look = { align: 'fill', x: 0, y: 0, rate: 1 };
+function spot(pw, ph) {
+    const sw = innerWidth, sh = innerHeight, ratio = devicePixelRatio || 1;
+    let w = sw, h = sh;
+    if (look.align === 'center') { w = pw / ratio; h = ph / ratio; }
+    else if (look.align !== 'stretch') {
+        const k = look.align === 'fit' ? Math.min(sw / pw, sh / ph) : Math.max(sw / pw, sh / ph);
+        w = pw * k; h = ph * k;
+    }
+    return { x: (sw - w) / 2 + look.x * w, y: (sh - h) / 2 + look.y * h, width: w, height: h };
+}
+function lay() {
+    const filled = look.align === 'fill' && !look.x && !look.y;
+    const at = video.videoWidth && !filled ? spot(video.videoWidth, video.videoHeight) : { x: 0, y: 0, width: innerWidth, height: innerHeight };
+    video.style.objectFit = filled ? 'cover' : 'fill';
+    video.style.left = at.x + 'px'; video.style.top = at.y + 'px';
+    video.style.width = at.width + 'px'; video.style.height = at.height + 'px';
+    video.defaultPlaybackRate = video.playbackRate = look.rate;
+    draw();
+}
+video.addEventListener('loadedmetadata', lay);
+window.wallkilnShow = function (chosen) { look = chosen; lay(); };
 function draw() {
     if (!scene) return;
     const W = innerWidth, H = innerHeight, ratio = devicePixelRatio || 1;
-    const k = Math.max(W / scene.width, H / scene.height);
+    // The clock lies where the video does.
+    const at = video.videoWidth && !(look.align === 'fill' && !look.x && !look.y)
+        ? spot(video.videoWidth, video.videoHeight) : { x: 0, y: 0, width: W, height: H };
+    const k = Math.max(at.width / scene.width, at.height / scene.height);
     for (const clock of clocks) {
         const it = clock.item, c = clock.canvas;
         const w = it.width * k, h = it.height * k;
-        c.style.left = ((W - scene.width * k) / 2 + it.x * k) + 'px';
-        c.style.top = ((H - scene.height * k) / 2 + it.y * k) + 'px';
+        c.style.left = (at.x + (at.width - scene.width * k) / 2 + it.x * k) + 'px';
+        c.style.top = (at.y + (at.height - scene.height * k) / 2 + it.y * k) + 'px';
         c.style.width = w + 'px'; c.style.height = h + 'px';
         c.style.opacity = it.alpha == null ? 1 : it.alpha;
         c.width = Math.max(1, Math.round(w * ratio)); c.height = Math.max(1, Math.round(h * ratio));
@@ -350,7 +389,7 @@ function draw() {
     }
 }
 draw();
-addEventListener('resize', draw);
+addEventListener('resize', lay);
 setInterval(function () { if (!paused) draw(); }, 1000);
 
 // ── Sounds ──
