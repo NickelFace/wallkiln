@@ -102,7 +102,7 @@ pub(crate) fn transform(scene: &ScenePkg, layer: &PkgLayer) -> Node {
         visible: true,
         parent: layer.parent,
     };
-    for _ in 0..16 {
+    for _ in 0..32 {
         let Some(p) = n.parent.and_then(|id| scene.nodes.get(&id)) else { break };
         n.visible &= p.visible;
         let (s, c) = p.angle.sin_cos();

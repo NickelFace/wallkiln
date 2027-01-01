@@ -13,12 +13,12 @@ use crate::model::{self, Mat};
 use crate::we::{numbers, plain};
 
 /// Seconds between two steps, at most.
-const STEP: f32 = 1.0 / 120.0;
+pub const STEP: f32 = 1.0 / 120.0;
 /// Longer than this between two pictures: the wallpaper was not drawn, and nothing swings from it.
-const PAUSE: f32 = 0.5;
+pub const PAUSE: f32 = 0.5;
 /// How strongly gravity turns a tip of mass 1, and moves the bone (points of the picture for the latter).
-const PULL: f32 = 0.981;
-const FALL: f32 = 9.81;
+pub const PULL: f32 = 0.981;
+pub const FALL: f32 = 9.81;
 /// The wind pulls every tip like gravity one of this mass (the editor's own default).
 const SAIL: f32 = 20.0;
 
@@ -40,11 +40,28 @@ pub struct Swing {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Motion {
-    stiffness: f32,
-    friction: f32,
+pub struct Motion {
+    pub stiffness: f32,
+    pub friction: f32,
     /// How much of the way of its parent it stays behind: 1 all of it.
-    inertia: f32,
+    pub inertia: f32,
+}
+
+impl Motion {
+    /// From the settings with these names.
+    pub fn of(settings: &Value, [stiffness, friction, inertia]: [&str; 3], spring: bool) -> Motion {
+        let number = |k: &str, or: f32| settings[k].as_f64().map_or(or, |v| v as f32);
+        Motion {
+            stiffness: if spring { number(stiffness, 200.0).clamp(-1000.0, 5000.0) } else { 0.0 },
+            friction: number(friction, 20.0).clamp(0.0, 1000.0),
+            inertia: 1.0 - number(inertia, 30.0).clamp(-900.0, 100.0) / 100.0,
+        }
+    }
+
+    /// What is left after `dt` of the way a bone without a spring is behind: it follows, slower with more friction.
+    pub fn fades(&self, dt: f32) -> f32 {
+        (-100.0 / self.friction.max(1.0) * dt).exp()
+    }
 }
 
 impl Swing {
@@ -60,11 +77,7 @@ impl Swing {
         if !spring && !on("re", false) {
             return None;
         }
-        let motion = |s: &str, f: &str, i: &str| Motion {
-            stiffness: if spring { number(s, 200.0).clamp(-1000.0, 5000.0) } else { 0.0 },
-            friction: number(f, 20.0).clamp(0.0, 1000.0),
-            inertia: 1.0 - number(i, 30.0).clamp(-900.0, 100.0) / 100.0,
-        };
+        let motion = |s: &str, f: &str, i: &str| Motion::of(settings, [s, f, i], spring);
         let angle = |k: &str, or: f32| numbers(&settings[k]).get(2).copied().unwrap_or(or);
         let pi = std::f32::consts::PI;
         let limits = [angle("lamin", -pi), angle("lamax", pi)];
@@ -288,7 +301,7 @@ impl Swing {
         if self.spring || self.gravity.is_some() {
             1.0
         } else {
-            (-100.0 / m.friction.max(1.0) * dt).exp()
+            m.fades(dt)
         }
     }
 }
