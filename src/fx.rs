@@ -379,6 +379,20 @@ impl Gpu {
         }
     }
 
+    /// A texture of numbers instead of colours: one or two halves of a float a point.
+    pub fn numbers(&self, w: u32, h: u32, channels: usize, halves: &[u8]) -> Result<Tex> {
+        assert_eq!(halves.len(), w as usize * h as usize * channels * 2);
+        let t = self.texture(1, 1, Some(&[0; 4]), true)?;
+        let gl = &self.gl;
+        let (kept, given) = if channels == 2 { (glow::RG16F, glow::RG) } else { (glow::R16F, glow::RED) };
+        // SAFETY: t is a valid texture of this context, and the buffer holds all its numbers, row after row.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(t.id));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, kept as i32, w as i32, h as i32, 0, given, glow::HALF_FLOAT, Some(halves));
+        }
+        Ok(Tex { w, h, ..t })
+    }
+
     /// Put other pixels into a texture, as many as it has.
     pub fn fill(&self, t: Tex, rgba: &[u8]) {
         assert_eq!(rgba.len(), (t.w * t.h * 4) as usize);

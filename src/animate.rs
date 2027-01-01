@@ -1461,9 +1461,12 @@ impl Loader {
             self.textures.insert(name.to_owned(), film);
             return film;
         }
-        let loaded = data.and_then(|d| tex::decode_tex_bytes(&d).ok()).and_then(|img| {
-            let img = img.to_rgba8();
-            self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), true).ok()
+        let loaded = data.and_then(|d| match tex::halves(&d) {
+            Some((w, h, channels, halves)) => self.gpu.numbers(w, h, channels, &halves).ok(),
+            None => {
+                let img = tex::decode_tex_bytes(&d).ok()?.to_rgba8();
+                self.gpu.texture(img.width(), img.height(), Some(img.as_raw()), true).ok()
+            }
         });
         // What lamps throw comes with the lamps.
         if loaded.is_none() && name != "util/white" && name != "_alias_lightCookie" {
