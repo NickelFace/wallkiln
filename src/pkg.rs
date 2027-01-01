@@ -93,7 +93,7 @@ pub struct PkgLayer {
     pub parent: Option<i64>,
     /// Size in canvas pixels before scaling.
     pub size: Option<(f32, f32)>,
-    /// Tint multiplied with the texture (color x brightness).
+    /// Tint multiplied with the texture. The brightness of the layer counts only in HDR, so not here.
     pub color: [f32; 3],
     /// Which edge `origin` refers to, e.g. "center" or "topleft".
     pub alignment: String,
@@ -478,8 +478,7 @@ pub fn read_object(
     let model_size = model_val.as_ref().and_then(|m| Some((m.get("width")?.as_f64()? as f32, m.get("height")?.as_f64()? as f32)));
     let size = text(obj, "size").map(|s| parse_vec3_xy(Some(s))).or(model_size);
     let alignment = text(obj, "alignment").unwrap_or("center").to_owned();
-    let brightness = plain(obj, "brightness").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-    let mut color = [brightness; 3];
+    let mut color = [1.0; 3];
     if let Some(c) = text(obj, "color") {
         for (dst, v) in color.iter_mut().zip(c.split_whitespace().filter_map(|v| v.parse::<f32>().ok())) {
             *dst *= v;
@@ -522,12 +521,14 @@ pub fn combo(pass: &serde_json::Value, instance: &serde_json::Value, name: &str)
     all.flatten().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| crate::we::plain(v).as_i64().unwrap_or(0))
 }
 
-/// Brightness and opacity of a picture whose material has its own: `genericimage2` takes those of the layer, and
-/// its colour, only with the combo `VERSION`.
+/// Brightness and opacity of a picture whose material has its own, whatever the layer says: `genericimage` always,
+/// `genericimage2` without the combo `VERSION`.
 fn look_of_material(pass: &serde_json::Value, instance: &serde_json::Value, settings: &crate::we::Settings) -> Option<[f32; 2]> {
-    if pass["shader"] != "genericimage2" || combo(pass, instance, "VERSION").is_some() {
-        return None;
-    }
+    let bright = match pass["shader"].as_str()? {
+        "genericimage" => "Bright",
+        "genericimage2" if combo(pass, instance, "VERSION").is_none() => "Brightness",
+        _ => return None,
+    };
     let value = |name: &str| {
         let all = [instance, pass];
         let set = all.iter().find_map(|v| {
@@ -538,7 +539,7 @@ fn look_of_material(pass: &serde_json::Value, instance: &serde_json::Value, sett
         settings.bind(&mut given);
         crate::we::numbers(&given).first().copied().filter(|n| n.is_finite())
     };
-    Some([value("Brightness").unwrap_or(1.0).max(0.0), value("Alpha").unwrap_or(1.0).clamp(0.0, 1.0)])
+    Some([value(bright).unwrap_or(1.0).max(0.0), value("Alpha").unwrap_or(1.0).clamp(0.0, 1.0)])
 }
 
 // ── Value helpers ─────────────────────────────────────────────────────────────
@@ -620,10 +621,16 @@ mod tests {
             let layer = read_object(&object, &json, &Default::default()).1.unwrap();
             (layer.own_look, layer.color, layer.opacity)
         };
-        let of_layer = (false, [0.5, 0.0, 0.0], 0.4);
+        let of_layer = (false, [1.0, 0.0, 0.0], 0.4);
         assert_eq!(read(serde_json::json!({"shader": "genericimage2"})), (true, [1.0; 3], 1.0));
         let values = serde_json::json!({"Alpha": 0.25, "Brightness": 2});
         assert_eq!(read(serde_json::json!({"shader": "genericimage2", "constantshadervalues": values})), (true, [2.0; 3], 0.25));
+        // The oldest one knows nothing of the layer, and has a name of its own for the brightness.
+        let values = serde_json::json!({"Alpha": 0.26, "Bright": 0.5});
+        for combos in [serde_json::json!({}), serde_json::json!({"VERSION": 2})] {
+            let pass = serde_json::json!({"shader": "genericimage", "combos": combos, "constantshadervalues": values});
+            assert_eq!(read(pass), (true, [0.5; 3], 0.26));
+        }
         // Packages spell the combo both ways.
         for version in ["VERSION", "version"] {
             let pass = serde_json::json!({"shader": "genericimage2", "combos": {version: 2}, "constantshadervalues": values});

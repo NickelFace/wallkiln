@@ -33,43 +33,50 @@ impl Path {
         let closed = plain(&v["closed"]).as_bool() == Some(true) && points.len() > 2;
         let at: Vec<Vec3> = points.iter().map(|p| vec3(&p["position"], [0.0; 3])).collect();
         let n = at.len();
-        // The handles of a point. Those of an automatic one (mode 0) are not written down: it goes
-        // the way from the point before it to the one after it.
-        let handle = |i: usize, name: &str, side: f32| -> Vec3 {
-            if !points[i][name].is_null() {
-                return vec3(&points[i][name], [0.0; 3]);
+        let mode = |i: usize| plain(&points[i]["mode"]).as_i64().unwrap_or(0);
+        // Where the way from `a` to `b` leads, and how far.
+        let leg = |a: usize, b: usize| {
+            let way = add(at[b], at[a], -1.0);
+            let long = length(way);
+            (long > 1e-6).then(|| (way.map(|x| x / long), long))
+        };
+        // The way through a point between two others: that of the circle through the three.
+        let round = |i: usize| -> Option<Vec3> {
+            let ((before, near), (after, far)) = (leg((i + n - 1) % n, i)?, leg(i, (i + 1) % n)?);
+            let way: Vec3 = std::array::from_fn(|k| before[k] * far + after[k] * near);
+            Some(way.map(|x| x / length(way))).filter(|w| w.iter().all(|x| x.is_finite()))
+        };
+        // The handles of a point towards the next (`side` 1) or the last one (-1): automatic (mode 0), one that is
+        // mirrored (1), two of their own (2), or none (3).
+        let handle = |i: usize, side: f32| -> Vec3 {
+            let (own, other) = if side > 0.0 { ("outgoing", "incoming") } else { ("incoming", "outgoing") };
+            let written = |name: &str| vec3(&points[i][name], [0.0; 3]);
+            match mode(i) {
+                0 => {}
+                1 if own == "incoming" && !points[i][other].is_null() => return written(other).map(|x| -x),
+                1 | 2 => return written(own),
+                _ => return [0.0; 3],
             }
-            if plain(&points[i]["mode"]).as_i64().unwrap_or(0) != 0 {
-                return [0.0; 3];
-            }
-            let before = if i > 0 {
-                i - 1
-            } else if closed {
-                n - 1
-            } else {
-                i
+            let to = if side > 0.0 { (i + 1) % n } else { (i + n - 1) % n };
+            let Some((leg, long)) = leg(i, to) else { return [0.0; 3] };
+            let inner = |i: usize| closed || i > 0 && i + 1 < n;
+            let dot = |a: Vec3, b: Vec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let way = match (inner(i), inner(to)) {
+                (true, _) => round(i).map(|w| w.map(|x| x * side)),
+                // At an end the arc of the neighbour goes on.
+                (false, true) => round(to).map(|w| add(leg.map(|x| x * 2.0 * side * dot(leg, w)), w, -side)),
+                _ => None,
             };
-            let after = if i + 1 < n {
-                i + 1
-            } else if closed {
-                0
-            } else {
-                i
-            };
-            let way = add(at[after], at[before], -1.0);
-            let next = if side > 0.0 { after } else { before };
-            let (long, step) = (length(way), length(add(at[next], at[i], -1.0)));
-            if long < 1e-6 {
-                [0.0; 3]
-            } else {
-                way.map(|x| x / long * step / 3.0 * side)
-            }
+            let way = way.unwrap_or(leg);
+            // As long as an arc needs it: 2/3 tan(a/2) / sin(a) of the straight way, which it leaves by the angle a.
+            let bend = ((1.0 + dot(way, leg)) / 2.0).max(0.1);
+            way.map(|x| x * long / (3.0 * bend))
         };
         let mut places = vec![*at.first()?];
         for i in 0..if closed { n } else { n - 1 } {
             let j = (i + 1) % n;
             let (a, d) = (at[i], at[j]);
-            let (b, c) = (add(a, handle(i, "outgoing", 1.0), 1.0), add(d, handle(j, "incoming", -1.0), 1.0));
+            let (b, c) = (add(a, handle(i, 1.0), 1.0), add(d, handle(j, -1.0), 1.0));
             for s in 1..=PIECES {
                 let t = s as f32 / PIECES as f32;
                 let u = 1.0 - t;
@@ -153,7 +160,7 @@ pub enum Lie {
 }
 
 /// A picture bent along a path.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Bend {
     pub lie: Lie,
     pub progress: f32,
@@ -161,6 +168,8 @@ pub struct Bend {
     pub wide: f32,
     pub long: f32,
     pub feather: f32,
+    /// Whether it begins and ends its way in full view, and not just beyond the ends of the path.
+    pub kept: [bool; 2],
 }
 
 /// A point of a bent picture: where it is, its place in the picture, and how much of it is gone.
@@ -173,6 +182,8 @@ impl Bend {
         let (mut corners, mut triangles) = (Vec::new(), Vec::new());
         let whole = path.length();
         let progress = self.progress.clamp(0.0, 1.0);
+        // On a closed path it goes around once at most, on an open one what is beyond the ends is cut off.
+        let full = if path.closed { self.long.min(whole) } else { self.long };
         // To the left of the way, `across` up.
         let beside = |(p, way): (Vec3, Vec3), across: f32| {
             let side = crate::swarm::cross(front(p), way);
@@ -183,13 +194,20 @@ impl Bend {
             corners.extend(four);
             triangles.extend([0, 1, 2, 2, 1, 3].map(|i| first + i));
         };
-        // Fully seen at the start and at the end; a closed path has no end to stop at.
-        let start = progress * if path.closed { whole } else { (whole - self.long).max(0.0) };
+        // Where the picture begins. On a closed path the way goes on over its start, and the end of the picture leads.
+        let start = if path.closed {
+            progress * whole - full
+        } else {
+            let first = if self.kept[0] { 0.0 } else { -full };
+            first + (whole - if self.kept[1] { full } else { 0.0 } - first) * progress
+        };
         if self.lie == Lie::Pieces {
             for [left, top, right, bottom] in pieces {
-                let (mid, half) = ((left + right) / 2.0 * self.long, (right - left) / 2.0 * self.long);
+                let (mid, half) = ((left + right) / 2.0 * full, (right - left) / 2.0 * full);
                 let s = start + mid;
-                if !path.closed && s > whole {
+                // One that does not quite fit is not seen at all.
+                let slack = whole * 1e-3;
+                if !path.closed && (s - half < -slack || s + half > whole + slack) {
                     continue;
                 }
                 let (p, way) = path.at(s);
@@ -201,24 +219,28 @@ impl Bend {
             }
             return (corners, triangles);
         }
-        // From where to where on the path, and how long the whole picture would be there.
-        let (from, to, long) = match self.lie {
-            Lie::Stretch => (0.0, progress * whole, progress * whole),
-            Lie::Reveal => (0.0, progress * whole, whole),
-            _ => (start, start + self.long, self.long),
+        // Where on the path the whole picture would begin, how long it would be there, and what of it is seen.
+        let (begin, long) = match self.lie {
+            Lie::Stretch => (0.0, progress * whole),
+            Lie::Reveal => (0.0, whole),
+            _ => (start, full),
         };
-        let to = if path.closed { to } else { to.min(whole) };
+        // The soft edge comes from before the start and goes beyond the end.
+        let soft = self.feather.max(0.0);
+        let reach = if self.lie == Lie::Reveal { progress * (whole + soft) } else { f32::INFINITY };
+        let end = (begin + long).min(reach);
+        let (from, to) = if path.closed { (begin, end) } else { (begin.max(0.0), end.min(whole)) };
         if to - from < 1e-3 || long < 1e-3 {
             return (corners, triangles);
         }
         let steps = (((to - from) / whole * 200.0).ceil() as usize).clamp(2, 400);
-        let gone = |s: f32| match self.lie {
-            Lie::Reveal if self.feather > 0.0 && progress < 1.0 => 1.0 - ((to - s) / self.feather).clamp(0.0, 1.0),
-            _ => 0.0,
+        let gone = |s: f32| {
+            let t = if soft > 0.0 { ((reach - s) / soft).clamp(0.0, 1.0) } else { 1.0 };
+            1.0 - t * t * (3.0 - 2.0 * t)
         };
         let edge = |i: usize| {
             let s = from + (to - from) * i as f32 / steps as f32;
-            let (on, u) = (path.at(s), (s - from) / long);
+            let (on, u) = (path.at(s), (s - begin) / long);
             [(beside(on, self.wide / 2.0), [u, 0.0], gone(s)), (beside(on, -self.wide / 2.0), [u, 1.0], gone(s))]
         };
         for i in 0..steps {
@@ -361,8 +383,31 @@ mod tests {
     }
 
     #[test]
+    fn automatic_points_lie_on_arcs() {
+        let of = |mode: i64, closed: bool, at: &[&str]| {
+            let points: Vec<Value> =
+                at.iter().map(|p| json!({"position": p, "mode": mode, "outgoing": "0 50", "incoming": "90 90"})).collect();
+            Path::of(&json!({"closed": closed, "points": points})).unwrap()
+        };
+        let around = |p: &Path| (0..50).map(|i| length(p.at(p.length() * i as f32 / 50.0).0)).all(|r| (r - 100.0).abs() < 0.2);
+        // Half a circle, and a whole one through points at odd distances. What handles say does not count.
+        let half = of(0, false, &["-100 0", "0 100", "100 0"]);
+        assert!(around(&half) && near(half.at(0.0).1.map(|x| (x * 10.0).round() / 10.0), [0.0, 1.0, 0.0]));
+        assert!((half.length() - 314.16).abs() < 0.5);
+        let ring = of(0, true, &["-100 0", "0 100", "60 80", "0 -100"]);
+        assert!((ring.length() - 628.3).abs() < 8.0, "{}", ring.length());
+        assert!((of(0, false, &["0 0", "30 40"]).length() - 50.0).abs() < 1e-3);
+        // One handle mirrored, two of their own, none.
+        let way = |p: &Path, s: f32| p.at(s).1.map(|x| x.round());
+        let (one, two) = (of(1, false, &["0 0", "100 0"]), of(2, false, &["0 0", "100 0"]));
+        assert_eq!((way(&one, 0.0), way(&one, one.length() - 0.1)), ([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]));
+        assert_eq!((way(&two, 0.0), way(&two, two.length() - 0.1)), ([0.0, 1.0, 0.0], [-1.0, -1.0, 0.0]));
+        assert!((of(3, false, &["0 0", "100 0"]).length() - 100.0).abs() < 1e-3);
+    }
+
+    #[test]
     fn a_picture_lies_along_a_path() {
-        let bend = |lie, progress| Bend { lie, progress, wide: 20.0, long: 50.0, feather: 10.0 };
+        let bend = |lie, progress| Bend { lie, progress, wide: 20.0, long: 50.0, feather: 10.0, kept: [true; 2] };
         let ends = |b: Bend, pieces: &[[f32; 4]]| {
             let (c, t) = b.mesh(&line(), pieces, |_| [0.0, 0.0, 1.0]);
             assert!(t.iter().all(|i| (*i as usize) < c.len()));
@@ -374,10 +419,34 @@ mod tests {
         let (_, b) = ends(bend(Lie::Stretch, 0.5), &[]);
         assert!(near(b.unwrap().0, [100.0, -10.0, 0.0]) && (b.unwrap().1[0] - 1.0).abs() < 1e-3);
         let (_, b) = ends(bend(Lie::Reveal, 0.5), &[]);
-        assert!((b.unwrap().1[0] - 0.5).abs() < 1e-3 && b.unwrap().2 == 1.0);
+        // The middle of the soft edge has come half the way.
+        assert!((b.unwrap().1[0] - 0.525).abs() < 1e-3 && b.unwrap().2 == 1.0);
+        let (c, _) = bend(Lie::Reveal, 0.5).mesh(&line(), &[], |_| [0.0, 0.0, 1.0]);
+        assert!(c.iter().any(|(p, _, gone)| (p[0] - 100.0).abs() < 0.6 && (gone - 0.5).abs() < 0.1));
+        assert!(bend(Lie::Reveal, 1.0).mesh(&line(), &[], |_| [0.0, 0.0, 1.0]).0.iter().all(|c| c.2 == 0.0));
         let (a, b) = ends(bend(Lie::Pieces, 0.0), &[[0.0, 0.0, 0.5, 1.0], [0.5, 0.0, 1.0, 1.0]]);
         assert!(near(a.unwrap().0, [0.0, 10.0, 0.0]) && near(b.unwrap().0, [50.0, -10.0, 0.0]));
+        // A letter that is beyond the end with a part of it is gone.
+        let thirds = [[0.0, 0.0, 0.3, 1.0], [0.3, 0.0, 0.6, 1.0], [0.6, 0.0, 1.0, 1.0]];
+        let (c, _) = Bend { long: 300.0, ..bend(Lie::Pieces, 0.5) }.mesh(&line(), &thirds, |_| [0.0, 0.0, 1.0]);
+        assert!(c.len() == 4 && near(c[0].0, [40.0, 10.0, 0.0]) && near(c[3].0, [130.0, -10.0, 0.0]));
         assert_eq!(ends(bend(Lie::Reveal, 0.0), &[]), (None, None));
+        // It may come from beyond the ends, and one longer than the path shows first its start and then its end.
+        let seen = |b: Bend| {
+            ends(b, &[]).0.zip(ends(b, &[]).1).map(|(a, b)| [a.0[0], b.0[0], a.1[0], b.1[0]].map(|x| (x * 100.0).round() / 100.0))
+        };
+        assert_eq!(seen(Bend { kept: [false; 2], ..bend(Lie::Fixed, 0.0) }), None);
+        assert_eq!(seen(Bend { kept: [false; 2], ..bend(Lie::Fixed, 0.1) }), Some([0.0, 25.0, 0.5, 1.0]));
+        assert_eq!(seen(Bend { kept: [true, false], ..bend(Lie::Fixed, 0.5) }), Some([100.0, 150.0, 0.0, 1.0]));
+        assert_eq!(seen(Bend { long: 400.0, ..bend(Lie::Fixed, 0.0) }), Some([0.0, 200.0, 0.0, 0.5]));
+        assert_eq!(seen(Bend { long: 400.0, ..bend(Lie::Fixed, 1.0) }), Some([0.0, 200.0, 0.5, 1.0]));
+        // On a closed path its end leads, and one that is too long goes around once.
+        let ring = Path { closed: true, ..line() };
+        for (long, progress, from) in [(50.0, 0.5, 50.0), (900.0, 0.5, -100.0), (50.0, 1.0, 150.0)] {
+            let (c, _) = Bend { long, ..bend(Lie::Fixed, progress) }.mesh(&ring, &[], |_| [0.0, 0.0, 1.0]);
+            let (start, _) = ring.at(from);
+            assert!(near(c[0].0, [start[0], 10.0, 0.0]) && c[0].1[0] == 0.0 && (c[c.len() - 1].1[0] - 1.0).abs() < 1e-3);
+        }
         // Seen from above it lies flat.
         let (c, _) = bend(Lie::Fixed, 0.0).mesh(&line(), &[], |_| [0.0, 1.0, 0.0]);
         assert!(near(c[0].0, [0.0, 0.0, -10.0]) && near(c[1].0, [0.0, 0.0, 10.0]));
