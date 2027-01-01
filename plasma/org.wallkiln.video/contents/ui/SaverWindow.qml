@@ -7,12 +7,11 @@ import QtQuick.Window
 Window {
     id: win
 
-    // What the desktop of this screen shows, as `wallkiln` read it.
-    property var shown: ({})
+    // What the desktop of this screen shows, as `wallkiln` read it: one wallpaper, or one for each part.
+    property var shown: []
     property string program
     signal ended()
 
-    readonly property bool span: shown.span === "1"
     readonly property rect all: {
         const s = Qt.application.screens
         const x = Math.min(...s.map(o => o.virtualX)), y = Math.min(...s.map(o => o.virtualY))
@@ -28,64 +27,82 @@ Window {
         showFullScreen()
     }
 
-    Item {
-        id: stage
+    Repeater {
+        model: win.shown
 
-        x: win.span ? win.all.x - win.shown.x : 0
-        y: win.span ? win.all.y - win.shown.y : 0
-        width: win.span ? win.all.width : win.width
-        height: win.span ? win.all.height : win.height
-        transform: Scale {
-            origin.x: win.width / 2 - stage.x
-            xScale: win.shown.flip === "1" ? -1 : 1
-        }
+        Item {
+            id: part
 
-        Loader {
-            anchors.fill: parent
-            active: !!win.shown.video && !win.shown.web
-            source: "VideoView.qml"
-            onLoaded: {
-                item.volume = 0
-                item.paused = Qt.binding(() => live.item !== null && live.item.running)
-                item.source = win.shown.video
-            }
-        }
+            required property var modelData
+            readonly property bool span: modelData.span === "1"
 
-        Image {
-            anchors.fill: parent
-            source: win.shown.web ? "" : win.shown.image || ""
-            asynchronous: true
-            fillMode: Image.PreserveAspectCrop
-        }
+            x: modelData.x - modelData.screenX
+            y: modelData.y - modelData.screenY
+            width: modelData.part ? modelData.w : win.width
+            height: modelData.part ? modelData.h : win.height
+            clip: !!modelData.part
 
-        Loader {
-            id: live
+            Item {
+                id: stage
 
-            anchors.fill: parent
-            active: !!win.shown.live && win.shown.off !== "1"
-            source: "LiveView.qml"
-            onLoaded: {
-                item.program = win.shown.program || win.program
-                item.folder = win.shown.live
-            }
-        }
+                x: part.span ? win.all.x - part.modelData.x : 0
+                y: part.span ? win.all.y - part.modelData.y : 0
+                width: part.span ? win.all.width : part.width
+                height: part.span ? win.all.height : part.height
+                transform: Scale {
+                    origin.x: part.width / 2 - stage.x
+                    xScale: part.modelData.flip === "1" ? -1 : 1
+                }
 
-        ClockOverlay {
-            anchors.fill: parent
-            description: live.item !== null && live.item.running ? "" : win.shown.overlay || ""
-        }
+                Loader {
+                    anchors.fill: parent
+                    active: !!part.modelData.video && !part.modelData.web
+                    source: "VideoView.qml"
+                    onLoaded: {
+                        item.volume = 0
+                        item.paused = Qt.binding(() => live.item !== null && live.item.running)
+                        item.source = part.modelData.video
+                    }
+                }
 
-        Loader {
-            anchors.fill: parent
-            active: !!win.shown.web
-            source: "WebView.qml"
-            onLoaded: {
-                item.saver = true
-                item.store = "wallkiln-saver-" + win.shown.x + "-" + win.shown.y
-                item.program = win.shown.program || win.program
-                item.language = win.shown.language || "en-AU"
-                item.properties = win.shown.properties || ""
-                item.source = win.shown.web
+                Image {
+                    anchors.fill: parent
+                    source: part.modelData.web ? "" : part.modelData.image || ""
+                    asynchronous: true
+                    fillMode: Image.PreserveAspectCrop
+                }
+
+                Loader {
+                    id: live
+
+                    anchors.fill: parent
+                    active: !!part.modelData.live && part.modelData.off !== "1"
+                    source: "LiveView.qml"
+                    onLoaded: {
+                        item.program = part.modelData.program || win.program
+                        item.folder = part.modelData.live
+                    }
+                }
+
+                ClockOverlay {
+                    anchors.fill: parent
+                    description: live.item !== null && live.item.running ? "" : part.modelData.overlay || ""
+                }
+
+                Loader {
+                    anchors.fill: parent
+                    active: !!part.modelData.web
+                    source: "WebView.qml"
+                    onLoaded: {
+                        item.saver = true
+                        item.part = !!part.modelData.part
+                        item.store = "wallkiln-saver-" + part.modelData.x + "-" + part.modelData.y
+                        item.program = part.modelData.program || win.program
+                        item.language = part.modelData.language || "en-AU"
+                        item.properties = part.modelData.properties || ""
+                        item.source = part.modelData.web
+                    }
+                }
             }
         }
     }

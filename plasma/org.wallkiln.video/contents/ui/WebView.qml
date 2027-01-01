@@ -90,6 +90,13 @@ Item {
 
     // Pixels at each side of the page that panels cover: [top, right, bottom, left].
     property var insets: [0, 0, 0, 0]
+    // It is on a part of a divided monitor, which is the whole screen to the page.
+    property bool part: false
+    function tellPart() {
+        return part ? `for (const [name, from] of [['width', 'innerWidth'], ['height', 'innerHeight']])
+            Object.defineProperty(screen, name, { get: () => window[from], configurable: true });` : ""
+    }
+    onPartChanged: prepare()
 
     // Told before the page starts, and again whenever a panel changes.
     function tellInsets() {
@@ -153,7 +160,7 @@ Item {
     function prepare() {
         view.userScripts.collection = [{
             name: "wallkiln",
-            sourceCode: web.shim + "\n" + web.tellInsets() + web.tellLanguage()
+            sourceCode: web.shim + "\n" + web.tellPart() + web.tellInsets() + web.tellLanguage()
                 + (kept === "" ? "" : "if (window === window.top) { window.wallkilnWindow = true; const kept = " + kept
                     + "; for (const k in kept) localStorage.setItem(k, kept[k]); }"),
             injectionPoint: WebEngineScript.DocumentCreation,

@@ -35,6 +35,17 @@ pub struct MeshBuf {
     count: i32,
 }
 
+impl MeshBuf {
+    /// Only the first so many of its corners.
+    pub fn first(self, count: usize) -> MeshBuf {
+        MeshBuf { count: self.count.min(count as i32), ..self }
+    }
+
+    pub fn corners(self) -> usize {
+        self.count as usize
+    }
+}
+
 /// How a model's triangles meet what is already drawn.
 #[derive(Clone, Copy)]
 pub struct Depth {

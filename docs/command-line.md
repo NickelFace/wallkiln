@@ -10,10 +10,11 @@
 | --- | --- |
 | `wallkiln gui` | Opens the window. `--minimized` starts it small, `--restore` applies the last wallpaper again |
 | `wallkiln tray` | Only the tray icon |
-| `wallkiln run <folder or video>` | Applies a wallpaper. `--screen <n>` for one screen, counted from 0, `--span` for one wallpaper over all screens together |
+| `wallkiln run <folder or video>` | Applies a wallpaper. `--screen <n>` for one screen, counted from 0, with `--part <n>` for a part of a divided one, counted from 1, `--span` for one wallpaper over all screens together |
 | `wallkiln run <folder> --allow-internet` | Windows: lets this page use the internet from now on |
 | `wallkiln pause`, `wallkiln resume` | Pauses every wallpaper, and lets them play again. `pause --toggle` does the one or the other, for a keyboard shortcut |
 | `wallkiln mute`, `wallkiln unmute` | Turns the sound of wallpapers off and on. `mute --toggle` for a keyboard shortcut |
+| `wallkiln split <grid>` | Divides a screen into parts, each with a wallpaper of its own: `2x1`, `1x2`, `3x1`, `1x3`, `2x2` (columns x rows), and `1x1` makes it whole again. `--screen <n>`, the first one when left out. Plasma only |
 | `wallkiln next` | Shows the next wallpaper of the [playlist](guide.md#playlist). `--screen <n>` for one screen |
 | `wallkiln add <file or folder>` | Imports into the library. A wallpaper folder is copied there; added again, the copy is replaced |
 | `wallkiln import-wallpaper-engine` | Copies what the library does not have yet |

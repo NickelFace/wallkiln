@@ -1044,5 +1044,21 @@
  "Not exported: ": "Не экспортировано: ",
  "A second wallpaper appears under Scenes, in the format of Wallpaper Engine. It cannot be edited here; this one stays as it is, and exporting it again replaces the scene.": "Во вкладке «Сцены» появятся вторые обои, в формате Wallpaper Engine. Изменить их здесь нельзя; эти останутся как есть, а повторный экспорт заменит сцену.",
  "Left out": "Не войдёт",
- "Goes without": "Войдёт без этого"
+ "Goes without": "Войдёт без этого",
+ "Whole": "Целиком",
+ "Two side by side": "Две рядом",
+ "One above the other": "Одна над другой",
+ "Three parts": "Три части",
+ "Four parts": "Четыре части",
+ "Split": "Разделить",
+ "Divide this display into parts, each with its own wallpaper": "Разделить этот экран на части, в каждой свои обои",
+ "How should display {n} be divided?": "Как разделить экран {n}?",
+ "Click a display or a part of it to choose its wallpaper": "Нажмите на экран или его часть, чтобы выбрать обои",
+ "Double-click a wallpaper to put it on part {part} of display {n}": "Дважды нажмите на обои, чтобы поставить их в часть {part} экрана {n}",
+ "Take the wallpaper off this part": "Убрать обои из этой части",
+ "This part of the display is empty now.": "Эта часть экрана теперь пустая.",
+ "The display could not be divided: {e}": "Не удалось разделить экран: {e}",
+ "Display {n}, part {part}": "Экран {n}, часть {part}",
+ "Nothing here yet": "Здесь пока пусто",
+ "Part {part}": "Часть {part}"
 }
