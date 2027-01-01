@@ -104,6 +104,20 @@ const SHIM: &str = r#"
             for (const l of media[name]) try { l(update[name]); } catch (e) { console.error(e); }
         }
     };
+    // How busy the computer is, every second: WallKiln's own, no other
+    // engine has it. A page looks whether the function is there.
+    const systemListeners = [];
+    let system = null;
+    window.wallkilnWantsSystem = false;
+    window.wallkilnSystem = function (value) {
+        system = value;
+        for (const l of systemListeners) try { l(value); } catch (e) { console.error(e); }
+    };
+    window.wallkilnRegisterSystemListener = function (listener) {
+        window.wallkilnWantsSystem = true;
+        systemListeners.push(listener);
+        if (system) try { listener(system); } catch (e) { console.error(e); }
+    };
     window.wallpaperMediaIntegration = { PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2, PLAYBACK_STOPPED: 0 };
     window.wallpaperGetUtilities = function () {
         return { isScreensaver: function () { return false; }, isWallpaper: function () { return true; } };
@@ -380,6 +394,8 @@ struct Events {
     wants_audio: Cell<bool>,
     /// The page has registered a media listener.
     wants_media: Cell<bool>,
+    /// The page has registered a listener for the load of the computer.
+    wants_system: Cell<bool>,
     /// The page colours the lights.
     wants_lights: Cell<bool>,
     /// The page wants the keyboard.
@@ -426,7 +442,7 @@ pub struct Web {
     /// Some pages register their listener only after loading has finished.
     configure_again: Option<Instant>,
     freeze: Option<Instant>,
-    /// When to ask again whether the page listens to the sound or the media.
+    /// When to ask again what the page listens to.
     ask_audio: Option<Instant>,
     /// Keys the page believes to be down, and whether the desktop had the keyboard last time.
     held: Vec<u8>,
@@ -435,6 +451,8 @@ pub struct Web {
     lit: usize,
     /// The `media::Now::version` the page has; `None` for nothing yet.
     pub media_version: Option<u64>,
+    /// When the load of the computer the page has was read.
+    pub system_read: Option<Instant>,
 }
 
 /// The text behind an out parameter of WebView2.
@@ -634,6 +652,7 @@ impl Web {
                 typing: false,
                 lit: 0,
                 media_version: None,
+                system_read: None,
             })
         }
     }
@@ -762,6 +781,8 @@ impl Web {
             self.events.wants_keys.set(false);
             self.lit = 0;
             self.media_version = None;
+            self.events.wants_system.set(false);
+            self.system_read = None;
             self.ask_audio = Some(now + Duration::from_millis(300));
             self.drawn = Some(now + TO_DRAW);
             self.paused = false;
@@ -787,7 +808,8 @@ impl Web {
         let asked_all = self.events.wants_audio.get()
             && self.events.wants_media.get()
             && self.events.wants_lights.get()
-            && self.events.wants_keys.get();
+            && self.events.wants_keys.get()
+            && self.events.wants_system.get();
         if !self.paused && !asked_all && self.ask_audio.is_some_and(|t| now >= t) {
             self.ask_audio = Some(now + Duration::from_secs(2));
             let seen = self.events.clone();
@@ -798,12 +820,14 @@ impl Web {
                     seen.wants_media.set(seen.wants_media.get() || flags & 2 != 0);
                     seen.wants_lights.set(seen.wants_lights.get() || flags & 4 != 0);
                     seen.wants_keys.set(seen.wants_keys.get() || flags & 8 != 0);
+                    seen.wants_system.set(seen.wants_system.get() || flags & 16 != 0);
                 }
                 Ok(())
             }));
             let script = "(window.wallkilnWantsAudio ? 1 : 0) + (window.wallkilnWantsMedia ? 2 : 0) \
                           + (window.wallpaperPluginListener ? 4 : 0) \
-                          + (window.wallkilnWantsKeys === true ? 8 : 0)";
+                          + (window.wallkilnWantsKeys === true ? 8 : 0) \
+                          + (window.wallkilnWantsSystem ? 16 : 0)";
             // SAFETY: COM call on a live view.
             let _ = unsafe { self.view.ExecuteScript(&HSTRING::from(script), &handler) };
         }
@@ -843,6 +867,16 @@ impl Web {
     pub fn feed_media(&self, update: &serde_json::Value) {
         // JSON is also a JavaScript value; `</` cannot matter in a script call.
         self.run(&format!("if (window.wallkilnMedia) window.wallkilnMedia({update})"));
+    }
+
+    /// Whether the page listens to how busy the computer is, and is playing.
+    pub fn wants_system(&self) -> bool {
+        !self.paused && self.events.wants_system.get()
+    }
+
+    /// Tell the page's listeners how busy the computer is (`load::numbers`).
+    pub fn feed_system(&self, value: &serde_json::Value) {
+        self.run(&format!("if (window.wallkilnSystem) window.wallkilnSystem({value})"));
     }
 
     /// The desktop icons lie above the page and take the mouse, so the page is

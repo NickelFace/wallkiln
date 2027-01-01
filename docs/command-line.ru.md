@@ -126,8 +126,24 @@ window.wallpaperPropertyListener = {
 
 `window.wallpaperRegisterAudioListener(f)` вызывает `f` со 128 числами играющего звука: 64 для левой стороны, потом 64 для правой.
 
-На Linux `window.wallkilnRegisterSystemListener(f)` каждые две секунды вызывает `f` с нагрузкой компьютера: `{ cpu, cores, memory: { used, total }, gpu }`. `cpu`, `gpu` и
-каждое из `cores` в процентах, память в байтах, а неизвестное равно `null` (`gpu` с драйвером Intel). Сначала проверьте, есть ли эта функция: на Windows её нет.
+`window.wallkilnRegisterSystemListener(f)` каждую секунду вызывает `f` с нагрузкой компьютера:
+
+| Имя | Что это |
+|---|---|
+| `cpu`, `cores` | проценты всех процессоров вместе и список с каждым из них |
+| `cpuFrequency` | средняя частота ядер, в МГц |
+| `cpuTemperature` | °C, только на Linux |
+| `memory` | `{ used, total }` в байтах |
+| `gpu`, `gpuMemory`, `gpuTemperature` | проценты, `{ used, total }` в байтах, °C |
+| `network` | `{ received, sent }`, байт в секунду |
+| `disk` | `{ read, written }`, байт в секунду, все диски вместе |
+| `storage` | `{ used, total }` в байтах, диск с папкой пользователя |
+| `battery` | `{ level, charging }`: проценты и `true`, пока заряжается |
+| `uptime` | сколько секунд назад включён компьютер |
+
+Неизвестное равно `null`: батарея, которой у компьютера нет, на Linux видеокарта с драйвером Intel, на Windows температура видеокарты,
+встроенной в процессор. Сначала проверьте, есть ли эта функция: у других движков её нет. В WallKiln 0.23 и старше она есть только на Linux, вызывается каждые
+две секунды и знает только `cpu`, `cores`, `memory` и `gpu`.
 
 На Linux `window.wallkilnFree` говорит, сколько пикселей закрывают панели Plasma с каждой стороны: `{ top, right, bottom, left }`. Когда они меняются, окно получает событие
 `wallkilnpanels`, и `screen.availHeight` и подобные следуют за ними.

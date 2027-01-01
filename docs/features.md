@@ -18,7 +18,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 | [Mirrored display](#mirrored-display) | [Colours of a scene](#colours-of-a-scene) | [Own shaders](#drawing-and-shaders-of-your-own) | [Languages](#languages) |
 | [Transitions](#transitions) | [Playlist](#playlist) | [Settings for others](#settings-for-others) | [Desktop widget](#desktop-widget) |
 | [Screensaver](#screensaver) | [Day and night](#day-and-night) | [Export](#export) | [Presets](#presets) |
-| [Pausing](#pausing-by-itself) | [Rules for programs](#rules-for-programs) | [Catalogue of your own](#a-catalogue-of-your-own) | |
+| [Pausing](#pausing-by-itself) | [Rules for programs](#rules-for-programs) | [Catalogue of your own](#a-catalogue-of-your-own) | [Export as a scene](#export-as-a-scene) |
 | [Sound](#sound) | | | |
 | [Lights of the keyboard](#lights-of-the-keyboard) | | | |
 | [Games on the desktop](#games-on-the-desktop) | | | |
@@ -52,7 +52,7 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Example:** What a page can ask WallKiln for is in [A wallpaper's folder](command-line.md#a-wallpapers-folder).
 - **Limits:** No windows, no permissions, and no internet unless it is allowed.
 - **Linux and Windows:** On Windows you allow the internet for each page in its settings. On Linux pages reach it only through a guard that
-  `live/install.sh` builds. The `.deb` package does not bring it, so there pages stay offline, see [Web pages](plugins.md#web-pages). The load of the computer (`wallkilnRegisterSystemListener`) and games in a window of their own are on Linux only.
+  `live/install.sh` builds. The `.deb` package does not bring it, so there pages stay offline, see [Web pages](plugins.md#web-pages). Pages can show the load of the computer (`wallkilnRegisterSystemListener`) on both systems; the temperature of the processor is on Linux only. Games in a window of their own are on Linux only.
 
 ### Several displays
 
@@ -251,6 +251,18 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Use:** Start from a picture in the editor, or press **Quick effects…**.
 - **Example:** A photo of a street with **Rain** and **Fog**.
 - **Limits:** They know nothing about what is in the picture. Use the brush to keep an effect in one place.
+- **Linux and Windows:** The same.
+
+### Export as a scene
+
+**0.24.0**
+
+- **Problem:** What you make in the editor is a web page, and Wallpaper Engine has scenes of its own kind.
+- **How it works:** Every layer is drawn to a picture, simple motions become scripts and particles become a particle system. The result is a second wallpaper under **Scenes**.
+- **Use:** **Export as a scene…** at the top of the editor. See [what goes along](editor.md#as-a-scene-of-wallpaper-engine).
+- **Example:** A photo with **Snow** and a title that floats.
+- **Limits:** Clocks, videos, music, 3D models and layers drawn by code stay out, keyframes and moving effects stand still. A list says so before anything is
+  written. The scenes have not been opened in Wallpaper Engine itself yet.
 - **Linux and Windows:** The same.
 
 ### Puppets in the editor

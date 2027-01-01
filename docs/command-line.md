@@ -129,9 +129,24 @@ The names of settings can come in several languages: `general.localization` of `
 `window.wallpaperRegisterAudioListener(f)` calls `f` with 128 numbers of the sound that is playing: 64 for the left side, then
 64 for the right.
 
-On Linux, `window.wallkilnRegisterSystemListener(f)` calls `f` every two seconds with how busy the computer is:
-`{ cpu, cores, memory: { used, total }, gpu }`. `cpu`, `gpu` and each of `cores` are per cent, the memory is in bytes, and what
-is not known is `null` (`gpu` with Intel's driver). Look first whether the function is there: on Windows it is not.
+`window.wallkilnRegisterSystemListener(f)` calls `f` every second with how busy the computer is:
+
+| Name | What it is |
+|---|---|
+| `cpu`, `cores` | per cent of all processors together, and a list with each of them |
+| `cpuFrequency` | what the cores run at on average, in MHz |
+| `cpuTemperature` | °C, on Linux only |
+| `memory` | `{ used, total }` in bytes |
+| `gpu`, `gpuMemory`, `gpuTemperature` | per cent, `{ used, total }` in bytes, °C |
+| `network` | `{ received, sent }`, bytes in a second |
+| `disk` | `{ read, written }`, bytes in a second, all drives together |
+| `storage` | `{ used, total }` in bytes, of the drive with the user's folder |
+| `battery` | `{ level, charging }`: per cent, and `true` while it charges |
+| `uptime` | seconds since the computer was started |
+
+What is not known is `null`: a battery the computer does not have, on Linux the graphics card with Intel's driver, on Windows the
+temperature of a card that is part of the processor. Look first whether the function is there: other engines do not have it.
+WallKiln 0.23 and older has it on Linux only, every two seconds, with `cpu`, `cores`, `memory` and `gpu`.
 
 On Linux, `window.wallkilnFree` says how many pixels Plasma's panels cover at each side: `{ top, right, bottom, left }`. The
 window gets a `wallkilnpanels` event when they change, and `screen.availHeight` and the like follow them.

@@ -1209,6 +1209,10 @@ struct Host {
     media: Option<crate::media::Media>,
     media_heard: Instant,
     media_fed: Instant,
+    /// How busy the computer is, while a page listens to it.
+    load: Option<crate::system::Load>,
+    load_heard: Instant,
+    load_fed: Instant,
 }
 
 impl Host {
@@ -1447,6 +1451,32 @@ impl Host {
         }
         self.feed_audio(now);
         self.feed_media(now);
+        self.feed_system(now);
+    }
+
+    /// Tell pages that listen how busy the computer is, when there are new numbers.
+    fn feed_system(&mut self, now: Instant) {
+        if now < self.load_fed + Duration::from_millis(500) {
+            return;
+        }
+        self.load_fed = now;
+        let listening = self.slots.iter().flatten().any(|s| matches!(&s.view, View::Web(w) if w.wants_system()));
+        if !listening {
+            if self.load.is_some() && now > self.load_heard + Duration::from_secs(10) {
+                self.load = None;
+            }
+            return;
+        }
+        self.load_heard = now;
+        let Some((read, value)) = self.load.get_or_insert_with(crate::system::Load::start).now() else { return };
+        for slot in self.slots.iter_mut().flatten() {
+            if let View::Web(web) = &mut slot.view {
+                if web.wants_system() && web.system_read != Some(read) {
+                    web.feed_system(&value);
+                    web.system_read = Some(read);
+                }
+            }
+        }
     }
 
     /// Tell pages with media listeners what plays: everything when it changed,
@@ -1585,6 +1615,9 @@ pub fn run_host() -> Result<()> {
         media: None,
         media_heard: Instant::now(),
         media_fed: Instant::now(),
+        load: None,
+        load_heard: Instant::now(),
+        load_fed: Instant::now(),
     };
     let mut paused_by_user = false;
     let (mut on_battery, mut told_of_battery) = (false, false);

@@ -54,6 +54,7 @@ mod swarm;
 // On Windows the same calls show wallpapers through windows behind the desktop
 // icons, so the rest of the program does not need to know which system it runs on.
 mod library;
+mod load;
 mod mcp;
 #[cfg_attr(windows, path = "win_media.rs")]
 mod media;
@@ -72,7 +73,7 @@ mod standin;
 mod storage;
 mod support;
 mod swing;
-#[cfg(target_os = "linux")]
+#[cfg_attr(windows, path = "win_system.rs")]
 mod system;
 mod tex;
 mod text;
@@ -213,7 +214,7 @@ enum Command {
     Media,
 
     /// Write how busy the computer is for a web wallpaper, a line of JSON
-    /// every two seconds (the Plasma plugin starts this itself).
+    /// every second (the Plasma plugin starts this itself).
     #[command(hide = true)]
     System,
 
@@ -499,10 +500,7 @@ fn main() -> Result<()> {
         #[cfg(not(target_os = "linux"))]
         Command::Media => anyhow::bail!("the media player is watched only in KDE Plasma"),
         Command::Led => led::tell()?,
-        #[cfg(target_os = "linux")]
         Command::System => system::tell()?,
-        #[cfg(not(target_os = "linux"))]
-        Command::System => anyhow::bail!("the load of the computer is told only in KDE Plasma"),
 
         Command::Screenshot { out, wallpaper: folder, time } => {
             {
