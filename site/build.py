@@ -4,7 +4,7 @@
 The wallpapers come from the live Discover catalogue and the download links from the
 newest GitHub release (needs `gh`), so after a release or a new wallpaper just run it again.
 """
-import hashlib, html, io, json, pathlib, re, shutil, subprocess, urllib.request, zipfile
+import hashlib, html, io, json, pathlib, re, shutil, subprocess, urllib.error, urllib.request, zipfile
 
 HERE = pathlib.Path(__file__).parent
 OUT = HERE / "public"
@@ -42,6 +42,23 @@ def short(text, most=230):
             break
         out += (" " if out else "") + part
     return out
+
+
+def tools():
+    """FFmpeg and mpv, as the Setup of Windows downloads them."""
+    text = (HERE.parent / "windows/installer/tools.iss").read_text("utf-8")
+    pins = dict(re.findall(r'^#define (\w+) "(.*)"', text, re.M))
+    fill = {}
+    for name in "Ffmpeg", "Mpv":
+        url = pins["ToolsUrl"] + pins[name + "File"]
+        try:
+            urllib.request.urlopen(urllib.request.Request(url, method="HEAD", headers={"User-Agent": "curl/8"}), timeout=60).close()
+        except urllib.error.HTTPError:
+            print(f"{url} is not there: the page links to the builder instead")
+            url = pins[name + "Else"]
+        up = name.upper()
+        fill |= {up + "_URL": html.escape(url), up + "_SIZE": size(int(pins[name + "Bytes"])), up + "_VERSION": pins[name + "Version"]}
+    return fill
 
 
 def main():
@@ -99,7 +116,7 @@ def main():
         "FIRST_ID": first["id"], "FIRST_TITLE": html.escape(first["title"]), "FIRST_TEXT": html.escape(short(first["description"])),
         "FIRST_ZIP": first["zip"], "FIRST_SIZE": size(first["bytes"]),
     }
-    for k, v in fill.items():
+    for k, v in (fill | tools()).items():
         page = page.replace("{{" + k + "}}", v)
     if "{{" in page:
         raise SystemExit("a placeholder was left in the page")

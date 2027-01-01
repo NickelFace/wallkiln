@@ -64,8 +64,8 @@ In scenes made for Wallpaper Engine:
   and bones that swing by themselves do so, but ropes and limbs that reach for a point only follow the others, and other
   layers cannot be fixed to a bone.
 - Some particle steps. 51 kinds work. Particles do not hit pictures with bones.
-- Cameras that are layers of the scene and animations shared by the whole scene work, but no wallpaper with one was at hand:
-  how they are stored is partly a guess. Animations of one layer that are linked to each other run side by side, each by its own clock.
+- Cameras that are layers of the scene, animations shared by the whole scene and animations of one layer that are linked to
+  each other work, but no wallpaper with one was at hand: how they are stored is partly a guess.
 - In 3D scenes pictures that a lamp throws. Models with Wallpaper Engine's older shaders take every
   lamp for a bulb and have no shadows. Among pictures only those with `genericimage4` throw and get them.
 - Fog on pictures, texts and particles in flat scenes. In 3D scenes they have it.
@@ -180,8 +180,10 @@ monitor (the `WorkerW` window Explorer makes for wallpapers) and shows the wallp
 | Web page | the WebView2 runtime, with the wallpaper's settings, the mouse, the sound spectrum and what the media controls show (title, artist, album art, playing or paused, position), files and folders you choose for it, and the lights through OpenRGB. No internet unless you allow it for that page |
 | Preset whose wallpaper is missing | its own video, when it brought one |
 
-- The installer (`WallKiln-Setup-<version>.exe`) brings `mpv.exe`, `ffmpeg.exe` and
-  `WebView2Loader.dll`. Built by hand, put all three next to `wallkiln.exe`.
+- The installer (`WallKiln-Setup-<version>.exe`) brings `WebView2Loader.dll` and downloads `mpv.exe`
+  and `ffmpeg.exe` when neither its folder nor `PATH` has a copy that works. An update leaves them as they
+  are. Their versions and addresses are in `windows/installer/tools.iss`. Built by hand, put all three next
+  to `wallkiln.exe`.
 - `wallkiln.exe gui` opens the library. The first wallpaper you apply starts the tray process,
   which keeps the wallpapers on screen. It pauses a monitor while a maximized or fullscreen window covers
   it, and every monitor on battery and on the lock screen when Settings say so.

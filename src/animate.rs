@@ -78,9 +78,10 @@ const LATER_VERSION: u32 = 27;
 /// threw and got no shadows, animations had no clock in common, no speed of their own, did not follow the time of day
 /// and told scripts of no events.
 const DEPTH_VERSION: u32 = 28;
-/// Before this version there was no fog on pictures and texts in 3D scenes, and pictures with an older material took
-/// the colour and opacity of the layer.
-const PICTURES_VERSION: u32 = 29;
+/// Before this version linked animations of a layer went each by a clock of its own, and so did the flights of the
+/// scene's own camera that have one in common with the scene. There was no fog on pictures and texts in 3D scenes, and
+/// pictures with an older material took the colour and opacity of the layer.
+const LINKS_VERSION: u32 = 29;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -3439,7 +3440,8 @@ impl Renderer {
     /// is what time a video pretends it is; `stored` what scripts kept.
     fn start_scripts(&mut self, root: &Value, clock: Option<f64>, stored: Value) -> Vec<Change> {
         let objects = &root["objects"];
-        if !moves(objects) && !moves(&root["general"]) && !crate::script::has_cameras(objects) {
+        let tour = shared_flights(&self.stage.loader.files, root);
+        if !moves(objects) && !moves(&root["general"]) && !crate::script::has_cameras(objects) && tour.is_none() {
             return Vec::new();
         }
         let sizes: HashMap<i64, (f32, f32)> = self.stage.scene.layers.iter().filter_map(|l| Some((l.id, l.size?))).collect();
@@ -3490,6 +3492,7 @@ impl Renderer {
             "films": films,
             "gifs": gifs,
             "camera": root["camera"],
+            "tour": tour,
             "flat": self.is_flat(),
             "fade": CAMERA_FADE,
             "settings": files.settings.values(),
@@ -4368,6 +4371,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec
         || live && crate::script::has_scripts(&root["objects"])
         // Scripts keep the time of such cameras.
         || crate::script::has_cameras(&root["objects"])
+        || shared_flights(&loader.files, &root).is_some()
         || moves(&root["general"]);
     let mut stage = Stage {
         gpu: gpu.clone(),
@@ -4660,8 +4664,26 @@ impl Camera {
 }
 
 /// How many flights of the camera a scene has: with more than one it is drawn live, as no video lasts that long.
-pub fn flights(files: &Files, camera: &Value) -> usize {
-    camera_path(files, camera).len()
+pub fn flights(files: &Files, root: &Value) -> usize {
+    shared_flights(files, root).map_or_else(|| camera_path(files, &root["camera"]).len(), |f| f.len())
+}
+
+/// The flights of a 3D scene's own camera when one of them goes by a clock that the scene has for several
+/// animations. Scripts may stop and turn that clock, so the prelude keeps the time of all these flights then.
+/// That they name their clock as the paths of cameras that are layers do is a guess.
+fn shared_flights(files: &Files, root: &Value) -> Option<Vec<Value>> {
+    let clocks = shared_animations(root).as_array().filter(|_| is_deep(&root["general"]))?;
+    let name = |v: &Value| match plain(v) {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    let shared = |v: &Value| {
+        let id = name(&v["globalanimation"]);
+        plain(&v["scope"]) == "global" && id.is_some() && clocks.iter().any(|c| name(&c["id"]) == id)
+    };
+    let all = camera_paths(files, &root["camera"]);
+    all.iter().any(|p| shared(p) || shared(&p["animation"])).then_some(all)
 }
 
 /// The paths of a camera that is a layer: written in the scene, or in files like those of the scene's own camera.
@@ -5450,7 +5472,7 @@ fn goes_deeper(files: &Files, file: &Value, depth: u32) -> bool {
 }
 
 /// Whether fog covers a picture or text of a 3D scene, or a picture has a look of its own that is not that of its
-/// layer, before `PICTURES_VERSION` not done.
+/// layer, before `LINKS_VERSION` not done.
 fn has_new_pictures(files: &Files, root: &Value) -> bool {
     let objects = || root["objects"].as_array().into_iter().flatten();
     let all = root["objects"].to_string();
@@ -5473,7 +5495,7 @@ fn has_new_pictures(files: &Files, root: &Value) -> bool {
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
-/// something of `LATER_VERSION`, of `DEPTH_VERSION` or of `PICTURES_VERSION`.
+/// something of `LATER_VERSION`, of `DEPTH_VERSION` or of `LINKS_VERSION`.
 fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 16] {
     let path = package_path(folder);
     let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 16] };
@@ -5555,7 +5577,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 16] {
                         || o["shape"] == "quad"
                         || goes_deeper(&files, &o["particle"], 0)
                 }),
-        has_new_pictures(&files, &root),
+        crate::script::has_links(&root) || shared_flights(&files, &root).is_some() || has_new_pictures(&files, &root),
     ]
 }
 
@@ -5567,7 +5589,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, pictures] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -5612,8 +5634,8 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     if depth {
         version = version.max(DEPTH_VERSION);
     }
-    if pictures {
-        version = version.max(PICTURES_VERSION);
+    if links {
+        version = version.max(LINKS_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);
@@ -5936,7 +5958,7 @@ mod tests {
                 assert_eq!(uses(&dir, &Default::default())[14], later, "{object}");
             }
         }
-        // Fog on pictures and texts, and the older material, since `PICTURES_VERSION`.
+        // Fog on pictures and texts, and the older material, since `LINKS_VERSION`.
         let new = |scene: String, pass: &str| {
             std::fs::write(dir.join("car.json"), scene).unwrap();
             std::fs::write(dir.join("materials/car.json"), format!(r#"{{"passes": [{pass}]}}"#)).unwrap();
@@ -6050,6 +6072,52 @@ mod tests {
         }
         let still = camera(Value::Null);
         assert_eq!((still.view(99.0).1[0], still.covered(0.0)), (7.0, 0.0));
+    }
+
+    #[test]
+    fn flights_that_share_a_clock_are_found() {
+        use super::{flights, shared_flights, Files, Value};
+        let flight = |more: Value| {
+            let mut f = serde_json::json!({"duration": 2, "transforms": [{"timestamp": 0, "eye": "0 0 5"}]});
+            f.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            f
+        };
+        let of = |more: Value, clock: Value, general: Value| {
+            let file = serde_json::json!({"paths": [flight(serde_json::json!({})), flight(more)]});
+            let files = Files {
+                pkg: std::collections::HashMap::from([("a.json".to_owned(), file.to_string().into_bytes())]),
+                assets: None,
+                settings: Default::default(),
+            };
+            let root = serde_json::json!({"camera": {"paths": ["a.json"]}, "general": general, "globalanimations": [{"id": clock}]});
+            assert_eq!(flights(&files, &root), 2);
+            shared_flights(&files, &root).map(|f| f.len())
+        };
+        let goes = serde_json::json!({"scope": "global", "globalanimation": 5});
+        let (deep, flat) = (serde_json::json!({}), serde_json::json!({"orthogonalprojection": {"width": 9, "height": 9}}));
+        assert_eq!(of(goes.clone(), 5.into(), deep.clone()), Some(2));
+        assert_eq!(of(serde_json::json!({"animation": goes}), "5".into(), deep.clone()), Some(2));
+        // A clock the scene does not have, one of its own, and a flat scene.
+        assert_eq!(of(goes.clone(), 6.into(), deep.clone()), None);
+        assert_eq!(of(serde_json::json!({"scope": "local", "globalanimation": 5}), 5.into(), deep), None);
+        assert_eq!(of(goes, 5.into(), flat), None);
+    }
+
+    #[test]
+    fn links_and_shared_flights_make_a_new_video() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let of = |scene: serde_json::Value| {
+            std::fs::write(dir.join("scene.json"), scene.to_string()).unwrap();
+            std::fs::write(dir.join("project.json"), r#"{"file": "scene.json", "type": "scene"}"#).unwrap();
+            uses(&dir, &Default::default())[15]
+        };
+        let alpha = |options: serde_json::Value| serde_json::json!({"objects": [{"id": 1, "alpha": {"animation": {"options": options}}}]});
+        assert!(!of(alpha(serde_json::json!({"fps": 30}))));
+        assert!(of(alpha(serde_json::json!({"parent": {"key": "origin"}}))));
+        let camera = |id: i32| serde_json::json!({"globalanimations": [{"id": 5}], "camera": {"paths": [{"scope": "global", "globalanimation": id}]}});
+        assert!(of(camera(5)) && !of(camera(6)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

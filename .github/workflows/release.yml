@@ -106,56 +106,21 @@ jobs:
         with:
           name: windows
           path: in
-      - name: mpv and ffmpeg
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          # Downloads the one asset that matches and checks it against the digest GitHub gives.
-          function Get-Asset($repo, $pattern, $which = "latest") {
-            foreach ($try in 1..5) {
-              $release = gh api "repos/$repo/releases/$which" | ConvertFrom-Json
-              if ($release.assets) { break }
-              Start-Sleep ($try * 15)
-            }
-            $asset = $release.assets | Where-Object name -match $pattern | Select-Object -First 1
-            if (-not $asset) { throw "no $pattern in $repo" }
-            $file = "$env:RUNNER_TEMP\$($asset.name)"
-            Invoke-WebRequest $asset.browser_download_url -OutFile $file -MaximumRetryCount 5 -RetryIntervalSec 20
-            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
-            if ($asset.digest -ne "sha256:$hash") { throw "wrong checksum of $($asset.name)" }
-            [pscustomobject]@{ File = $file; Note = "$($asset.browser_download_url)`n  sha256 $hash" }
-          }
-          $mpv = Get-Asset shinchiro/mpv-winbuild-cmake '^mpv-x86_64-[0-9].*\.7z$'
-          # Its newest release lacks this file while a new build is put up each day; the one tagged "latest" has it.
-          $ffmpeg = Get-Asset FFmpeg-Builds/FFmpeg-Builds '^ffmpeg-master-latest-win64-gpl\.zip$' "tags/latest"
-          7z e -y "-o$env:RUNNER_TEMP\tools" $mpv.File mpv.exe
-          if ($LASTEXITCODE) { throw "cannot unpack mpv" }
-          7z e -y "-o$env:RUNNER_TEMP\tools" $ffmpeg.File ffmpeg.exe -r
-          if ($LASTEXITCODE) { throw "cannot unpack ffmpeg" }
-          "$($mpv.Note)`n$($ffmpeg.Note)" | Set-Content "$env:RUNNER_TEMP\sources.txt"
       - name: Build the installer
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
             foreach ($try in 1..4) {
-              choco install innosetup -y --no-progress
+              choco install innosetup --version 6.7.1 -y --no-progress
               if (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") { break }
               Start-Sleep ($try * 30)
             }
           }
           Expand-Archive (Get-Item in\*.zip).FullName app
-          windows\installer\build.ps1 -WallKiln app\wallkiln.exe -License LICENSE `
-            -Mpv "$env:RUNNER_TEMP\tools\mpv.exe" -Ffmpeg "$env:RUNNER_TEMP\tools\ffmpeg.exe" -WebView2Loader app\WebView2Loader.dll `
-            -Version '${{ needs.version.outputs.version }}' -Icon assets\wallkiln.ico `
-            -Sources (Get-Content "$env:RUNNER_TEMP\sources.txt" -Raw)
-      - name: Install it and look for what WallKiln needs
-        run: |
-          $setup = (Get-Item windows\installer\output\*.exe).FullName
-          $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
-          if ($p.ExitCode) { throw "Setup failed with code $($p.ExitCode)" }
-          $p = Start-Process "$env:LOCALAPPDATA\Programs\WallKiln\wallkiln.exe" doctor -Wait -PassThru
-          if ($p.ExitCode) { throw "wallkiln doctor found something missing" }
+          windows\installer\build.ps1 -WallKiln app\wallkiln.exe -License LICENSE -WebView2Loader app\WebView2Loader.dll `
+            -Version '${{ needs.version.outputs.version }}' -Icon assets\wallkiln.ico
+      - name: Install it in every way and look for what WallKiln needs
+        run: windows\installer\test.ps1 -App app -Version '${{ needs.version.outputs.version }}'
       - uses: actions/upload-artifact@v7
         with:
           name: installer

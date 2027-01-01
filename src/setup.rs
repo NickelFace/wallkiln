@@ -259,7 +259,7 @@ pub fn run(only_required: bool, dry_run: bool) -> anyhow::Result<bool> {
 
 #[cfg(windows)]
 pub fn run(_only_required: bool, _dry_run: bool) -> anyhow::Result<bool> {
-    println!("On Windows the installer brings everything WallKiln needs: run `wallkiln doctor` to check.");
+    println!("On Windows the installer brings or downloads everything WallKiln needs: run `wallkiln doctor` to check.");
     Ok(true)
 }
 
