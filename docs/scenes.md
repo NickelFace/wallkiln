@@ -53,7 +53,8 @@ wallkiln screenshot --wallpaper ~/Downloads/some-scene --time 5 picture.png
 
 Layers with their places, groups, blending and opacity, and the effects that come with Wallpaper Engine, such as waves, blur, shimmer,
 water caustics and cloud motion. Effects that remember the last picture work too: motion blur and the fluid simulation, which the
-mouse stirs in a live scene. Shaders that an author wrote are compiled as they are. A layer whose shader cannot be compiled is shown without
+mouse stirs in a live scene. Pictures with the shader `genericimage2` take colour, brightness and opacity from the layer only if their material has the
+combo `VERSION`. Without it the `Alpha` and `Brightness` of the material count, as in Wallpaper Engine (after 0.24.0). Shaders that an author wrote are compiled as they are. A layer whose shader cannot be compiled is shown without
 that effect.
 
 ### Glow (bloom)
@@ -104,6 +105,10 @@ Animations of places, colours, opacity and the values of effects, once, in a loo
 
 Paths of cameras that are layers can do the same.
 
+Two things came after 0.24.0. Animations of one layer that the editor links (`parent` and `children`) go together: the one they are linked to gives the
+speed, the length and the start, and a script that stops or moves one of them does it to all. And the recorded flights of a 3D scene's
+own camera follow a clock of the whole scene when they name one.
+
 ### Texts
 
 Texts of scripts and clocks, in the font of the scene, with outline, shadow, blur, a background, letter and line spacing, and lines stretched to the
@@ -138,7 +143,12 @@ bulb, and `genericimage2` knows four. A picture bent along a path is lit as if i
 
 Since 0.24.0 pictures are lit in 3D scenes as well, where they stand among the models. Pictures with `genericimage4` throw shadows and get them, from
 each other and from models, in both kinds of scenes. The shadow has the outline of the picture, cut where it is half transparent. Pictures with the
-older shaders do neither. There is no fog on pictures in 3D scenes.
+older shaders do neither.
+
+After 0.24.0 the fog of a 3D scene also covers pictures and texts, as Wallpaper Engine does it: only in scenes of its format 3 or newer
+(`version` in `scene.json`), and in older ones only on what lies along a path. Pictures with `genericimage4` have it unless their material says `FOG: 0`,
+those with other shaders when it says `FOG: 1`. It changes the colour and not the opacity, so a picture whose light is added glows in the colour of the
+fog. Layers of one plain colour have none.
 
 Since 0.23.0 the lamps also shine on the fluid simulation when its "Lighting" is switched on. Before, such a fluid was drawn without light.
 In older scenes the fluid takes every lamp for a bulb, knows four of them and gets no shadows.
@@ -187,6 +197,8 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Particles in 3D scenes | That those out of a picture or a path fly off to all sides; that an axis is counted in the system's own directions and is its upright one when the file has none; that they turn to where the camera looks, not each to the camera itself |
 | Pictures in 3D scenes | That one point of a picture is one unit of the scene before its scale; that models hide a picture only if its material asks for it, and a text always |
 | Shared animations | Where a scene keeps them: we read `globalanimations` next to its camera and objects, or among its settings. That the speed belongs to the shared one |
+| Linked animations | That a script which stops or moves one of them means all; that points of a path follow the one that leads them when its name is not found; that an animation goes by itself when the other one is missing |
+| Flights of the scene's own camera | That they name a shared clock as the paths of cameras that are layers do; that a flight by a clock which repeats never gives way to the next one |
 | Events of animations | That every script of the layer hears them; that frames skipped by a script are silent |
 | Paths | What some numbers for the way of travelling and the end of a path mean, how strongly a path draws particles; that particles which only came out of a path stay behind when it moves; that models hide what is bent along a path in a 3D scene |
 | Texts | How wide an outline of 1 is, the usual shadow and blur |
@@ -194,10 +206,11 @@ Wallpaper Engine does not write everything down. These things were chosen by eye
 | Cameras that are layers | How a scene stores them and their paths; that they look along -z; that the front one is used when several are shown; that in a flat scene the place 0 0 shows the whole scene |
 | Lamps, shadows, fog | Values that a file leaves out, how soft shadows are, how bright light in the air is, how far dark corners reach, how bright lamps are on the fluid of older scenes |
 | Lit pictures | How much roughness blurs a reflection, matched on frames of one scene with `genericimage2`. `genericimage3` and `genericimage4` were seen only on copies of it that we changed, without frames to compare. That pictures throw shadows unless the file says no, and that a shadow is cut at half opacity |
+| Fog on pictures and texts | Compared with frames of Wallpaper Engine under Proton on scenes of our own, not with a wallpaper. Not compared: pictures with bones, which have it, and shapes of four corners (`quad`), which have none here |
 | Shapes made by scripts | The view of shapes with `perspective` in flat scenes |
 
 We had no wallpaper from other people with videos inside, with spotlights, tubes, suns or fog, with outlined texts, with cameras as layers, with pictures
-standing in a 3D scene, with shared animations, events or a day as the length, or with scripts that reach for bones or change the wind. These parts were seen only on scenes of our own. If a scene looks wrong, please
+standing in a 3D scene, with shared or linked animations, events or a day as the length, with camera flights that follow a shared clock, or with scripts that reach for bones or change the wind. These parts were seen only on scenes of our own. If a scene looks wrong, please
 [open an issue](https://github.com/NickelFace/wallkiln/issues) and name it.
 
 On Windows scenes are drawn by the same code. Its build and tests run there for every change, but most of the newer parts have not been looked

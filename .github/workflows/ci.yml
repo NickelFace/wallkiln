@@ -3,9 +3,11 @@
 
 name: CI
 
+# Every branch is checked before it is merged. Pull requests only from other people's copies: the branches
+# of this repository have run already.
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
 
 permissions:
@@ -16,6 +18,7 @@ env:
 
 jobs:
   fmt:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -25,6 +28,7 @@ jobs:
       - run: cargo fmt --check
 
   linux:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -40,6 +44,7 @@ jobs:
   # The same target as the released wallkiln.exe. Linux alone missed a path that
   # only Windows spells differently (\\?\C:\...), though a test was there for it.
   windows:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-latest
     defaults:
       run:

@@ -78,6 +78,10 @@ const LATER_VERSION: u32 = 27;
 /// threw and got no shadows, animations had no clock in common, no speed of their own, did not follow the time of day
 /// and told scripts of no events.
 const DEPTH_VERSION: u32 = 28;
+/// Before this version linked animations of a layer went each by a clock of its own, and so did the flights of the
+/// scene's own camera that have one in common with the scene. There was no fog on pictures and texts in 3D scenes, and
+/// pictures with an older material took the colour and opacity of the layer.
+const LINKS_VERSION: u32 = 29;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -589,6 +593,8 @@ struct Layer {
     world: Option<Mat>,
     /// It throws shadows.
     casts: bool,
+    /// The fog of a 3D scene covers it.
+    fog: bool,
 }
 
 /// What the lamps do to a picture before its effects.
@@ -690,7 +696,8 @@ void main() {
     v_at = u_at + u_right * (a_TexCoord.x - 0.5) + u_up * (0.5 - a_TexCoord.y);
     gl_Position = u_see * vec4(v_at, 1.0);
 }";
-        let program = gpu.program(vert, &["#version 130\n#define WALLKILN_BOTH\n", light::SHADOWS, light::LIGHTING, STANDING].concat())?;
+        let program =
+            gpu.program(vert, &["#version 130\n#define WALLKILN_BOTH\n", light::SHADOWS, light::LIGHTING, light::FOG, STANDING].concat())?;
         let corners = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let quad = gpu.mesh(
             &corners.as_chunks::<2>().0.iter().flat_map(|c| [0.0, 0.0, 0.0, c[0], c[1]]).collect::<Vec<_>>(),
@@ -705,18 +712,14 @@ void main() {
 /// A particle in a 3D scene: its picture, what it bends, the lamps, then the fog.
 const STANDING: &str = "
 uniform sampler2D g_Texture0, g_Texture1, g_Texture2;
-uniform vec4 u_tint, u_turn, g_FogDistanceParams, g_FogHeightParams;
-uniform vec3 u_eye, u_bend, g_LightAmbientColor, g_FogDistanceColor, g_FogHeightColor;
+uniform vec4 u_tint, u_turn;
+uniform vec3 u_bend, g_LightAmbientColor;
 uniform vec2 u_canvas; uniform float u_lit;
 in vec2 v_uv; in vec3 v_at;
 // Without a picture of its bumps a particle is lit from both sides.
 vec3 ComputePBRLightShadow(vec3 N, vec3 L, vec3 V, vec3 albedo, vec3 color, float radius, float exponent, vec3 tint, vec3 f0, float roughness, float metallic, float seen) {
     float far = max(length(L), 1e-4);
     return albedo / 3.14159 * color * abs(dot(L / far, N)) * pow(clamp(1.0 - far / radius, 1e-5, 1.0), exponent) * seen;
-}
-float thick(vec4 fog, float at) {
-    float part = clamp((at - fog.x) / fog.y, 0.0, 1.0);
-    return fog.z + fog.w * part * part;
 }
 void main() {
     vec4 c = texture2D(g_Texture0, v_uv) * u_tint;
@@ -731,10 +734,9 @@ void main() {
         vec2 offset = vec2(dot(u_turn.xy, n), dot(u_turn.zw, n)) * u_bend.y * mix(t.r, 1.0, u_bend.z) * u_tint.a;
         c.rgb *= texture2D(g_Texture2, gl_FragCoord.xy / u_canvas + offset).rgb;
     }
-    float high = thick(g_FogHeightParams, v_at.y), far = thick(g_FogDistanceParams, length(to));
-    c.rgb = mix(mix(c.rgb, g_FogHeightColor, high), g_FogDistanceColor, far);
-    float fog = clamp(max(high, far), 0.0, 1.0);
-    gl_FragColor = vec4(c.rgb, clamp(c.a, 0.0, 1.0) * (1.0 - fog * fog));
+    vec2 thick = wk_thick_at(v_at);
+    float fog = clamp(max(thick.x, thick.y), 0.0, 1.0);
+    gl_FragColor = vec4(wk_fogged(c.rgb, thick), clamp(c.a, 0.0, 1.0) * (1.0 - fog * fog));
 }
 ";
 
@@ -1861,6 +1863,19 @@ void main() {
     gl_FragColor = vec4(u_mode == 31 ? under.rgb + top * a : mix(under.rgb, mixed(clamp(under.rgb, 0.0, 1.0), top), a), under.a);
 }";
 
+/// `PUT` or `MIX` with the fog, which comes last, also over what was mixed with what is behind. Light that is only
+/// added gets it before.
+fn foggy(shader: &str) -> String {
+    shader
+        .replacen("void main() {", &format!("in vec3 v_at;{}void main() {{ vec2 thick = wk_thick_at(v_at);", light::FOG), 1)
+        .replacen("gl_FragColor = vec4(c.rgb,", "gl_FragColor = vec4(wk_fogged(c.rgb, thick),", 1)
+        .replacen(
+            "u_mode == 31 ? under.rgb + top * a : mix(under.rgb, mixed(clamp(under.rgb, 0.0, 1.0), top), a),",
+            "u_mode == 31 ? under.rgb + wk_fogged(top, thick) * a : wk_fogged(mix(under.rgb, mixed(clamp(under.rgb, 0.0, 1.0), top), a), thick),",
+            1,
+        )
+}
+
 struct Renderer {
     gpu: Rc<Gpu>,
     stage: Stage,
@@ -2811,7 +2826,16 @@ impl Renderer {
                     if let Some(cam) = space {
                         let sight = self.sight(cam, false, time);
                         let see = model::mul(&sight.proj, &sight.view);
-                        gpu.set(program, "u_see", &stands.map_or(see, |w| model::mul(&see, &by_parts(&w, l.own))));
+                        // A path is in the places of the scene already.
+                        let world = stands.map_or(model::translate(0.0, 0.0, 0.0), |w| by_parts(&w, l.own));
+                        gpu.set(program, "u_see", &model::mul(&see, &world));
+                        gpu.set(program, "u_world", &world);
+                        gpu.set(program, "u_eye", &sight.eye);
+                        for (fog, name) in FOGS.iter().zip(["Distance", "Height"]) {
+                            let (color, numbers) = fog.numbers(&self.general);
+                            gpu.set(program, &format!("g_Fog{name}Color"), &color);
+                            gpu.set(program, &format!("g_Fog{name}Params"), if l.fog { &numbers } else { &[0.0, 1.0, 0.0, 0.0] });
+                        }
                     }
                     // The light has its colour already.
                     let tint = if l.shine.is_some() { [1.0, 1.0, 1.0, l.tint[3]] } else { l.tint };
@@ -3322,7 +3346,7 @@ impl Renderer {
     /// The triangles of a layer that lies along a path.
     fn bent(&self, l: &Layer, time: f32) -> Bent {
         let objects = &self.stage.objects;
-        let Some(o) = objects.get(&l.id).filter(|o| plain(&o["pathdeform"]).as_bool() == Some(true)) else { return Bent::No };
+        let Some(o) = objects.get(&l.id).filter(|o| is_bent(o)) else { return Bent::No };
         let source = numbers(&o["pathdeformsource"]).first().map(|n| *n as i64).filter(|n| *n != 0).or(o["parent"].as_i64());
         let (k, ch) = (self.stage.k, self.stage.ch);
         let Some((id, curve)) = source.and_then(|s| Some((s, curve_of(objects, s)?))) else { return Bent::No };
@@ -3416,7 +3440,8 @@ impl Renderer {
     /// is what time a video pretends it is; `stored` what scripts kept.
     fn start_scripts(&mut self, root: &Value, clock: Option<f64>, stored: Value) -> Vec<Change> {
         let objects = &root["objects"];
-        if !moves(objects) && !moves(&root["general"]) && !crate::script::has_cameras(objects) {
+        let tour = shared_flights(&self.stage.loader.files, root);
+        if !moves(objects) && !moves(&root["general"]) && !crate::script::has_cameras(objects) && tour.is_none() {
             return Vec::new();
         }
         let sizes: HashMap<i64, (f32, f32)> = self.stage.scene.layers.iter().filter_map(|l| Some((l.id, l.size?))).collect();
@@ -3467,6 +3492,7 @@ impl Renderer {
             "films": films,
             "gifs": gifs,
             "camera": root["camera"],
+            "tour": tour,
             "flat": self.is_flat(),
             "fade": CAMERA_FADE,
             "settings": files.settings.values(),
@@ -3505,6 +3531,8 @@ struct Stage {
     scripted: bool,
     /// A 3D scene, seen by a camera with perspective.
     deep: bool,
+    /// The scene's `version`.
+    version: Value,
     /// Frames of pictures already read, with the moment each one ends.
     pictures: HashMap<String, Vec<(Tex, f32)>>,
     /// Layers whose picture is a video, and its name.
@@ -3678,7 +3706,13 @@ impl Stage {
         made.full = fullscreen || layer.model.contains("fullscreenlayer");
         if self.deep && !on_canvas {
             let material = model["material"].as_str().and_then(|m| self.loader.files.json(m)).unwrap_or(Value::Null);
-            made.stands = Some(material["passes"][0]["depthtest"] == "enabled");
+            let pass = &material["passes"][0];
+            made.stands = Some(pass["depthtest"] == "enabled");
+            // A shader of the wallpaper's own may say itself whether it is usual.
+            let own = made.effects.iter().find(|e| e.index.is_none()).and_then(|e| e.passes[0].combos.get("FOG").copied());
+            let usual = own.unwrap_or((layer.shader.as_deref() == Some("genericimage4")) as i64);
+            // One colour alone is drawn with a shader that knows none.
+            made.fog = !solid && light::covers(&self.version, is_bent(object), Some((pass, instance, usual)));
         }
         // Only the newest of their shaders has a shadow.
         made.casts =
@@ -3778,8 +3812,8 @@ impl Stage {
             own,
             anchor: [0.0; 2],
             full: false,
-            rgb: vec3(&object["color"], [1.0; 3]),
-            brightness: numbers(&object["brightness"]).first().copied().unwrap_or(1.0),
+            rgb: if at.own_look { at.color } else { vec3(&object["color"], [1.0; 3]) },
+            brightness: if at.own_look { 1.0 } else { numbers(&object["brightness"]).first().copied().unwrap_or(1.0) },
             mode: numbers(&object["colorBlendMode"]).first().map_or(0, |m| *m as u32),
             hidden: false,
             text: None,
@@ -3799,13 +3833,14 @@ impl Stage {
             stands: None,
             world: None,
             casts: false,
+            fog: false,
             at,
         })
     }
 
     /// Where an object without a picture of its own is, as a layer.
     fn spot(&self, id: i64, object: &Value) -> PkgLayer {
-        let (n, _) = crate::pkg::read_object(object, &|_| None);
+        let (n, _) = crate::pkg::read_object(object, &|_| None, &self.loader.files.settings);
         let depth = numbers(&object["parallaxDepth"]);
         PkgLayer {
             id,
@@ -3862,6 +3897,7 @@ impl Stage {
         made.text = Some(text);
         made.letters = letters;
         made.stands = self.deep.then_some(true);
+        made.fog = light::covers(&self.version, is_bent(object), None);
         self.place(&mut made);
         Ok(Some(made))
     }
@@ -3966,6 +4002,7 @@ impl Stage {
     fn restyle(&mut self, l: &mut Layer, name: &str, value: &Value) {
         let number = value.as_f64().map(|n| n as f32);
         match name {
+            "alpha" | "brightness" | "color" if l.at.own_look => {}
             "alpha" => l.at.opacity = number.unwrap_or(1.0).clamp(0.0, 1.0),
             "brightness" => l.brightness = number.unwrap_or(1.0),
             "colorBlendMode" => l.mode = number.unwrap_or(0.0) as u32,
@@ -4026,7 +4063,7 @@ impl Stage {
         self.loader.files.settings.bind(&mut object);
         let id = object["id"].as_i64().context("a layer without an id")?;
         let files = &self.loader.files;
-        let (node, layer) = crate::pkg::read_object(&object, &|n| files.json(n));
+        let (node, layer) = crate::pkg::read_object(&object, &|n| files.json(n), &files.settings);
         self.scene.nodes.insert(id, node);
         self.objects.insert(id, object.clone());
         let item = if let Some(layer) = layer {
@@ -4309,9 +4346,9 @@ void main() {
             1,
         )
     };
-    let space = "#version 130\nin vec3 a_Position, a_TexCoord; out vec2 v_uv; out float v_gone; uniform mat4 u_see;
-void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; gl_Position = u_see * vec4(a_Position, 1.0); }";
-    let spaced = [gpu.program(space, &fading(PUT))?, gpu.program(space, &fading(MIX))?];
+    let space = "#version 130\nin vec3 a_Position, a_TexCoord; out vec2 v_uv; out float v_gone; out vec3 v_at; uniform mat4 u_see, u_world;
+void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; v_at = (u_world * vec4(a_Position, 1.0)).xyz; gl_Position = u_see * vec4(a_Position, 1.0); }";
+    let spaced = [gpu.program(space, &foggy(&fading(PUT)))?, gpu.program(space, &foggy(&fading(MIX)))?];
     let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(|[u, v]| [u, v, 0.0, u, v]);
     let square = gpu.mesh(corners.as_flattened(), 5, &[(0, 3, 0), (1, 2, 3)], &[0, 1, 2, 2, 1, 3])?;
     let warped = [gpu.program(&warp, &fading(PUT))?, gpu.program(&warp, &fading(MIX))?];
@@ -4334,6 +4371,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; gl_Position = u_see *
         || live && crate::script::has_scripts(&root["objects"])
         // Scripts keep the time of such cameras.
         || crate::script::has_cameras(&root["objects"])
+        || shared_flights(&loader.files, &root).is_some()
         || moves(&root["general"]);
     let mut stage = Stage {
         gpu: gpu.clone(),
@@ -4350,6 +4388,7 @@ void main() { v_uv = a_TexCoord.xy; v_gone = a_TexCoord.z; gl_Position = u_see *
         live,
         scripted,
         deep: is_deep(&root["general"]),
+        version: root["version"].clone(),
         pictures: HashMap::new(),
         film_of: HashMap::new(),
         fonts: HashMap::new(),
@@ -4625,8 +4664,26 @@ impl Camera {
 }
 
 /// How many flights of the camera a scene has: with more than one it is drawn live, as no video lasts that long.
-pub fn flights(files: &Files, camera: &Value) -> usize {
-    camera_path(files, camera).len()
+pub fn flights(files: &Files, root: &Value) -> usize {
+    shared_flights(files, root).map_or_else(|| camera_path(files, &root["camera"]).len(), |f| f.len())
+}
+
+/// The flights of a 3D scene's own camera when one of them goes by a clock that the scene has for several
+/// animations. Scripts may stop and turn that clock, so the prelude keeps the time of all these flights then.
+/// That they name their clock as the paths of cameras that are layers do is a guess.
+fn shared_flights(files: &Files, root: &Value) -> Option<Vec<Value>> {
+    let clocks = shared_animations(root).as_array().filter(|_| is_deep(&root["general"]))?;
+    let name = |v: &Value| match plain(v) {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    let shared = |v: &Value| {
+        let id = name(&v["globalanimation"]);
+        plain(&v["scope"]) == "global" && id.is_some() && clocks.iter().any(|c| name(&c["id"]) == id)
+    };
+    let all = camera_paths(files, &root["camera"]);
+    all.iter().any(|p| shared(p) || shared(&p["animation"])).then_some(all)
 }
 
 /// The paths of a camera that is a layer: written in the scene, or in files like those of the scene's own camera.
@@ -4741,6 +4798,11 @@ fn camera_path(files: &Files, camera: &Value) -> Vec<Flight> {
 /// Pictures are stored top row first, so the world is drawn upside down.
 fn upside_down(proj: &Mat) -> Mat {
     model::mul(&model::scale(1.0, -1.0, 1.0), proj)
+}
+
+/// Whether an object lies along a path.
+fn is_bent(object: &Value) -> bool {
+    plain(&object["pathdeform"]).as_bool() == Some(true)
 }
 
 /// Whether a scene is not drawn in pixels but in 3D, with perspective.
@@ -4886,6 +4948,31 @@ pub mod shared {
     pub const DATA_AT: u64 = 64;
 }
 
+/// How long a live scene was drawn, without pauses.
+struct Played {
+    /// Finer than the others: after days a frame is less than the steps of an `f32`.
+    time: f64,
+    last: std::time::Instant,
+}
+
+impl Played {
+    fn new(now: std::time::Instant) -> Played {
+        Played { time: 0.0, last: now }
+    }
+
+    /// From one frame to the next, with the work of both. A long stop is not caught up with.
+    fn step(&mut self, now: std::time::Instant) -> f32 {
+        let dt = now.duration_since(self.last).as_secs_f32().min(0.25);
+        self.last = now;
+        self.time += f64::from(dt);
+        dt
+    }
+
+    fn pause(&mut self, now: std::time::Instant) {
+        self.last = now;
+    }
+}
+
 /// Draw a scene live into a window of its own inside the host's wallpaper
 /// window `parent`, reacting to the sound that is playing and to the mouse.
 /// The host pauses it with the window property `PAUSE_PROPERTY`; it ends
@@ -4960,7 +5047,7 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
     let media = r.scripts.is_some().then(crate::media::watch);
     let mut stored = Stored { file: stored_file(folder), waiting: None, since: start };
     // What scripts count: how long the scene was drawn, without pauses.
-    let (mut runtime, mut last) = (0.0f32, start);
+    let mut played = Played::new(start);
     let (mut held, mut resting) = (false, false);
     loop {
         let began = Instant::now();
@@ -4982,7 +5069,7 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
                 }
                 resting = true;
                 std::thread::sleep(Duration::from_millis(200));
-                last = Instant::now();
+                played.pause(Instant::now());
                 continue;
             }
         }
@@ -5033,9 +5120,8 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
         // about an hour of a busy system: start over every half hour.
         let time = start.elapsed().as_secs_f32() % WRAP;
         if let Some(scripts) = &r.scripts {
-            let mut input = crate::script::Input { dt: last.elapsed().as_secs_f32().min(0.25), ..Default::default() };
-            runtime += input.dt;
-            input.time = runtime;
+            let mut input = crate::script::Input { dt: played.step(Instant::now()), ..Default::default() };
+            input.time = played.time as f32;
             input.mouse = pointer.map(|[x, y]| [x * r.stage.cw, (1.0 - y) * r.stage.ch]);
             // A press counts on the desktop only; its release anywhere.
             // SAFETY: reads the state of a key.
@@ -5059,7 +5145,6 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
             }
             asked.extend(r.step(&input));
         }
-        last = Instant::now();
         for a in asked.drain(..) {
             match a {
                 Change::Sound(layer, what) => {
@@ -5122,7 +5207,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
     let media = r.scripts.is_some().then(crate::media::watch);
     let mut stored = Stored { file: stored_file(folder), waiting: None, since: start };
     // What scripts count: how long the scene was drawn, without pauses.
-    let (mut runtime, mut last) = (0.0f32, start);
+    let mut played = Played::new(start);
     let mut clicks = [0u32; 2];
     loop {
         let began = std::time::Instant::now();
@@ -5134,7 +5219,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
             2 => break,
             1 => {
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                last = std::time::Instant::now();
+                played.pause(std::time::Instant::now());
                 continue;
             }
             _ => {}
@@ -5149,9 +5234,8 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         r.set_pointer(mouse, 1.0 / quality.fps as f32);
         let time = start.elapsed().as_secs_f32() % WRAP;
         if let Some(scripts) = &r.scripts {
-            let mut input = crate::script::Input { dt: last.elapsed().as_secs_f32().min(0.25), ..Default::default() };
-            runtime += input.dt;
-            input.time = runtime;
+            let mut input = crate::script::Input { dt: played.step(std::time::Instant::now()), ..Default::default() };
+            input.time = played.time as f32;
             input.mouse = mouse.map(|[x, y]| [x * r.stage.cw, (1.0 - y) * r.stage.ch]);
             let mut counts = [0u32; 2];
             for (count, at) in counts.iter_mut().zip([shared::PRESSES_AT, shared::RELEASES_AT]) {
@@ -5174,7 +5258,6 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
             }
             asked.extend(r.step(&input));
         }
-        last = std::time::Instant::now();
         for a in asked.drain(..) {
             match a {
                 Change::Sound(layer, what) => {
@@ -5409,17 +5492,36 @@ fn goes_deeper(files: &Files, file: &Value, depth: u32) -> bool {
         || def["children"].as_array().into_iter().flatten().any(|c| goes_deeper(files, &c["name"], depth + 1))
 }
 
+/// Whether fog covers a picture or text of a 3D scene, or a picture has a look of its own that is not that of its
+/// layer, before `LINKS_VERSION` not done.
+fn has_new_pictures(files: &Files, root: &Value) -> bool {
+    let objects = || root["objects"].as_array().into_iter().flatten();
+    let all = root["objects"].to_string();
+    let fog = is_deep(&root["general"]) && FOGS.iter().any(|f| f.is_on(&root["general"]) || all.contains(f.name));
+    let shown = |o: &Value| o["image"].is_string() || !o["text"].is_null();
+    let scripted = crate::script::has_scripts(&root["objects"]) && [".alpha", ".brightness", ".color"].iter().any(|n| all.contains(n));
+    fog && objects().any(|o| shown(o) && (is_bent(o) || light::covers(&root["version"], false, None)))
+        || objects().filter(|o| o["image"].is_string()).any(|o| {
+            let (_, layer) = crate::pkg::read_object(o, &|n| files.json(n), &files.settings);
+            layer.filter(|l| l.own_look).is_some_and(|l| {
+                let given = |name: &str| numbers(&o[name]).first().copied().unwrap_or(1.0);
+                let color = vec3(&o["color"], [1.0; 3]).map(|c| c * given("brightness"));
+                scripted || ["alpha", "brightness", "color"].iter().any(|n| moves(&o[n])) || (l.opacity, l.color) != (given("alpha"), color)
+            })
+        })
+}
+
 /// Whether the scene places 3D models (`.mdl`), whether it asks for bloom, whether its camera shakes,
 /// whether an effect has commands, whether scripts change the scene's own settings, whether
 /// particles take `NEW_STEPS`, whether scripts turn layers or run particle systems, whether there are
 /// videos in it, whether scripts run GIFs, puppets and what else changed with them, whether texts have `TEXT_LOOKS`,
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
-/// something of `LATER_VERSION` or of `DEPTH_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 15] {
+/// something of `LATER_VERSION`, of `DEPTH_VERSION` or of `LINKS_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 16] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 15] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 16] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 15] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 16] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -5496,6 +5598,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 15] {
                         || o["shape"] == "quad"
                         || goes_deeper(&files, &o["particle"], 0)
                 }),
+        crate::script::has_links(&root) || shared_flights(&files, &root).is_some() || has_new_pictures(&files, &root),
     ]
 }
 
@@ -5507,7 +5610,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -5551,6 +5654,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if depth {
         version = version.max(DEPTH_VERSION);
+    }
+    if links {
+        version = version.max(LINKS_VERSION);
     }
     if Grade::of(&settings).is_some() {
         version = version.max(GRADE_VERSION);
@@ -5637,6 +5743,28 @@ mod tests {
     use super::{narrow_varyings, samplers_first, scene_id, sounds_dir, steps, uses, Shake, Step};
     use crate::we::relaxed;
     use std::collections::HashMap;
+
+    #[test]
+    fn time_of_scripts_keeps_up_with_the_clock() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut played = super::Played::new(start);
+        // Whatever the work of a frame costs, a second is a second.
+        let all: f32 = (1..=50).map(|i| played.step(at(i * 20))).sum();
+        assert!((all - 1.0).abs() < 1e-4 && (played.time - 1.0).abs() < 1e-4, "{all}");
+        // A pause does not count.
+        played.pause(at(5000));
+        assert!((played.step(at(5020)) - 0.02).abs() < 1e-4);
+        assert!((played.time - 1.02).abs() < 1e-4);
+        // Nor does more than a quarter of a second at once.
+        assert_eq!(played.step(at(9000)), 0.25);
+        // It goes on after a week as well.
+        played.time = 604_800.0;
+        (1..=50).for_each(|i| {
+            played.step(at(9000 + i * 20));
+        });
+        assert!((played.time - 604_801.0).abs() < 1e-3);
+    }
 
     #[test]
     fn button_counts_become_presses_and_releases() {
@@ -5807,6 +5935,12 @@ mod tests {
     }
 
     #[test]
+    fn fog_gets_into_both_ways_of_drawing() {
+        let times = |s: &str| super::foggy(s).split("void main()").nth(1).map_or(0, |m| m.matches("wk_fogged(").count());
+        assert_eq!((times(super::PUT), times(super::MIX)), (1, 2));
+    }
+
+    #[test]
     fn finds_models_in_an_unpacked_scene() {
         let dir = std::env::temp_dir().join(format!("wallkiln-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -5814,12 +5948,12 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "models/a.json"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "model": "models/car/body.mdl"}]}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [true, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         // Points of a path that move; layers bent along a path are new only in 3D scenes.
         for (general, object, new) in [
@@ -5834,17 +5968,17 @@ mod tests {
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": {"value": true}}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": true, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::write(dir.join("car.json"), r#"{"general": {"bloom": false, "hdr": true}, "objects": []}"#).unwrap();
         assert_eq!(
             uses(&dir, &Default::default()),
-            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
         );
         std::fs::create_dir_all(dir.join("materials")).unwrap();
         std::fs::write(dir.join("car.json"), r#"{"objects": [{"id": 1, "image": "car.model"}]}"#).unwrap();
@@ -5866,6 +6000,33 @@ mod tests {
                 std::fs::write(dir.join("car.json"), scene).unwrap();
                 assert_eq!(uses(&dir, &Default::default())[14], later, "{object}");
             }
+        }
+        // Fog on pictures and texts, and the older material, since `LINKS_VERSION`.
+        let new = |scene: String, pass: &str| {
+            std::fs::write(dir.join("car.json"), scene).unwrap();
+            std::fs::write(dir.join("materials/car.json"), format!(r#"{{"passes": [{pass}]}}"#)).unwrap();
+            uses(&dir, &Default::default())[15]
+        };
+        let old = r#"{"shader": "genericimage2"}"#;
+        for (version, flat, object, expected) in [
+            (3, "", r#""text": "a""#, true),
+            (2, "", r#""text": "a""#, false),
+            (2, "", r#""text": "a", "pathdeform": true"#, true),
+            (3, r#", "orthogonalprojection": {"width": 9, "height": 9}"#, r#""text": "a""#, false),
+            (3, "", r#""model": "a.mdl""#, false),
+        ] {
+            let scene = format!(r#"{{"version": {version}, "general": {{"fogheight": true{flat}}}, "objects": [{{"id": 1, {object}}}]}}"#);
+            assert_eq!(new(scene, old), expected, "{version} {flat} {object}");
+        }
+        for (object, pass, expected) in [
+            ("", old, false),
+            (r#", "alpha": 1, "brightness": 1, "color": "1 1 1""#, old, false),
+            (r#", "alpha": 0.5"#, old, true),
+            (r#", "alpha": 0.5"#, r#"{"shader": "genericimage2", "combos": {"version": 2}}"#, false),
+            ("", r#"{"shader": "genericimage2", "constantshadervalues": {"Alpha": 0.5}}"#, true),
+        ] {
+            let scene = format!(r#"{{"objects": [{{"id": 1, "image": "car.model"{object}}}]}}"#);
+            assert_eq!(new(scene, pass), expected, "{object} {pass}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -5954,6 +6115,52 @@ mod tests {
         }
         let still = camera(Value::Null);
         assert_eq!((still.view(99.0).1[0], still.covered(0.0)), (7.0, 0.0));
+    }
+
+    #[test]
+    fn flights_that_share_a_clock_are_found() {
+        use super::{flights, shared_flights, Files, Value};
+        let flight = |more: Value| {
+            let mut f = serde_json::json!({"duration": 2, "transforms": [{"timestamp": 0, "eye": "0 0 5"}]});
+            f.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            f
+        };
+        let of = |more: Value, clock: Value, general: Value| {
+            let file = serde_json::json!({"paths": [flight(serde_json::json!({})), flight(more)]});
+            let files = Files {
+                pkg: std::collections::HashMap::from([("a.json".to_owned(), file.to_string().into_bytes())]),
+                assets: None,
+                settings: Default::default(),
+            };
+            let root = serde_json::json!({"camera": {"paths": ["a.json"]}, "general": general, "globalanimations": [{"id": clock}]});
+            assert_eq!(flights(&files, &root), 2);
+            shared_flights(&files, &root).map(|f| f.len())
+        };
+        let goes = serde_json::json!({"scope": "global", "globalanimation": 5});
+        let (deep, flat) = (serde_json::json!({}), serde_json::json!({"orthogonalprojection": {"width": 9, "height": 9}}));
+        assert_eq!(of(goes.clone(), 5.into(), deep.clone()), Some(2));
+        assert_eq!(of(serde_json::json!({"animation": goes}), "5".into(), deep.clone()), Some(2));
+        // A clock the scene does not have, one of its own, and a flat scene.
+        assert_eq!(of(goes.clone(), 6.into(), deep.clone()), None);
+        assert_eq!(of(serde_json::json!({"scope": "local", "globalanimation": 5}), 5.into(), deep), None);
+        assert_eq!(of(goes, 5.into(), flat), None);
+    }
+
+    #[test]
+    fn links_and_shared_flights_make_a_new_video() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let of = |scene: serde_json::Value| {
+            std::fs::write(dir.join("scene.json"), scene.to_string()).unwrap();
+            std::fs::write(dir.join("project.json"), r#"{"file": "scene.json", "type": "scene"}"#).unwrap();
+            uses(&dir, &Default::default())[15]
+        };
+        let alpha = |options: serde_json::Value| serde_json::json!({"objects": [{"id": 1, "alpha": {"animation": {"options": options}}}]});
+        assert!(!of(alpha(serde_json::json!({"fps": 30}))));
+        assert!(of(alpha(serde_json::json!({"parent": {"key": "origin"}}))));
+        let camera = |id: i32| serde_json::json!({"globalanimations": [{"id": 5}], "camera": {"paths": [{"scope": "global", "globalanimation": id}]}});
+        assert!(of(camera(5)) && !of(camera(6)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -259,6 +259,7 @@
             this.time = 0;
             this.playing = !o.startpaused;
             this.users = []; // the animations that go by it
+            this.shared = false; // it is one of `sharedClocks`
             this.fresh = true; // nothing of it has been played yet
             this.last = [0, 0, false]; // the frames of the last step, and whether its first one counts
         }
@@ -343,11 +344,12 @@
     const sharedClock = (def) => (def && plain(def.scope) === "global" ? sharedClocks.get(String(plain(def.globalanimation))) : undefined);
     class Animation {
         // `base`: what the keys of a `relative` animation are counted from. `layer`: whose scripts hear its events.
-        // `property`: the name of the value it is on.
-        constructor(def, apply, base, layer, property) {
+        // `property`: the name of the value it is on. `owner`: what has that value: the layer, a material or the scene.
+        constructor(def, apply, base, layer, property, owner) {
             const shared = sharedClock(def), clock = shared || new Clock(def.options || {});
             Object.defineProperties(this, {
-                _clock: { value: clock }, _shared: { value: !!shared }, _layer: { value: layer }, _property: { value: property }, _events: { value: eventsOf(def.options) },
+                _clock: { value: clock, writable: true }, _layer: { value: layer }, _property: { value: property }, _events: { value: eventsOf(def.options) },
+                _owner: { value: owner }, _options: { value: def.options || {} }, _links: { value: !shared, writable: true }, _leader: { value: null, writable: true },
                 _tracks: { value: ["c0", "c1", "c2", "c3"].map((k) => def[k]).filter(Array.isArray) },
                 _apply: { value: def.relative === true ? (v) => apply(v.map((x, i) => x + (base[i] || 0))) : apply },
             });
@@ -356,10 +358,11 @@
         get fps() { return this._clock.fps; }
         get frameCount() { return this._clock.frameCount; }
         get duration() { return this._clock.duration; }
-        get name() { return this._clock.name; }
+        // One that goes along with another keeps its own name.
+        get name() { return this._leader ? this._options.name || "" : this._clock.name; }
         get rate() { return this._clock.rate; }
         // Shared ones keep the speed the scene gives them.
-        set rate(v) { if (!this._shared && Number.isFinite(+v)) this._clock.rate = +v; }
+        set rate(v) { if (!this._clock.shared && Number.isFinite(+v)) this._clock.rate = +v; }
         play() { this._clock.play(); }
         pause() { this._clock.pause(); }
         stop() { this._clock.stop(); }
@@ -369,6 +372,47 @@
         show() {
             const { frame, wraps, frameCount } = this._clock;
             this._apply(this._tracks.map((c) => keyed(c, frame, wraps && frameCount)));
+        }
+        // Goes by the clock of another one from now on.
+        _follow(leader) {
+            this._links = false;
+            this._leader = leader;
+            this._clock.users.splice(this._clock.users.indexOf(this), 1);
+            // Those that already go along with this one come too.
+            for (const a of [this, ...this._clock.users]) {
+                a._clock = leader._clock;
+                leader._clock.users.push(a);
+            }
+        }
+    }
+    // Animations are linked by the names of their values: `options.parent` is the one whose clock counts, and it lists
+    // the others in `options.children`. With an `id` the value may be on another layer. What is not found goes by itself.
+    function leaderOf(a) {
+        const parent = a._options.parent;
+        const own = (id) => id === undefined || id === null || id === "";
+        const among = (id) => {
+            const layer = own(id) ? a._layer : byId.get(parseInt(id, 10));
+            return own(id) || layer ? animations.filter((b) => b !== a && b._layer === layer) : [];
+        };
+        // The same name may be on several effects.
+        const nearest = (list, fits) => {
+            const all = list.filter(fits);
+            return all.find((b) => b._owner === a._owner) ?? all.find((b) => b._owner === b._layer) ?? all[0];
+        };
+        if (parent && typeof parent === "object") {
+            const list = among(parent.id), named = nearest(list, (b) => b._property === String(parent.key));
+            // How the points of a path are named is not known, but all of them follow one.
+            return named ?? (a._options.pathanimation === true ? list.find((b) => b._options.pathanimation === true && !b._options.parent) : undefined);
+        }
+        const meant = (c) => c && String(c.key) === a._property && (own(c.id) || (a._layer && parseInt(c.id, 10) === a._layer.id));
+        const lists = (b) => Array.isArray(b._options.children) && b._options.children.some(meant);
+        return animations.find((b) => b !== a && b._layer === a._layer && b._owner === a._owner && lists(b));
+    }
+    function linkAnimations() {
+        for (const a of animations) {
+            const leader = a._links ? leaderOf(a) : undefined;
+            // Two that name each other would go round in circles.
+            if (leader && leader._clock !== a._clock) a._follow(leader);
         }
     }
     // By the name of the animation or of its value; on any layer, when none is given.
@@ -936,7 +980,8 @@
         }
         isPlaying() { return this.clockSource === "timeofday" || (this._shared || this._now).playing; }
         getFrame() {
-            if (this._shared) return this._shared.daily ? engine.timeOfDay * this.frameCount : this._shared.frame;
+            // A path that is written by seconds does not count the frames as its clock does.
+            if (this._shared) return this._shared.daily ? engine.timeOfDay * this.frameCount : (this._shared.frame / this._shared.fps) * this.fps;
             if (this.clockSource === "timeofday") return engine.timeOfDay * this.frameCount;
             const all = this.duration, at = this._now.at;
             return (this._mode === "mirror" && at > all ? 2 * all - at : at) * this.fps;
@@ -944,7 +989,7 @@
         setFrame(frame) {
             if (!Number.isFinite(+frame)) return;
             const to = Math.max(0, Math.min(this.frameCount, +frame));
-            if (this._shared) this._shared.seek(to);
+            if (this._shared) this._shared.seek((to / this.fps) * this._shared.fps);
             Object.assign(this._now, { at: to / this.fps, done: false, fresh: false });
         }
         _begin(at) {
@@ -1090,10 +1135,14 @@
         // How much of the picture is covered, as another path is about to come or has just come.
         _covered() {
             const now = this._now, path = now.path, can = this._paths.filter((p) => p.visible);
-            if (!settings.camerafade || !path || now.over || can.length < 2 || path._mode !== "single" || !(path.rate > 0)) return 0;
+            if (!settings.camerafade || !path || now.over || can.length < 2 || path._mode !== "single") return 0;
+            // A path whose shared clock has run out before is not about to go.
+            const shared = path._shared, rate = shared ? shared.rate : path.rate;
+            if (!(rate > 0) || (shared && path._ended.was)) return 0;
+            const at = shared ? shared.time : path._now.at, all = shared ? shared.duration : path.duration;
             const last = !this.repeatsequence && !now.queued && can.every((p) => now.played.has(p));
-            const come = now.first ? 1 : path._now.at / path.rate / host.fade;
-            const go = last ? 1 : (path.duration - path._now.at) / path.rate / host.fade;
+            const come = now.first ? 1 : at / rate / host.fade;
+            const go = last ? 1 : (all - at) / rate / host.fade;
             return 1 - Math.max(0, Math.min(1, come, go));
         }
         // What the camera sees: the values of its path, and its own place for what the path leaves out.
@@ -1112,6 +1161,15 @@
         }
     }
     defineProperties(CameraLayer, CAMERA_PROPERTIES);
+    // The scene's own camera, when one of its recorded flights goes by a shared clock. Scripts do not see it.
+    class SceneCamera extends CameraLayer {
+        _shot() {
+            const look = this._now.path ? this._now.path._look() : {};
+            const at = ["eye", "center", "up"].map((k) => (look[k] ?? camera[k]).toArray());
+            return [...at, positive(look.zoom) ?? 1, positive(look.fov) ?? settings.fov, this._covered()];
+        }
+    }
+    let tour = null;
     let active = null; // the camera layer the picture is seen with; without one it is the scene's own
     let wanted = null; // the one a script asked for
     let seen = null; // what the renderer was told of it
@@ -1126,7 +1184,8 @@
     }
     function stepCameras(dt) {
         const all = layers.filter((l) => l instanceof CameraLayer);
-        if (!all.length && !active) return;
+        if (tour) tour._step(dt, true);
+        if (!all.length && !active && !tour && !seen) return;
         const first = chosenCamera();
         for (const c of all) if (c._shown()) c._step(dt, c === first);
         const before = active;
@@ -1135,7 +1194,7 @@
             if (before) tellCamera(before, { type: "cameradeactivated" });
             if (active) tellCamera(active, { type: "cameraactivated" });
         }
-        const shot = active && active._shot();
+        const from = active || tour, shot = from && from._shot();
         if ((shot && !shot.flat().every(Number.isFinite)) || JSON.stringify(shot) === JSON.stringify(seen)) return;
         emit("shot", ...(shot || [null]));
         seen = shot;
@@ -1266,6 +1325,7 @@
         making++;
         try {
             made.forEach(wire);
+            linkAnimations();
             for (const s of scripts.filter((s) => !known.has(s))) {
                 give(s, "init");
                 call(s, "applyUserProperties", engine.userProperties);
@@ -1379,6 +1439,8 @@
                 if (v.isFinite()) camera[k] = v;
             }
             if (Number.isFinite(to.zoom) && to.zoom > 0) camera.zoom = +to.zoom;
+            // The camera stands where the script puts it.
+            tour = null;
             emit("camera", camera.eye.toArray(), camera.center.toArray(), camera.up.toArray(), camera.zoom);
             return true;
         },
@@ -1678,9 +1740,9 @@
         scripts.push(script);
         if (layer && ["cursorEnter", "cursorLeave", "cursorMove", "cursorDown", "cursorUp", "cursorClick"].some((e) => script.exports[e])) layer._handlers.push(script);
     }
-    function animate(value, write, read, layer, property) {
+    function animate(value, write, read, layer, property, owner = layer) {
         if (!value || typeof value !== "object" || !value.animation) return undefined;
-        const a = new Animation(value.animation, (v) => write(v.length === 1 ? v[0] : v.length === 2 ? new Vec2(...v) : new Vec3(...v)), numbers(String(read())), layer, property);
+        const a = new Animation(value.animation, (v) => write(v.length === 1 ? v[0] : v.length === 2 ? new Vec2(...v) : new Vec3(...v)), numbers(String(read())), layer, property, owner);
         animations.push(a);
         return a;
     }
@@ -1704,7 +1766,7 @@
                     points[i][k] = String(to);
                     bentPaths.set(layer.id, { ...path, points });
                 };
-                const animation = animate(v, write, read, layer, k);
+                const animation = animate(v, write, read, layer, k, point);
                 const self = animation ? Object.create(layer, { getAnimation: { value: ownAnimation(animation, layer) } }) : layer;
                 attach(layer, v, `${k} of point ${i + 1}`, self, read, write);
             }
@@ -1736,7 +1798,7 @@
                 const material = effect.getMaterial(i);
                 for (const k of Object.keys(values)) {
                     const write = (x) => { material[k] = x; };
-                    const animation = animate(values[k], write, () => material[k], layer, k);
+                    const animation = animate(values[k], write, () => material[k], layer, k, material);
                     const self = animation
                         ? new Proxy(material, { get: (m, p) => (p === "getAnimation" ? ownAnimation(animation, layer) : m[p]), set: (m, p, x) => ((m[p] = x), true) })
                         : material;
@@ -1859,7 +1921,7 @@
         nextId = 1 + host.objects.reduce((m, o) => Math.max(m, o.id || 0), 0);
         for (const d of Array.isArray(host.globalanimations) ? host.globalanimations : []) {
             const options = (d && d.options) || {};
-            if (d) sharedClocks.set(String(plain(d.id)), Object.assign(new Clock(options), { options }));
+            if (d) sharedClocks.set(String(plain(d.id)), Object.assign(new Clock(options), { options, shared: true }));
         }
         for (const o of host.objects) {
             if (typeof o.id !== "number") o.id = nextId++;
@@ -1872,6 +1934,8 @@
         // Scripts find each other's layers, so all layers exist first.
         layers.slice().forEach(wire);
         wireScene(general);
+        linkAnimations();
+        if (host.tour) tour = new SceneCamera({ camera: "scene", paths: host.tour });
         // `shared` functions come from other scripts' first lines, so every
         // script has been loaded before the first `init`.
         for (const s of scripts.slice()) give(s, "init");

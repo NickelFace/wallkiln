@@ -103,6 +103,8 @@ pub struct PkgLayer {
     pub angle_z: f32,
     /// Opacity [0, 1] (from `alpha`).
     pub opacity: f32,
+    /// Colour and opacity are those of its material, whatever the layer says.
+    pub own_look: bool,
     /// Whether the layer is visible.
     pub visible: bool,
     /// Full entry name of the `.tex` texture, e.g. `"materials/foo.tex"`.
@@ -130,6 +132,7 @@ impl Default for PkgLayer {
             alignment: String::new(),
             additive: false,
             opacity: 1.0,
+            own_look: false,
             parallax_depth: [0.0; 2],
             visible: true,
             texture: None,
@@ -423,7 +426,7 @@ fn parse_scene_json(payload: &[u8], entries: &HashMap<String, &[u8]>, scene: &mu
         entries.get(name).and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).ok())
     };
     for obj in objects {
-        let (node, layer) = read_object(obj, &json);
+        let (node, layer) = read_object(obj, &json, settings);
         if let Some(id) = obj.get("id").and_then(|v| v.as_i64()) {
             scene.nodes.insert(id, node);
         }
@@ -436,7 +439,11 @@ fn parse_scene_json(payload: &[u8], entries: &HashMap<String, &[u8]>, scene: &mu
 
 /// Where an object of scene.json is, and the layer it draws when it is a
 /// picture. `json` gives the files it refers to.
-pub fn read_object(obj: &serde_json::Value, json: &dyn Fn(&str) -> Option<serde_json::Value>) -> (Node, Option<PkgLayer>) {
+pub fn read_object(
+    obj: &serde_json::Value,
+    json: &dyn Fn(&str) -> Option<serde_json::Value>,
+    settings: &crate::we::Settings,
+) -> (Node, Option<PkgLayer>) {
     let (x, y) = parse_vec3_xy(text(obj, "origin"));
     // One number scales every axis.
     let [scale_x, scale_y, _] = crate::we::vec3(&obj["scale"], [1.0; 3]);
@@ -465,7 +472,7 @@ pub fn read_object(obj: &serde_json::Value, json: &dyn Fn(&str) -> Option<serde_
     let shader = mat_val.as_ref().and_then(|m| m.pointer("/passes/0/shader")).and_then(|v| v.as_str()).map(|s| s.to_owned());
 
     // Appearance
-    let opacity = extract_alpha(obj.get("alpha"));
+    let mut opacity = extract_alpha(obj.get("alpha"));
     let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_owned();
     // Without its own size an image is as large as its model says.
     let model_size = model_val.as_ref().and_then(|m| Some((m.get("width")?.as_f64()? as f32, m.get("height")?.as_f64()? as f32)));
@@ -477,6 +484,10 @@ pub fn read_object(obj: &serde_json::Value, json: &dyn Fn(&str) -> Option<serde_
         for (dst, v) in color.iter_mut().zip(c.split_whitespace().filter_map(|v| v.parse::<f32>().ok())) {
             *dst *= v;
         }
+    }
+    let look = mat_val.as_ref().and_then(|m| look_of_material(m.pointer("/passes/0")?, &obj["instance"], settings));
+    if let Some([bright, solid]) = look {
+        (color, opacity) = ([bright; 3], solid);
     }
     let additive = mat_val.as_ref().and_then(|m| m.pointer("/passes/0/blending")).and_then(|v| v.as_str()) == Some("additive");
     let depth = text(obj, "parallaxDepth").map(|s| parse_vec3_xy(Some(s))).unwrap_or((0.0, 0.0));
@@ -491,6 +502,7 @@ pub fn read_object(obj: &serde_json::Value, json: &dyn Fn(&str) -> Option<serde_
         scale_y,
         angle_z,
         opacity,
+        own_look: look.is_some(),
         visible,
         texture,
         shader,
@@ -502,6 +514,31 @@ pub fn read_object(obj: &serde_json::Value, json: &dyn Fn(&str) -> Option<serde_
         additive,
     };
     (node, Some(layer))
+}
+
+/// The combo of a material, which may spell its name in any case; the layer's own one comes first.
+pub fn combo(pass: &serde_json::Value, instance: &serde_json::Value, name: &str) -> Option<i64> {
+    let all = [instance, pass].into_iter().filter_map(|v| v["combos"].as_object());
+    all.flatten().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| crate::we::plain(v).as_i64().unwrap_or(0))
+}
+
+/// Brightness and opacity of a picture whose material has its own: `genericimage2` takes those of the layer, and
+/// its colour, only with the combo `VERSION`.
+fn look_of_material(pass: &serde_json::Value, instance: &serde_json::Value, settings: &crate::we::Settings) -> Option<[f32; 2]> {
+    if pass["shader"] != "genericimage2" || combo(pass, instance, "VERSION").is_some() {
+        return None;
+    }
+    let value = |name: &str| {
+        let all = [instance, pass];
+        let set = all.iter().find_map(|v| {
+            let (setting, _) = v["usershadervalues"].as_object()?.iter().find(|(_, to)| to.as_str() == Some(name))?;
+            settings.get(setting)
+        });
+        let mut given = set.or_else(|| all.iter().find_map(|v| v["constantshadervalues"].get(name))).cloned()?;
+        settings.bind(&mut given);
+        crate::we::numbers(&given).first().copied().filter(|n| n.is_finite())
+    };
+    Some([value("Brightness").unwrap_or(1.0).max(0.0), value("Alpha").unwrap_or(1.0).clamp(0.0, 1.0)])
 }
 
 // ── Value helpers ─────────────────────────────────────────────────────────────
@@ -566,4 +603,32 @@ pub fn is_valid_pkg(path: &Path) -> bool {
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_material_has_a_look_of_its_own() {
+        let read = |pass: serde_json::Value| {
+            let json = |name: &str| match name {
+                "m.json" => Some(serde_json::json!({"material": "a.json"})),
+                _ => Some(serde_json::json!({"passes": [pass]})),
+            };
+            let object = serde_json::json!({"id": 1, "image": "m.json", "alpha": 0.4, "brightness": 0.5, "color": "1 0 0"});
+            let layer = read_object(&object, &json, &Default::default()).1.unwrap();
+            (layer.own_look, layer.color, layer.opacity)
+        };
+        let of_layer = (false, [0.5, 0.0, 0.0], 0.4);
+        assert_eq!(read(serde_json::json!({"shader": "genericimage2"})), (true, [1.0; 3], 1.0));
+        let values = serde_json::json!({"Alpha": 0.25, "Brightness": 2});
+        assert_eq!(read(serde_json::json!({"shader": "genericimage2", "constantshadervalues": values})), (true, [2.0; 3], 0.25));
+        // Packages spell the combo both ways.
+        for version in ["VERSION", "version"] {
+            let pass = serde_json::json!({"shader": "genericimage2", "combos": {version: 2}, "constantshadervalues": values});
+            assert_eq!(read(pass), of_layer);
+        }
+        assert_eq!(read(serde_json::json!({"shader": "genericimage4"})), of_layer);
+    }
 }
