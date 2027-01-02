@@ -315,6 +315,17 @@ pub fn start(setup: &Path, then: Then) -> Result<()> {
     Ok(())
 }
 
+/// Start the Setup that is ready now. The tray puts a newer version in the place
+/// of the one before, so a path from an earlier look may lead nowhere. False when
+/// none is ready.
+#[cfg(windows)]
+pub fn start_ready(then: Then) -> Result<bool> {
+    let Some((release, setup)) = ready() else { return Ok(false) };
+    start(&setup, then)?;
+    log::info!("installing WallKiln {}, downloaded before", release.version);
+    Ok(true)
+}
+
 /// Where the tray keeps a newer version it downloaded by itself.
 #[cfg(windows)]
 fn ready_folder() -> Result<std::path::PathBuf> {
