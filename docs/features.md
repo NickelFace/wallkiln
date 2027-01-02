@@ -123,12 +123,27 @@ functions since 0.17.0 have not been tried by a person there. Where a function i
 - **Limits:** It does not lock the screen. It waits while a program keeps the screen on, and while wallpapers are paused. It needs the tray icon.
 - **Linux and Windows:** On Linux a web page starts anew in it, and the desktop below goes on drawing. The Windows part has not been seen by a person yet.
 
+### Staying out of the way of work
+
+- **Problem:** A wallpaper that moves takes the processor and the graphics card from the programs you work with, and a notebook runs out sooner.
+- **How it works:** What draws web wallpapers and live scenes gets a small share of the processor: nothing changes while there is enough for all, and
+  other programs come first when there is not. While they need the processor or the graphics card the wallpapers also draw less often, in steps, and
+  stand still when the work takes everything. They come back in steps too. On battery or in the power saving mode of the system they stand still, and a
+  notification says why and what to do.
+- **Use:** **Settings → Playback, rules and shortcuts…**: **When the computer is busy**, and **Stand still to save energy** with
+  **Tell me when they stop for it**. Clear the first of them to let the wallpapers play on battery as well.
+- **Example:** While a project is compiled the wallpaper goes down to ten pictures a second, then stands still, and plays again when it is done.
+- **Limits:** All of it needs the tray icon, except the pause on battery. A video is not slowed down, it only stands still. Animations of a page's style
+  sheets are not slowed down either. The graphics card is counted together with the wallpapers, and not at all with Intel's driver on Linux.
+- **Linux and Windows:** On Linux the small share needs systemd. On Windows the processes get a lower priority instead.
+
 ### Pausing by itself
 
 - **Problem:** A wallpaper that nobody sees still takes power and slows games.
 - **How it works:** For another window in front, a maximized one, a full-screen one, the battery and displays that are switched off you choose what
   the wallpaper does: keeps playing, falls silent, pauses, or stops and frees its memory (its last picture stays). A window counts for its own screen or
   for all of them. It can also fall silent while another program plays sound. The sound fades out and in.
+  Several windows that hide the wallpaper together count as a maximized one.
 - **Use:** **Settings → Playback, rules and shortcuts…**. At first it pauses under maximized and full-screen windows, on battery and on the lock screen,
   and plays on with the displays off. **Pause wallpapers** in the tray stops all.
 - **Example:** **Mute** when another window is in front, **Stop and free memory** when one is full screen.

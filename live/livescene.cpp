@@ -25,6 +25,7 @@ constexpr int PointerAt = 24;
 constexpr int PressesAt = 32;
 constexpr int ReleasesAt = 36;
 constexpr int VolumeAt = 40;
+constexpr int EaseAt = 44;
 constexpr int DataAt = 64;
 
 template<typename T>
@@ -95,6 +96,21 @@ void LiveScene::writeSoundVolume()
 {
     if (m_map)
         reinterpret_cast<std::atomic<float> *>(m_map + VolumeAt)->store(float(qBound(0.0, m_soundVolume, 1.0)), std::memory_order_relaxed);
+}
+
+void LiveScene::setEase(int ease)
+{
+    if (ease == m_ease)
+        return;
+    m_ease = ease;
+    Q_EMIT easeChanged();
+    writeEase();
+}
+
+void LiveScene::writeEase()
+{
+    if (m_map)
+        reinterpret_cast<std::atomic<quint32> *>(m_map + EaseAt)->store(quint32(qBound(0, m_ease, 3)), std::memory_order_relaxed);
 }
 
 // The frame fills the item cut as in updatePaintNode, so the point is
@@ -323,6 +339,7 @@ bool LiveScene::map()
     control(m_paused ? 1 : 0);
     writePointer();
     writeSoundVolume();
+    writeEase();
     return true;
 }
 

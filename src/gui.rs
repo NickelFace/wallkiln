@@ -3127,7 +3127,7 @@ fn take_socket(socket: &Path) {
 // ── Public entry point ────────────────────────────────────────────────────────
 
 /// Launch the egui GUI window.
-pub fn run_gui(restore: bool, minimized: bool, update: bool, updated: bool) -> anyhow::Result<()> {
+pub fn run_gui(restore: bool, minimized: bool, update: bool, playback: bool, updated: bool) -> anyhow::Result<()> {
     // Beside the user's own window, when a debug build is tried out.
     let trial = cfg!(debug_assertions) && std::env::var_os("WALLKILN_TEST_CONFIG").is_some();
     if !trial {
@@ -3168,6 +3168,9 @@ pub fn run_gui(restore: bool, minimized: bool, update: bool, updated: bool) -> a
             let mut app = WallkilnApp::new(cc, restore);
             if update {
                 app.update.install_when_found(&cc.egui_ctx);
+            }
+            if playback {
+                app.open_playback();
             }
             if updated {
                 app.status_msg = tf!("WallKiln {version} is installed.", version = env!("CARGO_PKG_VERSION"));

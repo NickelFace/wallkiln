@@ -237,6 +237,7 @@ impl ksni::Tray for Tray {
                 activate: Box::new(|_| {
                     crate::programs::stop();
                     crate::hush::stop();
+                    crate::ease::stop();
                     crate::hotkeys::stop();
                     std::process::exit(0)
                 }),
@@ -301,6 +302,7 @@ pub fn run_tray() -> Result<()> {
     std::thread::spawn(move || crate::playlist::watch(login));
     std::thread::spawn(|| crate::programs::watch(|| {}));
     std::thread::spawn(crate::hush::watch);
+    std::thread::spawn(crate::ease::watch);
     crate::win::run_host()
 }
 
@@ -319,6 +321,7 @@ pub fn run_tray() -> Result<()> {
     std::thread::spawn(crate::saver::watch);
     std::thread::spawn(crate::desktop_look::watch);
     std::thread::spawn(crate::hush::watch);
+    std::thread::spawn(crate::ease::watch);
     std::thread::spawn(crate::hotkeys::watch);
     std::thread::spawn(move || crate::playlist::watch(login));
     // The menu says which program the wallpapers are paused for.
@@ -409,4 +412,31 @@ fn notify(version: &str) -> Result<()> {
         }
     });
     Ok(())
+}
+
+/// A notification about the wallpapers; a click on it opens the settings of playback.
+#[cfg(target_os = "linux")]
+pub fn say(title: &str, text: &str) -> Result<()> {
+    use std::collections::HashMap;
+    use zbus::zvariant::Value;
+    const SERVICE: &str = "org.freedesktop.Notifications";
+    let bus = zbus::blocking::Connection::session()?;
+    let service = zbus::blocking::Proxy::new(&bus, SERVICE, "/org/freedesktop/Notifications", SERVICE)?;
+    let clicks = service.receive_signal("ActionInvoked")?;
+    let actions = ["default", t!("Settings"), "settings", t!("Settings")];
+    let hints = HashMap::from([("desktop-entry", Value::from(APP_ID))]);
+    let id: u32 = service.call("Notify", &("WallKiln", 0u32, APP_ID, title, text, &actions[..], hints, -1i32))?;
+    std::thread::spawn(move || {
+        for click in clicks {
+            if click.body().deserialize::<(u32, String)>().is_ok_and(|(clicked, _)| clicked == id) {
+                open_window_with(&["gui", "--playback"]);
+            }
+        }
+    });
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn say(title: &str, text: &str) -> Result<()> {
+    crate::win::say(title, text, || open_window_with(&["gui", "--playback"]))
 }

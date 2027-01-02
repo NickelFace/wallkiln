@@ -194,6 +194,12 @@ fn levels() -> &'static str {
     file.split('`').nth(1).unwrap_or_default()
 }
 
+/// What limits how often a page draws, as Plasma's.
+fn easing() -> &'static str {
+    let file = include_str!("../plasma/org.wallkiln.video/contents/ui/PageEase.js");
+    file.split('`').nth(1).unwrap_or_default()
+}
+
 /// The language as Wallpaper Engine names it to pages.
 fn their_language(code: &str) -> &'static str {
     match code.split('-').next().unwrap_or_default() {
@@ -465,6 +471,8 @@ pub struct Web {
     /// What the page is told of how the user wants it shown, and how many frames it is asked to keep to (0: 30).
     dressed: String,
     fps: u32,
+    /// How far it steps back from other work (`ease.rs`).
+    eased: u8,
     /// Its picture is mirrored: the mouse is told of that.
     mirrored: bool,
     /// What the user chose for the page, as `places` found it.
@@ -679,9 +687,10 @@ impl Web {
             )?;
             // The language of WallKiln, a code from its own list.
             let shim = HSTRING::from(format!(
-                "window.wallkilnLanguage = '{}';\n{SHIM}\n{FILES_SHIM}\n{}\n{}",
+                "window.wallkilnLanguage = '{}';\n{SHIM}\n{FILES_SHIM}\n{}\n{}\n{}",
                 crate::i18n::current(),
                 levels(),
+                easing(),
                 crate::showing::PAGE_COLOURS
             ));
             let added = view.clone();
@@ -706,6 +715,7 @@ impl Web {
                 retry: None,
                 dressed: String::new(),
                 fps: 0,
+                eased: 0,
                 mirrored: false,
                 places,
                 mouse_on: page.mouse,
@@ -753,8 +763,22 @@ impl Web {
         self.configure();
     }
 
+    /// Step back from other work.
+    pub fn ease(&mut self, level: u8) {
+        if self.eased != level {
+            self.eased = level;
+            self.limit();
+        }
+    }
+
+    fn limit(&self) {
+        let usual = if self.fps == 0 { 60 } else { self.fps };
+        self.run(&format!("if (window.wallkilnEase) window.wallkilnEase({});", crate::ease::frames(self.eased, usual)));
+    }
+
     fn configure(&self) {
         self.run(&self.dressed);
+        self.limit();
         // JSON is also a JavaScript value.
         let user = serde_json::from_str::<serde_json::Value>(&self.properties).ok().filter(|v| v.is_object());
         let mut user = user.unwrap_or_else(|| serde_json::json!({}));

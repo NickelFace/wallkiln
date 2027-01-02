@@ -35,7 +35,7 @@ const OWN: [&str; 16] = [
     "Look",
 ];
 
-const FILES: [(&str, &str); 34] = [
+const FILES: [(&str, &str); 36] = [
     ("contents/ui/Playback.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Playback.js")),
     ("contents/ui/Part.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Part.qml")),
     ("contents/ui/FrameLights.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/FrameLights.qml")),
@@ -65,6 +65,8 @@ const FILES: [(&str, &str); 34] = [
     ("contents/ui/WindowWatcher.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/WindowWatcher.qml")),
     ("contents/ui/Grade.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Grade.qml")),
     ("contents/ui/Place.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Place.js")),
+    ("contents/ui/PageEase.js", include_str!("../plasma/org.wallkiln.video/contents/ui/PageEase.js")),
+    ("contents/ui/Cover.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Cover.js")),
     ("contents/ui/PageLevels.js", include_str!("../plasma/org.wallkiln.video/contents/ui/PageLevels.js")),
     ("metadata.json", include_str!("../plasma/org.wallkiln.video/metadata.json")),
     ("contents/config/main.xml", include_str!("../plasma/org.wallkiln.video/contents/config/main.xml")),
@@ -490,7 +492,8 @@ pub fn snapshot() -> Result<serde_json::Value> {
 }
 
 /// What the user can change while another wallpaper is shown: not brought back.
-const SETTINGS: [&str; 9] = ["Volume", "SoundOutput", "PauseOnBattery", "PauseOnLock", "Paused", "Words", "Playback", "Rule", "Hush"];
+const SETTINGS: [&str; 11] =
+    ["Volume", "SoundOutput", "PauseOnBattery", "PauseOnLock", "Paused", "Words", "Playback", "Rule", "Hush", "Ease", "Saving"];
 
 /// The desktops of `before` to bring back: those that `now` still show what
 /// they did `after` the change, and not what the user chose since.
@@ -532,7 +535,7 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
         values.retain(|k, _| !SETTINGS.contains(&k.as_str()) && !of_now(k));
         if d["plugin"] == PLUGIN {
             let settings = [volume, &output, battery, lock, paused, &words()].map(serde_json::Value::from);
-            // The rest (`Rule`, `Hush`) stays as the desktop has it now.
+            // The rest (`Rule`, `Hush`, `Ease`, `Saving`) stays as the desktop has it now.
             values.extend(SETTINGS.map(str::to_owned).into_iter().zip(settings));
             values.insert("Playback".into(), playback_settings(&config).1.into());
         }
@@ -744,6 +747,25 @@ pub fn set_hush(on: bool) -> Result<()> {
         if on { "1" } else { "0" }
     ))?;
     Ok(())
+}
+
+/// How far the wallpapers step back from other work (`ease.rs`), and whether the system saves power.
+pub fn set_ease(level: u8, saving: bool) -> Result<()> {
+    if !is_plasma() {
+        return Ok(());
+    }
+    evaluate(&format!(
+        "for (const d of desktops()) {{ if (d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           d.writeConfig('Ease', '{level}'); d.writeConfig('Saving', '{}'); }}",
+        u8::from(saving)
+    ))?;
+    Ok(())
+}
+
+/// Whether a desktop shows a wallpaper of ours.
+pub fn anything_shown() -> bool {
+    is_plasma() && evaluate(&format!("print(desktops().some(d => d.wallpaperPlugin == '{PLUGIN}'))")).is_ok_and(|s| s.trim() == "true")
 }
 
 /// The plugin finds an output by its description: Qt hands QML the name in

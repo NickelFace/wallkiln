@@ -642,6 +642,8 @@ pub const MUTE_PROPERTY: &str = "WallKilnMute";
 pub const SAVER_PROPERTY: &str = "WallKilnSaver";
 /// On the window of a live scene: it is shown as in a mirror.
 pub const FLIP_PROPERTY: &str = "WallKilnFlip";
+/// On the window of a live scene: how far it steps back from other work (`ease.rs`), nothing for 0.
+pub const EASE_PROPERTY: &str = "WallKilnEase";
 
 fn class_name(window: HWND) -> String {
     let mut class = [0u16; 64];
@@ -657,6 +659,7 @@ fn look(monitors: &[RECT]) -> (Vec<Covering>, BTreeMap<u32, Vec<crate::programs:
         front: HWND,
         covering: Vec<Covering>,
         windows: BTreeMap<u32, Vec<crate::programs::Window>>,
+        places: Vec<[i32; 4]>,
     }
     unsafe extern "system" fn each(window: HWND, scan: LPARAM) -> BOOL {
         let scan = &mut *(scan as *mut Scan);
@@ -676,6 +679,10 @@ fn look(monitors: &[RECT]) -> (Vec<Covering>, BTreeMap<u32, Vec<crate::programs:
         let mut r: RECT = std::mem::zeroed();
         GetWindowRect(window, &mut r);
         let zoomed = IsZoomed(window) != 0;
+        // What can be seen through hides nothing.
+        if style & WS_EX_LAYERED == 0 {
+            scan.places.push(seen_rect(window, &r));
+        }
         let mut pid = 0;
         GetWindowThreadProcessId(window, &mut pid);
         for (i, m) in scan.monitors.iter().enumerate() {
@@ -699,10 +706,125 @@ fn look(monitors: &[RECT]) -> (Vec<Covering>, BTreeMap<u32, Vec<crate::programs:
     let windows = (0..monitors.len() as u32).map(|n| (n, Vec::new())).collect();
     // SAFETY: only asks which window has the keyboard.
     let front = unsafe { GetForegroundWindow() };
-    let mut scan = Scan { monitors, front, covering: vec![Covering::default(); monitors.len()], windows };
+    let mut scan = Scan { monitors, front, covering: vec![Covering::default(); monitors.len()], windows, places: Vec::new() };
     // SAFETY: the callback only runs during the call.
     unsafe { EnumWindows(Some(each), &mut scan as *mut _ as LPARAM) };
+    // Several windows that hide a wallpaper together are as one that does.
+    for (found, monitor) in scan.covering.iter_mut().zip(monitors) {
+        found.maximized |= crate::playback::covered(work_area(monitor), &scan.places);
+    }
     (scan.covering, scan.windows)
+}
+
+/// A window without the invisible border around it.
+fn seen_rect(window: HWND, whole: &RECT) -> [i32; 4] {
+    let mut r = *whole;
+    // SAFETY: fills one rectangle of ours.
+    let known = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            windows_sys::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&mut r as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        ) == 0
+    };
+    let r = if known { r } else { *whole };
+    [r.left, r.top, r.right, r.bottom]
+}
+
+/// A monitor without the taskbar.
+fn work_area(monitor: &RECT) -> [i32; 4] {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    // SAFETY: fills a plain struct that says its size.
+    let r = unsafe {
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let known = GetMonitorInfoW(MonitorFromRect(monitor, MONITOR_DEFAULTTONEAREST), &mut info) != 0;
+        if known {
+            info.rcWork
+        } else {
+            *monitor
+        }
+    };
+    [r.left, r.top, r.right, r.bottom]
+}
+
+/// Whether the computer runs on its battery, and whether Windows saves it.
+pub fn power() -> (bool, bool) {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    // SAFETY: fills a plain struct.
+    let saver = unsafe {
+        let mut status: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        GetSystemPowerStatus(&mut status) != 0 && status.SystemStatusFlag == 1
+    };
+    (on_battery(), saver)
+}
+
+/// What draws the wallpapers: mpv, `wallkiln live` and the processes of the pages, all started by this one.
+fn drawing() -> Vec<u32> {
+    let all = process_list();
+    let mut found = vec![std::process::id()];
+    let mut next = 0;
+    while next < found.len() {
+        let parent = found[next];
+        found.extend(all.iter().filter(|(pid, p, _)| *p == parent && !found.contains(pid)).map(|(pid, _, _)| *pid).collect::<Vec<_>>());
+        next += 1;
+    }
+    let draws = |pid: &u32| {
+        let name = all.iter().find(|(p, _, _)| p == pid).map(|(_, _, name)| name.to_lowercase()).unwrap_or_default();
+        *pid != std::process::id() && ["mpv.exe", "msedgewebview2.exe", "wallkiln.exe"].contains(&name.as_str())
+    };
+    found.into_iter().filter(draws).collect()
+}
+
+/// How long the processors have worked for what draws the wallpapers, in steps of 100 ns.
+pub fn drawing_time() -> u64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let number = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+    let of = |pid: u32| {
+        // SAFETY: fills four plain structs, and the handle is closed again.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return 0;
+            }
+            let mut t: [FILETIME; 4] = std::mem::zeroed();
+            let [made, ended, kernel, user] = &mut t;
+            let known = GetProcessTimes(process, made, ended, kernel, user) != 0;
+            CloseHandle(process);
+            if known {
+                number(t[2]) + number(t[3])
+            } else {
+                0
+            }
+        }
+    };
+    drawing().into_iter().map(of).sum()
+}
+
+/// Let other programs have the processors before what draws the wallpapers, or no longer.
+pub fn small_share(small: bool) {
+    use windows_sys::Win32::System::Threading::{
+        GetPriorityClass, OpenProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
+    };
+    let (from, to) =
+        if small { (NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS) } else { (BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS) };
+    for pid in drawing() {
+        // SAFETY: a process of ours; the handle is closed again.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, 0, pid);
+            if process.is_null() {
+                continue;
+            }
+            // The engine of the pages also lowers some of its own, which stay.
+            if GetPriorityClass(process) == from {
+                SetPriorityClass(process, to);
+            }
+            CloseHandle(process);
+        }
+    }
 }
 
 fn same_rect(a: &RECT, b: &RECT) -> bool {
@@ -1272,6 +1394,16 @@ impl Slot {
         }
     }
 
+    /// Step back from other work: fewer pictures a second.
+    fn ease(&mut self, level: u8) {
+        let window = self.window.0;
+        match &mut self.view {
+            View::Web(web) => web.ease(level),
+            View::Live { .. } => number(window, EASE_PROPERTY, level),
+            View::Mpv { .. } => {}
+        }
+    }
+
     fn mute(&mut self, muted: bool) {
         if self.muted == muted {
             return;
@@ -1417,6 +1549,19 @@ fn flag(window: HWND, name: &str, on: bool) -> bool {
     }
 }
 
+/// A property of one of our windows that is a small number; none for 0.
+fn number(window: HWND, name: &str, value: u8) {
+    let name = wide(name);
+    // SAFETY: a window of ours; the value is only a number.
+    unsafe {
+        if value == 0 {
+            RemovePropW(window, name.as_ptr());
+        } else {
+            SetPropW(window, name.as_ptr(), usize::from(value) as HANDLE);
+        }
+    }
+}
+
 /// A program with everything it starts: all of it ends when this is dropped.
 pub struct Family(HANDLE);
 
@@ -1553,6 +1698,8 @@ impl Host {
                 rule,
                 user_paused: paused_by_user,
                 battery,
+                saving: crate::ease::saving(),
+                busy: crate::ease::level() >= crate::ease::STILL,
                 locked,
                 asleep,
                 others_heard: crate::hush::on(),
@@ -1575,7 +1722,7 @@ impl Host {
             Some(Why::User)
         } else if !still {
             None
-        } else if battery && config.playback.on_battery(config.pause_on_battery) >= Action::Pause {
+        } else if (battery || crate::ease::saving()) && config.playback.on_battery(config.pause_on_battery) >= Action::Pause {
             Some(Why::Battery)
         } else if asleep && config.playback.asleep >= Action::Pause {
             Some(Why::Asleep)
@@ -1607,6 +1754,7 @@ impl Host {
             if let Some(slot) = &mut self.slots[i] {
                 slot.fall_back(&Start { worker, rect: *rect, job: self.job, config: &self.settings.config, dress: &dress });
                 slot.wear(&dress);
+                slot.ease(crate::ease::level());
             }
             let asked = shown.get(i as u32);
             let wanted = asked.filter(|s| s.there());
@@ -2104,10 +2252,6 @@ pub fn run_host() -> Result<()> {
                 if let Err(e) = tray.set_tooltip(Some(tip)) {
                     log::debug!("tooltip: {e}");
                 }
-                // Once is enough: the icon goes on saying it.
-                if battery && !std::mem::replace(&mut told_of_battery, true) {
-                    tell_of_battery();
-                }
             }
             next = Instant::now() + Duration::from_millis(700);
         }
@@ -2218,23 +2362,13 @@ const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// The last notification of each kind, kept so that a click still finds its handler.
 static NOTICES: std::sync::Mutex<BTreeMap<&str, windows::UI::Notifications::ToastNotification>> = std::sync::Mutex::new(BTreeMap::new());
 
-/// Say why the wallpapers stand still: it looks like a fault otherwise.
-fn tell_of_battery() {
-    std::thread::spawn(|| {
-        // SAFETY: this thread's own COM, for the notification; never undone.
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-        }
-        let told = toast(
-            "battery",
-            t!("Wallpapers are paused on battery"),
-            t!("They go on when the charger is plugged in. To keep them playing, change On battery in Settings, Playback and rules."),
-            crate::desktop::open_window,
-        );
-        if let Err(e) = told {
-            log::warn!("no notification of the pause on battery: {e:#}");
-        }
-    });
+/// A notification about the wallpapers, such as why they stand still: it looks like a fault otherwise.
+pub fn say(title: &str, text: &str, clicked: impl Fn() + Send + 'static) -> Result<()> {
+    // SAFETY: the tray's own thread for it (`ease.rs`); never undone.
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+    toast("wallpapers", title, text, clicked)
 }
 
 /// While the tray runs, as Claude does: look for a newer WallKiln a minute

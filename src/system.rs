@@ -192,15 +192,20 @@ fn cards(drm: &Path) -> Vec<PathBuf> {
     cards
 }
 
-struct Gpus {
+pub(crate) struct Gpus {
     nvidia: Option<Nvml>,
     /// NVIDIA's library was looked for; it is not looked for twice.
     tried: bool,
 }
 
 impl Gpus {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Gpus { nvidia: None, tried: false }
+    }
+
+    /// Per cent of what the busiest card can do: one that is busy at a low clock has strength left.
+    pub(crate) fn strain(&mut self) -> u32 {
+        self.now().iter().filter_map(|c| Some(c.load? * c.clock.unwrap_or(100) / 100)).max().unwrap_or(0)
     }
 
     fn now(&mut self) -> Vec<Card> {
@@ -216,6 +221,7 @@ impl Gpus {
             load: number(&card.join("gpu_busy_percent")).filter(|p| *p <= 100),
             memory: memory().filter(|m| m.total > 0),
             temperature: entries(&card.join("hwmon")).find_map(|(_, at)| degrees(&at.join("temp1_input"))),
+            clock: None,
         }
     }
 
@@ -235,6 +241,14 @@ struct Card {
     load: Option<u32>,
     memory: Option<Share>,
     temperature: Option<u32>,
+    /// Its clock, per cent of the highest.
+    clock: Option<u32>,
+}
+
+/// All ticks of the processors since the start, and the idle ones.
+pub(crate) fn processor_ticks() -> Option<(u64, u64)> {
+    let all = ticks(&std::fs::read_to_string("/proc/stat").ok()?);
+    all.iter().find(|t| t.0 == "cpu").map(|t| (t.1, t.2))
 }
 
 type Init = unsafe extern "C" fn() -> libc::c_int;
@@ -251,6 +265,9 @@ const MEMORY_V2: libc::c_ulonglong = 40 | 2 << 24;
 /// Degrees Celsius of a sensor; 0 is the chip.
 type Temperature = unsafe extern "C" fn(*mut libc::c_void, libc::c_int, *mut libc::c_uint) -> libc::c_int;
 
+/// A clock in MHz; 0 is the one of the graphics.
+type Clock = unsafe extern "C" fn(*mut libc::c_void, libc::c_int, *mut libc::c_uint) -> libc::c_int;
+
 /// NVIDIA's own library, which comes with the driver.
 struct Nvml {
     by_address: ByAddress,
@@ -259,6 +276,8 @@ struct Nvml {
     /// Drivers before 510 do not have it.
     memory2: Option<MemoryInfo2>,
     temperature: Temperature,
+    clock: Clock,
+    highest: Clock,
 }
 
 impl Nvml {
@@ -278,6 +297,8 @@ impl Nvml {
                 memory: std::mem::transmute::<*mut libc::c_void, MemoryInfo>(find(c"nvmlDeviceGetMemoryInfo")?),
                 memory2: find(c"nvmlDeviceGetMemoryInfo_v2").map(|f| std::mem::transmute::<*mut libc::c_void, MemoryInfo2>(f)),
                 temperature: std::mem::transmute::<*mut libc::c_void, Temperature>(find(c"nvmlDeviceGetTemperature")?),
+                clock: std::mem::transmute::<*mut libc::c_void, Clock>(find(c"nvmlDeviceGetClockInfo")?),
+                highest: std::mem::transmute::<*mut libc::c_void, Clock>(find(c"nvmlDeviceGetMaxClockInfo")?),
             };
             (init() == 0).then_some(nvml)
         }
@@ -287,6 +308,7 @@ impl Nvml {
         let address = std::ffi::CString::new(address).ok()?;
         let mut device = std::ptr::null_mut();
         let (mut rates, mut memory, mut memory2, mut warm) = ([0; 2], [0; 3], [MEMORY_V2, 0, 0, 0, 0], 0);
+        let (mut clock, mut highest) = (0, 0);
         // SAFETY: every pointer is to a live variable of the type nvml.h asks for,
         // and the device is used only when the library has filled it in.
         unsafe {
@@ -301,6 +323,8 @@ impl Nvml {
                     ((self.memory)(device, &mut memory) == 0).then_some(Share { used: memory[2], total: memory[0] })
                 },
                 temperature: ((self.temperature)(device, 0, &mut warm) == 0).then_some(warm),
+                clock: ((self.clock)(device, 0, &mut clock) == 0 && (self.highest)(device, 0, &mut highest) == 0 && highest > 0)
+                    .then(|| (clock * 100 / highest).min(100)),
             })
         }
     }
