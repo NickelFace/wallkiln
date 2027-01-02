@@ -183,6 +183,16 @@ impl Chord {
     }
 }
 
+/// The keys chosen in System Settings for a playlist stay with it under its new name.
+pub fn renamed_playlist(old: &str, new: &str) {
+    #[cfg(target_os = "linux")]
+    if let Err(e) = linux::renamed_playlist(old, new) {
+        log::debug!("the shortcut of the playlist was not moved: {e}");
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (old, new);
+}
+
 /// What the tray takes: the actions without a target always, so that they can be chosen in the system's
 /// settings, and what the settings name. Of two lines for the same thing the first counts.
 fn wanted(set: &[Hotkey]) -> Vec<Hotkey> {
@@ -236,6 +246,30 @@ mod linux {
         if chord.is_some_and(|c| !got.iter().any(|k| k.0.first() == Some(&c.for_qt()))) {
             log::warn!("{}: {} is taken by another program", key.id(), key.keys);
         }
+        Ok(())
+    }
+
+    /// System Settings keeps its keys by the id, which has the name of the playlist in it.
+    pub fn renamed_playlist(old: &str, new: &str) -> zbus::Result<()> {
+        let key = |name: &str| Hotkey { action: "playlist".to_owned(), target: name.to_owned(), keys: String::new() };
+        let (old, new) = (key(old), key(new));
+        // Never the user's shortcuts while something is tried out.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("WALLKILN_TEST_CONFIG").is_some() {
+            return Ok(());
+        }
+        let bus = Connection::session()?;
+        let accel = accel(&bus)?;
+        let keys: Vec<(Vec<i32>,)> = accel.call("shortcutKeys", &(&action_id(&old)[..],))?;
+        if keys.iter().all(|k| k.0.iter().all(|&code| code == 0)) {
+            return Ok(());
+        }
+        let _: bool = accel.call("unregister", &(COMPONENT, old.id()))?;
+        let id = action_id(&new);
+        accel.call_method("doRegister", &(&id[..],))?;
+        let _: Vec<(Vec<i32>,)> = accel.call("setShortcutKeys", &(&id[..], &keys, PRESENT | OURS))?;
+        // Free for the tray, which takes it when it reads the new name.
+        accel.call_method("setInactive", &(&id[..],))?;
         Ok(())
     }
 

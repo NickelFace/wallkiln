@@ -27,6 +27,8 @@
 | `wallkiln export <folder> [out.zip]` | Packs a wallpaper. `--as-video` for a scene as its video |
 | `wallkiln editor [folder]` | Opens the editor; `--alive` brings a picture of the library to life |
 | `wallkiln saver` | Shows the [screensaver](guide.md#settings-of-wallkiln) at once |
+| `wallkiln run <folder> --desktop <n>` | Plasma: [only for one virtual desktop](guide.md#a-wallpaper-for-each-virtual-desktop), counted from 1. `wallkiln stop --desktop <n>` takes it off |
+| `wallkiln window <folder or video>` | Shows a wallpaper [in a window of its own](guide.md#in-a-window), for recording it. `--size 1920x1080` |
 | `wallkiln play` | Opens the wallpaper of a screen as a game. `--at x,y` picks the screen |
 | `wallkiln check <folder>` | Says which parts of a wallpaper are supported |
 | `wallkiln doctor` | Says what is missing on this computer |
@@ -66,6 +68,8 @@ covers_online = true                # fetch album covers a player names by an ht
 audio_device = ""                   # what spectrum wallpapers listen to; empty: the default output
 audio_threshold = 0                 # percent; quieter sound is silence
 paused = false                      # what `wallkiln pause` and the tray set
+accent_from_wallpaper = false       # Plasma: the accent colour follows the wallpaper
+lock_screen_from_wallpaper = false  # Plasma: the lock screen shows a picture of it
 
 [playlist]
 minutes = 30                        # a wallpaper stays this long; 0: until `wallkiln next`
@@ -100,6 +104,7 @@ days = ["mon", "tue", "wed", "thu", "fri"]   # none: every day
 from = "09:00"
 to = "17:00"                        # the same as from: all day; earlier: over midnight
 playlist = "Work"                   # or wallpaper = "/path"
+screen = 1                          # only on the second display; none: on all
 
 [[programs]]                        # while it runs the wallpapers pause
 program = "blender"

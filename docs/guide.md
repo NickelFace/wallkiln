@@ -88,6 +88,37 @@ A setting that is a picture in a scene also takes a video or an animated GIF, wh
 video or a scene, a limit of frames, colours of videos, pictures and web pages, and the mouse parallax of a scene. A change is seen at once. **Use for
 all wallpapers** gives every wallpaper with nothing of its own the same alignment, volume, speed, frame limit and parallax.
 
+## In a window
+
+Right click a wallpaper and choose **Play in window**, or `wallkiln window <folder> --size 1920x1080`, to have it in an ordinary window,
+for recording it with a program such as OBS. The desktop stays as it is. `--size` is in pixels of the display; without it the window is
+1280x720, and it can be resized. It is shown with the settings of the wallpaper, and heard only while wallpaper sound is on. On Linux it
+needs the live module (`live/install.sh`) and shows what a wallpaper in Plasma shows. On Windows videos and pictures play in mpv's own window,
+a video has no clock there, and a scene does not follow the mouse.
+
+## The accent colour and the lock screen
+
+On Plasma two switches in **Settings** let the rest of the desktop follow the wallpaper of the first display. Both are off at first.
+
+- **Accent colour from the wallpaper**: the accent colour of Plasma is taken from a frame of the wallpaper, its strongest hue. While it
+  is on, Plasma's own "accent colour from wallpaper" is off. A colour you choose yourself is kept until the wallpaper changes.
+- **Lock screen shows the wallpaper**: the lock screen gets a still picture of it. For a web page that is its preview picture.
+
+Both work while the tray icon runs, and follow within a few seconds (a scene takes longer, its frame is drawn first). Turning a switch
+off puts back what was there before, unless you have chosen something else in System Settings meanwhile, which then stays. In the
+settings file they are `accent_from_wallpaper` and `lock_screen_from_wallpaper`. Windows has no such switches: it can take its accent
+colour from the background by itself.
+
+## A wallpaper for each virtual desktop
+
+On Plasma a virtual desktop can have a wallpaper of its own. Apply a wallpaper to the screen first; it is what every desktop without one of
+its own shows. Then right click another wallpaper, **Virtual desktops**, **Show on Desktop 2 only**, or
+`wallkiln run <folder> --desktop 2` (with `--screen` for one screen). `wallkiln stop --desktop 2` takes it off again. The plugin of
+Plasma switches when the desktop does, with the transition chosen in Settings; a scene or a web page starts anew each time, so a video is
+the lightest. Applying a wallpaper to the screen ends the ones of the desktops; a playlist changes only the screen's and leaves them. Not on
+a divided screen, nor under one wallpaper over all screens. A change of a wallpaper's settings reaches a desktop's own copy when you apply
+it there again.
+
 ## Several monitors
 
 With two monitors or more WallKiln opens with a map of them, **Your displays**. Each has its own buttons: change the wallpaper, turn
@@ -158,7 +189,7 @@ ask the internet. On Windows enter them yourself: until then the day is from 07:
 
 **Settings → Playlists and schedule…** keeps further playlists with names of their own. Make one, then add wallpapers with
 **Add** for the one selected in the library, or with a right click and **Playlists**. **Show on** puts a playlist on all screens
-or on one, so each screen can have its own. The same from the tray's **Playlists**, or with `wallkiln playlist Work`
+or on one, so each screen can have its own. Type another name and press **Rename**: the screens, the schedule, the rules for programs and the shortcuts keep to the playlist under its new name. The same from the tray's **Playlists**, or with `wallkiln playlist Work`
 (`--screen 1` for the second screen, `wallkiln playlist main` to go back, `wallkiln playlist` to list them).
 
 Every playlist has its own time and order, and may:
@@ -170,7 +201,8 @@ Every playlist has its own time and order, and may:
   after the longest of their videos);
 - give a wallpaper a time of its own, and with **Keep its settings** the values its settings have now.
 
-The **schedule** shows a wallpaper or a playlist from one time to another on the days you choose. The first line that fits counts.
+The **schedule** shows a wallpaper or a playlist from one time to another on the days you choose. The first line that fits counts. With
+several displays a line can be for one of them only; each display follows the first line that fits it.
 Choosing a playlist yourself puts it before the schedule until its next line begins or ends. Outside all lines the playlists are
 as usual; if they are empty, the scheduled wallpaper stays.
 

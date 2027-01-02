@@ -29,6 +29,8 @@ mod config;
 mod control;
 mod daynight;
 mod desktop;
+#[cfg(target_os = "linux")]
+mod desktop_look;
 mod doctor;
 mod duplicates;
 mod editor;
@@ -97,6 +99,7 @@ mod web;
 mod win;
 #[cfg(windows)]
 mod win_web;
+mod window;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -131,6 +134,10 @@ enum Command {
         /// One wallpaper over all screens together instead of a copy on each.
         #[arg(long, conflicts_with = "screen")]
         span: bool,
+        /// Only for one virtual desktop of Plasma, counted from 1; the screen must show a WallKiln wallpaper already
+        #[cfg(target_os = "linux")]
+        #[arg(long, conflicts_with_all = ["span", "part"], value_parser = clap::value_parser!(u32).range(1..))]
+        desktop: Option<u32>,
         /// Let a web wallpaper (Windows) use the internet from now on
         #[arg(long)]
         allow_internet: bool,
@@ -207,6 +214,18 @@ enum Command {
         /// What the page keeps (localStorage), as JSON; waits, and tells it back on stderr
         #[arg(long, hide = true)]
         data: Option<String>,
+    },
+
+    /// Show a wallpaper in a window of its own, for recording it. The desktop stays as it is.
+    Window {
+        /// Wallpaper folder or video file
+        path: PathBuf,
+        /// Size of the picture in pixels of the display, as 1920x1080 (default: a window of 1280x720)
+        #[arg(long, value_parser = window::size)]
+        size: Option<(u32, u32)>,
+        /// Let a web wallpaper (Windows) use the internet from now on
+        #[arg(long)]
+        allow_internet: bool,
     },
 
     /// Show the wallpapers over all windows until a key is pressed or the mouse moves.
@@ -420,6 +439,10 @@ enum Command {
         /// Only on this screen, counted from 0
         #[arg(long)]
         screen: Option<u32>,
+        /// Only take the wallpaper of its own off this virtual desktop, counted from 1
+        #[cfg(target_os = "linux")]
+        #[arg(long)]
+        desktop: Option<u32>,
     },
 
     /// The plugin of Plasma says which windows are in front, maximized or full screen, for the rules for programs.
@@ -466,10 +489,25 @@ fn main() -> Result<()> {
     let cli = if double_clicked { Cli::parse_from(["wallkiln", "gui"]) } else { Cli::parse() };
 
     match cli.command {
-        Command::Run { path, screen, part, span, allow_internet } => {
+        Command::Run {
+            path,
+            screen,
+            part,
+            span,
+            #[cfg(target_os = "linux")]
+            desktop,
+            allow_internet,
+        } => {
             // Applied by hand: no playlist has its own values for it any more.
             if std::env::var_os(playlist::FROM_PLAYLIST).is_none() {
                 we::set_playlist_values(&path, None);
+            } else {
+                #[cfg(target_os = "linux")]
+                plasma::keep_desktops();
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(n) = desktop {
+                plasma::set_target_desktop(n)?;
             }
             std::env::remove_var(playlist::FROM_PLAYLIST);
             plasma::set_chosen(&path);
@@ -565,6 +603,7 @@ fn main() -> Result<()> {
                 child.wait()?;
             }
         }
+        Command::Window { path, size, allow_internet } => window::open(&path, size, allow_internet)?,
         #[cfg(not(target_os = "linux"))]
         Command::Play { .. } => anyhow::bail!("games open in a window of their own only in KDE Plasma"),
         #[cfg(unix)]
@@ -744,7 +783,15 @@ fn main() -> Result<()> {
         Command::Property { action } => control::property(action)?,
         Command::Current { json } => control::current(json)?,
         Command::Profile { name } => gui::profile(name.as_deref())?,
-        Command::Stop { screen } => control::stop(screen)?,
+        #[cfg(target_os = "linux")]
+        Command::Stop { screen, desktop: Some(n) } => {
+            if plasma::clear_desktop(n, screen)? {
+                println!("virtual desktop {n} shows the wallpaper of the screen again");
+            } else {
+                println!("virtual desktop {n} has no wallpaper of its own");
+            }
+        }
+        Command::Stop { screen, .. } => control::stop(screen)?,
 
         #[cfg(target_os = "linux")]
         Command::WindowsSeen { at, windows } => programs::windows_seen(&at, &windows)?,
@@ -817,41 +864,11 @@ fn run_we_wallpaper(original: &std::path::Path, allow_internet: bool) -> Result<
             anyhow::bail!("{}", NEEDS_PLASMA)
         }
         "web" => {
-            // A page from the internet, which the user has to have agreed to.
-            let address = address::of(path);
-            if let Some(address) = &address {
-                anyhow::ensure!(
-                    address::allowed(path, address),
-                    "this wallpaper loads {address} from the internet: apply it in the WallKiln window, which asks first"
-                );
-            }
-            let properties = web::properties(original)?;
-            let root = dirs::data_dir().context("no data directory")?.join("wallkiln/web");
-            #[cfg(windows)]
-            let internet = {
-                if allow_internet {
-                    win::allow_internet(original, true)?;
-                }
-                address.is_some() || win::internet_allowed(original)
-            };
-            // In Plasma the guard decides it, for every page.
-            #[cfg(not(windows))]
-            let internet = {
-                if allow_internet {
-                    log::warn!("--allow-internet works only on Windows");
-                }
-                plasma::web_guard_ready()
-            };
-            let page = web::prepare(path, file.as_deref().unwrap_or("index.html"), &root, internet)?;
-            if path != original {
-                if let Err(e) = web::add_preset_files(original, &page, &root, internet) {
-                    log::warn!("the preset's own files are left out: {e:#}");
-                }
-            }
+            let (page, properties, internet) = web_page(original, path, file.as_deref(), allow_internet)?;
             #[cfg(windows)]
             let shown = plasma::apply_web_online(&page, &properties, internet)?;
             #[cfg(not(windows))]
-            let shown = plasma::apply_web(&page, &properties)?;
+            let (shown, _) = (plasma::apply_web(&page, &properties)?, internet);
             if !shown {
                 anyhow::bail!("web wallpapers need KDE Plasma");
             }
@@ -871,6 +888,48 @@ fn run_we_wallpaper(original: &std::path::Path, allow_internet: bool) -> Result<
         // Refuse instead of covering the desktop with a placeholder.
         other => anyhow::bail!("'{other}' wallpapers cannot be shown yet"),
     }
+}
+
+/// The page of a web wallpaper, copied for showing it: its file, the values of its settings, and whether it may
+/// use the internet.
+fn web_page(
+    original: &std::path::Path,
+    path: &std::path::Path,
+    file: Option<&str>,
+    allow_internet: bool,
+) -> Result<(PathBuf, String, bool)> {
+    // A page from the internet, which the user has to have agreed to.
+    let address = address::of(path);
+    if let Some(address) = &address {
+        anyhow::ensure!(
+            address::allowed(path, address),
+            "this wallpaper loads {address} from the internet: apply it in the WallKiln window, which asks first"
+        );
+    }
+    let properties = web::properties(original)?;
+    let root = dirs::data_dir().context("no data directory")?.join("wallkiln/web");
+    #[cfg(windows)]
+    let internet = {
+        if allow_internet {
+            win::allow_internet(original, true)?;
+        }
+        address.is_some() || win::internet_allowed(original)
+    };
+    // In Plasma the guard decides it, for every page.
+    #[cfg(not(windows))]
+    let internet = {
+        if allow_internet {
+            log::warn!("--allow-internet works only on Windows");
+        }
+        plasma::web_guard_ready()
+    };
+    let page = web::prepare(path, file.unwrap_or("index.html"), &root, internet)?;
+    if path != original {
+        if let Err(e) = web::add_preset_files(original, &page, &root, internet) {
+            log::warn!("the preset's own files are left out: {e:#}");
+        }
+    }
+    Ok((page, properties, internet))
 }
 
 fn run_video(path: &std::path::Path, clock: Option<&str>) -> Result<()> {

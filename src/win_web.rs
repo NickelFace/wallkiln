@@ -738,6 +738,13 @@ impl Web {
         }
     }
 
+    /// Fill a window that got another size.
+    pub fn resize(&mut self, width: i32, height: i32) {
+        self.size = (width, height);
+        // SAFETY: COM call on a live controller.
+        let _ = unsafe { self.controller.SetBounds(RECT { left: 0, top: 0, right: width, bottom: height }) };
+    }
+
     /// Its volume, colours and mirror (`showing::Showing::page_script`) and its frame limit.
     pub fn dress(&mut self, script: String, fps: u32, mirrored: bool) {
         self.dressed = script;

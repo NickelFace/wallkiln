@@ -27,6 +27,8 @@
 | `wallkiln export <папка> [out.zip]` | Упаковывает обои. `--as-video` отдаёт сцену готовым видео |
 | `wallkiln editor [папка]` | Открывает редактор; `--alive` оживляет картинку из библиотеки |
 | `wallkiln saver` | Сразу показывает [заставку](guide.ru.md#настройки-wallkiln) |
+| `wallkiln run <папка> --desktop <n>` | Plasma: [только для одного виртуального стола](guide.ru.md#свои-обои-на-каждый-виртуальный-рабочий-стол), счёт с 1. `wallkiln stop --desktop <n>` снимает |
+| `wallkiln window <папка или видео>` | Показывает обои [в отдельном окне](guide.ru.md#в-окне) для записи. `--size 1920x1080` |
 | `wallkiln play` | Открывает обои экрана как игру. `--at x,y` выбирает экран |
 | `wallkiln check <папка>` | Говорит, что в обоях поддерживается |
 | `wallkiln doctor` | Говорит, чего не хватает на этом компьютере |
@@ -66,6 +68,8 @@ covers_online = true                # скачивать обложки, наз�
 audio_device = ""                   # что слушают обои со спектром; пусто: выход по умолчанию
 audio_threshold = 0                 # проценты; звук тише считается тишиной
 paused = false                      # что выставили `wallkiln pause` и трей
+accent_from_wallpaper = false       # Plasma: акцентный цвет по обоям
+lock_screen_from_wallpaper = false  # Plasma: кадр обоев на экране блокировки
 
 [playlist]
 minutes = 30                        # сколько стоят одни обои; 0: до `wallkiln next`
@@ -100,6 +104,7 @@ days = ["mon", "tue", "wed", "thu", "fri"]   # пусто: каждый день
 from = "09:00"
 to = "17:00"                        # как from: весь день; раньше: через полночь
 playlist = "Работа"                 # или wallpaper = "/путь"
+screen = 1                          # только на втором экране; без строки: на всех
 
 [[programs]]                        # пока она работает, обои на паузе
 program = "blender"
