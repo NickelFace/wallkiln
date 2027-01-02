@@ -981,7 +981,7 @@ class WallKilnPlayer {
     }
     draw_image(g, l) { if (l.cover) this.drawCover(g, l); else this.drawPicture(g, l, this.media.get(l.asset)); }
     drawPicture(g, l, m) {
-        const W = m && (m.naturalWidth || m.videoWidth), H = m && (m.naturalHeight || m.videoHeight);
+        const W = m && (m.naturalWidth || m.videoWidth || m.width), H = m && (m.naturalHeight || m.videoHeight || m.height);
         if (!W || (m.readyState !== undefined && m.readyState < 2)) {
             if (this.options.editing) { g.fillStyle = 'rgba(128,128,150,0.25)'; g.fillRect(-l.w / 2, -l.h / 2, l.w, l.h); }
             return;
