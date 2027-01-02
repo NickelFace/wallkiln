@@ -42,8 +42,7 @@ pub fn picture(work: &Work, design: &Value, second: f64, hour: Option<f64>, widt
         done: Mutex::new(send),
         said: Default::default(),
     });
-    let profile = work.dir.join("browser");
-    let mut browser = start(&format!("http://{}/{}/", job.host, job.key), &profile)?;
+    let (mut browser, profile) = start(&format!("http://{}/{}/", job.host, job.key), &work.dir.join("browser"))?;
     #[cfg(windows)]
     let family = crate::win::Family::of(&browser);
     let end = Instant::now() + PATIENCE;
@@ -70,7 +69,7 @@ pub fn picture(work: &Work, design: &Value, second: f64, hour: Option<f64>, widt
     let _ = browser.kill();
     let _ = browser.wait();
     // Its helpers let go of their files a little later.
-    for _ in 0..20 {
+    for _ in 0..50 {
         if std::fs::remove_dir_all(&profile).is_ok() || !profile.exists() {
             break;
         }
@@ -80,10 +79,36 @@ pub fn picture(work: &Work, design: &Value, second: f64, hour: Option<f64>, widt
     drawn.map(|picture| (picture, said))
 }
 
-fn start(url: &str, profile: &Path) -> Result<Child> {
-    std::fs::create_dir_all(profile)?;
-    let quiet = |command: &mut Command| command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    let chromium = |program: &Path| {
+/// Where the browser `program` may keep its files: one from a snap sees no hidden folders of the user, only its own.
+#[cfg(not(windows))]
+fn reachable(program: &str, home: &Path, path: &std::ffi::OsStr, usual: &Path) -> PathBuf {
+    let snap = std::env::split_paths(path).map(|dir| dir.join(program)).find(|file| file.is_file()).is_some_and(|file| {
+        // Ubuntu also has small scripts in /usr/bin that start the snap.
+        let script = || {
+            file.metadata().is_ok_and(|m| m.len() < 65536)
+                && std::fs::read(&file).is_ok_and(|text| text.windows(10).any(|part| part == b"/snap/bin/"))
+        };
+        file.canonicalize().is_ok_and(|real| real.ends_with("snapd/snapd")) || script()
+    });
+    match snap {
+        true => home.join("snap").join(program.trim_end_matches("-browser")).join("common").join(format!("wallkiln-{}", random_key())),
+        false => usual.to_owned(),
+    }
+}
+
+/// The browser on `url`, and the folder it keeps its files in, for the caller to remove.
+fn start(url: &str, profile: &Path) -> Result<(Child, PathBuf)> {
+    let run = |mut command: Command, profile: PathBuf| -> Result<(Child, PathBuf)> {
+        std::fs::create_dir_all(&profile)?;
+        match command.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(child) => Ok((child, profile)),
+            Err(e) => {
+                let _ = std::fs::remove_dir(&profile);
+                Err(e.into())
+            }
+        }
+    };
+    let chromium = |program: &Path, profile: PathBuf| {
         let mut command = Command::new(program);
         command
             .args(["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync"])
@@ -91,21 +116,37 @@ fn start(url: &str, profile: &Path) -> Result<Child> {
             // WebGL for 3D models and bending: without a window there is often no graphics card, and only
             // with this the browser then computes it itself. The page is WallKiln's own.
             .arg("--enable-unsafe-swiftshader")
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .arg(url);
-        quiet(&mut command)
+            .arg(format!("--user-data-dir={}", profile.display()));
+        run(command, profile)
+    };
+    #[cfg(not(windows))]
+    let firefox = |profile: PathBuf| {
+        let mut command = Command::new("firefox");
+        command.args(["--headless", "--no-remote", "--profile"]).arg(&profile);
+        run(command, profile)
     };
     #[cfg(windows)]
-    return chromium(&edge().context("Microsoft Edge, which draws the picture, is not installed")?).context("starting Edge");
+    return chromium(&edge().context("Microsoft Edge, which draws the picture, is not installed")?, profile.to_owned())
+        .context("starting Edge");
     #[cfg(not(windows))]
     {
-        for name in ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "microsoft-edge-stable", "brave-browser"] {
-            if let Ok(child) = chromium(Path::new(name)) {
-                return Ok(child);
+        let home = dirs::home_dir().context("no home directory")?;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let names =
+            ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "microsoft-edge-stable", "brave-browser", "firefox"];
+        let mut browsers = names.map(|name| (name, reachable(name, &home, &path, profile)));
+        // One from a snap takes ten times as long, and does not work for every program that starts WallKiln: last.
+        browsers.sort_by_key(|(_, files)| files != profile);
+        for (name, files) in browsers {
+            let started = match name {
+                "firefox" => firefox(files),
+                _ => chromium(Path::new(name), files),
+            };
+            if started.is_ok() {
+                return started;
             }
         }
-        quiet(Command::new("firefox").args(["--headless", "--no-remote", "--profile"]).arg(profile).arg(url))
-            .context("a picture needs Chromium, Chrome, Edge, Brave or Firefox, and none of them is installed")
+        anyhow::bail!("a picture needs Chromium, Chrome, Edge, Brave or Firefox, and none of them is installed")
     }
 }
 
@@ -151,6 +192,20 @@ fn answer(job: &Job, mut stream: TcpStream) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_browser_from_a_snap_keeps_its_files_where_it_may() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-snap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("firefox"), "#!/bin/sh\nexec /snap/bin/firefox \"$@\"\n").unwrap();
+        std::fs::write(dir.join("chromium"), "a program").unwrap();
+        let (home, usual) = (Path::new("/home/a"), Path::new("/home/a/.local/b"));
+        let of = |name| reachable(name, home, dir.as_os_str(), usual);
+        assert!(of("firefox").starts_with("/home/a/snap/firefox/common"));
+        assert_eq!([of("chromium"), of("missing")], [usual, usual]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Needs a browser: `cargo test -- --ignored a_model_is_drawn`.
     #[test]
