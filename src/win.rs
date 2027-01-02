@@ -611,6 +611,22 @@ fn desktop_worker() -> Option<HWND> {
     }
 }
 
+/// Whether a monitor that had a wallpaper of ours has none any more.
+fn uncovered(before: &[bool], now: &[bool]) -> bool {
+    before.iter().enumerate().any(|(i, had)| *had && !now.get(i).copied().unwrap_or(false))
+}
+
+/// Let Windows paint its own desktop picture again, the one in the user's settings.
+///
+/// Explorer paints the `WorkerW` behind the icons only when a picture is set. Where our window was,
+/// it stays black after the window is gone, and asking it to redraw does not help.
+fn restore_desktop_picture() {
+    // SAFETY: without a path Windows takes the picture of its settings; no flags, so nothing is written.
+    if unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, std::ptr::null_mut(), 0) } == 0 {
+        log::warn!("the desktop picture of Windows was not set again: {}", std::io::Error::last_os_error());
+    }
+}
+
 /// Whether the point is over the desktop itself, not over a window.
 pub fn over_desktop(at: POINT) -> bool {
     // SAFETY: plain window queries.
@@ -1444,6 +1460,8 @@ struct Host {
     why: Option<Why>,
     worker: Option<HWND>,
     slots: Vec<Option<Slot>>,
+    /// Which monitors had a wallpaper of ours at the last look.
+    covered: Vec<bool>,
     /// When `shown.json` last changed, to notice new wallpapers.
     stamp: Option<SystemTime>,
     /// Last failure per monitor, so a broken wallpaper is not retried every second.
@@ -1669,6 +1687,11 @@ impl Host {
                 web.lead(*leads);
             }
         }
+        let covered: Vec<bool> = self.slots.iter().map(Option::is_some).collect();
+        if uncovered(&self.covered, &covered) {
+            restore_desktop_picture();
+        }
+        self.covered = covered;
     }
 
     /// Bring the wallpapers before all windows when nobody has used the computer for long enough, and
@@ -1995,6 +2018,7 @@ pub fn run_host() -> Result<()> {
         why: None,
         worker: None,
         slots: Vec::new(),
+        covered: Vec::new(),
         stamp: None,
         failed: BTreeMap::new(),
         missing: Vec::new(),
@@ -2088,7 +2112,11 @@ pub fn run_host() -> Result<()> {
     }
     // Wallpapers first (mpv, pages, programs and live scenes end with their
     // views), then the icon, which Windows would otherwise keep showing.
+    let covering = host.slots.iter().any(Option::is_some);
     drop(host);
+    if covering {
+        restore_desktop_picture();
+    }
     drop(tray);
     Ok(())
 }
@@ -2707,6 +2735,18 @@ fn run_page(window: HWND, page: &crate::win_web::Page, look: &crate::showing::Sh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_paints_its_picture_where_a_wallpaper_ended() {
+        assert!(uncovered(&[true], &[false]));
+        assert!(uncovered(&[true, false], &[false, true]));
+        // The monitor was unplugged.
+        assert!(uncovered(&[true, true], &[true]));
+        // Still there, replaced, begun, or never there.
+        assert!(!uncovered(&[true, false], &[true, false]));
+        assert!(!uncovered(&[], &[true]));
+        assert!(!uncovered(&[false], &[false]));
+    }
 
     #[test]
     fn one_screen_plays_the_music_of_a_page() {
