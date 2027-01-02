@@ -1209,5 +1209,8 @@
  "Take a profile": "Usa un profilo",
  "They go on when the charger is plugged in. To keep them playing, change On battery in Settings, Playback and rules.": "Riprendono quando si collega l'alimentatore. Per non fermarli, cambia «A batteria» in Impostazioni, Riproduzione e regole.",
   "Name of a playlist": "Nome di una playlist",
-  "Give this playlist the name typed here": "Dà a questa playlist il nome scritto qui"
+  "Give this playlist the name typed here": "Dà a questa playlist il nome scritto qui",
+  "Play in window": "Riproduci in una finestra",
+  "A window needs the live module: run live/install.sh.": "La finestra ha bisogno del modulo live: eseguire live/install.sh.",
+  "Opening a window…": "Apertura di una finestra…"
 }

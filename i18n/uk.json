@@ -1209,5 +1209,8 @@
  "Take a profile": "Увімкнути профіль",
  "They go on when the charger is plugged in. To keep them playing, change On battery in Settings, Playback and rules.": "Вони продовжаться, коли під'єднають зарядний пристрій. Щоб вони не зупинялися, змініть «Від батареї» в Налаштуваннях, Відтворення та правила.",
   "Name of a playlist": "Назва списку",
-  "Give this playlist the name typed here": "Дати цьому списку введену тут назву"
+  "Give this playlist the name typed here": "Дати цьому списку введену тут назву",
+  "Play in window": "Відтворити у вікні",
+  "A window needs the live module: run live/install.sh.": "Для вікна потрібен живий модуль: запустіть live/install.sh.",
+  "Opening a window…": "Відкривається вікно…"
 }

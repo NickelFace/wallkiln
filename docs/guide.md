@@ -88,6 +88,14 @@ A setting that is a picture in a scene also takes a video or an animated GIF, wh
 video or a scene, a limit of frames, colours of videos, pictures and web pages, and the mouse parallax of a scene. A change is seen at once. **Use for
 all wallpapers** gives every wallpaper with nothing of its own the same alignment, volume, speed, frame limit and parallax.
 
+## In a window
+
+Right click a wallpaper and choose **Play in window**, or `wallkiln window <folder> --size 1920x1080`, to have it in an ordinary window,
+for recording it with a program such as OBS. The desktop stays as it is. `--size` is in pixels of the display; without it the window is
+1280x720, and it can be resized. It is shown with the settings of the wallpaper, and heard only while wallpaper sound is on. On Linux it
+needs the live module (`live/install.sh`) and shows what a wallpaper in Plasma shows. On Windows videos and pictures play in mpv's own window,
+a video has no clock there, and a scene does not follow the mouse.
+
 ## Several monitors
 
 With two monitors or more WallKiln opens with a map of them, **Your displays**. Each has its own buttons: change the wallpaper, turn

@@ -54,6 +54,7 @@ The [documentation](docs/README.md) ([по-русски](docs/README.ru.md)) has
 - **AI assistants** can choose and make wallpapers through MCP, if you turn that on.
 - **Discover**: wallpapers to download, made for WallKiln and free to use (CC0). Their sources are in `demo/`.
 - **A library window** (egui) with a tray icon, single instance and autostart.
+- **Play in window**: a wallpaper in an ordinary window, for recording it (`wallkiln window`).
 - **A small widget for the desktop** (`plasma/org.wallkiln.widgets`): humidity, water counter, timer,
   music from a folder, open windows and installed games.
 
@@ -75,8 +76,6 @@ Wallpapers that are programs (`.exe`, Wallpaper Engine's type "application") are
 anything on the computer. The library shows them as not supported.
 
 The desktop widget is a part of Plasma, so there is none on Windows.
-
-A wallpaper cannot be shown in a window of its own, for recording it (Wallpaper Engine's "Play in window").
 
 `wallkiln check <folder>` says which of these a scene needs, apart from the lights.
 

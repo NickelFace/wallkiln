@@ -2555,6 +2555,155 @@ fn heard(screens: &[Option<(PathBuf, bool)>], before: &[bool]) -> Vec<bool> {
     screens.iter().enumerate().map(|(i, s)| s.as_ref().is_some_and(|(page, _)| chosen(page) == Some(i))).collect()
 }
 
+// ── A wallpaper in a window of its own (`window.rs`) ─────────────────────────
+
+/// Show `shown` in a plain window and wait until it is closed: videos and pictures in mpv's own window, a scene
+/// drawn live into one of ours, a web page in WebView2 in one of ours. The desktop is not touched.
+pub fn window(original: &Path, shown: &crate::window::Shown, title: &str, size: Option<(u32, u32)>) -> Result<()> {
+    use crate::window::Shown as What;
+    use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+    // `--size` is in pixels.
+    // SAFETY: a process-wide setting with no pointers.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+    let look = crate::showing::Showing::of(original);
+    let size = size.unwrap_or(crate::window::USUAL);
+    match shown {
+        // The clock of a video is drawn by a page on the desktop, and not here.
+        What::Video { file, .. } | What::Picture(file) => {
+            let mut command = crate::desktop::tool("mpv");
+            command
+                // `$>`: the title is taken as it is.
+                .arg(format!("--title=$>{title}"))
+                .arg(format!("--geometry={}x{}", size.0, size.1))
+                .arg(format!("--mute={}", if config.sound { "no" } else { "yes" }))
+                .args([
+                    "--loop-file=inf",
+                    "--image-display-duration=inf",
+                    "--hwdec=auto-safe",
+                    "--hidpi-window-scale=no",
+                    "--keepaspect-window=no",
+                    "--auto-window-resize=no",
+                    "--force-window=yes",
+                    "--terminal=no",
+                ]);
+            if !config.sound_output.is_empty() {
+                command.arg(format!("--audio-device={}", config.sound_output));
+            }
+            for (name, value) in look.mpv(false) {
+                command.arg(format!("--{name}={value}"));
+            }
+            let dress = Dress { shown: look.clone(), flipped: false };
+            let shader = dress.shader(&Show::File(file.clone()));
+            if !shader.is_empty() {
+                command.arg(format!("--glsl-shaders={shader}"));
+            }
+            let status = command.arg("--").arg(file).status();
+            let status = status.map_err(|e| anyhow::anyhow!("cannot start mpv (put mpv.exe next to wallkiln.exe or on PATH): {e}"))?;
+            // 4: closed by the user.
+            anyhow::ensure!(status.success() || status.code() == Some(4), "mpv ended with {status}");
+            Ok(())
+        }
+        What::Scene(folder) => {
+            let window = plain_window(title, size)?;
+            flag(window, MUTE_PROPERTY, !config.sound);
+            crate::animate::live_window(folder, window as isize)
+        }
+        What::Page { page, properties, internet } => {
+            crate::win_web::init_thread();
+            let page = crate::plasma::real(page)?;
+            let folder = crate::plasma::web_folder(&page).context("the page is not in a copy made by WallKiln")?;
+            // The window is a real one: the page gets mouse and keys from Windows itself.
+            let page =
+                crate::win_web::Page { folders: vec![folder], page, properties: properties.clone(), mouse: false, internet: *internet };
+            let window = plain_window(title, size)?;
+            run_page(window, &page, &look, !config.sound)
+        }
+    }
+}
+
+/// An ordinary window whose inside is `size` pixels.
+fn plain_window(title: &str, size: (u32, u32)) -> Result<HWND> {
+    use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
+    let class = wide("WallKilnWindow");
+    let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE;
+    let mut outer = RECT { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 };
+    // SAFETY: registers a plain class and makes one window of it; the pointers are valid for the calls.
+    let window = unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(DefWindowProcW),
+            hInstance: instance,
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            hbrBackground: GetStockObject(BLACK_BRUSH) as HBRUSH,
+            lpszClassName: class.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        RegisterClassW(&wc);
+        AdjustWindowRectExForDpi(&mut outer, style, 0, 0, GetDpiForSystem());
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            wide(title).as_ptr(),
+            style,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            outer.right - outer.left,
+            outer.bottom - outer.top,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        )
+    };
+    anyhow::ensure!(!window.is_null(), "cannot make a window");
+    Ok(window)
+}
+
+/// A web page in `window` until that is closed.
+fn run_page(window: HWND, page: &crate::win_web::Page, look: &crate::showing::Showing, muted: bool) -> Result<()> {
+    let inside = || {
+        let mut area: RECT = unsafe { std::mem::zeroed() };
+        // SAFETY: the out pointer is valid for the call.
+        unsafe { GetClientRect(window, &mut area) };
+        area
+    };
+    let mut area = inside();
+    let mut web = crate::win_web::Web::new(windows::Win32::Foundation::HWND(window), to_rect(&area), page, muted)?;
+    web.dress(look.page_script(false), look.fps, false);
+    let mut spectrum = None;
+    let mut fed = Instant::now();
+    loop {
+        // SAFETY: the usual message loop of this thread.
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if IsWindow(window) == 0 {
+                return Ok(());
+            }
+        }
+        let now = inside();
+        if (now.right, now.bottom) != (area.right, area.bottom) {
+            area = now;
+            web.resize(area.right, area.bottom);
+        }
+        anyhow::ensure!(web.tick(Instant::now()), "the page stopped");
+        // The sound that plays, for a page that listens to it.
+        if web.wants_audio() && fed.elapsed() >= Duration::from_millis(33) {
+            fed = Instant::now();
+            spectrum = spectrum.or_else(crate::audio::Spectrum::start);
+            if let Some(spectrum) = &spectrum {
+                let levels: Vec<String> = crate::audio::for_pages(&spectrum.now()).iter().map(ToString::to_string).collect();
+                web.feed_audio(&format!("[{}]", levels.join(",")));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

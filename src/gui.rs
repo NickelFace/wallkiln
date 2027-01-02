@@ -964,6 +964,7 @@ impl WallkilnApp {
         match picked {
             Picked::Apply => self.apply_wallpaper(&path),
             Picked::Edit => self.open_editor(ctx, Some(&path)),
+            Picked::Window => self.play_in_window(&path),
             Picked::Rename => self.renaming = Some((path, entry.title.clone())),
             Picked::Playlist | Picked::NightPlaylist => match crate::playlist::toggle(&path, picked == Picked::NightPlaylist) {
                 Ok(true) => {
@@ -989,6 +990,22 @@ impl WallkilnApp {
             Picked::Named(n) => self.toggle_named(n, &path),
             Picked::Lights => self.toggle_lights(&path),
             Picked::Remove => self.remove_selected(),
+        }
+    }
+
+    /// `wallkiln window`, which lasts until its window is closed.
+    fn play_in_window(&mut self, path: &Path) {
+        #[cfg(target_os = "linux")]
+        if crate::plasma::live_module().is_none() {
+            self.status_msg = t!("A window needs the live module: run live/install.sh.").into();
+            return;
+        }
+        match std::process::Command::new(crate::desktop::executable()).arg("window").arg(path).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+                self.status_msg = t!("Opening a window…").into();
+            }
+            Err(e) => self.status_msg = tf!("Failed to start: {e}", e = e),
         }
     }
 
@@ -3122,6 +3139,8 @@ fn draw_picture(ui: &mut egui::Ui, texture: Option<&TextureHandle>) {
 enum Picked {
     Apply,
     Edit,
+    /// In a window of its own, for recording it.
+    Window,
     Rename,
     /// Into the playlist, or out of it.
     Playlist,
@@ -3159,6 +3178,7 @@ fn entry_menu(
         let lines = [
             (Picked::Apply, t!("Apply"), true),
             (Picked::Edit, t!("Edit"), editable),
+            (Picked::Window, t!("Play in window"), true),
             (Picked::Rename, t!("Rename"), true),
             (Picked::Playlist, playlist, true),
             (Picked::NightPlaylist, nightly, night),

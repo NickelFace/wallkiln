@@ -35,7 +35,7 @@ const OWN: [&str; 16] = [
     "Look",
 ];
 
-const FILES: [(&str, &str); 33] = [
+const FILES: [(&str, &str); 34] = [
     ("contents/ui/Playback.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Playback.js")),
     ("contents/ui/Part.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Part.qml")),
     ("contents/ui/FrameLights.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/FrameLights.qml")),
@@ -48,6 +48,7 @@ const FILES: [(&str, &str); 33] = [
     ("contents/ui/Span.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Span.js")),
     ("contents/ui/Heard.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Heard.js")),
     ("contents/ui/Play.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Play.qml")),
+    ("contents/ui/Window.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Window.qml")),
     ("contents/ui/LiveView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/LiveView.qml")),
     ("contents/ui/SoundDevice.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundDevice.qml")),
     ("contents/ui/SoundPlayer.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundPlayer.qml")),
@@ -852,7 +853,7 @@ pub fn play(at: Option<(i32, i32)>, open: Option<&str>, data: Option<&str>) -> R
     install()?;
     let page = dirs::data_dir().context("no data directory")?.join("plasma/wallpapers").join(PLUGIN).join("contents/ui/Play.qml");
     // One game at a time.
-    if Command::new("pgrep").args(["-x", "wallkiln-play"]).output().is_ok_and(|o| o.status.success()) {
+    if playing() {
         println!("A game is already open.");
         return Ok(());
     }
@@ -897,6 +898,70 @@ pub fn play(at: Option<(i32, i32)>, open: Option<&str>, data: Option<&str>) -> R
     Ok(())
 }
 
+/// What `Window.qml` is told to show (`window.rs`), with the values the user chose for showing the wallpaper.
+fn window_description(original: &Path, shown: &crate::window::Shown, title: &str, size: Option<(u32, u32)>) -> Result<serde_json::Value> {
+    use crate::window::Shown;
+    let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+    let look = crate::showing::Showing::of(original).told();
+    let mut told = serde_json::json!({
+        "title": title,
+        "size": size.map(|(w, h)| [w, h]),
+        "usual": [crate::window::USUAL.0, crate::window::USUAL.1],
+        "sound": config.sound,
+        "output": output_description(&config.sound_output),
+        "look": serde_json::from_str::<serde_json::Value>(&look).unwrap_or_default(),
+        "language": crate::i18n::current(),
+    });
+    match shown {
+        Shown::Video { file, clock } => {
+            told["video"] = file_url(file).into();
+            told["overlay"] = clock.clone().into();
+        }
+        Shown::Picture(file) => told["image"] = file_url(file).into(),
+        Shown::Scene(folder) => {
+            told["live"] = folder.to_string_lossy().into_owned().into();
+            let sounds = crate::animate::sounds_dir()?.join(crate::animate::scene_id(folder));
+            told["tracks"] = crate::sound::tracks(folder, &sounds)
+                .unwrap_or_else(|e| {
+                    log::warn!("the sounds cannot be played: {e:#}");
+                    None
+                })
+                .into();
+        }
+        Shown::Page { page, properties } => {
+            told["web"] = web_url(page).into();
+            told["properties"] = properties.clone().into();
+        }
+    }
+    Ok(told)
+}
+
+/// Show a wallpaper in a window of its own and wait until it is closed. Needs no Plasma, only the parts built for it.
+pub fn window(original: &Path, shown: &crate::window::Shown, title: &str, size: Option<(u32, u32)>) -> Result<()> {
+    let module = live_module().context("the org.wallkiln.live module is not installed: run live/install.sh")?;
+    let launcher = module.join("org/wallkiln/live/wallkiln-play");
+    anyhow::ensure!(launcher.is_file(), "wallkiln-play is not built: run live/install.sh again");
+    install()?;
+    let page = dirs::data_dir().context("no data directory")?.join("plasma/wallpapers").join(PLUGIN).join("contents/ui/Window.qml");
+    let told = window_description(original, shown, title, size)?;
+    let status = Command::new(&launcher)
+        .arg(&page)
+        .env("WALLKILN_PLAY_KIND", "window")
+        .env("WALLKILN_PLAY_SOURCE", told.to_string())
+        .env("WALLKILN_PLAY_PROGRAM", std::env::current_exe()?)
+        .stdin(Stdio::null())
+        .status()
+        .with_context(|| format!("starting {}", launcher.display()))?;
+    anyhow::ensure!(status.success(), "the window ended with {status}");
+    Ok(())
+}
+
+/// Whether a game or the screensaver is open: `wallkiln-play` also shows wallpapers in windows, which count for
+/// neither.
+fn playing() -> bool {
+    Command::new("pgrep").args(["-f", "wallkiln-play .*(Play|Saver)\\.qml"]).output().is_ok_and(|o| o.status.success())
+}
+
 /// Open the wallpapers of all screens over all windows. `None`: no wallpaper of WallKiln is shown, or a
 /// window like this, or a game, is open.
 pub fn saver() -> Result<Option<std::process::Child>> {
@@ -923,7 +988,7 @@ pub fn saver() -> Result<Option<std::process::Child>> {
     );
     let mut desktops = parts_read(&evaluate(&script)?);
     desktops.iter_mut().for_each(|d| d["language"] = crate::i18n::current().into());
-    if desktops.is_empty() || Command::new("pgrep").args(["-x", "wallkiln-play"]).output().is_ok_and(|o| o.status.success()) {
+    if desktops.is_empty() || playing() {
         return Ok(None);
     }
     let module = live_module().context("the org.wallkiln.live module is not installed: run live/install.sh")?;

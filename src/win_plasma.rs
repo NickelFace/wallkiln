@@ -58,7 +58,7 @@ pub(crate) fn plain(path: &Path) -> PathBuf {
     }
 }
 
-fn real(path: &Path) -> Result<PathBuf> {
+pub(crate) fn real(path: &Path) -> Result<PathBuf> {
     Ok(plain(&path.canonicalize().with_context(|| format!("no file at {}", path.display()))?))
 }
 
@@ -103,6 +103,11 @@ fn show(what: Show) -> Result<()> {
 /// Show a still picture.
 pub fn apply_image(image: &Path) -> Result<()> {
     show(Show::File(real(image)?))
+}
+
+/// A wallpaper in a window of its own (`window.rs`).
+pub fn window(original: &Path, shown: &crate::window::Shown, title: &str, size: Option<(u32, u32)>) -> Result<()> {
+    crate::win::window(original, shown, title, size)
 }
 
 /// The tray process reads the pauses from the settings itself.
@@ -463,7 +468,7 @@ pub fn apply_web_online(page: &Path, properties: &str, internet: bool) -> Result
 }
 
 /// The top folder of a web wallpaper's copy: the child of the `web` folder that holds the page.
-fn web_folder(page: &Path) -> Option<PathBuf> {
+pub(crate) fn web_folder(page: &Path) -> Option<PathBuf> {
     let root = dirs::data_dir()?.join("wallkiln").join("web");
     let root = plain(&root.canonicalize().ok()?);
     let relative = page.strip_prefix(&root).ok()?;
