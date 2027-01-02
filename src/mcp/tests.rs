@@ -12,11 +12,11 @@ fn temp(tag: &str) -> PathBuf {
 }
 
 fn server(dir: &Path) -> Server {
-    Server { root: dir.join("library"), dir: dir.join("work"), job: None, designs: Default::default() }
+    Server { root: dir.join("library"), dir: dir.join("work"), job: None, designs: Default::default(), guest: None, key: guests::hash("k") }
 }
 
 fn yes(folders: &[PathBuf]) -> Allowed {
-    Allowed { on: true, folders: folders.to_vec() }
+    Allowed { on: true, keys: vec![guests::Key::of("T", "k")], folders: folders.to_vec() }
 }
 
 /// What a tool answers, or why it does not.
@@ -71,7 +71,7 @@ fn both_ways_of_the_protocol_are_spoken() {
 fn nothing_works_until_the_user_turns_it_on() {
     let tmp = temp("off");
     let mut s = server(&tmp);
-    let off = Allowed { on: false, folders: vec![tmp.join("in")] };
+    let off = Allowed { on: false, keys: vec![guests::Key::of("T", "k")], folders: vec![tmp.join("in")] };
     for tool in tools() {
         assert_eq!(ask(&mut s, &off, tool["name"].as_str().unwrap(), json!({})), Err(OFF.to_owned()));
     }
@@ -443,5 +443,22 @@ fn an_assistant_draws_a_path_and_sends_layers_along_it() {
     ask("remove_layer", json!({"design": "d1", "layer": "l1"})).unwrap();
     let d = ask("get_design", json!({"design": "d1"})).unwrap()["design"].clone();
     assert!(d["layers"][0].get("way").is_none() && d["layers"][0].get("keys").is_none() && d["layers"][1].get("curve").is_none(), "{d}");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn only_a_key_that_was_not_revoked_opens() {
+    let tmp = temp("keys");
+    let mut s = server(&tmp);
+    let mut allowed = yes(&[]);
+    assert!(ask(&mut s, &allowed, "layer_reference", json!({})).is_ok());
+    allowed.keys = vec![guests::Key::of("Other", "another")];
+    assert!(ask(&mut s, &allowed, "layer_reference", json!({})).unwrap_err().contains("revoked"));
+    allowed.keys.clear();
+    assert!(ask(&mut s, &allowed, "layer_reference", json!({})).is_err());
+    // No key at all is none of them, also when a broken entry has no hash.
+    s.key = guests::hash("");
+    allowed.keys = vec![guests::Key::of("Empty", ""), guests::Key { name: "Broken".into(), ..Default::default() }];
+    assert!(ask(&mut s, &allowed, "layer_reference", json!({})).is_err());
     std::fs::remove_dir_all(&tmp).unwrap();
 }

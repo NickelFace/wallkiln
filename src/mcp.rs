@@ -18,6 +18,7 @@
 //! of these; what could lead there is refused below.
 
 mod design;
+pub mod guests;
 
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
@@ -36,6 +37,9 @@ const LONGEST: u64 = 16 << 20;
 
 const OFF: &str = "WallKiln is not open to AI assistants. The user can turn it on in the WallKiln window: Settings, AI assistants. \
                    Ask them to do that; do not change it for them.";
+const NO_KEY: &str =
+    "WallKiln does not know this assistant: it was started without a key, or the user has revoked its key. The user can make \
+                      one in the WallKiln window: Settings, AI assistants. Ask them to do that; do not change it for them.";
 const PROGRAM: &str = "this wallpaper is a program (.exe), and WallKiln does not run those";
 const INSTRUCTIONS: &str = "WallKiln shows live wallpapers on this computer's desktop. Use list_wallpapers to find one and \
     apply_wallpaper to show it. To make one: start_design, then add_layer, change_layer and set_keyframes, look at it with \
@@ -45,6 +49,7 @@ const INSTRUCTIONS: &str = "WallKiln shows live wallpapers on this computer's de
 /// What the user allows, as it is now.
 struct Allowed {
     on: bool,
+    keys: Vec<guests::Key>,
     folders: Vec<PathBuf>,
 }
 
@@ -52,7 +57,7 @@ impl Allowed {
     fn now() -> Allowed {
         // Settings that cannot be read allow nothing.
         let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
-        Allowed { on: config.ai, folders: config.ai_folders }
+        Allowed { on: config.ai, keys: config.ai_keys, folders: config.ai_folders }
     }
 
     /// `path` without links and `..`, if it lies in a folder of the list.
@@ -143,6 +148,10 @@ struct Server {
     dir: PathBuf,
     job: Option<Job>,
     designs: design::Designs,
+    /// Tells the window that an assistant is connected.
+    guest: Option<guests::Guest>,
+    /// The hash of the key it was started with.
+    key: String,
 }
 
 /// Serve one assistant until it closes the connection.
@@ -153,7 +162,12 @@ pub fn run() -> Result<()> {
     let dir = data.join(std::process::id().to_string());
     let _ = std::fs::remove_dir_all(&dir);
     let root = crate::library::root().context("no data directory")?;
-    let mut server = Server { root, dir: dir.clone(), job: None, designs: Default::default() };
+    let key = guests::hash(&std::env::var(guests::KEY).unwrap_or_default());
+    let mut server = Server { root, dir: dir.clone(), job: None, designs: Default::default(), guest: guests::Guest::arrive(&key), key };
+    if let Some(guest) = &server.guest {
+        let dir = dir.clone();
+        guest.leave_when_told(move || drop(std::fs::remove_dir_all(&dir)));
+    }
     let result = server.serve(std::io::stdin().lock(), std::io::stdout().lock());
     // The designs go; what a job still writes into stays until it is old.
     for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -215,6 +229,10 @@ impl Server {
         let id = id?;
         let params = &message["params"];
         let version = params["_meta"][format!("{META}protocolVersion")].as_str();
+        if let Some(guest) = &mut self.guest {
+            let client = if method == "initialize" { &params["clientInfo"] } else { &params["_meta"][format!("{META}clientInfo")] };
+            guest.heard(client, (method == "tools/call").then(|| params["name"].as_str().unwrap_or("")));
+        }
         let modern = version.is_some() || method == "server/discover";
         if let Some(v) = version.filter(|v| !MODERN.contains(v)) {
             let supported: Vec<&str> = MODERN.iter().chain(&LEGACY).copied().collect();
@@ -264,6 +282,7 @@ impl Server {
 
     fn call(&mut self, name: &str, args: &Map<String, Value>, allowed: &Allowed) -> Result<Said> {
         anyhow::ensure!(allowed.on, OFF);
+        anyhow::ensure!(allowed.keys.iter().any(|k| k.fits(&self.key)), NO_KEY);
         check_args(name, args)?;
         let text = |key: &str| args.get(key).and_then(Value::as_str);
         let need = |key: &str| text(key).with_context(|| format!("\"{key}\" is missing"));

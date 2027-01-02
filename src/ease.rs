@@ -179,6 +179,8 @@ pub fn watch() {
             if let Some((title, text)) = notice(power, sure) {
                 if let Err(e) = crate::desktop::say(title, &text) {
                     log::warn!("no notification: {e:#}");
+                } else {
+                    log::info!("told that the wallpapers stand still to save energy");
                 }
             }
         }

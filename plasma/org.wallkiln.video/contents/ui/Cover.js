@@ -18,7 +18,8 @@ function covered(place, windows) {
     const cut = windows.map(w => [Math.max(place.x, w.x), Math.max(place.y, w.y), Math.min(right, w.x + w.width), Math.min(bottom, w.y + w.height)])
         .filter(w => w[2] > w[0] && w[3] > w[1])
     // Cut at every edge, each piece is hidden whole or not at all.
-    const edges = (a, b) => Array.from(new Set(cut.flatMap(w => [w[a], w[b]]))).sort((m, n) => m - n)
+    // (Qt's engine has no flatMap.)
+    const edges = (a, b) => Array.from(new Set(cut.map(w => w[a]).concat(cut.map(w => w[b])))).sort((m, n) => m - n)
     const xs = edges(0, 2), ys = edges(1, 3)
     let hidden = 0
     for (let i = 0; i + 1 < xs.length; i++)

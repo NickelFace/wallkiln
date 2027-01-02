@@ -441,10 +441,21 @@ fn slot(root: &Path, name: &str, source: &Path) -> Result<Slot> {
         });
         // A name whose part is there is being imported now (a file of an
         // archive that is being unpacked) or was left by a crash.
-        if same || (!folder.exists() && !part.exists()) {
+        if same {
             let _ = std::fs::remove_dir_all(&part);
             std::fs::create_dir_all(&part)?;
             return Ok(Slot { folder, part });
+        }
+        if !folder.exists() {
+            std::fs::create_dir_all(root)?;
+            // Another WallKiln may want the same name at this moment: only one of them makes the folder.
+            match std::fs::create_dir(&part) {
+                // It may have finished between the two looks.
+                Ok(()) if folder.exists() => drop(std::fs::remove_dir(&part)),
+                Ok(()) => return Ok(Slot { folder, part }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
         }
         number += 1;
     }
@@ -805,6 +816,28 @@ fn copy_tree(from: &Path, to: &Path, total: &mut (usize, u64), depth: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_at_once_get_a_folder_each() {
+        let root = std::env::temp_dir().join(format!("wallkiln-slots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let made: Vec<PathBuf> = std::thread::scope(|all| {
+            let root = &root;
+            let save = |i: usize| {
+                write_wallpaper(root, None, "Same", &format!("s{i}"), |to| {
+                    Ok(std::fs::write(to.join("project.json"), format!("{{\"source\":\"s{i}\"}}"))?)
+                })
+            };
+            let running: Vec<_> = (0..24).map(|i| all.spawn(move || save(i).unwrap())).collect();
+            running.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let different: std::collections::BTreeSet<&PathBuf> = made.iter().collect();
+        assert_eq!(different.len(), 24);
+        for (i, folder) in made.iter().enumerate() {
+            assert!(std::fs::read_to_string(folder.join("project.json")).unwrap().contains(&format!("\"s{i}\"")));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn temp(tag: &str) -> PathBuf {
         let tmp = std::env::temp_dir().join(format!("wallkiln-{tag}-{}", std::process::id()));

@@ -554,7 +554,7 @@ fn link(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// 128 bits nobody can guess: the hasher's keys come from the system.
-fn random_key() -> String {
+pub(crate) fn random_key() -> String {
     use std::hash::{BuildHasher, Hasher};
     (0..2)
         .map(|n| {
