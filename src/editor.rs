@@ -1286,6 +1286,12 @@ mod tests {
     }
 
     #[test]
+    fn the_editor_is_not_offered_for_translation() {
+        let page = include_str!("../editor/editor.html");
+        assert!(page.contains("<html translate=\"no\">") && page.contains("<meta name=\"google\" content=\"notranslate\">"));
+    }
+
+    #[test]
     fn the_page_loads_every_script_there_is() {
         let page = include_str!("../editor/editor.html");
         let loaded: Vec<&str> = page.split("<script src=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
