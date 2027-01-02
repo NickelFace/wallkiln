@@ -4,6 +4,7 @@
 // state.js — the design, what is picked in it, undo, and changes to layers.
 'use strict';
 let design = null, title = '', describe = '', tags = [], license = '', moving = false, dirty = false;
+let alive = false; // only a picture is brought to life, see alive.js
 let picked = []; // ids of the picked layers
 let pickedKey = null; // the picked keyframe: { id, track, key }
 let history = [], future = [], held = null;

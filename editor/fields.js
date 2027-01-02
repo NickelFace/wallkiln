@@ -96,6 +96,7 @@ function drawFields() {
     const box = $('fields'), l = only();
     box.replaceChildren(...(l ? layerFields(l) : picked.length ? severalFields(picks()) : nothingFields()));
     $('scene').replaceChildren(...wallpaperFields());
+    if (alive) drawAlive();
 }
 
 function wallpaperFields() {

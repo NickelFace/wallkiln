@@ -25,7 +25,7 @@
 | `wallkiln add <file or folder>` | Imports into the library. A wallpaper folder is copied there; added again, the copy is replaced |
 | `wallkiln import-wallpaper-engine` | Copies what the library does not have yet |
 | `wallkiln export <folder> [out.zip]` | Packs a wallpaper. `--as-video` for a scene as its video |
-| `wallkiln editor [folder]` | Opens the editor |
+| `wallkiln editor [folder]` | Opens the editor; `--alive` brings a picture of the library to life |
 | `wallkiln saver` | Shows the [screensaver](guide.md#settings-of-wallkiln) at once |
 | `wallkiln run <folder> --desktop <n>` | Plasma: [only for one virtual desktop](guide.md#a-wallpaper-for-each-virtual-desktop), counted from 1. `wallkiln stop --desktop <n>` takes it off |
 | `wallkiln window <folder or video>` | Shows a wallpaper [in a window of its own](guide.md#in-a-window), for recording it. `--size 1920x1080` |

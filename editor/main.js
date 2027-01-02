@@ -14,6 +14,8 @@ addEventListener('keydown', e => {
     if (trying && !ctrl && !e.altKey && e.code !== 'Escape' && e.code !== 'Tab' && !typing() && WallKilnScripts.keyed(design)) { e.preventDefault(); if (!e.repeat) player.key(true, e.code, e.key); return; }
     if (ctrl && e.code === 'KeyS') { e.preventDefault(); save(); return; }
     if (typing()) return;
+    // While a picture is brought to life, nothing is picked, moved or removed.
+    if (alive && !(ctrl && ['KeyS', 'KeyZ', 'KeyY'].includes(e.code)) && e.code !== 'Escape') return;
     const does = act => { e.preventDefault(); act(); };
     if (ctrl) {
         const act = { KeyZ: e.shiftKey ? redo : undo, KeyY: redo, KeyD: duplicate, KeyG: e.shiftKey ? ungroup : group, Digit0: zoomAll, Numpad0: zoomAll, Equal: () => zoomBy(1.25), NumpadAdd: () => zoomBy(1.25), Minus: () => zoomBy(0.8), NumpadSubtract: () => zoomBy(0.8),
@@ -125,6 +127,7 @@ async function main() {
     setInterval(() => { if (!drag) drawOver(); }, 1000);
     document.fonts.ready.then(() => { player.wake(); drawOver(); });
     if (got.fresh) showStart();
+    if (got.alive) startAlive();
     if (got.copy) status(got.under ? T('A copy: the original stays as it is. Your layers lie over its page.', 'Это копия: оригинал останется как был. Ваши слои лежат поверх его страницы.') : T('A copy: the original stays as it is.', 'Это копия: оригинал останется как был.'));
 }
 main().catch(e => status(e.message, true));

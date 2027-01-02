@@ -55,7 +55,7 @@ const SANDBOX_POLICY: &str =
 /// Letters one script may have (`code.js` says the same).
 const LONGEST_CODE: usize = 20_000;
 /// The scripts of the editor's page, in the order it loads them.
-const SCRIPTS: [(&str, &str); 16] = [
+const SCRIPTS: [(&str, &str); 17] = [
     ("ui.js", include_str!("../editor/ui.js")),
     ("kinds.js", include_str!("../editor/kinds.js")),
     ("state.js", include_str!("../editor/state.js")),
@@ -70,6 +70,7 @@ const SCRIPTS: [(&str, &str); 16] = [
     ("objects.js", include_str!("../editor/objects.js")),
     ("quick.js", include_str!("../editor/quick.js")),
     ("export.js", include_str!("../editor/export.js")),
+    ("alive.js", include_str!("../editor/alive.js")),
     ("under.js", include_str!("../editor/under.js")),
     ("main.js", include_str!("../editor/main.js")),
 ];
@@ -116,6 +117,8 @@ pub struct Work {
     fresh: bool,
     /// Opened from a wallpaper that is left as it is.
     copy: bool,
+    /// Opened to bring a picture to life: the page shows only what that needs.
+    alive: bool,
     /// Holds content from Wallpaper Engine's Workshop.
     from_workshop: bool,
     pub preview: Option<Vec<u8>>,
@@ -164,6 +167,10 @@ pub fn can_take_apart(folder: &Path) -> bool {
     }
 }
 
+fn is_picture(folder: &Path) -> bool {
+    can_take_apart(folder) && crate::library::read_project(folder).is_ok_and(|p| crate::library::project_kind(&p) == "image")
+}
+
 /// Made here of layers only, so that each object can be moved. Somebody else's page may have a `design.js` of its own.
 pub fn is_design(folder: &Path) -> bool {
     let mut start = Vec::new();
@@ -209,7 +216,8 @@ fn convert(video: &Path, assets: &Path) -> Result<String> {
 
 /// Open the editor and stay until its window is closed. `print_url`: open no
 /// window, say the address instead.
-pub fn run(folder: Option<&Path>, print_url: bool) -> Result<()> {
+pub fn run(folder: Option<&Path>, print_url: bool, alive: bool) -> Result<()> {
+    anyhow::ensure!(!alive || folder.is_some_and(is_picture), "only a still picture can be brought to life");
     let root = crate::library::root().context("no data directory")?;
     let data = dirs::data_dir().context("no data directory")?.join("wallkiln").join("editor");
     forget_old(&data);
@@ -218,6 +226,7 @@ pub fn run(folder: Option<&Path>, print_url: bool) -> Result<()> {
     std::fs::create_dir_all(dir.join("assets"))?;
     let result = open(folder, &dir).and_then(|mut work| {
         outside(&mut work, &root);
+        work.alive = alive;
         serve(work, root, data.with_file_name("blender"), print_url)
     });
     let _ = std::fs::remove_dir_all(&dir);
@@ -332,6 +341,7 @@ fn open(folder: Option<&Path>, dir: &Path) -> Result<Work> {
         design: Value::Null,
         fresh: folder.is_none(),
         copy: false,
+        alive: false,
         from_workshop: false,
         preview: None,
         moving: None,
@@ -411,8 +421,8 @@ fn check_design(design: &Value) -> Result<()> {
     // sharp pixels, mirroring and the order by height, since 0.10.1; 7 has 3D models, since 0.11.0;
     // 8 has settings of its own and 9 lists of effects, since 0.14.0; 10 has paths, since 0.14.0; 11 SVG pictures, since 0.15.0;
     // 13 has layers drawn by code, shaders of one's own and the keyboard, since 0.22.0;
-    // 14 has a page under the layers, since 0.27.0.
-    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=14).contains(&f)), "made by a newer WallKiln");
+    // 14 has a page under the layers, since 0.27.0; 15 rain on glass and drifting clouds, since 0.28.0.
+    anyhow::ensure!(design["format"].as_u64().is_some_and(|f| (1..=15).contains(&f)), "made by a newer WallKiln");
     let size = |k: &str| design[k].as_f64().is_some_and(|v| (16.0..=16384.0).contains(&v));
     anyhow::ensure!(size("width") && size("height"), "the design has no size");
     anyhow::ensure!(design["page"].is_null() || design["page"].is_object(), "the page under the layers is damaged");
@@ -912,7 +922,7 @@ fn get(server: &Server, stream: &mut TcpStream, route: &str, request: &Request) 
         "design" => {
             let body = {
                 let w = lock(&server.work);
-                json!({"design": w.design, "title": w.title, "description": w.description, "tags": w.tags, "license": w.license, "moving": w.moving.is_some(), "fresh": w.fresh, "copy": w.copy,
+                json!({"design": w.design, "title": w.title, "description": w.description, "tags": w.tags, "license": w.license, "moving": w.moving.is_some(), "fresh": w.fresh, "copy": w.copy, "alive": w.alive,
                     "under": server.site.as_ref().zip(w.under.as_ref()).map(|(site, under)| json!({"url": site.url(), "names": under.names()}))}).to_string()
             };
             send(stream, "application/json", body.as_bytes())
@@ -1199,8 +1209,9 @@ mod tests {
                 && of(json!(9))
                 && of(json!(11))
                 && of(json!(14))
+                && of(json!(15))
                 && !of(json!(0))
-                && !of(json!(15))
+                && !of(json!(16))
                 && !of(Value::Null)
         );
     }
@@ -1410,7 +1421,7 @@ mod tests {
     fn sheets_of_frames_make_format_six_and_code_may_pick_their_frames() {
         let mut design = json!({"format": 6, "width": 640, "height": 360, "layers": [{"id": "l1", "type": "image", "cols": 6, "rows": 8}]});
         check_design(&design).unwrap();
-        design["format"] = 15.into();
+        design["format"] = 16.into();
         assert!(check_design(&design).is_err());
         let picks = code_says(
             json!([{"id": "l1", "code": "function update() { thisLayer.row = 2; thisLayer.fps = 9; thisLayer.flip = true; }"}]),

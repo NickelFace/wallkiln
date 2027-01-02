@@ -228,9 +228,18 @@ enum Asked {
     Nothing,
     Apply,
     Edit,
+    /// Open a picture in the editor, to make it move.
+    Alive,
     Rename,
     /// Copy what only Steam has of it into the library.
     Keep,
+}
+
+impl LibEntry {
+    /// A still picture, which "Bring to life" can open.
+    fn is_picture(&self) -> bool {
+        self.editable && self.kind == "image"
+    }
 }
 
 // ── App ───────────────────────────────────────────────────────────────────────
@@ -556,9 +565,12 @@ impl WallkilnApp {
     }
 
     /// Open the editor, a window of its own, for a new wallpaper or for `folder`.
-    fn open_editor(&mut self, ctx: &egui::Context, folder: Option<&Path>) {
+    fn open_editor(&mut self, ctx: &egui::Context, folder: Option<&Path>, alive: bool) {
         let mut command = std::process::Command::new(crate::desktop::executable());
         command.arg("editor").args(folder).stdin(std::process::Stdio::null());
+        if alive {
+            command.arg("--alive");
+        }
         match command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
             Ok(mut child) => {
                 self.status_msg = t!("The editor opens in a window of its own.").into();
@@ -963,7 +975,8 @@ impl WallkilnApp {
         self.selected = Some(idx);
         match picked {
             Picked::Apply => self.apply_wallpaper(&path),
-            Picked::Edit => self.open_editor(ctx, Some(&path)),
+            Picked::Edit => self.open_editor(ctx, Some(&path), false),
+            Picked::Alive => self.open_editor(ctx, Some(&path), true),
             Picked::Window => self.play_in_window(&path),
             Picked::Desktop(n) => self.for_desktop(n, Some(&path)),
             Picked::NoDesktop(n) => self.for_desktop(n, None),
@@ -1169,7 +1182,8 @@ impl WallkilnApp {
         match asked {
             Asked::Nothing => {}
             Asked::Apply => return self.apply_wallpaper(&path),
-            Asked::Edit => return self.open_editor(ctx, Some(&path)),
+            Asked::Edit => return self.open_editor(ctx, Some(&path), false),
+            Asked::Alive => return self.open_editor(ctx, Some(&path), true),
             Asked::Keep => return self.keep_from_steam(&path),
             Asked::Rename => {
                 self.renaming = Some((path, title));
@@ -1474,7 +1488,7 @@ impl WallkilnApp {
                 .on_hover_text(t!("Make your own wallpaper from pictures, text, clocks, particles and sound"))
                 .clicked()
             {
-                self.open_editor(ui.ctx(), None);
+                self.open_editor(ui.ctx(), None, false);
             }
 
             ui.separator();
@@ -1604,7 +1618,7 @@ impl WallkilnApp {
                 };
                 if let Some(picked) = entry_menu(
                     &response,
-                    self.library[idx].editable,
+                    [self.library[idx].editable, self.library[idx].is_picture()],
                     self.lists_of(idx),
                     self.has_night(),
                     self.lights_of(idx, ui),
@@ -1865,7 +1879,7 @@ impl WallkilnApp {
                         };
                         if let Some(picked) = entry_menu(
                             &card_response,
-                            self.library[idx].editable,
+                            [self.library[idx].editable, self.library[idx].is_picture()],
                             self.lists_of(idx),
                             self.has_night(),
                             self.lights_of(idx, ui),
@@ -3172,6 +3186,7 @@ fn draw_picture(ui: &mut egui::Ui, texture: Option<&TextureHandle>) {
 enum Picked {
     Apply,
     Edit,
+    Alive,
     /// In a window of its own, for recording it.
     Window,
     /// Only for a virtual desktop, by its number from 1; or its own wallpaper taken off it.
@@ -3195,7 +3210,8 @@ enum Picked {
 /// `more` adds the lines of the favourites and folders.
 fn entry_menu(
     response: &egui::Response,
-    editable: bool,
+    // To change it, and to bring it to life.
+    [editable, picture]: [bool; 2],
     lists: [bool; 2],
     night: bool,
     lights: Option<bool>,
@@ -3215,6 +3231,7 @@ fn entry_menu(
         let lines = [
             (Picked::Apply, t!("Apply"), true),
             (Picked::Edit, t!("Edit"), editable),
+            (Picked::Alive, t!("Bring to life"), picture),
             (Picked::Window, t!("Play in window"), true),
             (Picked::Rename, t!("Rename"), true),
             (Picked::Playlist, playlist, true),
@@ -3397,6 +3414,14 @@ fn draw_details(ui: &mut egui::Ui, entry: &LibEntry) -> Asked {
             && ui.button(t!("Edit")).on_hover_text(t!("Change it in the editor. What was not made there is opened as a copy")).clicked()
         {
             asked = Asked::Edit;
+        }
+        if entry.is_picture()
+            && ui
+                .button(t!("Bring to life"))
+                .on_hover_text(t!("Add rain, moving clouds or water, or depth to this picture. It is saved as a new wallpaper"))
+                .clicked()
+        {
+            asked = Asked::Alive;
         }
         ui.menu_button("…", |ui| {
             if ui.button(t!("Rename")).clicked() {

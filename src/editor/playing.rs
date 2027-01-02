@@ -316,3 +316,17 @@ fn drawings_shaders_and_keys_need_the_newest_format() {
     );
     assert_eq!(of, json!([13, 13, 13, 13, 9, true, true]));
 }
+
+#[test]
+fn rain_and_clouds_need_their_own_format_and_stand_still_in_a_scene() {
+    let source = include_str!("../../editor/export.js").replace("'use strict';", "");
+    let of = said(&format!(
+        "{source}; const l = (id, kind) => ({{ id, type: 'image', name: id, w: 9, h: 9, effects: [{{ id: 'e1', kind }}] }});
+         globalThis.design = {{ width: 1920, height: 1080, layers: [l('rain', 'drops'), l('sky', 'drift'), l('near', 'depth')] }};
+         globalThis.player = play(design, {{ editing: true, hour: 12 }});
+         return [design.layers.map(x => formatOf({{ layers: [x] }})), scenePlan().still, player.flows(design.layers[0]), player.flows(design.layers[1])];"
+    ));
+    assert_eq!(of[0], json!([15, 15, 9]));
+    assert_eq!(of[1], json!([["rain", "movement of effects"], ["sky", "movement of effects"], ["near", "reaction to the mouse"]]));
+    assert_eq!((&of[2], &of[3]), (&json!(true), &json!(true)));
+}
