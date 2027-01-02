@@ -211,8 +211,8 @@ windows/build.sh
 
 `windows/build.sh --bundle` makes a single `wallkiln.exe` (about 150 MB) with mpv and ffmpeg inside, so
 nothing has to be installed. It downloads both programs (needs `gh`, `curl` and `7z`), and they are
-unpacked to `%LOCALAPPDATA%\wallkiln\bin` on first use. `WebView2Loader.dll` (from the
-`webview2-com-sys` crate) still has to lie next to it. Anyone you pass that exe to also needs the
+unpacked to `%LOCALAPPDATA%\wallkiln\bin` on first use. `WebView2Loader.dll` is
+inside every `wallkiln.exe` and is unpacked there too. Anyone you pass that exe to also needs the
 license and source information from `windows/THIRD-PARTY.txt`.
 
 On Windows itself it builds with Rust and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw):

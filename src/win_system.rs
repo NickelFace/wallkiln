@@ -195,6 +195,19 @@ fn battery_of(flags: u8, level: u8) -> Option<Battery> {
 struct Card {
     luid: windows_sys::Win32::Foundation::LUID,
     memory: u64,
+    /// What it may take of the computer's memory; 0 for a card that works with its own.
+    shared: u64,
+}
+
+/// A card that is part of the processor has next to no memory of its own, and keeps
+/// its pictures in the computer's: 128 MB with Intel, where nothing is ever in use.
+fn lent(own: u64, shared: u64) -> u64 {
+    const LITTLE: u64 = 512 << 20;
+    if own < LITTLE {
+        shared
+    } else {
+        0
+    }
 }
 
 impl Card {
@@ -210,6 +223,7 @@ impl Card {
                 .map(|d| Card {
                     luid: windows_sys::Win32::Foundation::LUID { LowPart: d.AdapterLuid.LowPart, HighPart: d.AdapterLuid.HighPart },
                     memory: d.DedicatedVideoMemory as u64,
+                    shared: lent(d.DedicatedVideoMemory as u64, d.SharedSystemMemory as u64),
                 })
                 .max_by_key(|c| c.memory)
         }
@@ -254,8 +268,9 @@ struct Counters {
     query: isize,
     /// How busy each part of each card is, for every program (Windows 10 1709 and newer).
     gpu: Option<isize>,
-    /// Bytes in use of each card's own memory.
+    /// Bytes in use of each card's own memory, and of the computer's.
     gpu_memory: Option<isize>,
+    gpu_shared: Option<isize>,
     read: Option<isize>,
     written: Option<isize>,
     /// What the processor is made for, in MHz, and what per cent of that it runs at.
@@ -270,9 +285,19 @@ impl Counters {
         if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut query) } != 0 {
             return None;
         }
-        let mut all = Counters { query, gpu: None, gpu_memory: None, read: None, written: None, frequency: None, performance: None };
+        let mut all = Counters {
+            query,
+            gpu: None,
+            gpu_memory: None,
+            gpu_shared: None,
+            read: None,
+            written: None,
+            frequency: None,
+            performance: None,
+        };
         all.gpu = all.add(r"\GPU Engine(*)\Utilization Percentage");
         all.gpu_memory = all.add(r"\GPU Adapter Memory(*)\Dedicated Usage");
+        all.gpu_shared = all.add(r"\GPU Adapter Memory(*)\Shared Usage");
         all.read = all.add(r"\PhysicalDisk(_Total)\Disk Read Bytes/sec");
         all.written = all.add(r"\PhysicalDisk(_Total)\Disk Write Bytes/sec");
         all.frequency = all.add(r"\Processor Information(_Total)\Processor Frequency");
@@ -303,7 +328,13 @@ impl Counters {
             return;
         }
         numbers.gpu = self.gpu.and_then(|c| busiest(self.each(c).into_iter()));
-        numbers.gpu_memory = card.and_then(|card| memory_of(&card.name(), card.memory, &self.each(self.gpu_memory?)));
+        numbers.gpu_memory = card.and_then(|card| {
+            let mut used = self.each(self.gpu_memory?);
+            if card.shared > 0 {
+                used.extend(self.each(self.gpu_shared?));
+            }
+            memory_of(&card.name(), card.memory + card.shared, &used)
+        });
         let one = |c: Option<isize>| c.and_then(|c| self.one(c));
         if let (Some(read), Some(written)) = (one(self.read), one(self.written)) {
             numbers.disk = Some(Disk { read: read as u64, written: written as u64 });
@@ -406,6 +437,16 @@ mod tests {
         let all = [("luid_0x00000000_0x0000C2F5_phys_0".to_owned(), 300.0), ("luid_0x00000000_0x0000AAAA_phys_0".to_owned(), 7.0)];
         assert_eq!(memory_of("luid_0x00000000_0x0000c2f5", 1000, &all), Some(Share { used: 300, total: 1000 }));
         assert_eq!(memory_of("luid_0x00000000_0x00000001", 1000, &all), None);
+    }
+
+    #[test]
+    fn a_card_in_the_processor_uses_the_computers_memory() {
+        const MB: u64 = 1 << 20;
+        assert_eq!(lent(128 * MB, 8000 * MB), 8000 * MB);
+        assert_eq!(lent(8000 * MB, 16000 * MB), 0);
+        // Both counters have the same names, and add up.
+        let both = [("luid_0x00000000_0x0000C2F5_phys_0".to_owned(), 0.0), ("luid_0x00000000_0x0000C2F5_phys_0".to_owned(), 300.0)];
+        assert_eq!(memory_of("luid_0x00000000_0x0000c2f5", 1000, &both), Some(Share { used: 300, total: 1000 }));
     }
 
     #[test]

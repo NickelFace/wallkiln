@@ -13,6 +13,7 @@
 
 use anyhow::{Context, Result};
 use std::cell::{Cell, RefCell};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -341,6 +342,8 @@ thread_local! {
     /// Shared by all monitors, so there is only one browser process; the
     /// second one is for pages that may use the internet.
     static ENVIRONMENT: RefCell<[Option<ICoreWebView2Environment>; 2]> = const { RefCell::new([None, None]) };
+    /// Browsers whose graphics process has failed, see [`spoiled`].
+    static SPOILED: RefCell<Vec<OwnedHandle>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Start COM on this thread, as WebView2 needs.
@@ -355,7 +358,7 @@ fn environment(internet: bool) -> Result<ICoreWebView2Environment> {
     if let Some(e) = ENVIRONMENT.with_borrow(|e| e[which].clone()) {
         return Ok(e);
     }
-    load_webview2_loader().map_err(anyhow::Error::msg)?;
+    let loader = webview2_loader().map_err(anyhow::Error::msg)?;
     let name = if internet { "wallkiln/webview-online" } else { "wallkiln/webview" };
     let store = dirs::data_local_dir().context("no data directory")?.join(name);
     let _ = std::fs::create_dir_all(&store);
@@ -369,7 +372,9 @@ fn environment(internet: bool) -> Result<ICoreWebView2Environment> {
     CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
         // SAFETY: every argument lives until the call returns.
         Box::new(move |handler| unsafe {
-            CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &store, &options, &handler).map_err(webview2_com::Error::WindowsError)
+            (loader.create_environment)(PCWSTR::null(), PCWSTR(store.as_ptr()), options.as_raw(), handler.as_raw())
+                .ok()
+                .map_err(webview2_com::Error::WindowsError)
         }),
         Box::new(move |error, made| {
             error?;
@@ -386,6 +391,56 @@ fn environment(internet: bool) -> Result<ICoreWebView2Environment> {
 /// Let go of the browsers, after one has crashed.
 pub fn forget_environment() {
     ENVIRONMENT.set([None, None]);
+}
+
+/// Whether a wallpaper has brought down the graphics process of its browser.
+/// Chromium starts that again, but gives no page of this browser WebGL any more:
+/// those shown next would be blank, through no fault of theirs.
+pub fn spoiled() -> bool {
+    SPOILED.with_borrow(|s| !s.is_empty())
+}
+
+/// Have the next page start in a new browser. All views have to be gone: a
+/// browser ends with its last one, and until then the same one would answer.
+pub fn renew() {
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    forget_environment();
+    let until = Instant::now() + Duration::from_secs(3);
+    for browser in SPOILED.take() {
+        // SAFETY: a handle of our own; the usual message loop of this thread, which WebView2 needs to let go.
+        unsafe {
+            while WaitForSingleObject(browser.as_raw_handle(), 10) == WAIT_TIMEOUT {
+                if Instant::now() > until {
+                    log::warn!("web: a browser without graphics is still there");
+                    break;
+                }
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+    }
+    log::info!("web: a new browser, as the graphics of the last one failed");
+}
+
+/// Remember the browser of this view until it has ended.
+fn spoil(view: &ICoreWebView2) {
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    let mut id = 0;
+    // SAFETY: a live view, and a new handle that is closed when it is dropped.
+    unsafe {
+        if view.BrowserProcessId(&mut id).is_err() {
+            return;
+        }
+        let browser = windows_sys::Win32::System::Threading::OpenProcess(SYNCHRONIZE, 0, id);
+        if !browser.is_null() {
+            SPOILED.with_borrow_mut(|s| s.push(OwnedHandle::from_raw_handle(browser)));
+        }
+    }
 }
 
 /// A host name per folder, so that each wallpaper has a store of its own.
@@ -648,12 +703,17 @@ impl Web {
             )?;
             let seen = events.clone();
             view.add_ProcessFailed(
-                &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                &ProcessFailedEventHandler::create(Box::new(move |view, args| {
                     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
                     if let Some(args) = args {
                         args.ProcessFailedKind(&mut kind)?;
                     }
                     log::warn!("web: a WebView2 process failed (kind {})", kind.0);
+                    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED {
+                        if let Some(view) = view {
+                            spoil(&view);
+                        }
+                    }
                     // The browser replaces its other helpers by itself.
                     if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
                         || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
@@ -1145,56 +1205,124 @@ fn over_desktop(at: POINT) -> bool {
 /// WebView2's loader, carried inside wallkiln.exe (see build.rs).
 const WEBVIEW2_LOADER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/WebView2Loader.dll"));
 
-/// Load WebView2Loader.dll before its first use: the import of it is
-/// delay-loaded and then finds this copy already in the process.
-fn load_webview2_loader() -> std::result::Result<(), String> {
-    static LOADED: std::sync::OnceLock<std::result::Result<(), String>> = std::sync::OnceLock::new();
+type CreateEnvironment = unsafe extern "system" fn(PCWSTR, PCWSTR, *mut std::ffi::c_void, *mut std::ffi::c_void) -> windows::core::HRESULT;
+type BrowserVersion = unsafe extern "system" fn(PCWSTR, *mut PWSTR) -> windows::core::HRESULT;
+
+/// The two functions of WebView2Loader.dll in use. They are looked up by name:
+/// calling those of webview2-com makes some linkers import the DLL, and then
+/// Windows does not start wallkiln.exe at all without the DLL beside it.
+#[derive(Clone, Copy)]
+struct Loader {
+    create_environment: CreateEnvironment,
+    browser_version: BrowserVersion,
+}
+
+fn webview2_loader() -> std::result::Result<Loader, String> {
+    static LOADED: std::sync::OnceLock<std::result::Result<Loader, String>> = std::sync::OnceLock::new();
     LOADED
         .get_or_init(|| {
-            // The installer puts it beside wallkiln.exe; a lone exe unpacks its own.
+            // The installer puts it beside wallkiln.exe; a lone exe, or one with a broken copy, unpacks its own.
             let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("WebView2Loader.dll"))).filter(|p| p.is_file());
-            let dll = match beside {
-                Some(dll) => dll,
-                None => {
-                    let data = dirs::data_local_dir().ok_or("no data directory")?;
-                    let dir = data.join("wallkiln").join("bin").join(format!("webview2-{}", WEBVIEW2_LOADER.len()));
-                    let dll = dir.join("WebView2Loader.dll");
-                    if !dll.is_file() {
-                        let part = dir.join(format!("WebView2Loader.{}.part", std::process::id()));
-                        std::fs::create_dir_all(&dir)
-                            .and_then(|_| std::fs::write(&part, WEBVIEW2_LOADER))
-                            .and_then(|_| std::fs::rename(&part, &dll))
-                            .map_err(|e| format!("cannot unpack WebView2Loader.dll: {e}"))?;
-                    }
-                    dll
+            if let Some(dll) = beside {
+                match open_loader(&dll) {
+                    Ok(loader) => return Ok(loader),
+                    Err(e) => log::warn!("{e}"),
                 }
-            };
-            let name: Vec<u16> = dll.to_string_lossy().encode_utf16().chain([0]).collect();
-            // SAFETY: a plain library load; the module stays for the process.
-            let module = unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(name.as_ptr()) };
-            if module.is_null() {
-                return Err(format!("cannot load {}", dll.display()));
             }
-            Ok(())
+            open_loader(&unpack_loader(&dirs::data_local_dir().ok_or("no data directory")?.join("wallkiln").join("bin"))?)
         })
         .clone()
 }
 
+/// Write the loader carried in wallkiln.exe under `bin`, once.
+fn unpack_loader(bin: &Path) -> std::result::Result<PathBuf, String> {
+    let dir = bin.join(format!("webview2-{}", WEBVIEW2_LOADER.len()));
+    let dll = dir.join("WebView2Loader.dll");
+    if !dll.is_file() {
+        let part = dir.join(format!("WebView2Loader.{}.part", std::process::id()));
+        std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(&part, WEBVIEW2_LOADER))
+            .and_then(|_| std::fs::rename(&part, &dll))
+            .map_err(|e| format!("cannot unpack WebView2Loader.dll: {e}"))?;
+    }
+    Ok(dll)
+}
+
+fn open_loader(dll: &Path) -> std::result::Result<Loader, String> {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    let name = HSTRING::from(dll);
+    // SAFETY: a plain library load; the module stays for the process. The types
+    // are those of the two functions in WebView2.h.
+    unsafe {
+        let module = LoadLibraryW(name.as_ptr());
+        if module.is_null() {
+            return Err(format!("cannot load {}: {}", dll.display(), std::io::Error::last_os_error()));
+        }
+        let create = GetProcAddress(module, c"CreateCoreWebView2EnvironmentWithOptions".as_ptr().cast());
+        let version = GetProcAddress(module, c"GetAvailableCoreWebView2BrowserVersionString".as_ptr().cast());
+        let (Some(create), Some(version)) = (create, version) else {
+            return Err(format!("{} is not the loader of WebView2", dll.display()));
+        };
+        Ok(Loader {
+            create_environment: std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateEnvironment>(create),
+            browser_version: std::mem::transmute::<unsafe extern "system" fn() -> isize, BrowserVersion>(version),
+        })
+    }
+}
+
 /// Whether the WebView2 runtime is there.
 pub fn available() -> bool {
-    if let Err(e) = load_webview2_loader() {
-        log::warn!("{e}");
-        return false;
-    }
+    let loader = match webview2_loader() {
+        Ok(loader) => loader,
+        Err(e) => {
+            log::warn!("{e}");
+            return false;
+        }
+    };
     let mut version = PWSTR::null();
     // SAFETY: the out pointer is valid for the call.
-    let found = unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version) };
+    let found = unsafe { (loader.browser_version)(PCWSTR::null(), &mut version) };
     found.is_ok() && !CoTaskMemPWSTR::from(version).to_string().is_empty()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The names of the DLLs without which Windows does not start this program.
+    fn imported() -> Vec<String> {
+        // SAFETY: the headers of the running program, which Windows has checked, are only read.
+        unsafe {
+            let base = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) as *const u8;
+            let number = |at: usize| base.add(at).cast::<u32>().read_unaligned() as usize;
+            let header = number(0x3C);
+            // The second data directory of a 64-bit program: entries of 20 bytes, the last one empty.
+            let mut entry = number(header + 24 + 112 + 8);
+            let mut names = Vec::new();
+            while number(entry + 12) != 0 {
+                names.push(std::ffi::CStr::from_ptr(base.add(number(entry + 12)).cast()).to_string_lossy().to_lowercase());
+                entry += 20;
+            }
+            names
+        }
+    }
+
+    #[test]
+    fn the_program_starts_without_the_webview2_loader() {
+        let names = imported();
+        assert!(names.contains(&"kernel32.dll".to_owned()), "{names:?}");
+        assert!(!names.contains(&"webview2loader.dll".to_owned()), "{names:?}");
+    }
+
+    #[test]
+    fn the_loader_inside_the_program_works() {
+        let bin = std::env::temp_dir().join(format!("wallkiln-loader-{}", std::process::id()));
+        let dll = unpack_loader(&bin).unwrap();
+        assert_eq!(std::fs::read(&dll).unwrap(), WEBVIEW2_LOADER);
+        assert!(open_loader(&dll).is_ok());
+        // Loaded, it cannot be removed; what is left is in the folder for temporary files.
+        let _ = std::fs::remove_dir_all(&bin);
+    }
 
     #[test]
     fn url_paths_are_escaped() {

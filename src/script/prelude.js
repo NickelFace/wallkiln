@@ -859,6 +859,12 @@
         get name() { return this._object.name || ""; }
         get size() { return this._size.copy(); }
         get parallaxDepth() { const n = numbers(plain(this._object.parallaxDepth)); return new Vec2(n[0] || 0, n[1] || 0); }
+        set parallaxDepth(v) {
+            const to = typeof v === "number" ? [v, v] : typeof v === "string" ? numbers(v) : [v?.x, v?.y], now = this.parallaxDepth;
+            if (to.length < 2 || !to.slice(0, 2).every(Number.isFinite) || (to[0] === now.x && to[1] === now.y)) return;
+            this._object.parallaxDepth = `${to[0]} ${to[1]}`;
+            emit("layer", this.id, "parallaxDepth", to.slice(0, 2));
+        }
         getParent() { return this._parent === null ? undefined : byId.get(this._parent); }
         getChildren() { return layers.filter((l) => l._parent === this.id); }
         // `setParent(layer, stay)` or `setParent(layer, attachment, stay)`.
@@ -1556,10 +1562,11 @@
             if (what instanceof IModelData) {
                 object = written({ model: what });
             } else if (typeof what === "string" || (what && what.file)) {
-                const file = what.file || what;
+                const file = fileOf(what.file || what);
                 object[file.startsWith("particles/") ? "particle" : file.startsWith("sounds/") ? "sound" : "image"] = file;
             } else {
                 object = written(what || {});
+                for (const k of ["image", "particle", "sound"]) if (typeof object[k] === "string") object[k] = fileOf(object[k]);
             }
             object.id = nextId++;
             const size = host.sizes[object.image];
@@ -1803,7 +1810,7 @@
         AUDIO_RESOLUTION_64: 64,
         get canvasSize() { return new Vec2(host.canvas); },
         get screenResolution() { return new Vec2(host.canvas); },
-        registerAsset: (file) => ({ file: String(file) }),
+        registerAsset: (file) => ({ file: fileOf(file) }),
         registerAudioBuffers(n) {
             const count = [16, 32, 64].includes(n) ? n : 64;
             const b = { left: Array(count).fill(0), right: Array(count).fill(0), average: Array(count).fill(0) };
@@ -1858,6 +1865,13 @@
     let scripts = [];
     let current; // the script that runs now
     let updating = false;
+    // A script taken from the Workshop names files as its author has them. In a scene that
+    // uses it they lie apart: `models/workshop/2115341179/bar.json`.
+    function fileOf(name) {
+        const file = String(name), cut = file.indexOf("/") + 1;
+        const apart = current && current.workshop ? `${file.slice(0, cut)}workshop/${current.workshop}/${file.slice(cut)}` : file;
+        return (host.borrowed || []).includes(apart) ? apart : file;
+    }
 
     // Scripts declare their settings; the scene carries the chosen values.
     function propertiesBuilder(given) {
@@ -1913,6 +1927,7 @@
     function attach(layer, value, where, object, read, write) {
         if (!value || typeof value !== "object" || typeof value.script !== "string") return;
         const script = { layer, where: `${layer ? layer.name || layer.id : "the scene"}: ${where}`, read, write };
+        script.workshop = (/__workshopId\s*=\s*['"](\d+)['"]/.exec(value.script) || [])[1];
         const before = current;
         current = script;
         try {

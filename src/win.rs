@@ -1496,6 +1496,11 @@ impl Slot {
         }
     }
 
+    /// Whether it, or what it takes the place of, is a page.
+    fn has_page(&self) -> bool {
+        matches!(self.view, View::Web(_)) || self.before.as_ref().is_some_and(|b| b.has_page())
+    }
+
     /// `false` when the view has died.
     fn tick(&mut self, now: Instant) -> bool {
         self.come_forward();
@@ -1738,6 +1743,21 @@ impl Host {
         }
         self.slots.resize_with(monitors.len().max(self.slots.len()), || None);
         self.slots.truncate(monitors.len());
+        // Before another page comes: the pages of all screens share the browser.
+        if crate::win_web::spoiled() {
+            let comes = |(i, slot): (usize, &Option<Slot>)| match shown.get(i as u32).filter(|s| s.there()) {
+                Some(show @ Show::Page { .. }) => slot.as_ref().is_none_or(|s| !s.show.same_view(show)),
+                _ => false,
+            };
+            if self.slots.iter().enumerate().any(comes) {
+                for slot in &mut self.slots {
+                    if slot.as_ref().is_some_and(Slot::has_page) {
+                        *slot = None;
+                    }
+                }
+                crate::win_web::renew();
+            }
+        }
         for (i, rect) in monitors.iter().enumerate() {
             // Stopped: what played ends and gives its memory back; Windows shows the desktop's own picture.
             if states.get(i).is_some_and(|(a, _)| *a == Action::Stop) {

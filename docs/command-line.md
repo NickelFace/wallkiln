@@ -206,7 +206,7 @@ The names of settings can come in several languages: `general.localization` of `
 | `cpuFrequency` | what the cores run at on average, in MHz |
 | `cpuTemperature` | °C, on Linux only |
 | `memory` | `{ used, total }` in bytes |
-| `gpu`, `gpuMemory`, `gpuTemperature` | per cent, `{ used, total }` in bytes, °C |
+| `gpu`, `gpuMemory`, `gpuTemperature` | per cent, `{ used, total }` in bytes, °C; a card in the processor: of the memory it borrows |
 | `network` | `{ received, sent }`, bytes in a second |
 | `disk` | `{ read, written }`, bytes in a second, all drives together |
 | `storage` | `{ used, total }` in bytes, of the drive with the user's folder |

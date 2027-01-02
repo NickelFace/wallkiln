@@ -203,7 +203,7 @@ window.wallpaperPropertyListener = {
 | `cpuFrequency` | средняя частота ядер, в МГц |
 | `cpuTemperature` | °C, только на Linux |
 | `memory` | `{ used, total }` в байтах |
-| `gpu`, `gpuMemory`, `gpuTemperature` | проценты, `{ used, total }` в байтах, °C |
+| `gpu`, `gpuMemory`, `gpuTemperature` | проценты, `{ used, total }` в байтах, °C; у карты в процессоре — та память, которую она занимает у компьютера |
 | `network` | `{ received, sent }`, байт в секунду |
 | `disk` | `{ read, written }`, байт в секунду, все диски вместе |
 | `storage` | `{ used, total }` в байтах, диск с папкой пользователя |
