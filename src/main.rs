@@ -134,6 +134,10 @@ enum Command {
         /// One wallpaper over all screens together instead of a copy on each.
         #[arg(long, conflicts_with = "screen")]
         span: bool,
+        /// Only for one virtual desktop of Plasma, counted from 1; the screen must show a WallKiln wallpaper already
+        #[cfg(target_os = "linux")]
+        #[arg(long, conflicts_with_all = ["span", "part"], value_parser = clap::value_parser!(u32).range(1..))]
+        desktop: Option<u32>,
         /// Let a web wallpaper (Windows) use the internet from now on
         #[arg(long)]
         allow_internet: bool,
@@ -432,6 +436,10 @@ enum Command {
         /// Only on this screen, counted from 0
         #[arg(long)]
         screen: Option<u32>,
+        /// Only take the wallpaper of its own off this virtual desktop, counted from 1
+        #[cfg(target_os = "linux")]
+        #[arg(long)]
+        desktop: Option<u32>,
     },
 
     /// The plugin of Plasma says which windows are in front, maximized or full screen, for the rules for programs.
@@ -478,10 +486,25 @@ fn main() -> Result<()> {
     let cli = if double_clicked { Cli::parse_from(["wallkiln", "gui"]) } else { Cli::parse() };
 
     match cli.command {
-        Command::Run { path, screen, part, span, allow_internet } => {
+        Command::Run {
+            path,
+            screen,
+            part,
+            span,
+            #[cfg(target_os = "linux")]
+            desktop,
+            allow_internet,
+        } => {
             // Applied by hand: no playlist has its own values for it any more.
             if std::env::var_os(playlist::FROM_PLAYLIST).is_none() {
                 we::set_playlist_values(&path, None);
+            } else {
+                #[cfg(target_os = "linux")]
+                plasma::keep_desktops();
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(n) = desktop {
+                plasma::set_target_desktop(n)?;
             }
             std::env::remove_var(playlist::FROM_PLAYLIST);
             plasma::set_chosen(&path);
@@ -757,7 +780,15 @@ fn main() -> Result<()> {
         Command::Property { action } => control::property(action)?,
         Command::Current { json } => control::current(json)?,
         Command::Profile { name } => gui::profile(name.as_deref())?,
-        Command::Stop { screen } => control::stop(screen)?,
+        #[cfg(target_os = "linux")]
+        Command::Stop { screen, desktop: Some(n) } => {
+            if plasma::clear_desktop(n, screen)? {
+                println!("virtual desktop {n} shows the wallpaper of the screen again");
+            } else {
+                println!("virtual desktop {n} has no wallpaper of its own");
+            }
+        }
+        Command::Stop { screen, .. } => control::stop(screen)?,
 
         #[cfg(target_os = "linux")]
         Command::WindowsSeen { at, windows } => programs::windows_seen(&at, &windows)?,

@@ -1216,5 +1216,8 @@
   "Accent colour from the wallpaper:": "Цвет системы по обоям:",
   "The accent colour of Plasma follows the wallpaper of the first display. Turned off, the colour from before comes back. Works while the tray icon runs": "Акцентный цвет Plasma берётся по обоям первого экрана. При выключении возвращается прежний цвет. Работает, пока запущен значок в трее",
   "Lock screen shows the wallpaper:": "Обои на экране блокировки:",
-  "A still picture of the wallpaper of the first display. Turned off, the picture from before comes back. Works while the tray icon runs": "Неподвижный кадр обоев первого экрана. При выключении возвращается прежняя картинка. Работает, пока запущен значок в трее"
+  "A still picture of the wallpaper of the first display. Turned off, the picture from before comes back. Works while the tray icon runs": "Неподвижный кадр обоев первого экрана. При выключении возвращается прежняя картинка. Работает, пока запущен значок в трее",
+  "Virtual desktops": "Виртуальные рабочие столы",
+  "Show on {name} only": "Показать только на {name}",
+  "{name}: as the screen again": "{name}: снова как на экране"
 }

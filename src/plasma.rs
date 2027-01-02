@@ -170,6 +170,97 @@ pub fn set_target_screen(screen: u32) {
     let _ = SCREEN.set(screen);
 }
 
+/// The keys a virtual desktop has its own values of, as `Part.qml` reads them, and those the window reads.
+const PER_DESKTOP: [&str; 14] = [
+    "VideoUrl",
+    "WebUrl",
+    "WebStamp",
+    "LiveScene",
+    "Overlay",
+    "Sound",
+    "Rules",
+    "Game",
+    "LiveOff",
+    "Image",
+    "WebProperties",
+    "Look",
+    "Chosen",
+    "LiveProgram",
+];
+
+/// The id of the virtual desktop whose wallpaper to change; unset: the wallpaper of the screen.
+static DESKTOP: OnceLock<String> = OnceLock::new();
+/// A playlist changes the wallpaper: virtual desktops with one of their own keep it.
+static KEEP_DESKTOPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn keep_desktops() {
+    KEEP_DESKTOPS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The virtual desktops of KWin in their order: id and name.
+pub fn virtual_desktops() -> Result<Vec<(String, String)>> {
+    let bus = zbus::blocking::Connection::session().context("no session bus")?;
+    let reply = bus
+        .call_method(
+            Some("org.kde.KWin"),
+            "/VirtualDesktopManager",
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &("org.kde.KWin.VirtualDesktopManager", "desktops"),
+        )
+        .context("KWin does not say which virtual desktops there are")?;
+    let value: zbus::zvariant::OwnedValue = reply.body().deserialize()?;
+    let mut all: Vec<(u32, String, String)> = value.try_into()?;
+    all.sort_by_key(|(at, ..)| *at);
+    Ok(all.into_iter().map(|(_, id, name)| (id, name)).collect())
+}
+
+/// The id of the virtual desktop with the number `n`, counted from 1.
+fn desktop_id(n: u32) -> Result<String> {
+    let all = virtual_desktops()?;
+    let found = (n as usize).checked_sub(1).and_then(|i| all.get(i));
+    Ok(found.with_context(|| format!("there is no virtual desktop {n}: there are {}", all.len()))?.0.clone())
+}
+
+pub fn set_target_desktop(n: u32) -> Result<()> {
+    let _ = DESKTOP.set(desktop_id(n)?);
+    Ok(())
+}
+
+/// Give one virtual desktop the wallpaper in `values`; the others, and the screen's own, stay.
+fn desktop_script(target: Option<u32>, desktop: &str, values: &[(&str, &str)]) -> Result<String> {
+    let wanted = target.map_or("d.screen >= 0".to_owned(), |at| format!("d.screen == {}", place::screen(at)));
+    let value = |key: &str| values.iter().find(|(k, _)| *k == key).map_or("", |(_, v)| v);
+    let entry: serde_json::Map<String, serde_json::Value> = PER_DESKTOP.iter().map(|k| ((*k).to_owned(), value(k).into())).collect();
+    let program = match value("LiveProgram") {
+        "" => String::new(),
+        p => format!(" d.writeConfig('LiveProgram', {});", serde_json::to_string(p)?),
+    };
+    Ok(format!(
+        "for (const d of desktops()) {{ if (!({wanted})) continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           if (d.wallpaperPlugin != '{PLUGIN}' || partsOf(d).length > 1 || d.readConfig('Span') == '1') {{ print('not here'); continue; }} \
+           let all = {{}}; try {{ all = JSON.parse(String(d.readConfig('Desktops')) || '{{}}'); }} catch (e) {{}} \
+           all[{id}] = {entry}; d.writeConfig('Desktops', JSON.stringify(all));{program} }}",
+        id = serde_json::to_string(desktop)?,
+        entry = serde_json::Value::Object(entry),
+    ))
+}
+
+/// Take the wallpaper of its own off the virtual desktop with the number `n`, on every screen or one.
+pub fn clear_desktop(n: u32, screen: Option<u32>) -> Result<bool> {
+    let id = serde_json::to_string(&desktop_id(n)?)?;
+    let wanted = screen.map_or("d.screen >= 0".to_owned(), |at| format!("d.screen == {}", place::screen(at)));
+    let said = evaluate(&format!(
+        "for (const d of desktops()) {{ if (!({wanted}) || d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           let all = {{}}; try {{ all = JSON.parse(String(d.readConfig('Desktops')) || '{{}}'); }} catch (e) {{}} \
+           if (!({id} in all)) continue; delete all[{id}]; \
+           d.writeConfig('Desktops', Object.keys(all).length ? JSON.stringify(all) : ''); print('taken'); }}"
+    ))?;
+    Ok(said.contains("taken"))
+}
+
 /// The wallpaper the user chose, whatever is made of it to show it.
 static CHOSEN: OnceLock<PathBuf> = OnceLock::new();
 
@@ -465,7 +556,10 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
 pub fn apply_image(image: &Path) -> Result<()> {
     let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
     let on_a_part = SCREEN.get().is_some_and(|at| place::part(*at).is_some());
-    if spans() || on_a_part || !config.transition.is_empty() || !config.flipped_screens.is_empty() || !chosen_look().is_empty() {
+    // Wallpapers of virtual desktops are ours too, and a playlist leaves them.
+    let desktops = DESKTOP.get().is_some() || KEEP_DESKTOPS.load(std::sync::atomic::Ordering::Relaxed);
+    if spans() || on_a_part || desktops || !config.transition.is_empty() || !config.flipped_screens.is_empty() || !chosen_look().is_empty()
+    {
         // Plasma's own plugin knows only its monitor, no parts, neither transitions nor mirrors, and none of the
         // choices of how a picture is shown.
         install()?;
@@ -1203,7 +1297,23 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
         ("Image", ""),
     ];
     let shared = &shared[..shared.len() - picture as usize];
-    let script = show_script(target, &[shared, values].concat(), &config.flipped_screens)?;
+    let mut all = [shared, values].concat();
+    if let Some(desktop) = DESKTOP.get() {
+        // Its own first: the values given come before the shared ones of the same key.
+        all = [values, shared].concat();
+        let done = evaluate(&desktop_script(target, desktop, &all)?)?;
+        anyhow::ensure!(
+            !done.contains("not here"),
+            "a virtual desktop gets a wallpaper of its own where the screen already shows one of WallKiln, neither \
+             divided nor spanned over all screens"
+        );
+        return Ok(());
+    }
+    // A wallpaper for the screen is for every virtual desktop.
+    if !KEEP_DESKTOPS.load(std::sync::atomic::Ordering::Relaxed) {
+        all.push(("Desktops", ""));
+    }
+    let script = show_script(target, &all, &config.flipped_screens)?;
     let done = evaluate(&script)?;
     anyhow::ensure!(!done.contains("no such part"), "that screen is not divided into so many parts");
     Ok(())
@@ -1366,7 +1476,8 @@ pub fn shown_anywhere() -> Option<Vec<String>> {
     }
     let script = "print(JSON.stringify([].concat(...desktops().map(d => { const all = partsOf(d); \
         d.currentConfigGroup = ['Wallpaper', d.wallpaperPlugin, 'General']; \
-        return all.map(([end]) => ['WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k + end)))); }))))";
+        const parts = all.map(([end]) => ['WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k + end)))); \
+        parts[0].push(String(d.readConfig('Desktops'))); return parts; }))))";
     let all: Vec<Vec<String>> = serde_json::from_str(evaluate(script).ok()?.trim()).ok()?;
     let all: Vec<String> = all.iter().map(|d| d.iter().map(|w| crate::editor::decode(w)).collect::<Vec<_>>().join("\n")).collect();
     (!all.is_empty()).then_some(all)
@@ -1443,6 +1554,17 @@ mod tests {
         assert!(s.starts_with("function screenOf(d)"));
         assert!(s.contains("screenOf(d) != 1") && s.contains("desktopForScreen(i)"));
         assert_eq!(with_screen_lookup("print(1)"), "print(1)");
+    }
+
+    #[test]
+    fn a_virtual_desktop_gets_all_of_a_wallpaper() {
+        let values = [("VideoUrl", "file:///a.mp4"), ("WebUrl", ""), ("Chosen", "/a"), ("Transition", "fade")];
+        let s = desktop_script(Some(1), "id'1", &values).unwrap();
+        assert!(s.contains("d.screen == 1") && s.contains(r#"all["id'1"] = {"#), "{s}");
+        // Every key of its own is there, also the empty ones; what all share is not.
+        assert!(PER_DESKTOP.iter().all(|k| s.contains(&format!("\"{k}\":"))), "{s}");
+        assert!(s.contains(r#""VideoUrl":"file:///a.mp4""#) && s.contains(r#""Chosen":"/a""#) && !s.contains("fade"), "{s}");
+        assert!(!s.contains("writeConfig('LiveProgram'"));
     }
 
     #[test]

@@ -1216,5 +1216,8 @@
   "Accent colour from the wallpaper:": "Колір акценту за шпалерами:",
   "The accent colour of Plasma follows the wallpaper of the first display. Turned off, the colour from before comes back. Works while the tray icon runs": "Колір акценту Plasma відповідає шпалерам першого екрана. Після вимкнення повертається попередній колір. Працює, поки є значок у лотку",
   "Lock screen shows the wallpaper:": "Шпалери на екрані блокування:",
-  "A still picture of the wallpaper of the first display. Turned off, the picture from before comes back. Works while the tray icon runs": "Нерухомий кадр шпалер першого екрана. Після вимкнення повертається попередня картинка. Працює, поки є значок у лотку"
+  "A still picture of the wallpaper of the first display. Turned off, the picture from before comes back. Works while the tray icon runs": "Нерухомий кадр шпалер першого екрана. Після вимкнення повертається попередня картинка. Працює, поки є значок у лотку",
+  "Virtual desktops": "Віртуальні стільниці",
+  "Show on {name} only": "Показати лише на {name}",
+  "{name}: as the screen again": "{name}: знову як на екрані"
 }

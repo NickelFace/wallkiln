@@ -27,6 +27,7 @@
 | `wallkiln export <folder> [out.zip]` | Packs a wallpaper. `--as-video` for a scene as its video |
 | `wallkiln editor [folder]` | Opens the editor |
 | `wallkiln saver` | Shows the [screensaver](guide.md#settings-of-wallkiln) at once |
+| `wallkiln run <folder> --desktop <n>` | Plasma: [only for one virtual desktop](guide.md#a-wallpaper-for-each-virtual-desktop), counted from 1. `wallkiln stop --desktop <n>` takes it off |
 | `wallkiln window <folder or video>` | Shows a wallpaper [in a window of its own](guide.md#in-a-window), for recording it. `--size 1920x1080` |
 | `wallkiln play` | Opens the wallpaper of a screen as a game. `--at x,y` picks the screen |
 | `wallkiln check <folder>` | Says which parts of a wallpaper are supported |

@@ -965,6 +965,8 @@ impl WallkilnApp {
             Picked::Apply => self.apply_wallpaper(&path),
             Picked::Edit => self.open_editor(ctx, Some(&path)),
             Picked::Window => self.play_in_window(&path),
+            Picked::Desktop(n) => self.for_desktop(n, Some(&path)),
+            Picked::NoDesktop(n) => self.for_desktop(n, None),
             Picked::Rename => self.renaming = Some((path, entry.title.clone())),
             Picked::Playlist | Picked::NightPlaylist => match crate::playlist::toggle(&path, picked == Picked::NightPlaylist) {
                 Ok(true) => {
@@ -1004,6 +1006,25 @@ impl WallkilnApp {
             Ok(mut child) => {
                 std::thread::spawn(move || child.wait());
                 self.status_msg = t!("Opening a window…").into();
+            }
+            Err(e) => self.status_msg = tf!("Failed to start: {e}", e = e),
+        }
+    }
+
+    /// `wallkiln run --desktop` with a wallpaper, or `wallkiln stop --desktop` without one.
+    fn for_desktop(&mut self, number: u32, path: Option<&Path>) {
+        let mut command = std::process::Command::new(crate::desktop::executable());
+        match path {
+            Some(path) => command.arg("run").arg(path),
+            None => command.arg("stop"),
+        };
+        command.arg("--desktop").arg(number.to_string());
+        match progress::Progress::spawn(&mut command) {
+            Ok((child, progress)) => {
+                self.stop_rendering();
+                self.daemon_process = Some(child);
+                self.applying = progress;
+                self.status_msg = t!("Applying…").into();
             }
             Err(e) => self.status_msg = tf!("Failed to start: {e}", e = e),
         }
@@ -3153,6 +3174,9 @@ enum Picked {
     Edit,
     /// In a window of its own, for recording it.
     Window,
+    /// Only for a virtual desktop, by its number from 1; or its own wallpaper taken off it.
+    Desktop(u32),
+    NoDesktop(u32),
     Rename,
     /// Into the playlist, or out of it.
     Playlist,
@@ -3187,6 +3211,7 @@ fn entry_menu(
             (true, true) => t!("Remove from day playlist"),
         };
         let nightly = if lists[1] { t!("Remove from night playlist") } else { t!("Add to night playlist") };
+        let desktops = virtual_desktops_now(ui);
         let lines = [
             (Picked::Apply, t!("Apply"), true),
             (Picked::Edit, t!("Edit"), editable),
@@ -3201,6 +3226,23 @@ fn entry_menu(
                 picked = Some(line);
                 ui.close_menu();
             }
+        }
+        if desktops.len() > 1 {
+            ui.menu_button(t!("Virtual desktops"), |ui| {
+                for (n, name) in (1..).zip(desktops.iter()) {
+                    if ui.button(tf!("Show on {name} only", name = name)).clicked() {
+                        picked = Some(Picked::Desktop(n));
+                        ui.close_menu();
+                    }
+                }
+                ui.separator();
+                for (n, name) in (1..).zip(desktops.iter()) {
+                    if ui.button(tf!("{name}: as the screen again", name = name)).clicked() {
+                        picked = Some(Picked::NoDesktop(n));
+                        ui.close_menu();
+                    }
+                }
+            });
         }
         if !named.is_empty() {
             ui.menu_button(t!("Playlists"), |ui| {
@@ -3221,6 +3263,22 @@ fn entry_menu(
         }
     });
     picked
+}
+
+/// The names of the virtual desktops of Plasma, asked for when a menu opens and then every few seconds.
+fn virtual_desktops_now(ui: &egui::Ui) -> std::sync::Arc<Vec<String>> {
+    type Known = (f64, std::sync::Arc<Vec<String>>);
+    let (id, now) = (egui::Id::new("virtual_desktops"), ui.input(|i| i.time));
+    if let Some((_, known)) = ui.data(|d| d.get_temp::<Known>(id)).filter(|k| now - k.0 < 3.0) {
+        return known;
+    }
+    #[cfg(target_os = "linux")]
+    let names = crate::plasma::virtual_desktops().map_or_else(|_| Vec::new(), |all| all.into_iter().map(|(_, name)| name).collect());
+    #[cfg(not(target_os = "linux"))]
+    let names = Vec::new();
+    let names = std::sync::Arc::new(names);
+    ui.data_mut(|d| d.insert_temp(id, (now, names.clone())));
+    names
 }
 
 /// Of a wallpaper made in the editor; a name, so the same in every language.

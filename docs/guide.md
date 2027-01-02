@@ -109,6 +109,16 @@ off puts back what was there before, unless you have chosen something else in Sy
 settings file they are `accent_from_wallpaper` and `lock_screen_from_wallpaper`. Windows has no such switches: it can take its accent
 colour from the background by itself.
 
+## A wallpaper for each virtual desktop
+
+On Plasma a virtual desktop can have a wallpaper of its own. Apply a wallpaper to the screen first; it is what every desktop without one of
+its own shows. Then right click another wallpaper, **Virtual desktops**, **Show on Desktop 2 only**, or
+`wallkiln run <folder> --desktop 2` (with `--screen` for one screen). `wallkiln stop --desktop 2` takes it off again. The plugin of
+Plasma switches when the desktop does, with the transition chosen in Settings; a scene or a web page starts anew each time, so a video is
+the lightest. Applying a wallpaper to the screen ends the ones of the desktops; a playlist changes only the screen's and leaves them. Not on
+a divided screen, nor under one wallpaper over all screens. A change of a wallpaper's settings reaches a desktop's own copy when you apply
+it there again.
+
 ## Several monitors
 
 With two monitors or more WallKiln opens with a map of them, **Your displays**. Each has its own buttons: change the wallpaper, turn

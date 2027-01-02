@@ -1216,5 +1216,8 @@
   "Accent colour from the wallpaper:": "Colore di risalto dallo sfondo:",
   "The accent colour of Plasma follows the wallpaper of the first display. Turned off, the colour from before comes back. Works while the tray icon runs": "Il colore di risalto di Plasma segue lo sfondo del primo schermo. Disattivandolo torna il colore di prima. Funziona finché c'è l'icona nel vassoio",
   "Lock screen shows the wallpaper:": "La schermata di blocco mostra lo sfondo:",
-  "A still picture of the wallpaper of the first display. Turned off, the picture from before comes back. Works while the tray icon runs": "Un'immagine fissa dello sfondo del primo schermo. Disattivandolo torna l'immagine di prima. Funziona finché c'è l'icona nel vassoio"
+  "A still picture of the wallpaper of the first display. Turned off, the picture from before comes back. Works while the tray icon runs": "Un'immagine fissa dello sfondo del primo schermo. Disattivandolo torna l'immagine di prima. Funziona finché c'è l'icona nel vassoio",
+  "Virtual desktops": "Desktop virtuali",
+  "Show on {name} only": "Mostra solo su {name}",
+  "{name}: as the screen again": "{name}: di nuovo come lo schermo"
 }
