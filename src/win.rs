@@ -2188,7 +2188,7 @@ pub fn run_host() -> Result<()> {
         load_fed: Instant::now(),
     };
     let mut paused_by_user = false;
-    let (mut on_battery, mut told_of_battery) = (false, false);
+    let mut on_battery = false;
     let mut next = Instant::now();
     'run: while !QUIT.load(Ordering::Relaxed) {
         // SAFETY: the usual message loop of this thread.

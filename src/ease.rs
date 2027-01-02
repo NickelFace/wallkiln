@@ -346,13 +346,13 @@ mod system {
     use super::{Load, Power};
 
     pub struct Meter {
-        load: crate::win_system::Load,
+        load: crate::system::Load,
         own: Option<(std::time::Instant, u64)>,
     }
 
     impl Meter {
         pub fn new() -> Self {
-            Meter { load: crate::win_system::Load::start(), own: None }
+            Meter { load: crate::system::Load::start(), own: None }
         }
 
         pub fn look(&mut self) -> Option<Load> {
