@@ -86,8 +86,10 @@ impl Steps {
             let enough = if wanted == STILL && self.level == 2 { 5 } else { 2 };
             if self.more >= enough {
                 self.more = 0;
-                // Busy again as soon as the wallpapers were: they are what the computer cannot bear.
-                if self.since <= 15 {
+                // The card is busy again as soon as the wallpapers were: they are what it cannot bear. The processors
+                // are counted without them, so there it is other work.
+                let own = Load { others: 0, ..load }.asks_for() > self.level;
+                if own && self.since <= 15 {
                     self.patience = (self.patience * 3).min(150);
                 }
                 self.level = wanted.min(self.level.max(1) + 1);
@@ -417,6 +419,16 @@ mod tests {
             level = now;
         }
         assert!(changes <= 12, "{changes} changes");
+    }
+
+    #[test]
+    fn other_work_that_comes_and_goes_does_not_keep_them_slow() {
+        let mut steps = Steps::default();
+        for _ in 0..20 {
+            run(&mut steps, 100, 0, 12);
+            run(&mut steps, 10, 0, 4);
+        }
+        assert_eq!(run(&mut steps, 10, 0, 9), 0);
     }
 
     #[test]
