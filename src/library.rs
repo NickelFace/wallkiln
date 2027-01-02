@@ -403,9 +403,9 @@ impl Slot {
         let _ = std::fs::remove_dir_all(&old);
         let replacing = self.folder.exists();
         if replacing {
-            std::fs::rename(&self.folder, &old)?;
+            patiently(|| std::fs::rename(&self.folder, &old))?;
         }
-        if let Err(e) = std::fs::rename(&self.part, &self.folder) {
+        if let Err(e) = patiently(|| std::fs::rename(&self.part, &self.folder)) {
             if replacing {
                 let _ = std::fs::rename(&old, &self.folder);
             }
@@ -420,6 +420,20 @@ impl Drop for Slot {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.part);
     }
+}
+
+/// Windows denies access to a folder for a moment while another program looks into it or its removal is not
+/// through yet: try again for about a second.
+fn patiently(act: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    for _ in 0..40 {
+        match act() {
+            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            done => return done,
+        }
+    }
+    act()
 }
 
 /// The library folder for `source`: the one it was imported into before, or a
@@ -449,7 +463,7 @@ fn slot(root: &Path, name: &str, source: &Path) -> Result<Slot> {
         if !folder.exists() {
             std::fs::create_dir_all(root)?;
             // Another WallKiln may want the same name at this moment: only one of them makes the folder.
-            match std::fs::create_dir(&part) {
+            match patiently(|| std::fs::create_dir(&part)) {
                 // It may have finished between the two looks.
                 Ok(()) if folder.exists() => drop(std::fs::remove_dir(&part)),
                 Ok(()) => return Ok(Slot { folder, part }),
