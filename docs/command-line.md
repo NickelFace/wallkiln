@@ -25,7 +25,7 @@
 | `wallkiln add <file or folder>` | Imports into the library. A wallpaper folder is copied there; added again, the copy is replaced |
 | `wallkiln import-wallpaper-engine` | Copies what the library does not have yet |
 | `wallkiln export <folder> [out.zip]` | Packs a wallpaper. `--as-video` for a scene as its video |
-| `wallkiln editor [folder]` | Opens the editor |
+| `wallkiln editor [folder]` | Opens the editor; `--alive` brings a picture of the library to life |
 | `wallkiln saver` | Shows the [screensaver](guide.md#settings-of-wallkiln) at once |
 | `wallkiln play` | Opens the wallpaper of a screen as a game. `--at x,y` picks the screen |
 | `wallkiln check <folder>` | Says which parts of a wallpaper are supported |

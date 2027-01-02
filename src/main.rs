@@ -259,6 +259,9 @@ enum Command {
         /// Open no window, print the address of the editor
         #[arg(long, hide = true)]
         print_url: bool,
+        /// Bring a picture to life: rain on glass, moving clouds or water, depth
+        #[arg(long, requires = "path")]
+        alive: bool,
     },
 
     /// Serve an AI assistant over MCP, through standard input and output (the
@@ -610,7 +613,7 @@ fn main() -> Result<()> {
             }
         }
 
-        Command::Editor { path, print_url } => editor::run(path.as_deref(), print_url)?,
+        Command::Editor { path, print_url, alive } => editor::run(path.as_deref(), print_url, alive)?,
 
         Command::Mcp => mcp::run()?,
 
