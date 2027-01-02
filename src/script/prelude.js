@@ -2067,6 +2067,8 @@
     // A place as it would be seen without parallax, which moves layers with the mouse and away from the middle.
     function unmoved(layer, p) {
         if (!host.flat || !settings.cameraparallax) return p;
+        // What hangs on something else moves with the topmost of its parents.
+        for (let up = layer.getParent(), left = 32; up && left; up = up.getParent(), left--) layer = up;
         const depth = layer.parallaxDepth, amount = +settings.cameraparallaxamount || 0, by = (+settings.cameraparallaxmouseinfluence || 0) * amount;
         if (!amount || (!depth.x && !depth.y)) return p;
         const at = layer.getTransformMatrix().translation(), [w, h] = host.canvas.map((n) => n / 2), [eye] = seen || [[0, 0]];
