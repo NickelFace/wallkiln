@@ -643,6 +643,12 @@ pub fn has_new_calls(root: &Value) -> bool {
     })
 }
 
+/// Whether scripts may say how deep a layer lies, or use files that came with them from the Workshop, which failed
+/// before `NEARNESS_VERSION` of the videos.
+pub fn has_calls_of_40(root: &Value) -> bool {
+    asks(root, &["parallaxDepth"]) || asks(root, &["__workshopId"]) && asks(root, &["createLayer(", "registerAsset("])
+}
+
 /// Whether an object of a scene is a camera.
 pub fn is_camera(object: &Value) -> bool {
     !object["camera"].is_null()
@@ -1090,6 +1096,22 @@ mod tests {
         assert!(missing(script).is_empty() && runs_gifs(&h["objects"]));
     }
 
+    /// The sound bars of 2412448157 are layers that do not move with the mouse.
+    #[test]
+    fn scripts_set_how_deep_a_layer_lies() {
+        let script =
+            "export function init() { thisLayer.parallaxDepth = new Vec2(0.5, 0.25); thisLayer.parallaxDepth = new Vec2(0.5, 0.25);
+                thisLayer.parallaxDepth = 'deep'; thisLayer.parallaxDepth = undefined; }
+            export function update() { thisLayer.text = String(thisLayer.parallaxDepth); thisLayer.parallaxDepth = 0; }";
+        let object = json!({"id": 1, "parallaxDepth": "1 1", "text": {"script": script, "value": ""}});
+        let (s, first) = Scripts::start(&host(json!([object]))).unwrap();
+        assert_eq!(first, [Change::Layer(1, "parallaxDepth".into(), json!([0.5, 0.25]))]);
+        let out = s.frame(&at(0.0));
+        assert!(out.contains(&Change::Layer(1, "text".into(), json!("0.5 0.25"))), "{out:?}");
+        assert!(out.contains(&Change::Layer(1, "parallaxDepth".into(), json!([0, 0]))), "{out:?}");
+        assert!(has_calls_of_40(&json!({"objects": [object]})) && !has_calls_of_40(&json!({"objects": [{"parallaxDepth": "1 1"}]})));
+    }
+
     #[test]
     fn scripts_play_the_video_of_a_layer() {
         let script = "const f = thisScene.getLayer('film').getVideoTexture(); let ends = 0;
@@ -1397,6 +1419,28 @@ mod tests {
             ]
         );
         assert_eq!(s.frame(&at(0.0)), vec![Change::Destroy(8)]);
+    }
+
+    #[test]
+    fn scripts_from_the_workshop_find_their_own_files() {
+        let script = "export let __workshopId = '2115'; export function init() { thisScene.createLayer('models/bar.json');
+            thisScene.createLayer(engine.registerAsset('models/bar.json')); thisScene.createLayer({image: 'models/bar.json'});
+            thisScene.createLayer('models/coin.json'); }";
+        let made = |script: &str| {
+            let object = json!([{"id": 7, "visible": {"script": script, "value": true}}]);
+            let mut h = host(object.clone());
+            h["borrowed"] = json!(["models/workshop/2115/bar.json"]);
+            let images = Scripts::start(&h).unwrap().1.into_iter().filter_map(|c| match c {
+                Change::Create(o) => o["image"].as_str().map(str::to_owned),
+                _ => None,
+            });
+            (images.collect::<Vec<_>>(), has_calls_of_40(&json!({"objects": object})))
+        };
+        let own = "models/workshop/2115/bar.json";
+        assert_eq!(made(script), ([own, own, own, "models/coin.json"].map(String::from).to_vec(), true));
+        // Another author's script does not get it.
+        let (images, new) = made(&script.replace("export let __workshopId = '2115';", ""));
+        assert!(images[..3].iter().all(|i| i == "models/bar.json") && !new, "{images:?}");
     }
 
     #[test]
