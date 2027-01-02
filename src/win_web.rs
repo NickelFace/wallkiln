@@ -13,6 +13,7 @@
 
 use anyhow::{Context, Result};
 use std::cell::{Cell, RefCell};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -335,6 +336,8 @@ thread_local! {
     /// Shared by all monitors, so there is only one browser process; the
     /// second one is for pages that may use the internet.
     static ENVIRONMENT: RefCell<[Option<ICoreWebView2Environment>; 2]> = const { RefCell::new([None, None]) };
+    /// Browsers whose graphics process has failed, see [`spoiled`].
+    static SPOILED: RefCell<Vec<OwnedHandle>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Start COM on this thread, as WebView2 needs.
@@ -382,6 +385,56 @@ fn environment(internet: bool) -> Result<ICoreWebView2Environment> {
 /// Let go of the browsers, after one has crashed.
 pub fn forget_environment() {
     ENVIRONMENT.set([None, None]);
+}
+
+/// Whether a wallpaper has brought down the graphics process of its browser.
+/// Chromium starts that again, but gives no page of this browser WebGL any more:
+/// those shown next would be blank, through no fault of theirs.
+pub fn spoiled() -> bool {
+    SPOILED.with_borrow(|s| !s.is_empty())
+}
+
+/// Have the next page start in a new browser. All views have to be gone: a
+/// browser ends with its last one, and until then the same one would answer.
+pub fn renew() {
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    forget_environment();
+    let until = Instant::now() + Duration::from_secs(3);
+    for browser in SPOILED.take() {
+        // SAFETY: a handle of our own; the usual message loop of this thread, which WebView2 needs to let go.
+        unsafe {
+            while WaitForSingleObject(browser.as_raw_handle(), 10) == WAIT_TIMEOUT {
+                if Instant::now() > until {
+                    log::warn!("web: a browser without graphics is still there");
+                    break;
+                }
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+    }
+    log::info!("web: a new browser, as the graphics of the last one failed");
+}
+
+/// Remember the browser of this view until it has ended.
+fn spoil(view: &ICoreWebView2) {
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    let mut id = 0;
+    // SAFETY: a live view, and a new handle that is closed when it is dropped.
+    unsafe {
+        if view.BrowserProcessId(&mut id).is_err() {
+            return;
+        }
+        let browser = windows_sys::Win32::System::Threading::OpenProcess(SYNCHRONIZE, 0, id);
+        if !browser.is_null() {
+            SPOILED.with_borrow_mut(|s| s.push(OwnedHandle::from_raw_handle(browser)));
+        }
+    }
 }
 
 /// A host name per folder, so that each wallpaper has a store of its own.
@@ -642,12 +695,17 @@ impl Web {
             )?;
             let seen = events.clone();
             view.add_ProcessFailed(
-                &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                &ProcessFailedEventHandler::create(Box::new(move |view, args| {
                     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
                     if let Some(args) = args {
                         args.ProcessFailedKind(&mut kind)?;
                     }
                     log::warn!("web: a WebView2 process failed (kind {})", kind.0);
+                    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED {
+                        if let Some(view) = view {
+                            spoil(&view);
+                        }
+                    }
                     // The browser replaces its other helpers by itself.
                     if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
                         || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
