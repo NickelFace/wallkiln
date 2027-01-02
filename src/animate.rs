@@ -128,6 +128,9 @@ const SWEEP_VERSION: u32 = 38;
 /// into a 3D scene by itself, what hangs on a `composelayer` was not drawn into it, rays drawn straight into the scene
 /// covered what is behind them and were cut off, and parallax moved what hangs on something else by its own depth.
 const LETTERS_VERSION: u32 = 39;
+/// Before this version a script that said how deep a layer lies for the parallax ended there, and scripts from
+/// the Workshop did not find their own files: what they were to make was missing.
+const NEARNESS_VERSION: u32 = 40;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -4732,6 +4735,9 @@ impl Renderer {
             (place.x, place.y, place.scale_x, place.scale_y) = (n.x, n.y, n.scale_x, n.scale_y);
             (place.angle_z, place.visible, place.parent) = (n.angle, n.visible, n.parent);
         }
+        if name == "parallaxDepth" {
+            place.parallax_depth = [0, 1].map(|i| value[i].as_f64().unwrap_or(0.0) as f32);
+        }
         if let Item::Layer(l) = item {
             self.stage.restyle(l, name, value);
         }
@@ -4958,6 +4964,7 @@ impl Renderer {
             "settings": files.settings.values(),
             "canvas": [self.stage.cw, self.stage.ch],
             "sizes": made,
+            "borrowed": files.pkg.keys().filter(|n| n.contains("/workshop/")).collect::<Vec<_>>(),
             "stored": stored,
             "clock": clock,
             "language": crate::i18n::current().to_lowercase(),
@@ -5562,8 +5569,19 @@ impl Stage {
         if let Some(o) = self.objects.get_mut(&id).filter(|o| {
             name.starts_with("path")
                 || o["light"].is_string()
-                || ["origin", "scale", "angles", "visible", "parent", "sortorder", "attachment", "attenuation", "mindistance"]
-                    .contains(&name)
+                || [
+                    "origin",
+                    "scale",
+                    "angles",
+                    "visible",
+                    "parent",
+                    "sortorder",
+                    "attachment",
+                    "attenuation",
+                    "mindistance",
+                    "parallaxDepth",
+                ]
+                .contains(&name)
         }) {
             if ["parent", "attachment"].contains(&name) {
                 // It goes along with no bone until the next picture.
@@ -5634,7 +5652,7 @@ impl Stage {
             _ => {}
         }
         let Some(mut text) = l.text.take() else { return };
-        if ["origin", "scale", "angles", "visible", "parent", "alpha"].contains(&name) {
+        if ["origin", "scale", "angles", "visible", "parent", "alpha", "parallaxDepth"].contains(&name) {
             l.text = Some(text);
             return;
         }
@@ -7543,12 +7561,13 @@ fn has_new_grains(files: &Files, name: &Value, depth: u32) -> bool {
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
 /// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION`, of `THROWS_VERSION`, of
 /// `SCRIPT_CALLS_VERSION` or of `BONES_VERSION`, whether a texture has variants, and whether there is something of
-/// `POINTS_VERSION`, of `MATERIALS_VERSION`, of `PARTS_VERSION`, of `SWEEP_VERSION` or of `LETTERS_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 26] {
+/// `POINTS_VERSION`, of `MATERIALS_VERSION`, of `PARTS_VERSION`, of `SWEEP_VERSION`, of `LETTERS_VERSION` or of
+/// `NEARNESS_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 27] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 26] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 27] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 26] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 27] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -7640,6 +7659,7 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 26] {
         has_new_parts(&files, &root),
         models || has_swept(&files, &root),
         has_new_letters(&files, &root),
+        crate::script::has_calls_of_40(&root),
     ]
 }
 
@@ -7808,7 +7828,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, variants, points, materials, parts, swept, letters] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, variants, points, materials, parts, swept, letters, nearness] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -7873,6 +7893,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if letters {
         version = version.max(LETTERS_VERSION);
+    }
+    if nearness {
+        version = version.max(NEARNESS_VERSION);
     }
     if calls_of_31 {
         version = version.max(SCRIPT_CALLS_VERSION);
@@ -8247,7 +8270,7 @@ mod tests {
 
     #[test]
     fn finds_models_in_an_unpacked_scene() {
-        let only = |on: &[usize]| -> [bool; 26] { std::array::from_fn(|i| on.contains(&i)) };
+        let only = |on: &[usize]| -> [bool; 27] { std::array::from_fn(|i| on.contains(&i)) };
         let dir = std::env::temp_dir().join(format!("wallkiln-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();

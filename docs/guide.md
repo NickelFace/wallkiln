@@ -291,7 +291,7 @@ only opens the page on Linux: install the next version by hand once.
 
 **Nothing is shown on Windows.** Run `wallkiln doctor` in a terminal. `mpv.exe` and `ffmpeg.exe` must
 lie next to `wallkiln.exe` or be on `PATH`: if one is missing, run Setup again and it downloads it.
-`WebView2Loader.dll` must lie next to `wallkiln.exe`, and the WebView2 runtime must be installed (Windows 11 has it).
+For web wallpapers the WebView2 runtime must be installed (Windows 11 has it).
 
 **Windows warns about the installer.** The files are not signed with a certificate that Windows knows. Compare the file
 with `SHA256SUMS` of the release.
