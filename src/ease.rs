@@ -88,7 +88,7 @@ impl Steps {
                 self.more = 0;
                 // Busy again as soon as the wallpapers were: they are what the computer cannot bear.
                 if self.since <= 15 {
-                    self.patience = (self.patience * 2).min(150);
+                    self.patience = (self.patience * 3).min(150);
                 }
                 self.level = wanted.min(self.level.max(1) + 1);
             }
