@@ -122,7 +122,9 @@ const USER_FILMS_VERSION: u32 = 37;
 /// did not lay layers apart, and in 3D things lay on their side on paths that run over the ground.
 const SWEEP_VERSION: u32 = 38;
 /// Before this version letters stood one by one, without joining, kerning as in newer fonts, or colours, the colour a layer
-/// gives its particles tinted them, shaders whose halves disagree were left out, and so were triangles without bones.
+/// gives its particles tinted them, shaders whose halves disagree were left out, and so were triangles without bones, and a
+/// script that chose the frame of an animation of its own value put the old value back. Scripts on values of particles and of materials of
+/// models did not run.
 const LETTERS_VERSION: u32 = 39;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
@@ -556,6 +558,18 @@ struct Pass {
     /// What a script made of its blending, and whether it draws at all (`colorwrite`).
     blend: Blend,
     unseen: bool,
+}
+
+impl Pass {
+    /// Another value for what the scene calls `name`.
+    fn set(&mut self, name: &str, value: &[f32]) {
+        for (_, uniform) in self.names.iter().filter(|n| n.0 == name) {
+            match self.uniforms.iter_mut().find(|u| u.0 == *uniform) {
+                Some(u) => u.1 = value.to_vec(),
+                None => self.uniforms.push((uniform.clone(), value.to_vec())),
+            }
+        }
+    }
 }
 
 /// The pass whose picture a layer shows in the end.
@@ -1222,6 +1236,8 @@ struct Refract {
 /// One mesh of a 3D model with its material.
 struct Piece {
     buf: MeshBuf,
+    /// The file of its material.
+    material: String,
     /// Its points go with the bones of the model.
     skin: Option<Skin>,
     /// Which shape of its model it is.
@@ -1970,7 +1986,8 @@ impl Loader {
         let holes = holes || !solid;
         let casts = if solid { def["castshadow"] != false } else { def["castshadowalphatocoverage"] == true };
         let ball = ball_around(&mesh.vertices, l.stride);
-        Ok(Piece { buf, skin: None, shape, pass, textures, reflection, far, layers, blend, depth, shells, casts, holes, ball })
+        let material = name.clone();
+        Ok(Piece { buf, material, skin: None, shape, pass, textures, reflection, far, layers, blend, depth, shells, casts, holes, ball })
     }
 
     fn effect(&mut self, object: &Value, index: usize, own: i64, w: u32, h: u32) -> Result<Effect> {
@@ -2369,6 +2386,20 @@ fn is_hdr(general: &Value) -> bool {
 }
 
 /// Whether scripts or animations sit anywhere in `v`.
+/// The values of materials that have scripts or animations, by their files.
+fn moving_materials(files: &Files) -> serde_json::Map<String, Value> {
+    let named = files.pkg.iter().filter(|(n, d)| {
+        let has = |word: &[u8]| d.windows(word.len()).any(|w| w == word);
+        n.starts_with("materials/") && n.ends_with(".json") && (has(b"\"script\"") || has(b"\"animation\""))
+    });
+    named
+        .filter_map(|(n, _)| {
+            let values = files.json(n)?["passes"][0]["constantshadervalues"].take();
+            moves(&values).then(|| (n.clone(), serde_json::json!({"values": values})))
+        })
+        .collect()
+}
+
 fn moves(v: &Value) -> bool {
     crate::script::has_scripts(v) || crate::script::has_animations(v)
 }
@@ -3653,6 +3684,7 @@ impl Renderer {
             self.pointer_uniforms(program);
             gpu.set(program, "g_TexelSize", &[1.0 / w, 1.0 / h]);
             gpu.set(program, "g_TexelSizeHalf", &[0.5 / w, 0.5 / h]);
+            gpu.set(program, "g_Screen", &[w, h, w / h]);
             gpu.set(program, "g_ModelMatrix", &world);
             gpu.set(program, "g_NormalModelMatrix", &normals);
             gpu.set(program, "g_ModelMatrixInverse", &model::inverse(&world));
@@ -4415,13 +4447,11 @@ impl Renderer {
                 }
                 Change::Value(id, index, pass, name, value) => {
                     let Some(pass) = self.effect_mut(id, index).and_then(|e| e.passes.get_mut(pass)) else { continue };
-                    let uniforms: Vec<String> = pass.names.iter().filter(|n| n.0 == name).map(|n| n.1.clone()).collect();
-                    for uniform in uniforms {
-                        match pass.uniforms.iter_mut().find(|u| u.0 == uniform) {
-                            Some(u) => u.1.clone_from(&value),
-                            None => pass.uniforms.push((uniform, value.clone())),
-                        }
-                    }
+                    pass.set(&name, &value);
+                }
+                Change::Material(file, name, value) => {
+                    let models = self.items.iter_mut().filter_map(|i| if let Item::Model(m) = i { Some(m) } else { None });
+                    models.flat_map(|m| &mut m.pieces).filter(|p| p.material == file).for_each(|p| p.pass.set(&name, &value));
                 }
                 Change::Create(object) => {
                     moved = true;
@@ -4711,7 +4741,13 @@ impl Renderer {
     fn start_scripts(&mut self, root: &Value, clock: Option<f64>, stored: Value) -> Vec<Change> {
         let objects = &root["objects"];
         let tour = shared_flights(&self.stage.loader.files, root);
-        if !moves(objects) && !moves(&root["general"]) && !crate::script::has_cameras(objects) && tour.is_none() {
+        // Each runs once, however many models have the material. That it belongs to the first of them is a guess.
+        let mut materials = moving_materials(&self.stage.loader.files);
+        materials.retain(|file, m| {
+            let mut models = self.items.iter().filter_map(|i| if let Item::Model(m) = i { Some(m) } else { None });
+            models.find(|x| x.pieces.iter().any(|p| p.material == *file)).map(|x| m["layer"] = x.id.into()).is_some()
+        });
+        if !moves(objects) && !moves(&root["general"]) && !crate::script::has_cameras(objects) && tour.is_none() && materials.is_empty() {
             return Vec::new();
         }
         let sizes: HashMap<i64, (f32, f32)> = self.stage.scene.layers.iter().filter_map(|l| Some((l.id, l.size?))).collect();
@@ -4768,6 +4804,7 @@ impl Renderer {
             "puppets": puppets,
             "objects": objects,
             "general": root["general"],
+            "materials": materials,
             "globalanimations": shared_animations(root),
             "films": films,
             "gifs": gifs,
@@ -5854,7 +5891,8 @@ void main() {
         // Scripts keep the time of such cameras.
         || crate::script::has_cameras(&root["objects"])
         || shared_flights(&loader.files, &root).is_some()
-        || moves(&root["general"]);
+        || moves(&root["general"])
+        || !moving_materials(&loader.files).is_empty();
     let mut stage = Stage {
         gpu: gpu.clone(),
         loader,
@@ -7436,10 +7474,13 @@ fn has_new_letters(files: &Files, root: &Value) -> bool {
         v != *vert || !f.lines().eq(frag.lines())
     };
     files.pkg.iter().any(mended)
+        || root.to_string().contains(".setFrame(")
+        || !moving_materials(files).is_empty()
         || root["objects"].as_array().into_iter().flatten().any(|o| {
             let colored = &o["instanceoverride"]["colorn"];
             let puppet = || files.get(files.json(o["image"].as_str()?)?["puppet"].as_str()?);
             !o["text"].is_null()
+                || o["instanceoverride"].as_object().is_some_and(|v| v.values().any(|v| moves(v)))
                 || !colored.is_null() && has_own_colors(files, &o["particle"], 0)
                 || puppet().is_some_and(|d| Puppet::read(&d).is_ok_and(|p| p.still))
         })

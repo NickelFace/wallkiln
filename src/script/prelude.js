@@ -144,6 +144,7 @@
                 set: (v) => {
                     const next = typeof start === "number" ? +v : new Vec3(v);
                     if (!(typeof next === "number" ? Number.isFinite(next) : next.isFinite())) return;
+                    if (next.equals ? next.equals(now) : next === now) return;
                     now = next;
                     emit("particles", id, "set", name, typeof next === "number" ? [next, next, next] : [next.x, next.y, next.z]);
                 } });
@@ -151,6 +152,7 @@
         const vector = (v, or) => { const n = numbers(plain(v)); return n.length ? new Vec3(n[0], n[1] ?? 0, n[2] ?? 0) : new Vec3(or); };
         property("lifetime", numbers(plain(given.lifetime))[0] ?? 1);
         property("colorn", vector(given.colorn, 1));
+        for (const k of ["size", "alpha", "rate"]) property(k, numbers(plain(given[k]))[0] ?? 1);
         for (let i = 0; i < 8; i++) {
             property(`controlpoint${i}`, vector(given[`controlpoint${i}`], 0));
             property(`controlpointangle${i}`, vector(given[`controlpointangle${i}`], 0));
@@ -313,6 +315,7 @@
             this.users = []; // the animations that go by it
             this.shared = false; // it is one of `sharedClocks`
             this.fresh = true; // nothing of it has been played yet
+            this.sought = false; // a script has put it at another frame since the last step
             this.last = [0, 0, false]; // the frames of the last step, and whether its first one counts
         }
         // Its frames are spread over the 24 hours of the day.
@@ -337,12 +340,14 @@
             this.playing = false;
             this.time = 0;
             this.fresh = true;
+            this.sought = true;
             this.show();
         }
         seek(f) {
             if (this.daily || !Number.isFinite(+f)) return;
             this.time = f / this.fps;
             this.fresh = false;
+            this.sought = true;
             this.show();
         }
         show() { this.users.forEach((a) => a.show()); }
@@ -480,10 +485,12 @@
         sharedClocks.forEach((c) => { if (!went.has(c)) c.step(dt); });
         const told = [];
         for (const a of animations) {
-            if (!went.get(a._clock)) continue;
+            // A script that sets the frame of its own value and returns what it was given, returns what was before.
+            if (!went.get(a._clock) && !a._clock.sought) continue;
             a.show();
             for (const e of a._clock.passed(a._events)) told.push([a._layer, e]);
         }
+        went.forEach((_, c) => { c.sought = false; });
         for (const [layer, e] of told) tellAnimation(layer, e);
     }
     // Who hears of an event is a guess: every script of the layer the animation is on.
@@ -1972,6 +1979,16 @@
             attach(layer, v, k, self, read, k in layer._p ? write : () => {});
         }
         wirePath(layer);
+        // `instance`: how many come out (`count`) and how fast they fly (`speed`) cannot change yet.
+        const instance = layer.instance;
+        for (const k of Object.keys((instance && object.instanceoverride) || {})) {
+            const v = object.instanceoverride[k];
+            if (!(k in instance) || !v || typeof v !== "object") continue;
+            const write = (x) => { instance[k] = x; }, read = () => instance[k];
+            const animation = animate(v, write, read, layer, k, instance);
+            const self = animation ? Object.create(layer, { getAnimation: { value: ownAnimation(animation, layer) } }) : layer;
+            attach(layer, v, `${k} of its particles`, self, read, write);
+        }
         // How much of an animation of its bones is seen, and how fast it goes.
         (puppetOf(layer)?.plays || []).forEach((play) => {
             for (const k of ["visible", "blend", "rate"]) {
@@ -1997,6 +2014,26 @@
                 }
             });
         });
+    }
+
+    // Scripts and animations of the materials of models: `thisObject` has the values of the material.
+    function wireMaterial(file, { layer: id, values: given }) {
+        const layer = byId.get(id), values = {}, material = {};
+        for (const k of Object.keys(given)) {
+            values[k] = shaderValue(given[k]);
+            Object.defineProperty(material, k, { enumerable: true, get: () => copyOf(values[k]), set: (v) => {
+                const list = flat(v), before = flat(values[k]);
+                if (!finite(list)) return;
+                values[k] = copyOf(v);
+                if (!before || before.length !== list.length || before.some((x, i) => x !== list[i])) emit("material", file, k, list);
+            } });
+        }
+        for (const k of Object.keys(given)) {
+            const write = (x) => { material[k] = x; }, read = () => material[k];
+            const animation = animate(given[k], write, read, layer, k, material);
+            const self = animation ? Object.create(material, { getAnimation: { value: ownAnimation(animation, layer) } }) : material;
+            attach(layer, given[k], `${k} of ${file}`, self, read, write);
+        }
     }
 
     // Scripts and animations of the scene's own settings: they have no layer, `thisObject` is the scene.
@@ -2137,6 +2174,7 @@
         for (const id in host.gifs || {}) gifs.set(+id, new Gif(+id, host.gifs[id]));
         // Scripts find each other's layers, so all layers exist first.
         layers.slice().forEach(wire);
+        for (const file of Object.keys(host.materials || {})) wireMaterial(file, host.materials[file]);
         wireScene(general);
         linkAnimations();
         if (host.tour) tour = new SceneCamera({ camera: "scene", paths: host.tour });

@@ -30,6 +30,8 @@ pub enum Change {
     Effect(i64, usize, bool),
     /// A shader value: layer, effect, pass, its name in the scene, numbers.
     Value(i64, usize, usize, String, Vec<f32>),
+    /// A shader value of a material of models: its file, the name, numbers.
+    Material(String, String, Vec<f32>),
     /// One of the scene's own settings (`general`): name, value.
     Scene(String, Value),
     /// The camera: where it is, what it looks at, which way is up, and its zoom.
@@ -151,7 +153,7 @@ impl Scripts {
             }
             Ok((Persistent::save(&ctx, frame), text))
         })?;
-        let listens = ["objects", "general"].iter().any(|k| host[*k].to_string().contains("registerAudioBuffers"));
+        let listens = ["objects", "general", "materials"].iter().any(|k| host[*k].to_string().contains("registerAudioBuffers"));
         Ok((
             Scripts {
                 frame: Some(frame),
@@ -249,6 +251,7 @@ fn change(c: &Value) -> Option<Change> {
             let numbers = c[5].as_array()?.iter().filter_map(Value::as_f64).map(|n| n as f32).collect();
             Change::Value(id()?, index(2)?, index(3)?, text(4)?, numbers)
         }
+        "material" => Change::Material(text(1)?, text(2)?, floats(&c[3])),
         "scene" => Change::Scene(text(1)?, c[2].clone()),
         "camera" => Change::Camera(three(1)?, three(2)?, three(3)?, number(4)?),
         "shot" if c[1].is_null() => Change::Shot(None),
@@ -457,6 +460,9 @@ fn setting(name: &str) -> Option<crate::particles::Setting> {
     match name {
         "lifetime" => Some(Setting::Lifetime),
         "colorn" => Some(Setting::Color),
+        "size" => Some(Setting::Size),
+        "alpha" => Some(Setting::Alpha),
+        "rate" => Some(Setting::Rate),
         _ => point("controlpointangle").map(Setting::Angle).or_else(|| point("controlpoint").map(Setting::Point)),
     }
 }
@@ -1487,6 +1493,65 @@ mod tests {
         let (s, first) = Scripts::start(&h).unwrap();
         assert_eq!(first, vec![Change::Layer(1, "origin".into(), json!([1, 2, 3])), Change::Store(json!({"p": {"__vec": [2, 3, 4]}}))]);
         assert_eq!(s.frame(&at(1.5)), vec![Change::Layer(1, "text".into(), json!("6500 6500"))]);
+    }
+
+    #[test]
+    fn scripts_on_the_values_of_particles_run() {
+        use crate::particles::{Order, Setting};
+        let grow = json!({"script": "export function update(v) { return v + 1; }", "value": 0.5});
+        let keys = json!([{"frame": 0, "value": 0.0}, {"frame": 10, "value": 1.0}]);
+        let fade = json!({"animation": {"c0": keys, "options": {"fps": 10, "length": 10}}, "value": 0.5});
+        let (s, _) = Scripts::start(&host(
+            json!([{"id": 2, "particle": "particles/a.json", "instanceoverride": {"size": grow, "alpha": fade, "rate": 3}}]),
+        ))
+        .unwrap();
+        let set = |out: Vec<Change>| -> Vec<(Setting, f32)> {
+            out.iter()
+                .filter_map(
+                    |c| if let Change::Particles(2, Order::Set(s, v)) = c { Some((*s, (v[0] * 10.0).round() / 10.0)) } else { None },
+                )
+                .collect()
+        };
+        assert_eq!(set(s.frame(&Input { dt: 0.5, ..at(0.5) })), [(Setting::Alpha, 0.5), (Setting::Size, 1.5)]);
+        assert_eq!(set(s.frame(&Input { dt: 0.25, ..at(0.75) })), [(Setting::Alpha, 0.8), (Setting::Size, 2.5)]);
+    }
+
+    #[test]
+    fn scripts_on_the_values_of_materials_run() {
+        let keys = json!([{"frame": 0, "value": 0.0}, {"frame": 10, "value": 1.0}]);
+        let stars = json!({"animation": {"c0": keys, "options": {"fps": 10, "length": 10, "name": "stars", "startpaused": true}},
+            "script": "export function update(v) { thisObject.getAnimation('stars').setFrame(5); return v; }", "value": 1});
+        let color =
+            json!({"script": "export function update(v) { v.x = thisObject.bright + thisLayer.id; return v; }", "value": "0 0.5 1"});
+        let mut h = host(json!([{"id": 7, "model": "a.mdl"}]));
+        h["materials"] = json!({"materials/a.json": {"layer": 7, "values": {"alpha": stars, "color": color, "bright": 2}}});
+        let (s, _) = Scripts::start(&h).unwrap();
+        let value = |name: &str, v: &[f32]| Change::Material("materials/a.json".into(), name.into(), v.to_vec());
+        assert!(s.frame(&at(1.0)).contains(&value("color", &[9.0, 0.5, 1.0])));
+        let Some(Change::Material(_, _, v)) = s.frame(&at(2.0)).pop() else { panic!() };
+        assert!((v[0] - 0.5).abs() < 1e-3, "{v:?}");
+    }
+
+    #[test]
+    fn a_script_shows_a_frame_of_its_own_value_and_returns_what_it_was_given() {
+        let keys = json!([{"frame": 0, "value": 0.25}, {"frame": 10, "value": 0.75}]);
+        let script = "export function update(value) { thisObject.getAnimation('a').setFrame(engine.runtime < 3 ? 10 : 0); return value; }";
+        let value = json!({"animation": {"c0": keys, "options": {"fps": 10, "length": 10, "mode": "single", "name": "a", "startpaused": true}},
+            "script": script, "value": 0.5});
+        let (s, _) = Scripts::start(&host(json!([{"id": 2, "alpha": value}]))).unwrap();
+        let alpha = |out: Vec<Change>| {
+            out.into_iter().rev().find_map(|c| {
+                if let Change::Layer(_, k, v) = c {
+                    (k == "alpha").then(|| (v.as_f64().unwrap() * 1e4).round() / 1e4)
+                } else {
+                    None
+                }
+            })
+        };
+        s.frame(&at(1.0));
+        assert_eq!(alpha(s.frame(&at(2.0))), Some(0.75));
+        s.frame(&at(3.0));
+        assert_eq!(alpha(s.frame(&at(4.0))), Some(0.25));
     }
 
     #[test]
