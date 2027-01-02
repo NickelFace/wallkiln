@@ -69,6 +69,7 @@ In scenes made for Wallpaper Engine:
 - Some of what bones can do. Bones of pictures (puppet warp) and 3D models move, swing, and carry what is fixed to them.
   Left out are animations mixed by a state machine, ropes, blend shapes of 3D models without bones, and limbs that reach
   for a point in files from older versions of the editor, which do not store that point.
+- Emojis that a font keeps as SVG, and scripts on `count` and `speed` of a layer's particles.
 - Some particle steps. 52 kinds work. Particles do not hit pictures with bones: no wallpaper where they do was at hand.
 - Cameras that are layers of the scene, animations shared by the whole scene and animations of one layer that are linked to
   each other work, but no wallpaper with one was at hand: how they are stored is partly a guess.
