@@ -1212,5 +1212,7 @@
   "Give this playlist the name typed here": "将此播放列表改为这里输入的名称",
   "Play in window": "在窗口中播放",
   "A window needs the live module: run live/install.sh.": "窗口需要实时模块：请运行 live/install.sh。",
-  "Opening a window…": "正在打开窗口…"
+  "Opening a window…": "正在打开窗口…",
+  "Accent colour from the wallpaper:": "强调色跟随壁纸：",
+  "The accent colour of Plasma follows the wallpaper of the first display. Turned off, the colour from before comes back. Works while the tray icon runs": "Plasma 的强调色跟随第一个显示器的壁纸。关闭后恢复原来的颜色。托盘图标运行时生效"
 }

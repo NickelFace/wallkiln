@@ -29,6 +29,8 @@ mod config;
 mod control;
 mod daynight;
 mod desktop;
+#[cfg(target_os = "linux")]
+mod desktop_look;
 mod doctor;
 mod duplicates;
 mod editor;

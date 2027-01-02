@@ -67,6 +67,7 @@ covers_online = true                # скачивать обложки, наз�
 audio_device = ""                   # что слушают обои со спектром; пусто: выход по умолчанию
 audio_threshold = 0                 # проценты; звук тише считается тишиной
 paused = false                      # что выставили `wallkiln pause` и трей
+accent_from_wallpaper = false       # Plasma: акцентный цвет по обоям
 
 [playlist]
 minutes = 30                        # сколько стоят одни обои; 0: до `wallkiln next`

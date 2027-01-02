@@ -1212,5 +1212,7 @@
   "Give this playlist the name typed here": "Dar a esta lista el nombre escrito aquí",
   "Play in window": "Reproducir en una ventana",
   "A window needs the live module: run live/install.sh.": "La ventana necesita el módulo en vivo: ejecute live/install.sh.",
-  "Opening a window…": "Abriendo una ventana…"
+  "Opening a window…": "Abriendo una ventana…",
+  "Accent colour from the wallpaper:": "Color de énfasis según el fondo:",
+  "The accent colour of Plasma follows the wallpaper of the first display. Turned off, the colour from before comes back. Works while the tray icon runs": "El color de énfasis de Plasma sigue al fondo de la primera pantalla. Al desactivarlo vuelve el color anterior. Funciona mientras esté el icono de la bandeja"
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! lights.rs: Settings → the lights of the keyboard, the sound wallpapers
-//! react to, and album covers; and the switch of one wallpaper for the lights.
+//! react to, album covers, and what of Plasma follows the wallpaper; and the switch of one wallpaper for the lights.
 
 use super::*;
 use crate::config::Config;
@@ -16,6 +16,7 @@ pub(super) struct Extras {
     covers_online: bool,
     audio_device: String,
     audio_threshold: u32,
+    accent_from_wallpaper: bool,
 }
 
 impl Default for Extras {
@@ -33,6 +34,7 @@ impl Extras {
             covers_online: config.covers_online,
             audio_device: config.audio_device.clone(),
             audio_threshold: config.audio_threshold,
+            accent_from_wallpaper: config.accent_from_wallpaper,
         }
     }
 
@@ -43,6 +45,12 @@ impl Extras {
         config.covers_online = self.covers_online;
         config.audio_device = self.audio_device.clone();
         config.audio_threshold = self.audio_threshold;
+        config.accent_from_wallpaper = self.accent_from_wallpaper;
+    }
+
+    /// Whether a switch of what follows the wallpaper was turned off since `config` was written.
+    pub(super) fn lets_go(&self, config: &Config) -> bool {
+        config.accent_from_wallpaper && !self.accent_from_wallpaper
     }
 }
 
@@ -107,6 +115,14 @@ impl WallkilnApp {
         ui.label(t!("Noise threshold:")).on_hover_text(t!("Sound quieter than this does not move the wallpapers"));
         ui.add(egui::Slider::new(&mut extras.audio_threshold, 0..=60).suffix(" %"));
         ui.end_row();
+
+        if cfg!(target_os = "linux") && crate::plasma::is_plasma() {
+            ui.label(t!("Accent colour from the wallpaper:")).on_hover_text(t!(
+                "The accent colour of Plasma follows the wallpaper of the first display. Turned off, the colour from before comes back. Works while the tray icon runs"
+            ));
+            ui.checkbox(&mut extras.accent_from_wallpaper, "");
+            ui.end_row();
+        }
 
         // Windows hands the covers over itself.
         if cfg!(target_os = "linux") {

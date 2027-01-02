@@ -2691,7 +2691,7 @@ fn folder_info(path: &Path) -> (String, String) {
     (fallback_name(), "unknown".to_owned())
 }
 
-fn find_preview(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn find_preview(folder: &Path) -> Option<PathBuf> {
     // Check project.json preview field
     if let Ok(proj) = crate::library::read_project(folder) {
         if let Some(p) = proj.get("preview").and_then(|v| v.as_str()).and_then(|name| crate::library::inside(folder, name)) {
@@ -2931,6 +2931,7 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.playlist.daynight = settings.daynight.clone();
         let lit = cfg.lights != settings.lights;
         cfg.lights = settings.lights;
+        let let_go = settings.extras.lets_go(&cfg);
         settings.extras.put(&mut cfg);
         let looks = cfg.transition != settings.transition || cfg.transition_ms != settings.transition_ms;
         cfg.transition = settings.transition.clone();
@@ -2950,6 +2951,17 @@ fn apply_settings_to_config(settings: &GuiSettings) -> Option<String> {
         cfg.sound = settings.sound;
         cfg.sound_output = settings.sound_output.clone();
         let _ = cfg.save(&cfg_path);
+        // The tray follows the wallpaper; what is not wanted any more comes back at once, also without it.
+        #[cfg(target_os = "linux")]
+        if let_go {
+            std::thread::spawn(|| {
+                if let Err(e) = crate::desktop_look::restore_unwanted() {
+                    log::warn!("what the desktop had before was not put back: {e:#}");
+                }
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = let_go;
         if looks {
             if let Err(e) = crate::plasma::set_looks() {
                 log::warn!("the transition cannot be changed: {e:#}");

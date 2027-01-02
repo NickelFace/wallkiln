@@ -67,6 +67,7 @@ covers_online = true                # fetch album covers a player names by an ht
 audio_device = ""                   # what spectrum wallpapers listen to; empty: the default output
 audio_threshold = 0                 # percent; quieter sound is silence
 paused = false                      # what `wallkiln pause` and the tray set
+accent_from_wallpaper = false       # Plasma: the accent colour follows the wallpaper
 
 [playlist]
 minutes = 30                        # a wallpaper stays this long; 0: until `wallkiln next`

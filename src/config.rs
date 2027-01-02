@@ -127,6 +127,11 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub audio_threshold: u32,
 
+    // ── The rest of Plasma (desktop_look.rs) ───────────────────────────────
+    /// The accent colour of the system follows the wallpaper. Off until the user says so.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub accent_from_wallpaper: bool,
+
     /// The user paused every wallpaper (`wallkiln pause`, the tray).
     #[serde(default)]
     pub paused: bool,
@@ -454,6 +459,7 @@ impl Default for Config {
             covers_online: true,
             audio_device: String::new(),
             audio_threshold: 0,
+            accent_from_wallpaper: false,
             paused: false,
             playlist: Playlist::default(),
             programs: Vec::new(),

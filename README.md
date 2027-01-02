@@ -55,6 +55,7 @@ The [documentation](docs/README.md) ([по-русски](docs/README.ru.md)) has
 - **Discover**: wallpapers to download, made for WallKiln and free to use (CC0). Their sources are in `demo/`.
 - **A library window** (egui) with a tray icon, single instance and autostart.
 - **Play in window**: a wallpaper in an ordinary window, for recording it (`wallkiln window`).
+- **Accent colour** (Plasma, off at first) can follow the wallpaper.
 - **A small widget for the desktop** (`plasma/org.wallkiln.widgets`): humidity, water counter, timer,
   music from a folder, open windows and installed games.
 

@@ -96,6 +96,14 @@ for recording it with a program such as OBS. The desktop stays as it is. `--size
 needs the live module (`live/install.sh`) and shows what a wallpaper in Plasma shows. On Windows videos and pictures play in mpv's own window,
 a video has no clock there, and a scene does not follow the mouse.
 
+## The accent colour
+
+On Plasma **Accent colour from the wallpaper** in **Settings** takes the accent colour from a frame of the wallpaper of the first display,
+its strongest hue. It is off at first. While it is on, Plasma's own "accent colour from wallpaper" is off, and a colour you choose yourself
+is kept until the wallpaper changes. It works while the tray icon runs. Turning it off puts back the colour from before, unless you have
+chosen another in System Settings meanwhile. In the settings file it is `accent_from_wallpaper`. Windows can take its accent colour from
+the background by itself.
+
 ## Several monitors
 
 With two monitors or more WallKiln opens with a map of them, **Your displays**. Each has its own buttons: change the wallpaper, turn

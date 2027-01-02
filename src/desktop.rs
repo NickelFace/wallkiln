@@ -317,6 +317,7 @@ pub fn run_tray() -> Result<()> {
     std::thread::spawn(move || refresh(shown));
     std::thread::spawn(watch_for_updates);
     std::thread::spawn(crate::saver::watch);
+    std::thread::spawn(crate::desktop_look::watch);
     std::thread::spawn(crate::hush::watch);
     std::thread::spawn(crate::hotkeys::watch);
     std::thread::spawn(move || crate::playlist::watch(login));
