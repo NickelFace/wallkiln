@@ -2189,18 +2189,19 @@ pub fn middle_color(def: &Value) -> Option<[f32; 3]> {
     })
 }
 
-/// The colour override of a layer (`colorn`) does not tint: it takes the place of the middle of the system's colours, and
-/// the others keep as far from it as they were, in hue, saturation and value. Particles lie between the two colours after
-/// that. So it is in Wallpaper Engine 2.9: with red and yellowish white the colours of its picture end where these do. For
-/// the newer ways to choose a colour it is a guess.
+/// The colour override of a layer (`colorn`) takes the place of the middle of the system's colours in hue and saturation,
+/// and the others keep as far from it as they were. Its value does not: that one is multiplied, so dark particles stay dark.
+/// Particles lie between the two colours after that. So it is in frames of Wallpaper Engine: with red and yellowish white
+/// the colours end where these do, brown light with white is a grey of 0.4, not white, and grey smoke with a dark grey is
+/// nearly black. For the newer ways to choose a colour it is a guess.
 fn recolored(color: [f32; 3], middle: [f32; 3], chosen: [f32; 3]) -> [f32; 3] {
     let (mut own, new) = (to_hsv(color), to_hsv(chosen));
     if own[1] == 0.0 {
         // Greys have no hue of their own. That they take the chosen one is a guess: no others are seen in a preview.
         own[0] = middle[0];
     }
-    let [hue, saturation, value] = std::array::from_fn(|i| own[i] + new[i] - middle[i]);
-    from_hsv([hue, saturation.clamp(0.0, 1.0), value.clamp(0.0, 1.0)])
+    let [hue, saturation] = std::array::from_fn(|i| own[i] + new[i] - middle[i]);
+    from_hsv([hue, saturation.clamp(0.0, 1.0), (own[2] * new[2]).clamp(0.0, 1.0)])
 }
 
 /// Whether a picture emitter gives its particles the colours of the picture.
@@ -2420,9 +2421,12 @@ mod tests {
         // White, or one colour, simply becomes the other.
         assert!(close(color("255 255 255", "255 255 255", [0.2, 0.5, 0.9], [1.0; 3]), [0.2, 0.5, 0.9]));
         assert!(close(color("0 0 255", "0 0 255", [1.0, 0.5, 0.0], [0.0, 0.0, 1.0]), [1.0, 0.5, 0.0]));
-        // Brown light is white, and as bright as the difference allows.
+        // Brown light loses its colour with white, and is no brighter than it was.
         let [r, g, b] = color("110 92 20", "170 110 40", [1.0; 3], [140.0 / 255.0, 101.0 / 255.0, 30.0 / 255.0]);
-        assert!(r > 0.95 && g > 0.95 && b > 0.95, "{r} {g} {b}");
+        assert!(r - b < 0.05 && g <= r && (r - 140.0 / 255.0).abs() < 0.01, "{r} {g} {b}");
+        // Grey smoke with a dark grey is darker than both.
+        let [r, _, b] = color("146 146 146", "114 114 114", [0.22, 0.21, 0.21], [0.5; 3]);
+        assert!(r < 0.12 && b < 0.12, "{r} {b}");
         // From light blue to white, with pink: no blue is left.
         let [r, _, b] = color("102 204 255", "255 255 255", [0.95, 0.62, 0.72], [0.4, 0.8, 1.0]);
         assert!(r > 0.9 && b < 0.65, "{r} {b}");

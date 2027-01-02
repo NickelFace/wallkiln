@@ -119,7 +119,7 @@ take over how their control point moves, take the places of their parent's parti
 move away with perspective. Ropes are curves through their particles. Scripts can change `instance` of a particle layer: `lifetime`, `colorn`,
 `controlpoint0` to `controlpoint7` and their angles, and after 0.27.0 also `size`, `alpha` and `rate`. The same values may have a script or an
 animation of their own in the file. `count` and `speed` stay as the file says. The colour a layer gives its particles takes the place of the
-middle of theirs, so that lighter, darker and differently coloured ones stay so.
+middle of theirs in tone, so that differently coloured ones stay so, and their brightness is multiplied.
 
 ### Paths
 
