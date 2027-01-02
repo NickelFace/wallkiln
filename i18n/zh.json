@@ -1214,5 +1214,7 @@
   "A window needs the live module: run live/install.sh.": "窗口需要实时模块：请运行 live/install.sh。",
   "Opening a window…": "正在打开窗口…",
   "Accent colour from the wallpaper:": "强调色跟随壁纸：",
-  "The accent colour of Plasma follows the wallpaper of the first display. Turned off, the colour from before comes back. Works while the tray icon runs": "Plasma 的强调色跟随第一个显示器的壁纸。关闭后恢复原来的颜色。托盘图标运行时生效"
+  "The accent colour of Plasma follows the wallpaper of the first display. Turned off, the colour from before comes back. Works while the tray icon runs": "Plasma 的强调色跟随第一个显示器的壁纸。关闭后恢复原来的颜色。托盘图标运行时生效",
+  "Lock screen shows the wallpaper:": "锁屏显示壁纸：",
+  "A still picture of the wallpaper of the first display. Turned off, the picture from before comes back. Works while the tray icon runs": "第一个显示器壁纸的静态画面。关闭后恢复原来的图片。托盘图标运行时生效"
 }

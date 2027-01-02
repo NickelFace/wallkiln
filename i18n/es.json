@@ -1214,5 +1214,7 @@
   "A window needs the live module: run live/install.sh.": "La ventana necesita el módulo en vivo: ejecute live/install.sh.",
   "Opening a window…": "Abriendo una ventana…",
   "Accent colour from the wallpaper:": "Color de énfasis según el fondo:",
-  "The accent colour of Plasma follows the wallpaper of the first display. Turned off, the colour from before comes back. Works while the tray icon runs": "El color de énfasis de Plasma sigue al fondo de la primera pantalla. Al desactivarlo vuelve el color anterior. Funciona mientras esté el icono de la bandeja"
+  "The accent colour of Plasma follows the wallpaper of the first display. Turned off, the colour from before comes back. Works while the tray icon runs": "El color de énfasis de Plasma sigue al fondo de la primera pantalla. Al desactivarlo vuelve el color anterior. Funciona mientras esté el icono de la bandeja",
+  "Lock screen shows the wallpaper:": "La pantalla de bloqueo muestra el fondo:",
+  "A still picture of the wallpaper of the first display. Turned off, the picture from before comes back. Works while the tray icon runs": "Una imagen fija del fondo de la primera pantalla. Al desactivarlo vuelve la imagen anterior. Funciona mientras esté el icono de la bandeja"
 }

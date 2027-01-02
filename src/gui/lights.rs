@@ -17,6 +17,7 @@ pub(super) struct Extras {
     audio_device: String,
     audio_threshold: u32,
     accent_from_wallpaper: bool,
+    lock_screen_from_wallpaper: bool,
 }
 
 impl Default for Extras {
@@ -35,6 +36,7 @@ impl Extras {
             audio_device: config.audio_device.clone(),
             audio_threshold: config.audio_threshold,
             accent_from_wallpaper: config.accent_from_wallpaper,
+            lock_screen_from_wallpaper: config.lock_screen_from_wallpaper,
         }
     }
 
@@ -46,11 +48,12 @@ impl Extras {
         config.audio_device = self.audio_device.clone();
         config.audio_threshold = self.audio_threshold;
         config.accent_from_wallpaper = self.accent_from_wallpaper;
+        config.lock_screen_from_wallpaper = self.lock_screen_from_wallpaper;
     }
 
     /// Whether a switch of what follows the wallpaper was turned off since `config` was written.
     pub(super) fn lets_go(&self, config: &Config) -> bool {
-        config.accent_from_wallpaper && !self.accent_from_wallpaper
+        config.accent_from_wallpaper && !self.accent_from_wallpaper || config.lock_screen_from_wallpaper && !self.lock_screen_from_wallpaper
     }
 }
 
@@ -121,6 +124,12 @@ impl WallkilnApp {
                 "The accent colour of Plasma follows the wallpaper of the first display. Turned off, the colour from before comes back. Works while the tray icon runs"
             ));
             ui.checkbox(&mut extras.accent_from_wallpaper, "");
+            ui.end_row();
+
+            ui.label(t!("Lock screen shows the wallpaper:")).on_hover_text(t!(
+                "A still picture of the wallpaper of the first display. Turned off, the picture from before comes back. Works while the tray icon runs"
+            ));
+            ui.checkbox(&mut extras.lock_screen_from_wallpaper, "");
             ui.end_row();
         }
 

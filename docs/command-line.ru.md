@@ -68,6 +68,7 @@ audio_device = ""                   # что слушают обои со спе
 audio_threshold = 0                 # проценты; звук тише считается тишиной
 paused = false                      # что выставили `wallkiln pause` и трей
 accent_from_wallpaper = false       # Plasma: акцентный цвет по обоям
+lock_screen_from_wallpaper = false  # Plasma: кадр обоев на экране блокировки
 
 [playlist]
 minutes = 30                        # сколько стоят одни обои; 0: до `wallkiln next`

@@ -68,6 +68,7 @@ audio_device = ""                   # what spectrum wallpapers listen to; empty:
 audio_threshold = 0                 # percent; quieter sound is silence
 paused = false                      # what `wallkiln pause` and the tray set
 accent_from_wallpaper = false       # Plasma: the accent colour follows the wallpaper
+lock_screen_from_wallpaper = false  # Plasma: the lock screen shows a picture of it
 
 [playlist]
 minutes = 30                        # a wallpaper stays this long; 0: until `wallkiln next`

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: WallKiln Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! desktop_look.rs — the accent colour of Plasma after the wallpaper. It is off until the user turns it on, and
-//! turning it off puts back what was there.
+//! desktop_look.rs — the rest of Plasma after the wallpaper: the accent colour of the system, and the picture of
+//! the lock screen. Both are off until the user turns them on, and turning one off puts back what was there.
 //!
 //! The tray looks at what the first screen shows (`watch`). What was there before is kept in
 //! `<data>/wallkiln/desktop-look.json`, written before anything is changed. What the user has changed himself
@@ -18,11 +18,15 @@ use std::time::Duration;
 const GENERAL: &str = "[General]";
 /// The keys of the accent colour in `kdeglobals`.
 const ACCENT: [&str; 2] = ["AccentColor", "accentColorFromWallpaper"];
+const GREETER: &str = "[Greeter]";
+const GREETER_IMAGE: &str = "[Greeter][Wallpaper][org.kde.image][General]";
 
 #[derive(Default, Serialize, Deserialize)]
 struct Kept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     accent: Option<Accent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lock: Option<Lock>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -33,6 +37,15 @@ struct Accent {
     scheme: Option<String>,
     colours: String,
     /// The colour WallKiln set, as `r,g,b`.
+    set: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Lock {
+    plugin: Option<String>,
+    image: Option<String>,
+    preview: Option<String>,
+    /// The address of the picture WallKiln set.
     set: String,
 }
 
@@ -170,7 +183,7 @@ fn with_kept(change: impl FnOnce(&mut Kept, &dyn Fn(&Kept) -> Result<()>) -> Res
         Err(e) => return Err(e.into()),
     };
     let save = |kept: &Kept| -> Result<()> {
-        if kept.accent.is_none() {
+        if kept.accent.is_none() && kept.lock.is_none() {
             let _ = std::fs::remove_file(&file);
         } else {
             std::fs::write(&file, serde_json::to_string_pretty(kept)?)?;
@@ -299,6 +312,47 @@ pub fn accent_of(picture: &image::RgbaImage) -> [u8; 3] {
     mean.map(|c| if most > 0.0 { (c * scale * 255.0).round() as u8 } else { 115 })
 }
 
+// ── The lock screen ──────────────────────────────────────────────────────────
+
+fn set_lock(picture: &Path) -> Result<()> {
+    let url = crate::plasma::file_url(picture);
+    with_kept(|kept, save| {
+        let text = read("kscreenlockerrc")?;
+        let now = get(&text, GREETER_IMAGE, "Image");
+        if kept.lock.as_ref().is_none_or(|l| now.as_deref() != Some(&l.set)) {
+            kept.lock = Some(Lock {
+                plugin: get(&text, GREETER, "WallpaperPlugin"),
+                image: now,
+                preview: get(&text, GREETER_IMAGE, "PreviewImage"),
+                set: url.clone(),
+            });
+        }
+        if let Some(lock) = &mut kept.lock {
+            lock.set.clone_from(&url);
+        }
+        save(kept)?;
+        let text = set(&text, GREETER, "WallpaperPlugin", Some("org.kde.image"));
+        let text = set(&text, GREETER_IMAGE, "Image", Some(&url));
+        write("kscreenlockerrc", &set(&text, GREETER_IMAGE, "PreviewImage", Some(&url)))
+    })
+}
+
+/// Put back the picture from before, unless the user has chosen another meanwhile.
+fn restore_lock(kept: &mut Kept) -> Result<()> {
+    let Some(lock) = &kept.lock else { return Ok(()) };
+    let text = read("kscreenlockerrc")?;
+    let ours = get(&text, GREETER_IMAGE, "Image").as_deref() == Some(&lock.set)
+        && get(&text, GREETER, "WallpaperPlugin").as_deref() == Some("org.kde.image");
+    if ours {
+        let text = set(&text, GREETER, "WallpaperPlugin", lock.plugin.as_deref());
+        let text = set(&text, GREETER_IMAGE, "Image", lock.image.as_deref());
+        write("kscreenlockerrc", &set(&text, GREETER_IMAGE, "PreviewImage", lock.preview.as_deref()))?;
+        let _ = std::fs::remove_dir_all(data_dir()?.join("lockscreen"));
+    }
+    kept.lock = None;
+    Ok(())
+}
+
 /// Put back what is not wanted any more: after a switch was turned off, by the window or by the tray.
 pub fn restore_unwanted() -> Result<()> {
     if !kept_file()?.exists() {
@@ -309,6 +363,9 @@ pub fn restore_unwanted() -> Result<()> {
         let config = Config::load(&Config::system_path())?;
         if !config.accent_from_wallpaper {
             restore_accent(kept)?;
+        }
+        if !config.lock_screen_from_wallpaper {
+            restore_lock(kept)?;
         }
         Ok(())
     })
@@ -382,38 +439,52 @@ fn current() -> Option<PathBuf> {
     })
 }
 
-/// Give the desktop the colour of `wallpaper`.
-fn follow(wallpaper: &Path) -> Result<()> {
-    let dir = data_dir()?.join("frames");
+/// Give the desktop the colour and the lock screen the picture of `wallpaper`, as far as that is turned on.
+fn follow(wallpaper: &Path, accent: bool, lock: bool) -> Result<()> {
+    let dir = data_dir()?.join("lockscreen");
     std::fs::create_dir_all(&dir)?;
-    let out = dir.join("wallpaper.png");
+    // A new name every time: Plasma keeps a picture it has read by its name.
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis();
+    let out = dir.join(format!("{stamp}.png"));
     frame(wallpaper, &out)?;
-    let colour = accent_of(&image::open(&out)?.to_rgba8());
-    let _ = std::fs::remove_file(&out);
-    set_accent(colour)
+    if accent {
+        set_accent(accent_of(&image::open(&out)?.to_rgba8()))?;
+    }
+    if lock {
+        set_lock(&out)?;
+    }
+    // Only the newest is kept.
+    for old in std::fs::read_dir(&dir)?.flatten().map(|e| e.path()).filter(|p| *p != out) {
+        let _ = std::fs::remove_file(old);
+    }
+    if !lock {
+        let _ = std::fs::remove_file(&out);
+    }
+    Ok(())
 }
 
-/// In the tray: keep the accent colour at the wallpaper, and put it back when turned off.
+/// In the tray: keep the accent colour and the lock screen at the wallpaper, and put them back when turned off.
 pub fn watch() {
     let mut done = None;
     loop {
         std::thread::sleep(Duration::from_secs(5));
         let Ok(config) = Config::load(&Config::system_path()) else { continue };
-        if !config.accent_from_wallpaper {
+        let (accent, lock) = (config.accent_from_wallpaper, config.lock_screen_from_wallpaper);
+        if !accent || !lock {
             if let Err(e) = restore_unwanted() {
                 log::warn!("what the desktop had before was not put back: {e:#}");
             }
         }
-        if !config.accent_from_wallpaper {
+        if !accent && !lock {
             done = None;
             continue;
         }
         let Some(wallpaper) = current() else { continue };
-        let now = Some((crate::showing::stamp(&wallpaper), wallpaper.clone()));
+        let now = Some((crate::showing::stamp(&wallpaper), wallpaper.clone(), accent, lock));
         if done == now {
             continue;
         }
-        if let Err(e) = follow(&wallpaper) {
+        if let Err(e) = follow(&wallpaper, accent, lock) {
             log::warn!("the desktop does not follow {}: {e:#}", wallpaper.display());
         }
         // Not tried again every few seconds.
@@ -436,10 +507,10 @@ mod tests {
         assert!(with.contains("accentColorFromWallpaper=true\nAccentColor=1,2,3\n\n[KDE]"), "{with}");
         assert_eq!(set(&with, GENERAL, "AccentColor", None), GLOBALS);
         // A group made for a key goes with it; one with a name in brackets of several parts is found.
-        let lock = set("[Daemon]\nTimeout=5\n", "[A][B]", "Image", Some("file:///a.png"));
-        assert_eq!(lock, "[Daemon]\nTimeout=5\n\n[A][B]\nImage=file:///a.png\n");
-        assert_eq!(set(&lock, "[A][B]", "Image", None), "[Daemon]\nTimeout=5\n\n");
-        assert_eq!(set("", "[Greeter]", "WallpaperPlugin", Some("org.kde.image")), "[Greeter]\nWallpaperPlugin=org.kde.image\n");
+        let lock = set("[Daemon]\nTimeout=5\n", GREETER_IMAGE, "Image", Some("file:///a.png"));
+        assert_eq!(lock, "[Daemon]\nTimeout=5\n\n[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///a.png\n");
+        assert_eq!(set(&lock, GREETER_IMAGE, "Image", None), "[Daemon]\nTimeout=5\n\n");
+        assert_eq!(set("", GREETER, "WallpaperPlugin", Some("org.kde.image")), "[Greeter]\nWallpaperPlugin=org.kde.image\n");
     }
 
     #[test]

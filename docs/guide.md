@@ -96,13 +96,18 @@ for recording it with a program such as OBS. The desktop stays as it is. `--size
 needs the live module (`live/install.sh`) and shows what a wallpaper in Plasma shows. On Windows videos and pictures play in mpv's own window,
 a video has no clock there, and a scene does not follow the mouse.
 
-## The accent colour
+## The accent colour and the lock screen
 
-On Plasma **Accent colour from the wallpaper** in **Settings** takes the accent colour from a frame of the wallpaper of the first display,
-its strongest hue. It is off at first. While it is on, Plasma's own "accent colour from wallpaper" is off, and a colour you choose yourself
-is kept until the wallpaper changes. It works while the tray icon runs. Turning it off puts back the colour from before, unless you have
-chosen another in System Settings meanwhile. In the settings file it is `accent_from_wallpaper`. Windows can take its accent colour from
-the background by itself.
+On Plasma two switches in **Settings** let the rest of the desktop follow the wallpaper of the first display. Both are off at first.
+
+- **Accent colour from the wallpaper**: the accent colour of Plasma is taken from a frame of the wallpaper, its strongest hue. While it
+  is on, Plasma's own "accent colour from wallpaper" is off. A colour you choose yourself is kept until the wallpaper changes.
+- **Lock screen shows the wallpaper**: the lock screen gets a still picture of it. For a web page that is its preview picture.
+
+Both work while the tray icon runs, and follow within a few seconds (a scene takes longer, its frame is drawn first). Turning a switch
+off puts back what was there before, unless you have chosen something else in System Settings meanwhile, which then stays. In the
+settings file they are `accent_from_wallpaper` and `lock_screen_from_wallpaper`. Windows has no such switches: it can take its accent
+colour from the background by itself.
 
 ## Several monitors
 

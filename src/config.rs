@@ -131,6 +131,9 @@ pub struct Config {
     /// The accent colour of the system follows the wallpaper. Off until the user says so.
     #[serde(default, skip_serializing_if = "is_false")]
     pub accent_from_wallpaper: bool,
+    /// The lock screen shows a picture of the wallpaper. Off until the user says so.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lock_screen_from_wallpaper: bool,
 
     /// The user paused every wallpaper (`wallkiln pause`, the tray).
     #[serde(default)]
@@ -460,6 +463,7 @@ impl Default for Config {
             audio_device: String::new(),
             audio_threshold: 0,
             accent_from_wallpaper: false,
+            lock_screen_from_wallpaper: false,
             paused: false,
             playlist: Playlist::default(),
             programs: Vec::new(),
