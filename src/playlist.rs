@@ -55,15 +55,54 @@ struct State {
     main: Turn,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     lists: BTreeMap<String, Turn>,
-    /// The part of the schedule that runs, as its settings.
+    /// The part of the schedule that runs, as its settings, on the screens `at` does not name.
     #[serde(default)]
     slot: Option<String>,
-    /// The part the user left by opening a playlist.
+    /// The part the user left by opening a playlist, on the screens `left` does not name.
     #[serde(default)]
     over: Option<String>,
+    /// The same by screen number; an empty text: none there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    at: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    left: BTreeMap<String, String>,
 }
 
 impl State {
+    fn rename(&mut self, old: &str, new: &str) {
+        if let Some(turn) = self.lists.remove(old) {
+            self.lists.insert(new.to_owned(), turn);
+        }
+        let all = [&mut self.slot, &mut self.over].into_iter().flatten();
+        for slot in all.chain(self.at.values_mut()).chain(self.left.values_mut()) {
+            *slot = renamed_slot(slot, old, new);
+        }
+    }
+
+    /// The part of the schedule noted for a screen; empty: none.
+    fn slot_of(&self, screen: u32) -> &str {
+        self.at.get(&screen.to_string()).or(self.slot.as_ref()).map_or("", String::as_str)
+    }
+
+    /// The part the user left on a screen; empty: none.
+    fn over_of(&self, screen: u32) -> &str {
+        self.left.get(&screen.to_string()).or(self.over.as_ref()).map_or("", String::as_str)
+    }
+
+    /// Note what the schedule says for each of `screens`. With `leaving`, the user left that part there.
+    fn note(&mut self, config: &Config, screens: &[u32], now: (u32, u32), leaving: bool) {
+        for &n in screens {
+            let key = running(config, n, now).map(|(_, key)| key).unwrap_or_default();
+            self.left.insert(n.to_string(), if leaving { key.clone() } else { String::new() });
+            self.at.insert(n.to_string(), key);
+        }
+    }
+
+    /// Whether no part of the schedule is noted anywhere.
+    fn no_slot(&self) -> bool {
+        self.slot.is_none() && self.at.values().all(String::is_empty)
+    }
+
     fn turn(&mut self, key: &str) -> &mut Turn {
         if key.is_empty() {
             &mut self.main
@@ -170,27 +209,29 @@ struct Group {
     screens: Vec<Option<u32>>,
 }
 
-/// Which screens (`places`: the screens and parts of divided ones) take what, `slot` being in force.
-fn groups(config: &Config, places: &[u32], slot: Option<&Slot>) -> Vec<Group> {
+/// Which screens (`places`: the screens and parts of divided ones) take what, `slot` saying which part of the
+/// schedule is in force on a screen.
+fn groups<'a>(config: &Config, places: &[u32], slot: impl Fn(u32) -> Option<&'a Slot>) -> Vec<Group> {
     // One screen is shown to without naming it.
     let all: Vec<Option<u32>> = if places.len() > 1 { places.iter().map(|p| Some(*p)).collect() } else { vec![None] };
-    if let Some(slot) = slot {
-        let (key, list) = match &slot.wallpaper {
-            Some(wallpaper) => (SCHEDULED.to_owned(), Playlist { wallpapers: vec![wallpaper.clone()], ..Playlist::default() }),
-            None => (slot.playlist.clone(), config.list(&slot.playlist).cloned().unwrap_or_default()),
-        };
-        return vec![Group { key, list, screens: all }];
-    }
     let mut out: Vec<Group> = Vec::new();
     for screen in all {
-        let place = screen.or(places.first().copied()).unwrap_or(0);
-        let name = config.list_of_screen(crate::place::screen(place)).to_owned();
-        match out.iter_mut().find(|g| g.key == name) {
-            Some(group) => group.screens.push(screen),
-            None => {
-                let list = config.list(&name).cloned().unwrap_or_default();
-                out.push(Group { key: name, list, screens: vec![screen] });
+        let number = crate::place::screen(screen.or(places.first().copied()).unwrap_or(0));
+        let (key, list) = match slot(number) {
+            Some(Slot { wallpaper: Some(wallpaper), screen: own, .. }) => {
+                let key = own.map_or_else(|| SCHEDULED.to_owned(), |n| format!("{SCHEDULED}{n}"));
+                (key, Playlist { wallpapers: vec![wallpaper.clone()], ..Playlist::default() })
             }
+            Some(slot) => (slot.playlist.clone(), config.list(&slot.playlist).cloned().unwrap_or_default()),
+            None => {
+                let name = config.list_of_screen(number).to_owned();
+                let list = config.list(&name).cloned().unwrap_or_default();
+                (name, list)
+            }
+        };
+        match out.iter_mut().find(|g| g.key == key) {
+            Some(group) => group.screens.push(screen),
+            None => out.push(Group { key, list, screens: vec![screen] }),
         }
     }
     out
@@ -226,19 +267,34 @@ fn holds(slot: &Slot, weekday: u32, minute: u32) -> bool {
     }
 }
 
-/// The part of the schedule that holds now, and what tells it from the others.
-fn running(config: &Config) -> Option<(&Slot, String)> {
+/// The weekday from Monday (0) and the minute of the day, here and now.
+fn clock_now() -> (u32, u32) {
     let local = now() as i64 + crate::journal::offset_seconds();
     // 1 January 1970 was a Thursday.
-    let weekday = (local.div_euclid(86_400) + 3).rem_euclid(7) as u32;
-    let minute = (local.rem_euclid(86_400) / 60) as u32;
-    let slot = config.schedule.iter().find(|s| holds(s, weekday, minute))?;
+    ((local.div_euclid(86_400) + 3).rem_euclid(7) as u32, (local.rem_euclid(86_400) / 60) as u32)
+}
+
+/// The part of the schedule that holds on `screen`, and what tells it from the others.
+fn running(config: &Config, screen: u32, (weekday, minute): (u32, u32)) -> Option<(&Slot, String)> {
+    let here = |s: &&Slot| s.screen.is_none_or(|n| n == screen) && holds(s, weekday, minute);
+    let slot = config.schedule.iter().find(here)?;
     Some((slot, serde_json::to_string(slot).unwrap_or_default()))
 }
 
-/// The part of the schedule to obey: none when the user left it.
-fn obeyed<'a>(config: &'a Config, state: &State) -> Option<&'a Slot> {
-    running(config).filter(|(_, key)| state.over.as_ref() != Some(key)).map(|(slot, _)| slot)
+/// The part of the schedule to obey on a screen: none when the user left it there.
+fn obeyed<'a>(config: &'a Config, state: &State, screen: u32) -> Option<&'a Slot> {
+    running(config, screen, clock_now()).filter(|(_, key)| state.over_of(screen) != key).map(|(slot, _)| slot)
+}
+
+/// The numbers of the screens of `places`, without their parts.
+fn numbers(places: &[u32]) -> Vec<u32> {
+    let mut all: Vec<u32> = places.iter().map(|p| crate::place::screen(*p)).collect();
+    all.sort_unstable();
+    all.dedup();
+    if all.is_empty() {
+        all.push(0);
+    }
+    all
 }
 
 /// The wallpapers for a turn. `starting`: the list was just opened, so it begins as it wants to.
@@ -305,7 +361,8 @@ fn show(group: &Group, starting: bool, span: bool) -> Result<Vec<PathBuf>> {
 pub fn next(screen: Option<u32>) -> Result<Vec<PathBuf>> {
     let config = Config::load(&Config::system_path())?;
     let places = places();
-    let mut all = groups(&config, &places, obeyed(&config, &read_state()));
+    let state = read_state();
+    let mut all = groups(&config, &places, |n| obeyed(&config, &state, n));
     // One wallpaper over all screens is followed by one over all of them.
     let span = screen.is_none() && all.len() == 1 && crate::plasma::spanned_now();
     if let Some(n) = screen {
@@ -354,12 +411,12 @@ pub fn open(asked: &str, screen: Option<u32>) -> Result<Vec<PathBuf>> {
     }
     config.save(&path)?;
     // What the user asks for goes before the schedule, until its next part.
-    let mut state = read_state();
-    state.slot = running(&config).map(|(_, key)| key);
-    state.over.clone_from(&state.slot);
-    write_state(&state);
     let places = places();
-    let mut all = groups(&config, &places, None);
+    let mut state = read_state();
+    let on = screen.map_or_else(|| numbers(&places), |n| vec![n]);
+    state.note(&config, &on, clock_now(), true);
+    write_state(&state);
+    let mut all = groups(&config, &places, |_| None);
     let span = screen.is_none() && all.len() == 1 && crate::plasma::spanned_now();
     if let Some(n) = screen {
         all = vec![of_screen(all, &places, n)];
@@ -369,6 +426,35 @@ pub fn open(asked: &str, screen: Option<u32>) -> Result<Vec<PathBuf>> {
         shown.extend(show(group, true, span)?);
     }
     Ok(shown)
+}
+
+/// Give a playlist another name. All that names it follows: the screens, the schedule, the rules for programs,
+/// the shortcuts, its turn and what a rule that holds now has to bring back.
+pub fn rename(old: &str, new: &str) -> Result<()> {
+    let path = Config::system_path();
+    let mut config = Config::load(&path)?;
+    let chosen = config.hotkeys.iter().any(|k| k.action == "playlist" && k.target == old && !k.keys.is_empty());
+    anyhow::ensure!(config.rename_list(old, new), "the playlist {old} cannot be called {new}");
+    // Keys chosen in System Settings are kept there by the name: they are moved first, before the tray sees it.
+    if !chosen {
+        crate::hotkeys::renamed_playlist(old, new);
+    }
+    config.save(&path)?;
+    let mut state = read_state();
+    state.rename(old, new);
+    write_state(&state);
+    crate::programs::renamed_playlist(old, new)
+}
+
+/// A part of the schedule as `State` keeps it, with the playlist under its new name.
+pub(crate) fn renamed_slot(text: &str, old: &str, new: &str) -> String {
+    match serde_json::from_str::<Slot>(text) {
+        Ok(mut slot) if slot.wallpaper.is_none() && slot.playlist == old => {
+            slot.playlist = new.to_owned();
+            serde_json::to_string(&slot).unwrap_or_default()
+        }
+        _ => text.to_owned(),
+    }
 }
 
 /// Put the wallpaper in the named playlist, or take it out. Says whether it is in now.
@@ -406,7 +492,10 @@ pub fn paused() -> bool {
 /// for a program that opens another.
 pub fn kept() -> Result<serde_json::Value> {
     let config = Config::load(&Config::system_path())?;
-    Ok(serde_json::json!({"active": config.active_playlist, "screens": config.screen_playlists, "over": read_state().over}))
+    let state = read_state();
+    Ok(serde_json::json!({
+        "active": config.active_playlist, "screens": config.screen_playlists, "over": state.over, "left": state.left,
+    }))
 }
 
 /// Take back what [`kept`] said.
@@ -418,6 +507,7 @@ pub fn put_back(kept: &serde_json::Value) -> Result<()> {
     config.save(&path)?;
     let mut state = read_state();
     state.over = serde_json::from_value(kept["over"].clone()).unwrap_or_default();
+    state.left = serde_json::from_value(kept["left"].clone()).unwrap_or_default();
     write_state(&state);
     Ok(())
 }
@@ -534,9 +624,15 @@ fn stays(list: &Playlist, shown: &[PathBuf], mut length: impl FnMut(&Path) -> Op
     }
 }
 
-/// Show what the screens take now, beginning the lists that `begin` names.
-fn show_all(config: &Config, slot: Option<&Slot>, begin: impl Fn(&Playlist) -> Option<bool>) {
-    for group in groups(config, &places(), slot) {
+/// Show what the screens `only` take now, beginning the lists that `begin` names.
+fn show_all(config: &Config, places: &[u32], only: &[u32], begin: impl Fn(&Playlist) -> Option<bool>) {
+    let state = read_state();
+    for mut group in groups(config, places, |n| obeyed(config, &state, n)) {
+        let first = places.first().copied().unwrap_or(0);
+        group.screens.retain(|s| only.contains(&crate::place::screen(s.unwrap_or(first))));
+        if group.screens.is_empty() {
+            continue;
+        }
         let Some(starting) = begin(&group.list) else { continue };
         told(show(&group, starting, false));
     }
@@ -554,17 +650,20 @@ fn told(shown: Result<Vec<PathBuf>>) {
 /// One look at the clock, with the screens as they are. Returns how long until the next one.
 fn tick(config: &Config, places: &[u32], lengths: &mut HashMap<PathBuf, Option<f64>>) -> Duration {
     let mut wait = Duration::from_secs(15);
-    let slot = running(config).map(|(_, key)| key);
     let mut state = read_state();
-    if state.slot != slot {
-        // A part of the schedule begins or ends.
-        state.slot = slot;
-        state.over = None;
+    let time = clock_now();
+    let turned: Vec<u32> = numbers(places)
+        .into_iter()
+        .filter(|&n| state.slot_of(n) != running(config, n, time).map(|(_, key)| key).unwrap_or_default())
+        .collect();
+    if !turned.is_empty() {
+        // A part of the schedule begins or ends there.
+        state.note(config, &turned, time, false);
         write_state(&state);
-        show_all(config, obeyed(config, &state), |list| Some(list.from_first || list.intro));
+        show_all(config, places, &turned, |list| Some(list.from_first || list.intro));
         return wait;
     }
-    for group in groups(config, places, obeyed(config, &state)) {
+    for group in groups(config, places, |n| obeyed(config, &state, n)) {
         let list = &group.list;
         if list.of(list.at_night()).is_empty() {
             continue;
@@ -605,8 +704,8 @@ fn tick(config: &Config, places: &[u32], lengths: &mut HashMap<PathBuf, Option<f
 /// A video does not go on while paused, so its time stands still too.
 fn hold(config: &Config, places: &[u32], passed: u64) {
     let mut state = read_state();
-    let keys: Vec<String> =
-        groups(config, places, obeyed(config, &state)).into_iter().filter(|g| g.list.video_end).map(|g| g.key).collect();
+    let all = groups(config, places, |n| obeyed(config, &state, n));
+    let keys: Vec<String> = all.into_iter().filter(|g| g.list.video_end).map(|g| g.key).collect();
     if keys.is_empty() {
         return;
     }
@@ -631,9 +730,11 @@ pub fn watch(login: bool) {
             // What was chosen over the schedule before does not last over a login.
             let mut state = read_state();
             state.over = None;
+            state.left.clear();
             write_state(&state);
             let wants = |list: &Playlist| list.at_login || list.intro || list.from_first;
-            show_all(&config, obeyed(&config, &read_state()), |list| wants(list).then_some(true));
+            let places = places();
+            show_all(&config, &places, &numbers(&places), |list| wants(list).then_some(true));
         }
     }
     let mut wait = Duration::from_secs(5);
@@ -649,7 +750,7 @@ pub fn watch(login: bool) {
         let lists = std::iter::once(&config.playlist).chain(&config.playlists);
         let nothing = config.schedule.is_empty() && lists.clone().all(|l| l.wallpapers.is_empty() && l.night.is_empty());
         // A part of the schedule that was taken away is still noted as ended.
-        if nothing && read_state().slot.is_none() {
+        if nothing && read_state().no_slot() {
             continue;
         }
         if screens.as_ref().is_none_or(|(asked, _)| asked.elapsed() > Duration::from_secs(30)) {
@@ -823,7 +924,7 @@ mod tests {
     fn every_screen_takes_its_playlist() {
         let mut config = two_lists();
         let told = |config: &Config, places: &[u32], slot: Option<&Slot>| -> Vec<(String, Vec<Option<u32>>)> {
-            groups(config, places, slot).into_iter().map(|g| (g.key, g.screens)).collect()
+            groups(config, places, |_| slot).into_iter().map(|g| (g.key, g.screens)).collect()
         };
         assert_eq!(told(&config, &[0, 1], None), [(String::new(), vec![Some(0), Some(1)])]);
         assert_eq!(told(&config, &[0], None), [(String::new(), vec![None])]);
@@ -831,7 +932,7 @@ mod tests {
         assert_eq!(told(&config, &[0, 1], None), [(String::new(), vec![Some(0)]), ("Work".into(), vec![Some(1)])]);
         // The one screen left is screen 2.
         assert_eq!(told(&config, &[1], None), [("Work".into(), vec![None])]);
-        let one = of_screen(groups(&config, &[0, 1], None), &[0, 1], 1);
+        let one = of_screen(groups(&config, &[0, 1], |_| None), &[0, 1], 1);
         assert_eq!((one.key.as_str(), one.screens), ("Work", vec![Some(1)]));
         // The schedule goes before both.
         let mut hours = slot(&[], 0, 0);
@@ -843,6 +944,65 @@ mod tests {
         config.remove_list("Work");
         assert_eq!(told(&config, &[0, 1], None), [(String::new(), vec![Some(0), Some(1)])]);
         assert!(config.screen_playlists.is_empty() && config.active_playlist.is_empty());
+    }
+
+    #[test]
+    fn a_line_of_the_schedule_may_be_for_one_screen() {
+        let mut config = two_lists();
+        let mut second = Slot { screen: Some(1), playlist: "Work".into(), ..slot(&[], 8, 12) };
+        let mut every = slot(&[], 10, 14);
+        every.wallpaper = Some("s".into());
+        config.schedule = vec![second.clone(), every.clone()];
+        let on = |screen, hour: u32| running(&config, screen, (0, hour * 60)).map(|(s, _)| s.clone());
+        assert_eq!((on(0, 9), on(1, 9)), (None, Some(second.clone())));
+        // The first line that fits counts, on each screen by itself.
+        assert_eq!((on(0, 11), on(1, 11), on(1, 13)), (Some(every.clone()), Some(second.clone()), Some(every.clone())));
+
+        let mut state = State::default();
+        state.note(&config, &[0, 1], (0, 11 * 60), false);
+        assert!(!state.no_slot() && state.over_of(1).is_empty());
+        assert_eq!(state.slot_of(1), serde_json::to_string(&second).unwrap());
+        // Leaving it on one screen leaves the other one alone.
+        state.note(&config, &[1], (0, 11 * 60), true);
+        assert_eq!((state.over_of(1), state.over_of(0)), (state.slot_of(1), ""));
+        // A file of an older version noted one part for every screen.
+        let old: State = serde_json::from_str(r#"{"shown":[],"changed":0,"slot":"x","over":"x"}"#).unwrap();
+        assert_eq!((old.slot_of(1), old.over_of(0)), ("x", "x"));
+
+        let keys = |slot: &dyn Fn(u32) -> bool| -> Vec<(String, Vec<Option<u32>>)> {
+            let lines = |n| if slot(n) { Some(&second) } else { None };
+            groups(&config, &[0, 1], lines).into_iter().map(|g| (g.key, g.screens)).collect()
+        };
+        assert_eq!(keys(&|n| n == 1), [(String::new(), vec![Some(0)]), ("Work".into(), vec![Some(1)])]);
+        // Two lines with a wallpaper each keep their turns apart.
+        (second.playlist, second.wallpaper) = (String::new(), Some("t".into()));
+        every.screen = Some(0);
+        let lines = |n| Some(if n == 1 { &second } else { &every });
+        let told: Vec<String> = groups(&config, &[0, 1], lines).into_iter().map(|g| g.key).collect();
+        assert_eq!(told, [format!("{SCHEDULED}0"), format!("{SCHEDULED}1")]);
+    }
+
+    #[test]
+    fn a_renamed_playlist_keeps_all_that_points_to_it() {
+        let mut config = two_lists();
+        config.active_playlist = "Work".into();
+        config.screen_playlists.insert("1".into(), "Work".into());
+        config.schedule = vec![Slot { playlist: "Work".into(), ..slot(&[], 8, 9) }];
+        config.programs = vec![crate::config::ProgramRule { program: "p".into(), playlist: Some("Work".into()), ..Default::default() }];
+        let key = |action: &str| crate::hotkeys::Hotkey { action: action.into(), target: "Work".into(), ..Default::default() };
+        config.hotkeys = vec![key("playlist"), key("profile")];
+        assert!(!config.rename_list("Work", "") && !config.rename_list("", "x") && !config.rename_list("gone", "x"));
+        let kept = serde_json::to_string(&config.schedule[0]).unwrap();
+        assert!(config.rename_list("Work", "Job"));
+        assert_eq!((config.list_of_screen(0), config.list_of_screen(1)), ("Job", "Job"));
+        assert_eq!((config.schedule[0].playlist.as_str(), config.programs[0].playlist.as_deref()), ("Job", Some("Job")));
+        assert_eq!((config.hotkeys[0].target.as_str(), config.hotkeys[1].target.as_str()), ("Job", "Work"));
+        let mut state = State { slot: Some(kept.clone()), over: Some(kept), ..State::default() };
+        state.turn("Work").changed = 7;
+        state.rename("Work", "Job");
+        assert_eq!((state.turn("Job").changed, state.lists.contains_key("Work")), (7, false));
+        assert_eq!(state.slot, Some(serde_json::to_string(&config.schedule[0]).unwrap()));
+        assert_eq!(state.over, state.slot);
     }
 
     #[test]

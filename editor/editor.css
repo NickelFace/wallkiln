@@ -81,3 +81,6 @@ dialog h1 { font-size: 19px; margin: 0 0 4px; } dialog p { color: var(--muted); 
 #objects .cards img, #objects .cards video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #56608a; } #objects .cards span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #as-scene .lost { max-height: 50vh; overflow-y: auto; } #as-scene ul { margin: 4px 0 12px; padding-left: 20px; } #as-scene li { overflow-wrap: anywhere; } #as-scene li span { color: var(--muted); }
 .glsl { display: block; width: 100%; font-size: 12px; }
+/* Bring a picture to life: only the picture and this panel. */
+body.alive #left, body.alive #timeline, body.alive #tools, body.alive #undo, body.alive #redo, body.alive #demo-label, body.alive #about, body.alive #to-scene, body.alive #fields { display: none; }
+.choices { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; } .choices button { white-space: normal; padding: 8px 6px; } .choices button.on { background: #3a2c2e; border-color: var(--ember); }

@@ -44,8 +44,25 @@ class WallKilnEffects {
             code: 'vec4 paint(vec2 uv) { float line = inside(vec2(0.0, at_ / 100.0)).y; if (uv.y < line) return at(uv); float deep = uv.y - line, t = time * speed / 25.0; vec4 c = at(uv), m = at(vec2(uv.x + wave / size.x * sin(deep * 90.0 / (0.3 + deep) + t) * min(1.0, deep * 12.0), line - deep)); return mix(c, m, amount / 100.0 * (1.0 - 0.5 * deep / max(0.01, 1.0 - line))); }' },
         cursor: { of: { amount: [14, 0, 100, 'px'], size: [90, 10, 600, 'px'], speed: [50, 5, 400] }, mouse: true, moves: (e, o) => o.drops > 0,
             code: `vec2 bend(vec2 uv) { vec2 sum = vec2(0.0); for (int i = 0; i < ${WallKilnEffects.DROPS}; i++) { vec4 d = drops[i]; if (d.w <= 0.0) continue; vec2 v = uv * size - d.xy; float far = length(v), ring = d.z * speed * 6.0, k = exp(-pow((far - ring) / long_, 2.0) * 3.0) * exp(-d.z * 1.6); sum += v / max(far, 1.0) * sin((far - ring) / long_ * 6.2831853) * k * d.w; } return sum * amount; }` },
-        depth: { of: { amount: [40, -300, 300, 'px'] }, asset: true, look: true, whole: true,
-            code: 'vec2 bend(vec2 uv) { vec2 m = clamp((uv * size - rim) / (size - 2.0 * rim), 0.0, 1.0); float d = has > 0.5 ? texture2D(other, m).r : masked > 0.5 ? texture2D(mask, m).a : 0.5; return look * (d - 0.5) * amount; }' },
+        // Soft edges: every point looks as far as it is near itself, which bends sharp edges of the depth. Solid edges: it
+        // looks for the nearest thing that comes to lie here, so a near thing moves in one piece and covers what is behind it.
+        depth: { of: { amount: [40, -300, 300, 'px'], edges: ['soft', 'solid'] }, asset: true, look: true, whole: true,
+            code: `float near_(vec2 m) { m = clamp(m, 0.0, 1.0); return has > 0.5 ? texture2D(other, m).r : masked > 0.5 ? texture2D(mask, m).a : 0.5; }
+                vec2 bend(vec2 uv) {
+                    vec2 m = (uv * size - rim) / (size - 2.0 * rim), far = look * amount;
+                    if (edges == 0) return far * (near_(m) - 0.5);
+                    float k = 1.0, before = 1.0;
+                    for (int i = 0; i <= 32; i++) {
+                        k = 1.0 - float(i) / 32.0;
+                        if (near_(m + far * (k - 0.5) / (size - 2.0 * rim)) >= k) {
+                            // Between the last miss and this hit, ever closer.
+                            for (int j = 0; j < 6; j++) { float mid = (k + before) * 0.5; if (near_(m + far * (mid - 0.5) / (size - 2.0 * rim)) >= mid) k = mid; else before = mid; }
+                            return far * (k - 0.5);
+                        }
+                        before = k;
+                    }
+                    return -0.5 * far;
+                }` },
         tint: { of: { color: '#d9713c', amount: [60, 0, 100] },
             code: 'vec4 paint(vec2 uv) { vec4 c = at(uv); return vec4(mix(c.rgb, dot(c.rgb, GREY) * color * 1.6, amount / 100.0), c.a); }' },
         chroma: { of: { amount: [6, 0, 100, 'px'], dir: [0, -180, 180] }, reach: e => e.amount,
@@ -70,6 +87,76 @@ class WallKilnEffects {
             code: 'vec4 paint(vec2 uv) { vec4 c = at(uv); if (has < 0.5) return c; vec4 b = texture2D(other, clamp((uv * size - rim) / (size - 2.0 * rim), 0.0, 1.0)); vec4 r = how == 0 ? b + c * (1.0 - b.a) : how == 1 ? vec4(c.rgb * (b.rgb + 1.0 - b.a), c.a) : how == 2 ? vec4(c.rgb + b.rgb * c.a - c.rgb * b.rgb, c.a) : vec4(min(c.rgb + b.rgb * c.a, c.a), c.a); return mix(c, r, amount / 100.0); }' },
         bloom: { of: { amount: [80, 0, 400], from: [60, 0, 100], size: [40, 2, 200, 'px'] }, reach: e => e.size * 2, wide: true,
             code: 'vec4 paint(vec2 uv) { vec4 c = at(uv), b = texture2D(other, uv) * amount / 100.0; return min(vec4(c.rgb + b.rgb, max(c.a, max(b.r, max(b.g, b.b)))), 1.0); }' },
+        // Rain on a window: small drops that come and go, and larger ones that run down and leave a clear way in the mist.
+        drops: { of: { amount: [55, 0, 100], size: [26, 6, 200, 'px'], speed: [50, 0, 400], lens: [60, 0, 100], mist: [30, 0, 100] }, moves: e => e.amount && e.speed,
+            code: `vec3 seen_; float clear_;
+                // A drop: d from its middle in parts of its radius r. Through it the picture is seen small and upside down.
+                void drop(vec2 p, vec2 d, float r) {
+                    float far = length(d); if (r < 2.5 || far >= 1.0) return;
+                    float edge = 1.0 - smoothstep(1.0 - min(0.5, 1.5 / r), 1.0, far);
+                    vec3 c = at((p - d * r * lens / 100.0 * 5.0 * (0.4 + 0.6 * far)) / size).rgb;
+                    c *= 1.0 - 0.45 * smoothstep(0.55, 1.0, far) * (0.6 - 0.4 * d.y);
+                    c += 0.55 * pow(max(0.0, 1.0 - 3.0 * length(d - vec2(-0.32, -0.42))), 2.0) + 0.1 * smoothstep(0.1, 0.9, d.y) * (1.0 - far);
+                    seen_ = mix(seen_, c, edge); clear_ = max(clear_, edge);
+                }
+                float way(float i, float y, float wide) { return (i + 0.5 + (noise(vec2(y / wide * 0.8, i * 7.3)) - 0.5) * 0.36) * wide; }
+                void running(vec2 p, float t) {
+                    float wide = long_ * 5.0, i = floor(p.x / wide), a = hash(vec2(i, 3.1)), b = hash(vec2(i, 8.7));
+                    if (hash(vec2(i, 11.9)) >= amount / 100.0) return;
+                    // It starts above the picture and is gone, with its way, below it.
+                    float run = size.y + wide * 8.0, v = long_ * (2.0 + 4.0 * b), gone = mod(t * v + a * run, run), y = gone - wide * 2.0 + sin(gone / wide * 2.5 + a * 6.28) * wide * 0.3;
+                    float r = long_ * (0.6 + 0.3 * b), x = way(i, y, wide);
+                    float back = y - p.y, long_way = wide * 5.0;
+                    if (back > 0.0 && back < long_way) {
+                        float left = 1.0 - back / long_way, off = abs(p.x - way(i, p.y, wide));
+                        clear_ = max(clear_, (1.0 - smoothstep(r * 0.35, r * 0.8, off)) * left);
+                        // What stays behind on the glass.
+                        float step_ = r * 1.5, j = floor(p.y / step_), at_y = (j + 0.5) * step_, h = hash(vec2(i + 31.0, j));
+                        float small = r * 0.36 * h * smoothstep(0.0, 0.35, left) * smoothstep(r, r * 2.5, y - at_y);
+                        drop(p, (p - vec2(way(i, at_y, wide) + (h - 0.5) * r * 0.6, at_y)) / max(small, 0.001), small);
+                    }
+                    vec2 d = (p - vec2(x, y)) / vec2(r, r * 1.2); d.x *= 1.0 + max(0.0, -d.y) * 0.5;
+                    drop(p, d, r);
+                }
+                void standing(vec2 p, float t, float cell, float seed, float wiped) {
+                    vec2 id = floor(p / cell); float n = hash(id + seed);
+                    if (hash(id.yx + seed + 19.0) >= amount / 100.0) return;
+                    vec2 c = (id + 0.32 + 0.36 * vec2(hash(id + seed + 5.0), hash(id + seed + 9.0))) * cell;
+                    float age = fract(t * (0.015 + 0.04 * hash(id + seed + 13.0)) + n);
+                    float r = cell * (0.1 + 0.2 * n * n) * smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.75, 1.0, age)) * (1.0 - wiped);
+                    drop(p, (p - c) / max(r, 0.001), r);
+                }
+                vec4 paint(vec2 uv) {
+                    vec4 c = at(uv); vec2 p = uv * size; float t = time * speed / 50.0, haze = mist / 100.0;
+                    seen_ = c.rgb; clear_ = 0.0;
+                    // The way of the running drops first: it wipes the small ones.
+                    running(p, t);
+                    float wiped = clear_, ran = clear_; vec3 run_ = seen_;
+                    seen_ = c.rgb; clear_ = 0.0;
+                    standing(p, t, long_ * 1.7, 0.0, wiped); standing(p, t, long_ * 0.8, 41.0, wiped);
+                    vec3 back = c.rgb;
+                    if (haze > 0.0) {
+                        vec3 sum = vec3(0.0);
+                        for (int i = 0; i < 24; i++) { float f = sqrt((float(i) + 0.5) / 24.0), a = float(i) * 2.39996; sum += at(uv + vec2(cos(a), sin(a)) * f * haze * 16.0 * long_ / 26.0 / size).rgb; }
+                        back = mix(sum / 24.0, vec3(0.7, 0.74, 0.78) * c.a, haze * 0.22);
+                    }
+                    vec3 o = mix(mix(back, run_, ran), seen_, clear_);
+                    return vec4(clamp(o, 0.0, c.a), c.a);
+                }` },
+        // Clouds and smoke that go one way without end: two copies go a short way each and take over from one another,
+        // so nothing ever has to jump back and no seam runs through the picture.
+        drift: { of: { amount: [80, 0, 600, 'px'], speed: [30, 0, 400], dir: [0, -180, 180] }, moves: e => e.amount && e.speed, whole: true,
+            code: `vec4 seen(vec2 uv, vec2 d, float here) {
+                    // Less where the place ends, and nothing from outside it is pulled in.
+                    vec2 q = uv - d * here; q = uv - d * min(here, where_(clamp(q, 0.0, 1.0)));
+                    return texture2D(picture, 1.0 - abs(1.0 - mod(q, 2.0)));
+                }
+                vec4 paint(vec2 uv) {
+                    float here = where_(uv); if (here <= 0.0) return at(uv);
+                    vec2 d = vec2(cos(radians(dir)), sin(radians(dir))) * amount / size;
+                    float f = fract(time * speed * 0.5 / max(amount, 1.0) + noise(uv * size / (amount * 2.0 + 240.0)));
+                    return mix(seen(uv, d * (fract(f + 0.5) - 0.5), here), seen(uv, d * (f - 0.5), here), 1.0 - abs(2.0 * f - 1.0));
+                }` },
         // A bone of a puppet: what lies within its reach, from the joint to the tip, turns about the joint. The joint and the tip are in % of the layer.
         bone: { of: { jx: [50, -100, 200], jy: [30, -100, 200], tx: [50, -100, 200], ty: [70, -100, 200], reach: [160, 1, 4000, 'px'], soft: [50, 0, 100], angle: [0, -180, 180], swing: [10, 0, 90], speed: [50, 0, 400], phase: [0, 0, 360] },
             whole: true, moves: e => e.swing && e.speed,

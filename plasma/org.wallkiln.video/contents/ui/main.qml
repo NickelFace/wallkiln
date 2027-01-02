@@ -6,11 +6,19 @@ import QtQuick.Window
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
+import org.kde.taskmanager as TaskManager
 import "Parts.js" as Parts
 import "Playback.js" as Playback
 
 WallpaperItem {
     id: root
+
+    // The virtual desktop in view, for wallpapers of single ones (Part.qml).
+    readonly property string virtualDesktop: String(virtualDesktops.currentDesktop)
+
+    TaskManager.VirtualDesktopInfo {
+        id: virtualDesktops
+    }
 
     // Where its parts are; one over everything unless the monitor is divided.
     readonly property var parts: Parts.cut(root.configuration.Split, root.width, root.height)

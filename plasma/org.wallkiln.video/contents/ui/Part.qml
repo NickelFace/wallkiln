@@ -52,13 +52,31 @@ Item {
     property var now: chosen()
     readonly property string choice: Object.values(chosen()).join("\n")
 
+    // What the virtual desktop in view has of its own (JSON, by desktop); not on a divided monitor, nor under one
+    // wallpaper over all monitors.
+    function ofDesktop() {
+        if (divided || configuration.Span === "1" || !configuration.Desktops)
+            return null
+        try {
+            return JSON.parse(configuration.Desktops)[desktop.virtualDesktop] || null
+        } catch (e) {
+            console.warn("WallKiln desktops:", e)
+            return null
+        }
+    }
+
     function chosen() {
-        return {
+        const usual = {
             VideoUrl: own("VideoUrl"), WebUrl: own("WebUrl"), WebStamp: own("WebStamp"), LiveScene: own("LiveScene"),
             Overlay: own("Overlay"), Sound: own("Sound"), Rules: own("Rules"), Game: own("Game"), LiveOff: own("LiveOff"),
             Span: divided ? "0" : configuration.Span, Image: own("Image"), WebProperties: own("WebProperties"),
             Look: own("Look")
         }
+        const mine = ofDesktop()
+        if (mine !== null)
+            for (const key in usual)
+                usual[key] = mine[key] ?? (key === "Span" ? usual[key] : "")
+        return usual
     }
 
     function keyOf(shown) {

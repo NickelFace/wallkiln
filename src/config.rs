@@ -130,6 +130,14 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub audio_threshold: u32,
 
+    // ── The rest of Plasma (desktop_look.rs) ───────────────────────────────
+    /// The accent colour of the system follows the wallpaper. Off until the user says so.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub accent_from_wallpaper: bool,
+    /// The lock screen shows a picture of the wallpaper. Off until the user says so.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lock_screen_from_wallpaper: bool,
+
     /// The user paused every wallpaper (`wallkiln pause`, the tray).
     #[serde(default)]
     pub paused: bool,
@@ -320,6 +328,10 @@ pub struct Slot {
     #[serde(default, with = "crate::daynight::clock")]
     pub to: u32,
 
+    /// The one display it is for, by number; without: every display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<u32>,
+
     /// The playlist by its name (empty for `[playlist]`), unless `wallpaper` is set.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub playlist: String,
@@ -354,6 +366,26 @@ impl Config {
         } else {
             ""
         }
+    }
+
+    /// Give a named playlist another name, also in all that points to it. `false`: there is no such playlist, or
+    /// the new name is empty or taken.
+    pub fn rename_list(&mut self, old: &str, new: &str) -> bool {
+        if old.is_empty() || new.is_empty() || self.list(new).is_some() || self.list(old).is_none() {
+            return false;
+        }
+        let rename = |name: &mut String| {
+            if name == old {
+                *name = new.to_owned();
+            }
+        };
+        self.playlists.iter_mut().for_each(|l| rename(&mut l.name));
+        rename(&mut self.active_playlist);
+        self.screen_playlists.values_mut().for_each(rename);
+        self.schedule.iter_mut().filter(|s| s.wallpaper.is_none()).for_each(|s| rename(&mut s.playlist));
+        self.programs.iter_mut().filter_map(|r| r.playlist.as_mut()).for_each(rename);
+        self.hotkeys.iter_mut().filter(|k| k.action == "playlist").for_each(|k| rename(&mut k.target));
+        true
     }
 
     /// Take a named playlist away, with what points to it.
@@ -434,6 +466,8 @@ impl Default for Config {
             covers_online: true,
             audio_device: String::new(),
             audio_threshold: 0,
+            accent_from_wallpaper: false,
+            lock_screen_from_wallpaper: false,
             paused: false,
             playlist: Playlist::default(),
             programs: Vec::new(),

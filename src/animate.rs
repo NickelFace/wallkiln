@@ -7335,12 +7335,12 @@ pub fn cache(clean: bool) -> Result<(usize, u64)> {
 }
 
 /// The name of the scene's folder, which identifies the wallpaper.
-fn scene_id(folder: &Path) -> String {
+pub(crate) fn scene_id(folder: &Path) -> String {
     let real = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
     real.file_name().and_then(|n| n.to_str()).unwrap_or("scene").to_owned()
 }
 
-fn sounds_dir() -> Result<PathBuf> {
+pub(crate) fn sounds_dir() -> Result<PathBuf> {
     Ok(dirs::data_dir().context("no data directory")?.join("wallkiln/sounds"))
 }
 

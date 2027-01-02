@@ -35,7 +35,7 @@ const OWN: [&str; 16] = [
     "Look",
 ];
 
-const FILES: [(&str, &str); 33] = [
+const FILES: [(&str, &str); 34] = [
     ("contents/ui/Playback.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Playback.js")),
     ("contents/ui/Part.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Part.qml")),
     ("contents/ui/FrameLights.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/FrameLights.qml")),
@@ -48,6 +48,7 @@ const FILES: [(&str, &str); 33] = [
     ("contents/ui/Span.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Span.js")),
     ("contents/ui/Heard.js", include_str!("../plasma/org.wallkiln.video/contents/ui/Heard.js")),
     ("contents/ui/Play.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Play.qml")),
+    ("contents/ui/Window.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/Window.qml")),
     ("contents/ui/LiveView.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/LiveView.qml")),
     ("contents/ui/SoundDevice.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundDevice.qml")),
     ("contents/ui/SoundPlayer.qml", include_str!("../plasma/org.wallkiln.video/contents/ui/SoundPlayer.qml")),
@@ -167,6 +168,97 @@ static SCREEN: OnceLock<u32> = OnceLock::new();
 
 pub fn set_target_screen(screen: u32) {
     let _ = SCREEN.set(screen);
+}
+
+/// The keys a virtual desktop has its own values of, as `Part.qml` reads them, and those the window reads.
+const PER_DESKTOP: [&str; 14] = [
+    "VideoUrl",
+    "WebUrl",
+    "WebStamp",
+    "LiveScene",
+    "Overlay",
+    "Sound",
+    "Rules",
+    "Game",
+    "LiveOff",
+    "Image",
+    "WebProperties",
+    "Look",
+    "Chosen",
+    "LiveProgram",
+];
+
+/// The id of the virtual desktop whose wallpaper to change; unset: the wallpaper of the screen.
+static DESKTOP: OnceLock<String> = OnceLock::new();
+/// A playlist changes the wallpaper: virtual desktops with one of their own keep it.
+static KEEP_DESKTOPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn keep_desktops() {
+    KEEP_DESKTOPS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The virtual desktops of KWin in their order: id and name.
+pub fn virtual_desktops() -> Result<Vec<(String, String)>> {
+    let bus = zbus::blocking::Connection::session().context("no session bus")?;
+    let reply = bus
+        .call_method(
+            Some("org.kde.KWin"),
+            "/VirtualDesktopManager",
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &("org.kde.KWin.VirtualDesktopManager", "desktops"),
+        )
+        .context("KWin does not say which virtual desktops there are")?;
+    let value: zbus::zvariant::OwnedValue = reply.body().deserialize()?;
+    let mut all: Vec<(u32, String, String)> = value.try_into()?;
+    all.sort_by_key(|(at, ..)| *at);
+    Ok(all.into_iter().map(|(_, id, name)| (id, name)).collect())
+}
+
+/// The id of the virtual desktop with the number `n`, counted from 1.
+fn desktop_id(n: u32) -> Result<String> {
+    let all = virtual_desktops()?;
+    let found = (n as usize).checked_sub(1).and_then(|i| all.get(i));
+    Ok(found.with_context(|| format!("there is no virtual desktop {n}: there are {}", all.len()))?.0.clone())
+}
+
+pub fn set_target_desktop(n: u32) -> Result<()> {
+    let _ = DESKTOP.set(desktop_id(n)?);
+    Ok(())
+}
+
+/// Give one virtual desktop the wallpaper in `values`; the others, and the screen's own, stay.
+fn desktop_script(target: Option<u32>, desktop: &str, values: &[(&str, &str)]) -> Result<String> {
+    let wanted = target.map_or("d.screen >= 0".to_owned(), |at| format!("d.screen == {}", place::screen(at)));
+    let value = |key: &str| values.iter().find(|(k, _)| *k == key).map_or("", |(_, v)| v);
+    let entry: serde_json::Map<String, serde_json::Value> = PER_DESKTOP.iter().map(|k| ((*k).to_owned(), value(k).into())).collect();
+    let program = match value("LiveProgram") {
+        "" => String::new(),
+        p => format!(" d.writeConfig('LiveProgram', {});", serde_json::to_string(p)?),
+    };
+    Ok(format!(
+        "for (const d of desktops()) {{ if (!({wanted})) continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           if (d.wallpaperPlugin != '{PLUGIN}' || partsOf(d).length > 1 || d.readConfig('Span') == '1') {{ print('not here'); continue; }} \
+           let all = {{}}; try {{ all = JSON.parse(String(d.readConfig('Desktops')) || '{{}}'); }} catch (e) {{}} \
+           all[{id}] = {entry}; d.writeConfig('Desktops', JSON.stringify(all));{program} }}",
+        id = serde_json::to_string(desktop)?,
+        entry = serde_json::Value::Object(entry),
+    ))
+}
+
+/// Take the wallpaper of its own off the virtual desktop with the number `n`, on every screen or one.
+pub fn clear_desktop(n: u32, screen: Option<u32>) -> Result<bool> {
+    let id = serde_json::to_string(&desktop_id(n)?)?;
+    let wanted = screen.map_or("d.screen >= 0".to_owned(), |at| format!("d.screen == {}", place::screen(at)));
+    let said = evaluate(&format!(
+        "for (const d of desktops()) {{ if (!({wanted}) || d.wallpaperPlugin != '{PLUGIN}') continue; \
+           d.currentConfigGroup = ['Wallpaper', '{PLUGIN}', 'General']; \
+           let all = {{}}; try {{ all = JSON.parse(String(d.readConfig('Desktops')) || '{{}}'); }} catch (e) {{}} \
+           if (!({id} in all)) continue; delete all[{id}]; \
+           d.writeConfig('Desktops', Object.keys(all).length ? JSON.stringify(all) : ''); print('taken'); }}"
+    ))?;
+    Ok(said.contains("taken"))
 }
 
 /// The wallpaper the user chose, whatever is made of it to show it.
@@ -464,7 +556,10 @@ pub fn bring_back(before: &serde_json::Value, after: &serde_json::Value) -> Resu
 pub fn apply_image(image: &Path) -> Result<()> {
     let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
     let on_a_part = SCREEN.get().is_some_and(|at| place::part(*at).is_some());
-    if spans() || on_a_part || !config.transition.is_empty() || !config.flipped_screens.is_empty() || !chosen_look().is_empty() {
+    // Wallpapers of virtual desktops are ours too, and a playlist leaves them.
+    let desktops = DESKTOP.get().is_some() || KEEP_DESKTOPS.load(std::sync::atomic::Ordering::Relaxed);
+    if spans() || on_a_part || desktops || !config.transition.is_empty() || !config.flipped_screens.is_empty() || !chosen_look().is_empty()
+    {
         // Plasma's own plugin knows only its monitor, no parts, neither transitions nor mirrors, and none of the
         // choices of how a picture is shown.
         install()?;
@@ -852,7 +947,7 @@ pub fn play(at: Option<(i32, i32)>, open: Option<&str>, data: Option<&str>) -> R
     install()?;
     let page = dirs::data_dir().context("no data directory")?.join("plasma/wallpapers").join(PLUGIN).join("contents/ui/Play.qml");
     // One game at a time.
-    if Command::new("pgrep").args(["-x", "wallkiln-play"]).output().is_ok_and(|o| o.status.success()) {
+    if playing() {
         println!("A game is already open.");
         return Ok(());
     }
@@ -897,6 +992,70 @@ pub fn play(at: Option<(i32, i32)>, open: Option<&str>, data: Option<&str>) -> R
     Ok(())
 }
 
+/// What `Window.qml` is told to show (`window.rs`), with the values the user chose for showing the wallpaper.
+fn window_description(original: &Path, shown: &crate::window::Shown, title: &str, size: Option<(u32, u32)>) -> Result<serde_json::Value> {
+    use crate::window::Shown;
+    let config = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
+    let look = crate::showing::Showing::of(original).told();
+    let mut told = serde_json::json!({
+        "title": title,
+        "size": size.map(|(w, h)| [w, h]),
+        "usual": [crate::window::USUAL.0, crate::window::USUAL.1],
+        "sound": config.sound,
+        "output": output_description(&config.sound_output),
+        "look": serde_json::from_str::<serde_json::Value>(&look).unwrap_or_default(),
+        "language": crate::i18n::current(),
+    });
+    match shown {
+        Shown::Video { file, clock } => {
+            told["video"] = file_url(file).into();
+            told["overlay"] = clock.clone().into();
+        }
+        Shown::Picture(file) => told["image"] = file_url(file).into(),
+        Shown::Scene(folder) => {
+            told["live"] = folder.to_string_lossy().into_owned().into();
+            let sounds = crate::animate::sounds_dir()?.join(crate::animate::scene_id(folder));
+            told["tracks"] = crate::sound::tracks(folder, &sounds)
+                .unwrap_or_else(|e| {
+                    log::warn!("the sounds cannot be played: {e:#}");
+                    None
+                })
+                .into();
+        }
+        Shown::Page { page, properties } => {
+            told["web"] = web_url(page).into();
+            told["properties"] = properties.clone().into();
+        }
+    }
+    Ok(told)
+}
+
+/// Show a wallpaper in a window of its own and wait until it is closed. Needs no Plasma, only the parts built for it.
+pub fn window(original: &Path, shown: &crate::window::Shown, title: &str, size: Option<(u32, u32)>) -> Result<()> {
+    let module = live_module().context("the org.wallkiln.live module is not installed: run live/install.sh")?;
+    let launcher = module.join("org/wallkiln/live/wallkiln-play");
+    anyhow::ensure!(launcher.is_file(), "wallkiln-play is not built: run live/install.sh again");
+    install()?;
+    let page = dirs::data_dir().context("no data directory")?.join("plasma/wallpapers").join(PLUGIN).join("contents/ui/Window.qml");
+    let told = window_description(original, shown, title, size)?;
+    let status = Command::new(&launcher)
+        .arg(&page)
+        .env("WALLKILN_PLAY_KIND", "window")
+        .env("WALLKILN_PLAY_SOURCE", told.to_string())
+        .env("WALLKILN_PLAY_PROGRAM", std::env::current_exe()?)
+        .stdin(Stdio::null())
+        .status()
+        .with_context(|| format!("starting {}", launcher.display()))?;
+    anyhow::ensure!(status.success(), "the window ended with {status}");
+    Ok(())
+}
+
+/// Whether a game or the screensaver is open: `wallkiln-play` also shows wallpapers in windows, which count for
+/// neither.
+fn playing() -> bool {
+    Command::new("pgrep").args(["-f", "wallkiln-play .*(Play|Saver)\\.qml"]).output().is_ok_and(|o| o.status.success())
+}
+
 /// Open the wallpapers of all screens over all windows. `None`: no wallpaper of WallKiln is shown, or a
 /// window like this, or a game, is open.
 pub fn saver() -> Result<Option<std::process::Child>> {
@@ -923,7 +1082,7 @@ pub fn saver() -> Result<Option<std::process::Child>> {
     );
     let mut desktops = parts_read(&evaluate(&script)?);
     desktops.iter_mut().for_each(|d| d["language"] = crate::i18n::current().into());
-    if desktops.is_empty() || Command::new("pgrep").args(["-x", "wallkiln-play"]).output().is_ok_and(|o| o.status.success()) {
+    if desktops.is_empty() || playing() {
         return Ok(None);
     }
     let module = live_module().context("the org.wallkiln.live module is not installed: run live/install.sh")?;
@@ -1138,7 +1297,23 @@ fn show(values: &[(&str, &str)]) -> Result<()> {
         ("Image", ""),
     ];
     let shared = &shared[..shared.len() - picture as usize];
-    let script = show_script(target, &[shared, values].concat(), &config.flipped_screens)?;
+    let mut all = [shared, values].concat();
+    if let Some(desktop) = DESKTOP.get() {
+        // Its own first: the values given come before the shared ones of the same key.
+        all = [values, shared].concat();
+        let done = evaluate(&desktop_script(target, desktop, &all)?)?;
+        anyhow::ensure!(
+            !done.contains("not here"),
+            "a virtual desktop gets a wallpaper of its own where the screen already shows one of WallKiln, neither \
+             divided nor spanned over all screens"
+        );
+        return Ok(());
+    }
+    // A wallpaper for the screen is for every virtual desktop.
+    if !KEEP_DESKTOPS.load(std::sync::atomic::Ordering::Relaxed) {
+        all.push(("Desktops", ""));
+    }
+    let script = show_script(target, &all, &config.flipped_screens)?;
     let done = evaluate(&script)?;
     anyhow::ensure!(!done.contains("no such part"), "that screen is not divided into so many parts");
     Ok(())
@@ -1301,7 +1476,8 @@ pub fn shown_anywhere() -> Option<Vec<String>> {
     }
     let script = "print(JSON.stringify([].concat(...desktops().map(d => { const all = partsOf(d); \
         d.currentConfigGroup = ['Wallpaper', d.wallpaperPlugin, 'General']; \
-        return all.map(([end]) => ['WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k + end)))); }))))";
+        const parts = all.map(([end]) => ['WebUrl', 'LiveScene', 'VideoUrl', 'Image'].map(k => String(d.readConfig(k + end)))); \
+        parts[0].push(String(d.readConfig('Desktops'))); return parts; }))))";
     let all: Vec<Vec<String>> = serde_json::from_str(evaluate(script).ok()?.trim()).ok()?;
     let all: Vec<String> = all.iter().map(|d| d.iter().map(|w| crate::editor::decode(w)).collect::<Vec<_>>().join("\n")).collect();
     (!all.is_empty()).then_some(all)
@@ -1378,6 +1554,17 @@ mod tests {
         assert!(s.starts_with("function screenOf(d)"));
         assert!(s.contains("screenOf(d) != 1") && s.contains("desktopForScreen(i)"));
         assert_eq!(with_screen_lookup("print(1)"), "print(1)");
+    }
+
+    #[test]
+    fn a_virtual_desktop_gets_all_of_a_wallpaper() {
+        let values = [("VideoUrl", "file:///a.mp4"), ("WebUrl", ""), ("Chosen", "/a"), ("Transition", "fade")];
+        let s = desktop_script(Some(1), "id'1", &values).unwrap();
+        assert!(s.contains("d.screen == 1") && s.contains(r#"all["id'1"] = {"#), "{s}");
+        // Every key of its own is there, also the empty ones; what all share is not.
+        assert!(PER_DESKTOP.iter().all(|k| s.contains(&format!("\"{k}\":"))), "{s}");
+        assert!(s.contains(r#""VideoUrl":"file:///a.mp4""#) && s.contains(r#""Chosen":"/a""#) && !s.contains("fade"), "{s}");
+        assert!(!s.contains("writeConfig('LiveProgram'"));
     }
 
     #[test]

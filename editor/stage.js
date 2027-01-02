@@ -214,7 +214,8 @@ over.onpointerdown = e => {
     if (e.button === 1) { e.preventDefault(); drag = { kind: 'pan', from: inCanvas(e), was: { ...look } }; over.setPointerCapture(e.pointerId); over.style.cursor = 'grabbing'; return; }
     if (e.button) return;
     if (trying) { over.setPointerCapture(e.pointerId); pointAt(toDesign(e)); player.press(); return; }
-    if (brush) { drag = { kind: 'paint' }; brush.last = null; over.setPointerCapture(e.pointerId); over.focus(); dab(toDesign(e)); return; }
+    if (alive && !brush) return; // the picture stays in its place
+    if (brush) { drag = { kind: 'paint' }; brush.last = brush.start = null; over.setPointerCapture(e.pointerId); over.focus(); dab(toDesign(e)); return; }
     if (penned()) { over.setPointerCapture(e.pointerId); over.focus(); penDown(e, toDesign(e)); return; }
     const p = toDesign(e), bone = !e.shiftKey && boneAt(p), h = !e.shiftKey && handleAt(p), hit = under(p);
     play(false);
@@ -235,12 +236,12 @@ over.onpointerdown = e => {
     over.setPointerCapture(e.pointerId); over.focus();
 };
 // One layer of a group alone.
-over.ondblclick = e => { if (brush || pen || trying) return; const hit = under(toDesign(e)); if (hit && hit.group) select([hit.id]); };
+over.ondblclick = e => { if (brush || pen || trying || alive) return; const hit = under(toDesign(e)); if (hit && hit.group) select([hit.id]); };
 
 over.onpointermove = e => {
     const p = toDesign(e);
     pointAt(p);
-    if (trying) { over.style.cursor = 'default'; return; }
+    if (trying || (alive && !brush)) { over.style.cursor = 'default'; return; }
     if (brush && (!drag || drag.kind === 'paint')) { brush.at = p; over.style.cursor = 'none'; if (drag) dab(p); else drawOver(); return; }
     if (penned() && drag && drag.kind === 'pen') { penMove(e, p); return; }
     if (penned() && !drag) { over.style.cursor = penAt(penned(), p) ? 'move' : 'crosshair'; return; }

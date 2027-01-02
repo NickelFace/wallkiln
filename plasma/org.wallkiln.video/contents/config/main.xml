@@ -98,6 +98,10 @@
     </entry>
     <!-- Columns x rows of a divided monitor, as "2x1". The settings of its first part are those above,
          the others have them with their number. -->
+    <!-- Wallpapers of single virtual desktops, by their id, as JSON (wallkiln run with a desktop). -->
+    <entry name="Desktops" type="String">
+      <default></default>
+    </entry>
     <entry name="Split" type="String">
       <default></default>
     </entry>
