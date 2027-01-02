@@ -44,8 +44,25 @@ class WallKilnEffects {
             code: 'vec4 paint(vec2 uv) { float line = inside(vec2(0.0, at_ / 100.0)).y; if (uv.y < line) return at(uv); float deep = uv.y - line, t = time * speed / 25.0; vec4 c = at(uv), m = at(vec2(uv.x + wave / size.x * sin(deep * 90.0 / (0.3 + deep) + t) * min(1.0, deep * 12.0), line - deep)); return mix(c, m, amount / 100.0 * (1.0 - 0.5 * deep / max(0.01, 1.0 - line))); }' },
         cursor: { of: { amount: [14, 0, 100, 'px'], size: [90, 10, 600, 'px'], speed: [50, 5, 400] }, mouse: true, moves: (e, o) => o.drops > 0,
             code: `vec2 bend(vec2 uv) { vec2 sum = vec2(0.0); for (int i = 0; i < ${WallKilnEffects.DROPS}; i++) { vec4 d = drops[i]; if (d.w <= 0.0) continue; vec2 v = uv * size - d.xy; float far = length(v), ring = d.z * speed * 6.0, k = exp(-pow((far - ring) / long_, 2.0) * 3.0) * exp(-d.z * 1.6); sum += v / max(far, 1.0) * sin((far - ring) / long_ * 6.2831853) * k * d.w; } return sum * amount; }` },
-        depth: { of: { amount: [40, -300, 300, 'px'] }, asset: true, look: true, whole: true,
-            code: 'vec2 bend(vec2 uv) { vec2 m = clamp((uv * size - rim) / (size - 2.0 * rim), 0.0, 1.0); float d = has > 0.5 ? texture2D(other, m).r : masked > 0.5 ? texture2D(mask, m).a : 0.5; return look * (d - 0.5) * amount; }' },
+        // Soft edges: every point looks as far as it is near itself, which bends sharp edges of the depth. Solid edges: it
+        // looks for the nearest thing that comes to lie here, so a near thing moves in one piece and covers what is behind it.
+        depth: { of: { amount: [40, -300, 300, 'px'], edges: ['soft', 'solid'] }, asset: true, look: true, whole: true,
+            code: `float near_(vec2 m) { m = clamp(m, 0.0, 1.0); return has > 0.5 ? texture2D(other, m).r : masked > 0.5 ? texture2D(mask, m).a : 0.5; }
+                vec2 bend(vec2 uv) {
+                    vec2 m = (uv * size - rim) / (size - 2.0 * rim), far = look * amount;
+                    if (edges == 0) return far * (near_(m) - 0.5);
+                    float k = 1.0, before = 1.0;
+                    for (int i = 0; i <= 32; i++) {
+                        k = 1.0 - float(i) / 32.0;
+                        if (near_(m + far * (k - 0.5) / (size - 2.0 * rim)) >= k) {
+                            // Between the last miss and this hit, ever closer.
+                            for (int j = 0; j < 6; j++) { float mid = (k + before) * 0.5; if (near_(m + far * (mid - 0.5) / (size - 2.0 * rim)) >= mid) k = mid; else before = mid; }
+                            return far * (k - 0.5);
+                        }
+                        before = k;
+                    }
+                    return -0.5 * far;
+                }` },
         tint: { of: { color: '#d9713c', amount: [60, 0, 100] },
             code: 'vec4 paint(vec2 uv) { vec4 c = at(uv); return vec4(mix(c.rgb, dot(c.rgb, GREY) * color * 1.6, amount / 100.0), c.a); }' },
         chroma: { of: { amount: [6, 0, 100, 'px'], dir: [0, -180, 180] }, reach: e => e.amount,

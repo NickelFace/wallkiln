@@ -1226,5 +1226,8 @@
  "Save and put on desktop": "保存并设为桌面",
  "All the tools of the editor": "编辑器的全部工具",
  " (alive)": "（动态）",
- "Add rain, moving clouds or water, or depth to this picture. It is saved as a new wallpaper": "给这张图片加上雨、流动的云或水面，或景深。另存为新壁纸"
+ "Add rain, moving clouds or water, or depth to this picture. It is saved as a new wallpaper": "给这张图片加上雨、流动的云或水面，或景深。另存为新壁纸",
+ "Edges of near things": "近处物体的边缘",
+ "Soft": "柔和",
+ "Solid": "实边"
 }

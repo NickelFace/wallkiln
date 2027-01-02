@@ -9,7 +9,7 @@ const ALIVE = [
     { id: 'rain', name: T('Rain on glass', 'Дождь на стекле'), effects: [['drops', {}]], strength: ['amount', 5, 100, 55], speed: ['speed', 5, 200, 50] },
     { id: 'clouds', name: T('Moving clouds', 'Облака'), effects: [['drift', {}]], strength: ['amount', 10, 300, 90], speed: ['speed', 5, 150, 35], place: [0, 0, 1, 0.33] },
     { id: 'water', name: T('Water', 'Вода'), effects: [['waves', { dir: 90, size: 70 }], ['ripple', { size: 45 }]], strength: ['amount', 1, 30, 6], speed: ['speed', 10, 200, 60], part: [1, 0.8], place: [0, 0.6, 1, 1] },
-    { id: 'depth', name: T('Depth', 'Глубина'), effects: [['depth', {}]], strength: ['amount', 5, 120, 40], larger: 1.06 },
+    { id: 'depth', name: T('Depth', 'Глубина'), effects: [['depth', { edges: 'solid' }]], strength: ['amount', 5, 120, 40], larger: 1.06 },
 ];
 const aliveKept = new Map(); // choice → its effects, as they were left
 const pictureLayer = () => design.layers.find(l => l.type === 'image');

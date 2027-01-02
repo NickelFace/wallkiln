@@ -173,6 +173,8 @@ Their numbers and colours can have keyframes, under **More to change over timeâ€
 
 - **Depth** moves near parts of a picture more than far ones when the mouse moves. It needs to know what is near: take a
   picture of the depth, where bright is near, or paint it. The brush has a strength, so that the middle can be half as near.
+  **Edges of near things** set to **Solid** moves a near thing in one piece over what is behind it, which suits a depth
+  picture with sharp outlines; **Soft** bends the outline. **Bring to life** starts with solid ones.
 - **Mix in a picture** takes a file or another layer. To use a layer only for this, hide it.
 - **Lit by lamps** makes the layer dark, apart from **From around**, and lets the layers **Lamp** light it, at most four. The
   relief comes from the picture itself, or from a normal map (OpenGL style, green is up). A lamp is a bulb, a spotlight or a
