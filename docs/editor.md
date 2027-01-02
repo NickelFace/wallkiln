@@ -17,7 +17,7 @@ The editor speaks the language chosen in *Settings → Language*.
 | Made in the editor | It is changed in place |
 | Made in the editor and imported from elsewhere | A copy is opened, the original stays |
 | Picture or video (MP4, WebM) | A copy is opened with the file as its first layer |
-| Video in another format (MKV, MOV, AVI) | The same, after it is converted |
+| Video in another format (MKV, MOV, AVI), or an MP4 that browsers do not play (MPEG-4 Part 2, HEVC) | The same, after it is converted |
 | Somebody else's web page, or one from Discover | A copy is opened, and your layers lie over its page |
 | Scene | It becomes a video first, which can take some minutes. A copy is opened with that video as its first layer |
 

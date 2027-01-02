@@ -292,8 +292,18 @@ fn thumbnail(reference: &windows::Storage::Streams::IRandomAccessStreamReference
     reader.LoadAsync(size)?.get()?;
     let mut bytes = vec![0u8; size as usize];
     reader.ReadBytes(&mut bytes)?;
-    let mime = if mime.starts_with("image/") { mime } else { "image/png".into() };
-    Ok(Thumbnail { url: format!("data:{mime};base64,{}", base64(&bytes)), colors: colors(&bytes), bytes: Arc::new(bytes) })
+    Ok(Thumbnail { url: format!("data:{};base64,{}", picture_type(&mime), base64(&bytes)), colors: colors(&bytes), bytes: Arc::new(bytes) })
+}
+
+/// The type of a picture for a `data:` URL. Windows may name several, "image/jpeg,image/jpe,image/jpg", and a comma
+/// ends the type there.
+fn picture_type(named: &str) -> &str {
+    let first = named.split([',', ';']).next().unwrap_or_default().trim();
+    if first.starts_with("image/") {
+        first
+    } else {
+        "image/png"
+    }
 }
 
 /// Main colour, a darker and a lighter one, and text colours that read on it.
@@ -346,6 +356,14 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn a_cover_has_one_type() {
+        assert_eq!(picture_type("image/jpeg,image/jpe,image/jpg"), "image/jpeg");
+        assert_eq!(picture_type("image/png"), "image/png");
+        assert_eq!(picture_type(""), "image/png");
+        assert_eq!(picture_type("application/octet-stream"), "image/png");
     }
 
     #[test]

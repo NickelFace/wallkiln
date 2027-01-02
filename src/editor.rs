@@ -190,6 +190,15 @@ fn to_convert(folder: &Path) -> Option<PathBuf> {
     crate::library::inside(folder, file)
 }
 
+/// Whether a video of the library is converted before the editor shows it.
+fn is_converted(folder: &Path) -> bool {
+    let file = || {
+        let project = crate::library::read_project(folder).ok().filter(|p| crate::library::project_kind(p) == "video")?;
+        crate::library::inside(folder, project["file"].as_str()?)
+    };
+    to_convert(folder).is_some() || file().and_then(|f| codec(&f)).is_some_and(|c| !is_for_browsers(&c))
+}
+
 /// The scene as a file a layer can show: its video, or a picture when nothing in it moves. This can take minutes.
 fn film(folder: &Path, assets: &Path) -> Result<String> {
     if let Some(video) = crate::animate::prepare(folder).context("the scene could not be made into a video")? {
@@ -201,17 +210,50 @@ fn film(folder: &Path, assets: &Path) -> Result<String> {
 }
 
 fn convert(video: &Path, assets: &Path) -> Result<String> {
-    println!("rendering a video the editor can show…");
+    let name = free_name(assets, "video.mp4")?;
+    let to = assets.join(&name);
+    // The name is taken by making the file, as for uploads.
+    std::fs::File::create(&to)?;
     let done = crate::desktop::tool("ffmpeg")
         .args(["-loglevel", "error", "-y", "-i"])
         .arg(video)
         .args(["-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart"])
         .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
-        .arg(assets.join("video.mp4"))
+        .arg(&to)
         .stdin(std::process::Stdio::null())
         .status();
-    anyhow::ensure!(done.is_ok_and(|s| s.success()), "ffmpeg could not convert {}", video.display());
-    Ok("video.mp4".into())
+    if !done.is_ok_and(|s| s.success()) {
+        let _ = std::fs::remove_file(&to);
+        anyhow::bail!("ffmpeg could not convert {}", video.display());
+    }
+    Ok(name)
+}
+
+/// The video `name` of `assets`, converted if no browser plays what is in it:
+/// an MP4 may hold MPEG-4 Part 2 or HEVC, and the layer would stay empty.
+fn playable(assets: &Path, name: String) -> Result<String> {
+    let path = assets.join(&name);
+    if !asset_type(&name).is_some_and(|t| t.starts_with("video/")) || codec(&path).is_none_or(|c| is_for_browsers(&c)) {
+        return Ok(name);
+    }
+    let made = convert(&path, assets);
+    let _ = std::fs::remove_file(&path);
+    made
+}
+
+/// How the pictures of a video are packed, if ffmpeg is there and can tell.
+fn codec(video: &Path) -> Option<String> {
+    let out = crate::desktop::tool("ffmpeg").args(["-hide_banner", "-i"]).arg(video).stdin(std::process::Stdio::null()).output().ok()?;
+    codec_said(&String::from_utf8_lossy(&out.stderr))
+}
+
+fn codec_said(said: &str) -> Option<String> {
+    let video = said.lines().find_map(|l| l.trim_start().strip_prefix("Stream #")?.split_once("Video: "))?.1;
+    Some(video.split(|c: char| !c.is_ascii_alphanumeric()).next()?.to_owned())
+}
+
+fn is_for_browsers(codec: &str) -> bool {
+    ["h264", "vp8", "vp9", "av1"].contains(&codec)
 }
 
 /// Open the editor and stay until its window is closed. `print_url`: open no
@@ -224,6 +266,10 @@ pub fn run(folder: Option<&Path>, print_url: bool, alive: bool) -> Result<()> {
     let dir = data.join(std::process::id().to_string());
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("assets"))?;
+    // Said here and not in `convert`: over MCP the standard output belongs to the protocol.
+    if folder.is_some_and(is_converted) {
+        println!("rendering a video the editor can show…");
+    }
     let result = open(folder, &dir).and_then(|mut work| {
         outside(&mut work, &root);
         work.alive = alive;
@@ -273,7 +319,7 @@ pub fn add_asset(work: &Work, file: &Path) -> Result<String> {
     if name.ends_with(".svg") {
         objects::tidy_svg(&dir.join(&name)).inspect_err(|_| drop(std::fs::remove_file(dir.join(&name))))?;
     }
-    Ok(name)
+    playable(&dir, name)
 }
 
 /// Every file a design names must be there, and be what it is used as.
@@ -393,7 +439,7 @@ fn open(folder: Option<&Path>, dir: &Path) -> Result<Work> {
             let file = project["file"].as_str().and_then(|f| crate::library::inside(folder, f)).context("its file is missing")?;
             let name = free_name(&assets, &file.file_name().unwrap_or_default().to_string_lossy())?;
             std::fs::copy(&file, assets.join(&name))?;
-            name
+            playable(&assets, name)?
         };
         let video = asset_type(&name).is_some_and(|t| t.starts_with("video/"));
         work.design = json!({"format": 1, "width": 1920, "height": 1080, "background": "#000000", "fps": 30, "layers": [{
@@ -1037,6 +1083,7 @@ fn post(server: &Server, reader: &mut BufReader<TcpStream>, route: &str, request
             if name.ends_with(".svg") {
                 objects::tidy_svg(&path).inspect_err(|_| drop(std::fs::remove_file(&path)))?;
             }
+            let name = playable(path.parent().context("no folder")?, name)?;
             Ok(json!({ "name": name }))
         }
         "preview" => {
@@ -1214,6 +1261,34 @@ mod tests {
                 && !of(json!(16))
                 && !of(Value::Null)
         );
+    }
+
+    #[test]
+    fn videos_no_browser_plays_are_told_by_their_codec() {
+        let said = |codec: &str| {
+            format!(
+                "Input #0, mov,mp4, from 'Video: h264.mp4':\n  Duration: 00:00:04.00, bitrate: 1612 kb/s\n  \
+                 Stream #0:0[0x1](und): Video: {codec}, yuv420p, 1280x720, 30 fps\n"
+            )
+        };
+        for (codec, plays) in [
+            ("h264 (High) (avc1 / 0x31637661)", true),
+            ("vp9 (Profile 0)", true),
+            ("av1 (libdav1d) (Main)", true),
+            ("mpeg4 (Simple Profile) (mp4v / 0x7634706D)", false),
+            ("hevc (Main) (hvc1 / 0x31637668)", false),
+        ] {
+            let told = codec_said(&said(codec)).unwrap();
+            assert!(codec.starts_with(&told), "{told}");
+            assert_eq!(is_for_browsers(&told), plays, "{codec}");
+        }
+        assert_eq!(codec_said("Error opening input: Invalid data found\n"), None);
+    }
+
+    #[test]
+    fn the_editor_is_not_offered_for_translation() {
+        let page = include_str!("../editor/editor.html");
+        assert!(page.contains("<html translate=\"no\">") && page.contains("<meta name=\"google\" content=\"notranslate\">"));
     }
 
     #[test]

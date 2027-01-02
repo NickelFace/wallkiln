@@ -47,8 +47,8 @@ function demoTrack(on) {
     if (t.playing) return;
     const c = el('canvas', { width: 300, height: 300 }), g = c.getContext('2d'), f = g.createLinearGradient(0, 0, 300, 300); f.addColorStop(0, '#d9713c'); f.addColorStop(1, '#2b2f45'); g.fillStyle = f; g.fillRect(0, 0, 300, 300);
     g.strokeStyle = '#ffc24b'; g.lineWidth = 6; for (let r = 30; r < 150; r += 24) { g.beginPath(); g.arc(150, 150, r, r / 20, r / 20 + 4.4); g.stroke(); }
-    const m = new Image(); m.onload = () => { t.cover = m; player.wake(); }; m.src = c.toDataURL();
-    Object.assign(t, { title: T('Sample track', 'Пример трека'), artist: T('Nobody', 'Никто'), album: 'WallKiln', playing: true, position: 42, duration: 210, color: '#d9713c', since: performance.now() }); player.wake();
+    // Drawn as it is: the page may not load pictures from data: addresses.
+    Object.assign(t, { cover: c, title: T('Sample track', 'Пример трека'), artist: T('Nobody', 'Никто'), album: 'WallKiln', playing: true, position: 42, duration: 210, color: '#d9713c', since: performance.now() }); player.wake();
 }
 function sample(make) {
     const c = el('canvas', { width: 400, height: 225 });

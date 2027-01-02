@@ -611,6 +611,22 @@ fn desktop_worker() -> Option<HWND> {
     }
 }
 
+/// Whether a monitor that had a wallpaper of ours has none any more.
+fn uncovered(before: &[bool], now: &[bool]) -> bool {
+    before.iter().enumerate().any(|(i, had)| *had && !now.get(i).copied().unwrap_or(false))
+}
+
+/// Let Windows paint its own desktop picture again, the one in the user's settings.
+///
+/// Explorer paints the `WorkerW` behind the icons only when a picture is set. Where our window was,
+/// it stays black after the window is gone, and asking it to redraw does not help.
+fn restore_desktop_picture() {
+    // SAFETY: without a path Windows takes the picture of its settings; no flags, so nothing is written.
+    if unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, std::ptr::null_mut(), 0) } == 0 {
+        log::warn!("the desktop picture of Windows was not set again: {}", std::io::Error::last_os_error());
+    }
+}
+
 /// Whether the point is over the desktop itself, not over a window.
 pub fn over_desktop(at: POINT) -> bool {
     // SAFETY: plain window queries.
@@ -971,6 +987,13 @@ impl Parting {
     }
 }
 
+/// Commands that set these properties of an mpv, a line each. They go through the pipe at once: mpv takes one
+/// client at a time, and the next one finds the pipe busy for a moment.
+fn set_properties(all: &[(&str, String)]) -> String {
+    let line = |(name, value): &(&str, String)| serde_json::json!({"command": ["set_property", name, value]}).to_string();
+    all.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
 /// The pipe that commands an mpv.
 fn mpv_command(pipe: &str, command: &str) -> bool {
     std::fs::OpenOptions::new().write(true).open(pipe).and_then(|mut p| p.write_all(format!("{command}\n").as_bytes())).is_ok()
@@ -1016,10 +1039,7 @@ impl Dress {
             View::Mpv { pipe, .. } => {
                 let mut all: Vec<(&str, String)> = self.shown.mpv(self.flipped).to_vec();
                 all.push(("glsl-shaders", self.shader(show)));
-                all.iter().all(|(name, value)| {
-                    let command = serde_json::json!({"command": ["set_property", name, value]});
-                    mpv_command(pipe, &command.to_string())
-                })
+                mpv_command(pipe, &set_properties(&all))
             }
             View::Web(web) => {
                 web.dress(self.shown.page_script(self.flipped), self.shown.fps, self.flipped);
@@ -1444,6 +1464,8 @@ struct Host {
     why: Option<Why>,
     worker: Option<HWND>,
     slots: Vec<Option<Slot>>,
+    /// Which monitors had a wallpaper of ours at the last look.
+    covered: Vec<bool>,
     /// When `shown.json` last changed, to notice new wallpapers.
     stamp: Option<SystemTime>,
     /// Last failure per monitor, so a broken wallpaper is not retried every second.
@@ -1669,6 +1691,11 @@ impl Host {
                 web.lead(*leads);
             }
         }
+        let covered: Vec<bool> = self.slots.iter().map(Option::is_some).collect();
+        if uncovered(&self.covered, &covered) {
+            restore_desktop_picture();
+        }
+        self.covered = covered;
     }
 
     /// Bring the wallpapers before all windows when nobody has used the computer for long enough, and
@@ -1995,6 +2022,7 @@ pub fn run_host() -> Result<()> {
         why: None,
         worker: None,
         slots: Vec::new(),
+        covered: Vec::new(),
         stamp: None,
         failed: BTreeMap::new(),
         missing: Vec::new(),
@@ -2088,7 +2116,11 @@ pub fn run_host() -> Result<()> {
     }
     // Wallpapers first (mpv, pages, programs and live scenes end with their
     // views), then the icon, which Windows would otherwise keep showing.
+    let covering = host.slots.iter().any(Option::is_some);
     drop(host);
+    if covering {
+        restore_desktop_picture();
+    }
     drop(tray);
     Ok(())
 }
@@ -2707,6 +2739,27 @@ fn run_page(window: HWND, page: &crate::win_web::Page, look: &crate::showing::Sh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_paints_its_picture_where_a_wallpaper_ended() {
+        assert!(uncovered(&[true], &[false]));
+        assert!(uncovered(&[true, false], &[false, true]));
+        // The monitor was unplugged.
+        assert!(uncovered(&[true, true], &[true]));
+        // Still there, replaced, begun, or never there.
+        assert!(!uncovered(&[true, false], &[true, false]));
+        assert!(!uncovered(&[], &[true]));
+        assert!(!uncovered(&[false], &[false]));
+    }
+
+    #[test]
+    fn mpv_is_told_everything_at_once() {
+        let text = set_properties(&[("speed", "2".into()), ("glsl-shaders", r"C:\a b\1.glsl".into())]);
+        let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["command"], serde_json::json!(["set_property", "speed", "2"]));
+        assert_eq!(lines[1]["command"][2], r"C:\a b\1.glsl");
+    }
 
     #[test]
     fn one_screen_plays_the_music_of_a_page() {
