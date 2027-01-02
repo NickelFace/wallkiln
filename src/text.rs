@@ -731,24 +731,65 @@ mod tests {
         assert_eq!(all.iter().map(|l| l.rtl).collect::<Vec<_>>(), [true, false, false]);
     }
 
+    const FAMILY: &str = "👨\u{200d}👩\u{200d}👧";
+
+    /// The font of `tests/fonts`: a yellow face, and a green square for a family.
+    fn signs() -> Font {
+        Font::read(include_bytes!("../tests/fonts/signs.ttf").to_vec(), 0).unwrap()
+    }
+
+    /// How many solid points of each letter of a drawn text there are, and how many of them have the colour asked for.
+    fn points_of(text: &str, fonts: &Fonts, letter: usize, wanted: &dyn Fn([u8; 4]) -> bool) -> (usize, usize) {
+        let Drawn { mut picture, letters, coloured, .. } = draw(&style(text), fonts, 0.5, [10.0; 2]).unwrap();
+        dress(&mut picture, coloured.as_ref(), &Looks::default(), [0.0, 0.0, 1.0], 50.0, 0.0);
+        let [from, to] = [0, 2].map(|i| (letters[letter].0[i] * picture.width() as f32) as u32);
+        let solid = picture.enumerate_pixels().filter(|(x, _, p)| (from..to).contains(x) && p.0[3] == 255);
+        solid.fold((0, 0), |(all, some), (_, _, p)| (all + 1, some + wanted(p.0) as usize))
+    }
+
     #[test]
     fn emojis_keep_their_colours() {
-        let (Some(font), Some(own)) = (system_font("A"), picture_font()) else { return };
+        let signs = signs();
+        assert!(signs.coloured);
+        let fonts = Fonts(vec![&signs]);
+        assert_eq!(lacks("A😀", &fonts), (String::new(), false));
+        assert_eq!(lacks("B😃", &fonts), ("B".into(), true));
+        // A family is one letter.
+        let family = fonts.shape(FAMILY, false, 100.0, false);
+        assert_eq!((family.len(), family[0].advance), (1, 100.0));
+        // Letters have the colour of the text, pictures their own.
+        let (all, blue) = points_of("A😀", &fonts, 0, &|p| p == [0, 0, 255, 255]);
+        assert!(all > 0 && blue == all, "{blue} of {all}");
+        let (all, yellow) = points_of("A😀", &fonts, 1, &|p| p == [255, 204, 0, 255]);
+        let (_, black) = points_of("A😀", &fonts, 1, &|p| p == [0, 0, 0, 255]);
+        assert!(yellow > all * 8 / 10 && black > 0, "{yellow} and {black} of {all}");
+        let (all, green) = points_of(FAMILY, &fonts, 0, &|p| p == [0, 153, 0, 255]);
+        assert!(green > all * 9 / 10, "{green} of {all}");
+    }
+
+    /// The same with the fonts of this computer, which differ.
+    #[test]
+    fn this_computer_shows_emojis_in_colour() {
+        let (Some(font), Some(own)) = (system_font("A"), picture_font()) else {
+            eprintln!("skipped: this computer has no font with coloured emojis");
+            return;
+        };
         let fonts = Fonts(vec![&font, &own]);
         assert_eq!(lacks("A😀", &fonts), (String::new(), false));
-        assert_eq!(lacks("A😀", &Fonts(vec![&font])).1, !font.shows("😀"));
-        // A family is one letter.
-        assert_eq!(fonts.shape("👨\u{200d}👩\u{200d}👧", false, 100.0, false).len(), 1);
-        let Drawn { mut picture, letters, coloured, .. } = draw(&style("A😀"), &fonts, 0.5, [10.0; 2]).unwrap();
-        assert_eq!(letters.len(), 2);
-        dress(&mut picture, coloured.as_ref(), &Looks::default(), [0.0, 0.0, 1.0], 50.0, 0.0);
-        let middle = |l: &Letter| ((l.0[0] + l.0[2]) / 2.0 * picture.width() as f32) as u32;
-        let opaque = |from: u32, to: u32| picture.enumerate_pixels().filter(move |(x, _, p)| (from..to).contains(x) && p.0[3] == 255);
-        let edge = (letters[1].0[0] * picture.width() as f32) as u32;
-        assert!(opaque(0, edge - 1).count() > 0 && opaque(0, edge - 1).all(|(_, _, p)| p.0 == [0, 0, 255, 255]));
-        // The face is yellow.
-        let face: Vec<_> = opaque(middle(&letters[1]) - 2, middle(&letters[1]) + 2).collect();
-        assert!(face.iter().filter(|(_, _, p)| p.0[0] > 200 && p.0[1] > 120 && p.0[2] < 120).count() > face.len() / 4);
+        // A font of letters may have a face without colours, as DejaVu Sans does. One with colours is still asked for.
+        assert_eq!(lacks("A😀", &Fonts(vec![&font])).1, !(font.coloured && font.shows("😀")));
+        // A family is one sign. Most fonts have one picture for it. Segoe UI Emoji puts it together from the people.
+        let wide = |text: &str| fonts.shape(text, false, 100.0, false).iter().map(|g| g.advance).sum::<f32>();
+        let family = fonts.shape(FAMILY, false, 100.0, false);
+        let told: Vec<_> = family.iter().map(|g| (g.id, g.advance, g.shift, g.sign)).collect();
+        assert!(family.iter().all(|g| g.font == 1) && gaps(&family) == 0, "{told:?}");
+        assert!(wide(FAMILY) < 2.0 * wide("👨\u{fe0f}"), "{told:?}, one: {}", wide("👨\u{fe0f}"));
+        // The face is yellow, also when the font of the letters has one without colours.
+        let (all, yellow) = points_of("A😀\u{fe0f}", &fonts, 1, &|p| p[0] > 200 && p[1] > 120 && p[2] < 120);
+        assert!(all > 0 && yellow > all / 4, "{yellow} of {all}");
+        // Nor does a family take the colour of the text. In new versions of Noto it is black on grey.
+        let (all, own) = points_of(FAMILY, &fonts, 0, &|p| p != [0, 0, 255, 255]);
+        assert!(all > 0 && own > all * 9 / 10, "{own} of {all}");
     }
 
     /// A block of 20×20 in the middle of 60×60.
