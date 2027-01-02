@@ -53,6 +53,7 @@ sound_output = ""                   # empty: the default output
 render_fps = 30                     # 30 or 60
 render_size = 1920                  # longer side of rendered scenes, in pixels
 hdr_glow = false                    # what costs more, as on Ultra: wide glow in HDR scenes, softer shadows and darker corners in 3D
+smooth_edges = 0                    # MSAA for the edges of 3D models: 0 (off), 2, 4 or 8 samples a pixel
 video_cache_gb = 2                  # rendered scenes may take this much
 ai = false                          # AI assistants may use WallKiln
 ai_folders = []                     # folders they may use

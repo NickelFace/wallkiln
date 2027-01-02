@@ -49,6 +49,9 @@ pub struct Config {
     /// Give HDR scenes the wide glow Wallpaper Engine gives them with post-processing on Ultra.
     #[serde(default)]
     pub hdr_glow: bool,
+    /// Samples a pixel where 3D models are drawn (MSAA): 2, 4 or 8, which smooths their edges; 0 for none.
+    #[serde(default)]
+    pub smooth_edges: u32,
 
     /// The longer side of rendered scenes, in pixels.
     #[serde(default = "default_size")]
@@ -443,6 +446,7 @@ impl Default for Config {
             sound_output: String::new(),
             render_fps: default_fps(),
             hdr_glow: false,
+            smooth_edges: 0,
             render_size: default_size(),
             video_cache_gb: default_cache(),
             ai: false,

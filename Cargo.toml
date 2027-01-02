@@ -63,6 +63,16 @@ glow = "0.14"
 rquickjs = { version = "0.15", default-features = false }
 # Draws the letters of a scene's text layers.
 ab_glyph = "0.2"
+# Puts letters together as HarfBuzz does, which Wallpaper Engine uses: joined scripts, ligatures, kerning. Pure Rust,
+# and it reads fonts with the same crate as ab_glyph.
+rustybuzz = "0.20"
+# What is one sign, which script it is in, which way it goes and whether it is an emoji.
+unicode-bidi = "0.3"
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
+unicode-script = "0.5"
+unicode-segmentation = "1"
+# Fills the shapes of coloured letters (ab_glyph has it already).
+ab_glyph_rasterizer = "0.1"
 
 # ── Linux: the tray over D-Bus and headless EGL ──────────────────────────────
 [target.'cfg(target_os = "linux")'.dependencies]

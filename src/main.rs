@@ -34,6 +34,7 @@ mod desktop_look;
 mod doctor;
 mod duplicates;
 mod editor;
+mod emoji;
 mod film;
 mod fx;
 mod grade;

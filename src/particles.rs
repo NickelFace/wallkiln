@@ -143,6 +143,24 @@ pub enum Setting {
     Point(usize),
     /// How a control point is turned, in radians.
     Angle(usize),
+    /// Factors on the size and the opacity of its particles, and on how fast its time goes.
+    Size,
+    Alpha,
+    Rate,
+}
+
+/// The time of a system: `from` at the moment `since` of the scene, and `rate` times as fast after it.
+#[derive(Clone, Copy)]
+struct Pace {
+    since: f32,
+    from: f32,
+    rate: f32,
+}
+
+impl Pace {
+    fn at(&self, time: f32) -> f32 {
+        self.from + (time - self.since) * self.rate
+    }
 }
 
 /// What scripts did to a system so far, in the system's time.
@@ -570,13 +588,15 @@ pub struct System {
     most: usize,
     orders: Box<RefCell<Orders>>,
     life: (f32, f32),
-    size_scale: f32,
+    size_scale: Cell<f32>,
     speed_scale: f32,
     life_scale: Cell<f32>,
-    alpha_scale: f32,
+    alpha_scale: Cell<f32>,
     /// The scene's `rate` override: how fast the whole system runs.
-    time_scale: f32,
+    pace: Cell<Pace>,
     color: Cell<Option<[f32; 3]>>,
+    /// What it takes the place of.
+    middle: Option<[f32; 3]>,
     /// Frames in the picture's sprite sheet; set by whoever loads the picture.
     pub frames: usize,
     /// It stands in a 3D scene: its particles also have a place in depth.
@@ -1040,7 +1060,7 @@ impl System {
             most: most as usize,
             orders: Box::default(),
             life,
-            size_scale: num(&o["size"], 1.0),
+            size_scale: Cell::new(num(&o["size"], 1.0)),
             speed_scale,
             life_scale: Cell::new(life_scale),
             life_bend: named(&def, "initializer", "lifetimerandom").map_or(1.0, |l| num(&l["exponent"], 1.0).max(0.0)),
@@ -1056,9 +1076,11 @@ impl System {
             in_world: flags & 1 != 0,
             perspective: flags & 4 != 0,
             hears,
-            alpha_scale: num(&o["alpha"], 1.0),
-            time_scale: num(&o["rate"], 1.0).max(0.0),
+            alpha_scale: Cell::new(num(&o["alpha"], 1.0)),
+            pace: Cell::new(Pace { since: 0.0, from: 0.0, rate: num(&o["rate"], 1.0).max(0.0) }),
             color: Cell::new(color),
+            // Older files have a `color` instead, which nothing was seen with.
+            middle: if o["colorn"].is_null() && !o["color"].is_null() { None } else { middle_color(&def) },
             frames: 1,
             deep: false,
             facing: Facing::of(r),
@@ -1272,7 +1294,12 @@ impl System {
 
     /// Do what a script says at `time`.
     pub fn order(&self, order: Order, time: f32) {
-        self.obey(order, time * self.time_scale);
+        if let Order::Set(Setting::Rate, [rate, ..]) = order {
+            // What was before stays as it went by.
+            self.pace.set(Pace { since: time, from: self.pace.get().at(time), rate: rate.clamp(0.0, 1000.0) });
+            return;
+        }
+        self.obey(order, self.pace.get().at(time));
     }
 
     /// What a script sets counts for this system, not for its children.
@@ -1280,6 +1307,12 @@ impl System {
         match setting {
             Setting::Lifetime => self.life_scale.set(value[0].clamp(0.0, 1000.0)),
             Setting::Color => self.color.set(Some(value)),
+            // Children were made with the same factors.
+            Setting::Size | Setting::Alpha => {
+                let factor = if setting == Setting::Size { &self.size_scale } else { &self.alpha_scale };
+                factor.set(value[0].max(0.0));
+                self.children.iter().for_each(|c| c.system.set(setting, value));
+            }
             Setting::Point(n) if n < 8 => {
                 let mut held = self.held.get();
                 held.set[n] = Some(value);
@@ -1428,7 +1461,7 @@ impl System {
 
     pub fn sprites(&self, time: f32, out: &mut Vec<Sprite>) {
         out.clear();
-        let time = time * self.time_scale;
+        let time = self.pace.get().at(time);
         self.orders.borrow_mut().at(time);
         self.listen(time);
         self.fly(time);
@@ -1978,7 +2011,7 @@ impl System {
     fn first_size(&self, n: i64) -> f32 {
         let size = named(&self.def, "initializer", "sizerandom")
             .map_or(20.0, |s| mix(num(&s["min"], 0.0), num(&s["max"], 20.0), spread(self.random(n, 1), s)));
-        size * self.size_scale / 4.0
+        size * self.size_scale.get() / 4.0
     }
 
     fn sprite(&self, n: i64, age: f32, done: f32) -> Sprite {
@@ -1990,13 +2023,16 @@ impl System {
         // How it looks.
         let mut size = self.first_size(n) * 4.0;
         let mut alpha = init("alpharandom").map_or(1.0, |a| mix(num(&a["min"], 0.0), num(&a["max"], 1.0), spread(r(2), a)));
+        let chosen = self.color.get().zip(self.middle.filter(|_| !self.copies));
+        let own = |c: [f32; 3]| chosen.map_or(c, |(new, middle)| recolored(c, middle, new));
         let mut color = init("colorrandom").map_or([1.0; 3], |c| {
             let (lo, hi) = (vec3(&c["min"], 255.0), vec3(&c["max"], 255.0));
+            let (lo, hi) = (own(lo.map(|v| v / 255.0)), own(hi.map(|v| v / 255.0)));
             let t = spread(r(3), c);
-            std::array::from_fn(|i| mix(lo[i], hi[i], t) / 255.0)
+            std::array::from_fn(|i| mix(lo[i], hi[i], t))
         });
         if let Some(c) = self.picked_color(n) {
-            color = c;
+            color = own(c);
         }
         // Whether the picture's colour takes the place of the system's own or tints it is a guess.
         if let Some((_, c)) = self.starts.borrow().get(&n).filter(|_| self.copies) {
@@ -2026,7 +2062,7 @@ impl System {
             size *= mix(num(&s["startvalue"], 1.0), num(&s["endvalue"], 0.0), t);
             // Wallpaper Engine takes the scene's size override a second time here.
             if !switched_off(s, NO_SIZE) {
-                size *= self.size_scale;
+                size *= self.size_scale.get();
             }
         }
         for s in self.sequences.iter().filter(|s| s.taper != 0.0) {
@@ -2057,8 +2093,7 @@ impl System {
         if let Some(c) = op("alphachange") {
             alpha *= change(done, num(&c["starttime"], 0.0), num(&c["endtime"], 1.0), num(&c["startvalue"], 1.0), num(&c["endvalue"], 0.0));
         }
-        // The scene's colour override tints the system's own colours.
-        if let Some(tint) = self.color.get() {
+        if let Some(tint) = self.color.get().filter(|_| chosen.is_none()) {
             color = std::array::from_fn(|i| color[i] * tint[i]);
         }
         // Over its life the colour is multiplied by one that changes.
@@ -2112,10 +2147,61 @@ impl System {
             frame: frame.min(frames - 1),
             angle,
             along: None,
-            color: [color[0], color[1], color[2], (alpha * self.alpha_scale).clamp(0.0, 1.0)],
+            color: [color[0], color[1], color[2], (alpha * self.alpha_scale.get()).clamp(0.0, 1.0)],
             bend: FLAT,
         }
     }
+}
+
+/// Hue, saturation and value, 0..1.
+fn to_hsv([r, g, b]: [f32; 3]) -> [f32; 3] {
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let wide = most - least;
+    if wide <= 0.0 {
+        return [0.0, 0.0, most];
+    }
+    let hue = if most == r {
+        (g - b) / wide
+    } else if most == g {
+        2.0 + (b - r) / wide
+    } else {
+        4.0 + (r - g) / wide
+    };
+    [(hue / 6.0).rem_euclid(1.0), wide / most, most]
+}
+
+fn from_hsv([hue, saturation, value]: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| {
+        let pure = (((hue + [1.0, 2.0 / 3.0, 1.0 / 3.0][i]).rem_euclid(1.0) * 6.0 - 3.0).abs() - 1.0).clamp(0.0, 1.0);
+        value * mix(1.0, pure, saturation)
+    })
+}
+
+/// The middle of the colours a system gives its particles, as hue, saturation and value.
+pub fn middle_color(def: &Value) -> Option<[f32; 3]> {
+    let steps = def["initializer"].as_array()?;
+    let step = steps.iter().rfind(|s| matches!(s["name"].as_str(), Some("hsvcolorrandom" | "colorlist" | "colorrandom")))?;
+    let mean = |all: &[[f32; 3]]| to_hsv(std::array::from_fn(|i| all.iter().map(|c| c[i]).sum::<f32>() / all.len().max(1) as f32));
+    Some(match step["name"].as_str()? {
+        "colorrandom" => mean(&["min", "max"].map(|k| vec3(&step[k], 255.0).map(|c| c / 255.0))),
+        "colorlist" => mean(&step["colors"].as_array()?.iter().map(|c| vec3(c, 1.0)).collect::<Vec<_>>()),
+        _ => ["hue", "saturation", "value"].map(|k| (num(&step[format!("{k}min")], 0.0) + num(&step[format!("{k}max")], 1.0)) / 2.0),
+    })
+}
+
+/// The colour override of a layer (`colorn`) takes the place of the middle of the system's colours in hue and saturation,
+/// and the others keep as far from it as they were. Its value does not: that one is multiplied, so dark particles stay dark.
+/// Particles lie between the two colours after that. So it is in frames of Wallpaper Engine: with red and yellowish white
+/// the colours end where these do, brown light with white is a grey of 0.4, not white, and grey smoke with a dark grey is
+/// nearly black. For the newer ways to choose a colour it is a guess.
+fn recolored(color: [f32; 3], middle: [f32; 3], chosen: [f32; 3]) -> [f32; 3] {
+    let (mut own, new) = (to_hsv(color), to_hsv(chosen));
+    if own[1] == 0.0 {
+        // Greys have no hue of their own. That they take the chosen one is a guess: no others are seen in a preview.
+        own[0] = middle[0];
+    }
+    let [hue, saturation] = std::array::from_fn(|i| own[i] + new[i] - middle[i]);
+    from_hsv([hue, saturation.clamp(0.0, 1.0), (own[2] * new[2]).clamp(0.0, 1.0)])
 }
 
 /// Whether a picture emitter gives its particles the colours of the picture.
@@ -2321,6 +2407,31 @@ mod tests {
         let green = json!([{"name": "hsvcolorrandom", "huemin": 0.3333333, "huemax": 0.3333333, "saturationmin": 1, "valuemin": 1}]);
         let [r, g, b, _] = one(json!([]), green).sprite(0, 1.0, 0.1).color;
         assert!(r < 0.01 && g > 0.99 && b < 0.01, "{r} {g} {b}");
+    }
+
+    #[test]
+    fn the_chosen_colour_takes_the_place_of_the_middle() {
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+        for c in [[0.2, 0.5, 0.9], [1.0, 0.0, 0.0], [0.3, 0.3, 0.3], [0.9, 0.1, 0.8]] {
+            assert!(close(from_hsv(to_hsv(c)), c), "{c:?}");
+        }
+        let color = |min: &str, max: &str, chosen: [f32; 3], own: [f32; 3]| {
+            recolored(own, middle_color(&json!({"initializer": [{"name": "colorrandom", "min": min, "max": max}]})).unwrap(), chosen)
+        };
+        // White, or one colour, simply becomes the other.
+        assert!(close(color("255 255 255", "255 255 255", [0.2, 0.5, 0.9], [1.0; 3]), [0.2, 0.5, 0.9]));
+        assert!(close(color("0 0 255", "0 0 255", [1.0, 0.5, 0.0], [0.0, 0.0, 1.0]), [1.0, 0.5, 0.0]));
+        // Brown light loses its colour with white, and is no brighter than it was.
+        let [r, g, b] = color("110 92 20", "170 110 40", [1.0; 3], [140.0 / 255.0, 101.0 / 255.0, 30.0 / 255.0]);
+        assert!(r - b < 0.05 && g <= r && (r - 140.0 / 255.0).abs() < 0.01, "{r} {g} {b}");
+        // Grey smoke with a dark grey is darker than both.
+        let [r, _, b] = color("146 146 146", "114 114 114", [0.22, 0.21, 0.21], [0.5; 3]);
+        assert!(r < 0.12 && b < 0.12, "{r} {b}");
+        // From light blue to white, with pink: no blue is left.
+        let [r, _, b] = color("102 204 255", "255 255 255", [0.95, 0.62, 0.72], [0.4, 0.8, 1.0]);
+        assert!(r > 0.9 && b < 0.65, "{r} {b}");
+        let [r, g, b] = color("102 204 255", "255 255 255", [0.8, 0.15, 0.33], [1.0; 3]);
+        assert!(r > b && b > g, "{r} {g} {b}");
     }
 
     #[test]
@@ -2916,6 +3027,23 @@ mod tests {
             "{:?}",
             out.iter().map(|p| p.pos).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_script_changes_size_opacity_and_pace() {
+        let s = still(
+            json!({"initializer": [{"name": "sizerandom", "min": 4, "max": 4}]}),
+            json!({"instanceoverride": {"size": 0.5, "rate": 2}}),
+        );
+        let before = s.sprite(0, 1.0, 0.1);
+        s.order(Order::Set(Setting::Size, [1.0; 3]), 0.0);
+        s.order(Order::Set(Setting::Alpha, [0.5; 3]), 0.0);
+        let after = s.sprite(0, 1.0, 0.1);
+        assert_eq!((after.size[0], after.color[3]), (before.size[0] * 2.0, before.color[3] * 0.5));
+        let pace = |t: f32| s.pace.get().at(t);
+        assert_eq!(pace(3.0), 6.0);
+        s.order(Order::Set(Setting::Rate, [0.5; 3]), 3.0);
+        assert_eq!((pace(3.0), pace(5.0)), (6.0, 7.0));
     }
 
     #[test]

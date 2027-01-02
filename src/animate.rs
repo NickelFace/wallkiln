@@ -23,10 +23,9 @@ use crate::swing::{Air, Swinging};
 use crate::tex;
 use crate::text;
 use crate::we::{numbers, plain, vec3, Files};
-use ab_glyph::{Font, FontVec};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -122,6 +121,13 @@ const USER_FILMS_VERSION: u32 = 37;
 /// particles, BC7 was not read, letters of other scripts could be empty boxes, fog did not dim light in the air, parallax
 /// did not lay layers apart, and in 3D things lay on their side on paths that run over the ground.
 const SWEEP_VERSION: u32 = 38;
+/// Before this version letters stood one by one, without joining, kerning as in newer fonts, or colours, the colour a layer
+/// gives its particles tinted them, shaders whose halves disagree were left out, and so were triangles without bones, and a
+/// script that chose the frame of an animation of its own value put the old value back. Scripts on values of particles and
+/// of materials of models did not run, most shaders did not know the size of the screen, an effect could not put its picture
+/// into a 3D scene by itself, what hangs on a `composelayer` was not drawn into it, rays drawn straight into the scene
+/// covered what is behind them and were cut off, and parallax moved what hangs on something else by its own depth.
+const LETTERS_VERSION: u32 = 39;
 const TEXT_LOOKS: [&str; 5] = ["outline", "blur", "dropshadow", "opaquebackground", "blockalign"];
 const NEW_STEPS: [&str; 4] = ["vortex", "oscillatesize", "mapsequencearoundcontrolpoint", "mapsequencebetweencontrolpoints"];
 /// Such effects run this long on the first frame, so that a video starts with them going.
@@ -140,12 +146,22 @@ pub struct Quality {
     pub max_side: f32,
     /// HDR scenes get the wide glow Wallpaper Engine gives them with post-processing on Ultra.
     pub ultra: bool,
+    /// So many samples a pixel where 3D models are drawn (MSAA); 0 for one.
+    pub samples: u32,
 }
 
 impl Quality {
     pub fn from_config() -> Quality {
         let cfg = crate::config::Config::load(&crate::config::Config::system_path()).unwrap_or_default();
-        Quality { fps: if cfg.render_fps >= 60 { 60 } else { 30 }, max_side: cfg.render_size.clamp(640, 3840) as f32, ultra: cfg.hdr_glow }
+        Quality {
+            fps: if cfg.render_fps >= 60 { 60 } else { 30 },
+            max_side: cfg.render_size.clamp(640, 3840) as f32,
+            ultra: cfg.hdr_glow,
+            samples: match cfg.smooth_edges {
+                n @ (2 | 4 | 8) => n,
+                _ => 0,
+            },
+        }
     }
 }
 
@@ -243,6 +259,68 @@ vec4 we_pow(float a, vec4 b) { return pow(vec4(a), b); }
 #define pow we_pow
 #define inverse we_inverse
 ";
+
+/// Wallpaper Engine gives both shaders what the vertex shader says of a varying. So the fragment shader may say less and
+/// still read `.zw`, or write a part after the name (`varying vec4 v_Size.xy;`), which means nothing. Long lists of
+/// pairs need more room than some drivers have: two pairs share one place.
+fn varyings_agreed(vert: &str, frag: &str) -> (String, String) {
+    let declared = |line: &str| {
+        let (kind, name) = line.trim_start().strip_prefix("varying ")?.split(';').next()?.trim().split_once(' ')?;
+        Some((kind.to_owned(), name.trim().to_owned()))
+    };
+    let size = |kind: &str| ["float", "vec2", "vec3", "vec4"].iter().position(|k| *k == kind);
+    let given: HashMap<String, String> = vert.lines().filter_map(declared).map(|(kind, name)| (name, kind)).collect();
+    // Whether the shader reads a part that a vector of `n + 1` numbers does not have.
+    let reads_beyond = |name: &str, n: usize| {
+        frag.match_indices(name).any(|(at, _)| {
+            let own = frag[..at].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            let Some(parts) = frag[at + name.len()..].strip_prefix('.').filter(|_| own) else { return false };
+            let parts = parts.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
+            parts.chars().any(|c| "xyzw".find(c).or_else(|| "rgba".find(c)).is_some_and(|i| i > n))
+        })
+    };
+    let frag: String = frag
+        .lines()
+        .map(|line| {
+            let Some((kind, name)) = declared(line) else { return format!("{line}\n") };
+            let bare = name.split('.').next().unwrap_or("").trim();
+            let wider = given.get(bare).filter(|g| size(g) > size(&kind) && size(&kind).is_some_and(|n| reads_beyond(bare, n)));
+            match wider {
+                Some(wider) => format!("varying {wider} {bare};\n"),
+                None if bare != name => format!("varying {kind} {bare};\n"),
+                None => format!("{line}\n"),
+            }
+        })
+        .collect();
+    // So many places of four numbers there are at least in OpenGL 3, with some left for the rest.
+    const ROOM: usize = 12;
+    let (mut vert, mut frag) = (vert.to_owned(), frag);
+    let lists = given.iter().filter(|(_, kind)| *kind == "vec2").filter_map(|(name, _)| {
+        let (bare, count) = name.strip_suffix(']')?.split_once('[')?;
+        Some((name, bare.trim(), count.trim().parse::<usize>().ok().filter(|n| *n > ROOM && *n < 1000)?))
+    });
+    for (name, bare, count) in lists {
+        let (line, places, last) = (format!("varying vec2 {name};"), count.div_ceil(2), count - 1);
+        let (Some(end), Some(start)) = (vert.rfind('}'), frag.find("void main(").and_then(|m| Some(m + frag[m..].find('{')? + 1))) else {
+            continue;
+        };
+        if !vert.contains(&line) || !frag.contains(&line) {
+            continue;
+        }
+        let pack = format!(
+            "for (int we_i = 0; we_i < {places}; we_i++) {{ we_{bare}[we_i] = vec4({bare}[we_i * 2], {bare}[min(we_i * 2 + 1, {last})]); }}\n"
+        );
+        let unpack = format!(
+            "\nfor (int we_i = 0; we_i < {count}; we_i++) {{ {bare}[we_i] = we_i % 2 == 0 ? we_{bare}[we_i / 2].xy : we_{bare}[we_i / 2].zw; }}\n"
+        );
+        vert.insert_str(end, &pack);
+        frag.insert_str(start, &unpack);
+        let both = format!("varying vec4 we_{bare}[{places}];\nvec2 {bare}[{count}];");
+        vert = vert.replacen(&line, &both, 1);
+        frag = frag.replacen(&line, &both, 1);
+    }
+    (vert, frag)
+}
 
 /// A fragment shader may take fewer numbers of a varying than the vertex shader gives.
 fn narrow_varyings(vert: &str, frag: &str) -> (String, String) {
@@ -437,6 +515,13 @@ fn moving_corners(vert: &str) -> Option<String> {
     Some(format!("{before}{declared}\n{corner}{after}"))
 }
 
+/// Whether the vertex shader of an effect puts the picture somewhere in the scene without asking where its corners are.
+/// Wallpaper Engine draws the last pass of a layer straight into the scene, with its camera.
+fn finds_its_place(vert: &str) -> bool {
+    let code = vert.replacen("attribute vec3 a_Position;", "", 1);
+    code.contains("gl_Position = mul(") && code.contains("g_ModelViewProjectionMatrix)") && !code.contains("a_Position")
+}
+
 /// The shaders of pictures take it that all of a picture looks the same way. Bones turn its parts, each point by
 /// its own `we_Turn`.
 fn turning(vert: &str) -> String {
@@ -479,10 +564,26 @@ struct Pass {
     combos: HashMap<String, i64>,
     /// Its picture may leave parts of the target empty (`moving_corners`).
     moves_corners: bool,
+    /// It finds the place of its corners in the scene by itself (`finds_its_place`).
+    placed: bool,
     /// What a script made of its blending, and whether it draws at all (`colorwrite`).
     blend: Blend,
     unseen: bool,
 }
+
+impl Pass {
+    /// Another value for what the scene calls `name`. Both shaders of a pass may declare it, and then it is there twice.
+    fn set(&mut self, name: &str, value: &[f32]) {
+        let uniforms: std::collections::BTreeSet<String> = self.names.iter().filter(|n| n.0 == name).map(|n| n.1.clone()).collect();
+        for uniform in uniforms {
+            self.uniforms.retain(|u| u.0 != uniform);
+            self.uniforms.push((uniform, value.to_vec()));
+        }
+    }
+}
+
+/// What is drawn into layers before they are shown.
+type Inside<'a> = HashMap<i64, Vec<(&'a Item, Part)>>;
 
 /// The pass whose picture a layer shows in the end.
 fn last_pass(effects: &[Effect]) -> Option<&Pass> {
@@ -690,6 +791,8 @@ struct Layer {
     anchor: [f32; 2],
     /// Covers the whole canvas wherever it is.
     full: bool,
+    /// What is fixed to it is drawn into it first (`gather`).
+    gathers: bool,
     rgb: [f32; 3],
     brightness: f32,
     /// How it is mixed with what is behind it (`colorBlendMode`), 0 for the usual way.
@@ -700,9 +803,11 @@ struct Layer {
     shine: Option<Shine>,
     puppet: Option<Moving>,
     /// Triangles for lying along a path, once it does.
-    ribbon: std::cell::Cell<Option<MeshBuf>>,
+    ribbon: Cell<Option<MeshBuf>>,
     /// The letters of its text.
     letters: Vec<text::Letter>,
+    /// The picture of its text has its colours in it.
+    painted: bool,
     effects: Vec<Effect>,
     /// Made only for layers that need them.
     ping: Option<[Target; 2]>,
@@ -944,7 +1049,7 @@ struct Cloud {
     styles: Vec<Style>,
     /// The layer its particles come out of, and when it was last looked at.
     source: Option<i64>,
-    looked: std::cell::Cell<Option<f32>>,
+    looked: Cell<Option<f32>>,
     /// Models its particles hit, and where those were when that was last worked out.
     hits: Vec<i64>,
     stood: RefCell<Vec<Mat>>,
@@ -953,6 +1058,8 @@ struct Cloud {
     scale: [f32; 2],
     angle: f32,
     depth: [f32; 2],
+    /// Where parallax counts from.
+    from: [f32; 2],
     /// Where it stands in a 3D scene.
     world: Option<Mat>,
 }
@@ -1146,6 +1253,8 @@ struct Refract {
 /// One mesh of a 3D model with its material.
 struct Piece {
     buf: MeshBuf,
+    /// The file of its material.
+    material: String,
     /// Its points go with the bones of the model.
     skin: Option<Skin>,
     /// Which shape of its model it is.
@@ -1209,7 +1318,7 @@ struct Model {
 struct Standing {
     program: glow::Program,
     /// As many at once as there were so far.
-    quads: std::cell::Cell<MeshBuf>,
+    quads: Cell<MeshBuf>,
 }
 
 /// Numbers of a corner of such a particle: its place, the corner and its part of the picture, its two sides, colour and turn.
@@ -1583,6 +1692,7 @@ impl Loader {
             (vert, frag)
         };
         vert = vert_soft;
+        let placed = shader.contains("effects/") && finds_its_place(&vert);
         let corners = if shader.contains("effects/") { moving_corners(&vert) } else { None };
         let moves_corners = corners.is_some();
         vert = corners.unwrap_or(vert);
@@ -1706,9 +1816,18 @@ impl Loader {
             let own = if frag.contains("vec3 ComputePBRLightShadow(") { "" } else { "#define WALLKILN_OWN\n" };
             [light::SHADOWS, own, light::LIGHTING].concat()
         };
+        // What is less than half opaque is not there, unless a pixel has several samples to leave out.
+        let frag = if combos.get("NATIVEBLENDPREP") == Some(&2) {
+            let least =
+                |f: &str, alpha: &str| f.replace(&format!("if ({alpha} < 0.5) discard;"), &format!("if ({alpha} < we_least) discard;"));
+            format!("uniform float we_least;\n{}", least(&least(&frag, "alpha"), "gl_FragColor.a"))
+        } else {
+            frag
+        };
         let program = self.gpu.program(&format!("{head}{vert}"), &format!("{head}{lamps}{frag}")).or_else(|strict| {
             let lamps = |src: &str| if src.contains("gl_FragColor") { lamps.clone() } else { String::new() };
             let lenient = |src: &str| format!("{head}{}{LENIENT}{}", lamps(src), arguments_converted(&samplers_first(&converted(src))));
+            let (vert, frag) = varyings_agreed(&vert, &frag);
             let (vert, frag) = narrow_varyings(&vert, &frag);
             let frag = varyings_owned(&frag);
             self.gpu.program(&lenient(&vert), &lenient(&frag)).or_else(|e| {
@@ -1721,7 +1840,7 @@ impl Loader {
                 })
             })
         })?;
-        Ok(Pass { program, inputs, target: None, uniforms, names, combos, moves_corners, blend: Blend::Replace, unseen: false })
+        Ok(Pass { program, inputs, target: None, uniforms, names, combos, moves_corners, placed, blend: Blend::Replace, unseen: false })
     }
 
     /// The pass that lights a picture, and whether it reflects the last picture.
@@ -1865,6 +1984,7 @@ impl Loader {
             cull: def["cullmode"] != "nocull",
             mirror: false,
             unseen: def["colorwrite"] == "disabled",
+            covers: holes,
         };
         let shells = pass.combos.get("INSTANCECOUNT").map_or(1, |n| (*n).clamp(2, 64) as usize);
         let l = mesh.layout;
@@ -1884,7 +2004,8 @@ impl Loader {
         let holes = holes || !solid;
         let casts = if solid { def["castshadow"] != false } else { def["castshadowalphatocoverage"] == true };
         let ball = ball_around(&mesh.vertices, l.stride);
-        Ok(Piece { buf, skin: None, shape, pass, textures, reflection, far, layers, blend, depth, shells, casts, holes, ball })
+        let material = name.clone();
+        Ok(Piece { buf, material, skin: None, shape, pass, textures, reflection, far, layers, blend, depth, shells, casts, holes, ball })
     }
 
     fn effect(&mut self, object: &Value, index: usize, own: i64, w: u32, h: u32) -> Result<Effect> {
@@ -1983,6 +2104,31 @@ fn functions(def: &Value, cleared: &HashMap<String, [f32; 4]>) -> Functions {
 /// Whether a pass of an effect is to be lit by the lamps of the scene.
 fn is_lit_effect(pass: &Value) -> bool {
     plain(&pass["combos"]["LIGHTING"]).as_i64().unwrap_or(0) != 0
+}
+
+/// Rays drawn straight into the scene lie between four points, which may be outside of their square. Then a larger one
+/// is needed: the object with its points counted in that, and where it is in parts of the first one. That nothing is cut
+/// off there is a guess from one frame of Wallpaper Engine.
+fn rays_wider(object: &Value) -> Option<(Value, [f32; 4])> {
+    let pass = |o: &Value| o["effects"][0]["passes"][0].clone();
+    if object["effects"].as_array()?.len() != 1 || pass(object)["combos"]["DIRECTDRAW"] != 1 {
+        return None;
+    }
+    let names = ["point0", "point1", "point2", "point3"];
+    let values = pass(object)["constantshadervalues"].clone();
+    let points: Option<Vec<[f32; 2]>> = names.iter().map(|n| numbers(&values[*n]).first_chunk::<2>().copied()).collect();
+    let points = points?;
+    let side = |i: usize, start: f32, most: fn(f32, f32) -> f32| points.iter().fold(start, |a, p| most(a, p[i]));
+    let all @ [x0, y0, x1, y1] = [side(0, 0.0, f32::min), side(1, 0.0, f32::min), side(0, 1.0, f32::max), side(1, 1.0, f32::max)];
+    if all == [0.0, 0.0, 1.0, 1.0] || all.iter().any(|n| n.abs() > 8.0) {
+        return None;
+    }
+    let mut wider = object.clone();
+    for (name, [x, y]) in names.iter().zip(points) {
+        let at = format!("{} {}", (x - x0) / (x1 - x0), (y - y0) / (y1 - y0));
+        wider["effects"][0]["passes"][0]["constantshadervalues"][*name] = at.into();
+    }
+    Some((wider, all))
 }
 
 /// Where the square that effects are drawn on is, for a layer of this size. Its rows go down, the scene goes up.
@@ -2283,6 +2429,20 @@ fn is_hdr(general: &Value) -> bool {
 }
 
 /// Whether scripts or animations sit anywhere in `v`.
+/// The values of materials that have scripts or animations, by their files.
+fn moving_materials(files: &Files) -> serde_json::Map<String, Value> {
+    let named = files.pkg.iter().filter(|(n, d)| {
+        let has = |word: &[u8]| d.windows(word.len()).any(|w| w == word);
+        n.starts_with("materials/") && n.ends_with(".json") && (has(b"\"script\"") || has(b"\"animation\""))
+    });
+    named
+        .filter_map(|(n, _)| {
+            let values = files.json(n)?["passes"][0]["constantshadervalues"].take();
+            moves(&values).then(|| (n.clone(), serde_json::json!({"values": values})))
+        })
+        .collect()
+}
+
 fn moves(v: &Value) -> bool {
     crate::script::has_scripts(v) || crate::script::has_animations(v)
 }
@@ -2440,13 +2600,13 @@ struct Renderer {
     square: MeshBuf,
     fps: u32,
     /// The mouse over the picture (0..1 from the top left), eased; the middle without one.
-    pointer: std::cell::Cell<[f32; 2]>,
+    pointer: Cell<[f32; 2]>,
     /// Where it was a frame before.
-    pointer_last: std::cell::Cell<[f32; 2]>,
+    pointer_last: Cell<[f32; 2]>,
     /// A live scene has seen the mouse.
-    has_pointer: std::cell::Cell<bool>,
+    has_pointer: Cell<bool>,
     /// The user turned the mouse parallax of this scene off (`showing.rs`).
-    unmoved: std::cell::Cell<bool>,
+    unmoved: Cell<bool>,
     /// The clock of the scripts of a live scene.
     pace: Option<f32>,
     parallax: Option<Parallax>,
@@ -2454,11 +2614,18 @@ struct Renderer {
     /// Seconds after which the shake starts over.
     shake_period: f32,
     /// Where the shake has the camera in this frame.
-    swing: std::cell::Cell<[f32; 2]>,
+    swing: Cell<[f32; 2]>,
     /// Seconds the eased mouse takes to catch up with the real one.
     delay: f32,
     items: Vec<Item>,
-    canvas: Target,
+    /// What is drawn on now: the picture itself, or a room of `gather`.
+    canvas: Cell<Target>,
+    /// One for every layer inside another that what is fixed to it is drawn into.
+    rooms: RefCell<Vec<Target>>,
+    /// The layer whose picture is in the room now.
+    gathering: Cell<Option<i64>>,
+    /// How many layers inside one another are being drawn into.
+    within: Cell<u32>,
     background: [f32; 4],
     /// The scene's own settings as they are now.
     general: Value,
@@ -2488,15 +2655,17 @@ struct Renderer {
     shades: Option<Shades>,
     /// What costs more: softer shadows, dark corners.
     ultra: bool,
+    /// So many samples a pixel once there are models, 0 for one.
+    samples: u32,
     /// Objects that follow a path, and how they were turned before.
     followers: Vec<(i64, [f32; 3])>,
     /// The picture of a layer that lamps throw in this frame.
-    thrown: std::cell::Cell<Option<Tex>>,
+    thrown: Cell<Option<Tex>>,
     /// What was drawn so far, for scenes that are never wiped (`clearenabled`): light and glow would add up in it.
     kept: Option<Target>,
     /// How far everything solid is, for what fades in front of it, and whether that has changed since.
     far: Option<Target>,
-    stale: std::cell::Cell<bool>,
+    stale: Cell<bool>,
     /// The last picture for those that reflect it, and how many smaller copies it has.
     glass: Option<(Target, u32)>,
     /// The reflected models seen in a mirror at the floor (height 0).
@@ -2533,7 +2702,7 @@ impl Renderer {
     /// meet edge to edge only so. That a layer with a parent counts from its own place, and not from its parent's, is a guess.
     fn apart(&self, depth: [f32; 2], from: [f32; 2]) -> [f32; 2] {
         let Some(p) = self.parallax.filter(|_| self.is_flat()) else { return [0.0; 2] };
-        let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
+        let (w, h) = (self.canvas.get().tex.w as f32, self.canvas.get().tex.h as f32);
         let at = self.shot().map_or([0.0; 2], |s| [s.eye[0] * self.stage.k, -s.eye[1] * self.stage.k]);
         apart(p.amount, depth, [from[0] - w / 2.0 - at[0], from[1] - h / 2.0 - at[1]])
     }
@@ -2557,7 +2726,7 @@ impl Renderer {
             return [0.0; 2];
         }
         let [x, y] = self.swing.get();
-        let k = Shake::FLAT * self.canvas.tex.h as f32;
+        let k = Shake::FLAT * self.canvas.get().tex.h as f32;
         [-x * k, y * k]
     }
 
@@ -2566,7 +2735,7 @@ impl Renderer {
         let Some(p) = self.parallax.filter(|_| self.has_pointer.get() && !self.unmoved.get()) else { return [0.0; 2] };
         let [mx, my] = self.pointer.get();
         let k = p.amount * p.influence;
-        [(0.5 - mx) * self.canvas.tex.w as f32 * k * depth[0], (0.5 - my) * self.canvas.tex.h as f32 * k * depth[1]]
+        [(0.5 - mx) * self.canvas.get().tex.w as f32 * k * depth[0], (0.5 - my) * self.canvas.get().tex.h as f32 * k * depth[1]]
     }
 
     /// Ease the mouse towards `to` (`None`: not known) over `dt` seconds.
@@ -2603,7 +2772,7 @@ impl Renderer {
         self.gpu.set(program, "u_center", &center);
         self.gpu.set(program, "u_size", &size);
         self.gpu.set(program, "u_angle", &[angle]);
-        self.gpu.set(program, "u_canvas", &[self.canvas.tex.w as f32, self.canvas.tex.h as f32]);
+        self.gpu.set(program, "u_canvas", &[self.canvas.get().tex.w as f32, self.canvas.get().tex.h as f32]);
     }
 
     /// Tell a program of the fog, or that there is none.
@@ -2631,7 +2800,7 @@ impl Renderer {
 
     /// Keep the canvas as it is now, for what is mixed with it.
     fn copy_behind(&self) {
-        let canvas = [self.canvas.tex.w as f32, self.canvas.tex.h as f32];
+        let canvas = [self.canvas.get().tex.w as f32, self.canvas.get().tex.h as f32];
         let gpu = &self.gpu;
         gpu.set(self.put, "u_canvas", &canvas);
         gpu.set(self.put, "u_center", &[canvas[0] / 2.0, canvas[1] / 2.0]);
@@ -2640,7 +2809,7 @@ impl Renderer {
         gpu.set(self.put, "u_uv", &[0.0, 1.0]);
         gpu.set(self.put, "u_tint", &[1.0; 4]);
         self.meets(self.put, Meets::USUAL);
-        gpu.draw(self.put, self.behind, &[self.canvas.tex], Blend::Replace);
+        gpu.draw(self.put, self.behind, &[self.canvas.get().tex], Blend::Replace);
     }
 
     /// Tell one of our own programs of the holes of what it draws and what its way of blending asks for.
@@ -2663,7 +2832,7 @@ impl Renderer {
             Some(s) => ([s.eye[0] * self.stage.k, -s.eye[1] * self.stage.k], s.zoom, s.up[0].atan2(s.up[1])),
             None => ([0.0; 2], self.zoom, 0.0),
         };
-        let middle = [self.canvas.tex.w as f32 / 2.0, self.canvas.tex.h as f32 / 2.0];
+        let middle = [self.canvas.get().tex.w as f32 / 2.0, self.canvas.get().tex.h as f32 / 2.0];
         (at != [0.0; 2] || zoom != 1.0 || turn != 0.0).then_some(Window { middle, at, zoom, turn })
     }
 
@@ -2804,13 +2973,13 @@ impl Renderer {
         }
         let gpu = &self.gpu;
         let (sin, cos) = c.angle.sin_cos();
-        let s = self.shift(c.depth, c.origin);
+        let s = self.shift(c.depth, c.from);
         let origin = [c.origin[0] + s[0], c.origin[1] + s[1]];
         let window = self.window();
         // The mouse in the system's own units: the inverse of the placing below.
         let mouse = self.has_pointer.get().then(|| {
             let [mx, my] = self.pointer.get();
-            let at = [mx * self.canvas.tex.w as f32, my * self.canvas.tex.h as f32];
+            let at = [mx * self.canvas.get().tex.w as f32, my * self.canvas.get().tex.h as f32];
             let [mx, my] = window.map_or(at, |w| w.back(at));
             let (dx, dy) = (mx - origin[0], origin[1] - my);
             let (x, y) = (dx * cos + dy * sin, -dx * sin + dy * cos);
@@ -2829,14 +2998,14 @@ impl Renderer {
         c.system.set_place(Some(place), c.age(time), day);
         // The edges of the scene in those units; around them when the system is turned.
         let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(|[u, v]| {
-            let (dx, dy) = (u * self.canvas.tex.w as f32 - c.origin[0], c.origin[1] - v * self.canvas.tex.h as f32);
+            let (dx, dy) = (u * self.canvas.get().tex.w as f32 - c.origin[0], c.origin[1] - v * self.canvas.get().tex.h as f32);
             let unit = |x: f32, scale: f32| x / if scale.abs() < 1e-6 { 1e-6 } else { scale };
             [unit(dx * cos + dy * sin, c.scale[0]), unit(-dx * sin + dy * cos, c.scale[1])]
         });
         let edge = |i: usize, pick: fn(f32, f32) -> f32| corners.iter().map(|c| c[i]).reduce(pick).unwrap_or(0.0);
         c.system.set_bounds([edge(0, f32::min), edge(1, f32::min), edge(0, f32::max), edge(1, f32::max)]);
         c.system.sprites(c.age(time), sprites);
-        let canvas = [self.canvas.tex.w as f32, self.canvas.tex.h as f32];
+        let canvas = [self.canvas.get().tex.w as f32, self.canvas.get().tex.h as f32];
         let flat = self.is_flat();
         // Particles of a flat scene that leave its plane are seen from this far, in canvas pixels.
         let fov = numbers(&self.general["perspectiveoverridefov"]).first().copied().filter(|f| *f > 0.0).unwrap_or(95.0);
@@ -2908,7 +3077,7 @@ impl Renderer {
                 let o = style.overbright;
                 gpu.set(program, "u_tint", &[r * o, g * o, b * o, a * style.keeps]);
                 self.meets(program, style.look);
-                gpu.draw(program, self.canvas, &textures, style.look.blend);
+                gpu.draw(program, self.canvas.get(), &textures, style.look.blend);
             }
             // Layers are drawn with the same program.
             gpu.set(program, "u_join", &[0.0; 4]);
@@ -2926,7 +3095,7 @@ impl Renderer {
         c.system.sprites(c.age(time), sprites);
         gpu.set(program, "u_see", &see);
         gpu.set(program, "u_eye", &eye);
-        gpu.set(program, "u_canvas", &[self.canvas.tex.w as f32, self.canvas.tex.h as f32]);
+        gpu.set(program, "u_canvas", &[self.canvas.get().tex.w as f32, self.canvas.get().tex.h as f32]);
         gpu.set(program, "g_LightAmbientColor", &cam.ambient);
         if c.styles.iter().any(|s| s.lit.is_some()) {
             self.tell_lamps(program, &self.lamps_at(None, eye));
@@ -2979,7 +3148,7 @@ impl Renderer {
                     // Those with another picture come over the ones before them.
                     let own = style.sheet.get(p.frame).copied().unwrap_or(style.texture);
                     if own.id != textures[0].id {
-                        standing.show(gpu, self.canvas, &textures, look, &mut corners);
+                        standing.show(gpu, self.canvas.get(), &textures, look, &mut corners);
                         textures[0] = own;
                     }
                     let at = model::put(world, p.pos);
@@ -3012,7 +3181,7 @@ impl Renderer {
                         corners.extend([r * o, g * o, b * o, a * style.keeps].into_iter().chain(turn));
                     }
                 }
-                standing.show(gpu, self.canvas, &textures, look, &mut corners);
+                standing.show(gpu, self.canvas.get(), &textures, look, &mut corners);
                 if look.hides {
                     self.stale.set(true);
                 }
@@ -3024,7 +3193,7 @@ impl Renderer {
     fn how_far(&self) -> Option<Tex> {
         let far = self.far?;
         if self.stale.replace(false) {
-            self.gpu.copy_depth(self.canvas, far);
+            self.gpu.copy_depth(self.canvas.get(), far);
         }
         Some(far.tex)
     }
@@ -3037,7 +3206,7 @@ impl Renderer {
         if let Some(s) = self.shot().filter(|_| cam.path.is_some()) {
             (view, right, up) = model::look_at(s.eye, s.center, s.up);
             eye = s.eye;
-            proj = perspective(&self.general, Some(s.fov), self.canvas.tex.w as f32, self.canvas.tex.h as f32);
+            proj = perspective(&self.general, Some(s.fov), self.canvas.get().tex.w as f32, self.canvas.get().tex.h as f32);
         }
         // How far from the scene the camera stands.
         let mut away = 1.0;
@@ -3056,7 +3225,7 @@ impl Renderer {
                 [-x, -y]
             } else {
                 // From canvas pixels to units of the scene.
-                let unit = 2.0 * away / (proj[5].abs() * self.canvas.tex.h as f32);
+                let unit = 2.0 * away / (proj[5].abs() * self.canvas.get().tex.h as f32);
                 let [x, y] = self.sway();
                 [x * unit, -y * unit]
             };
@@ -3218,7 +3387,7 @@ impl Renderer {
         gpu.set(program, "g_ViewProjectionMatrix", &see);
         // From the places in the picture, which go from 0 to 1, to the whole target.
         gpu.set(program, "g_ModelViewProjectionMatrix", &model::mul(&model::translate(-1.0, -1.0, 0.0), &model::scale(2.0, 2.0, 1.0)));
-        let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
+        let (w, h) = (self.canvas.get().tex.w as f32, self.canvas.get().tex.h as f32);
         gpu.set(program, "g_Screen", &[w, h, w / h]);
         gpu.set(program, "g_EyePosition", &eye);
         gpu.set(program, "g_Time", &[time]);
@@ -3276,7 +3445,7 @@ impl Renderer {
         if !wanted || self.glass.is_some() {
             return;
         }
-        match self.gpu.target(self.canvas.tex.w, self.canvas.tex.h) {
+        match self.gpu.target(self.canvas.get().tex.w, self.canvas.get().tex.h) {
             Ok(t) => {
                 self.gpu.clear(t, [0.0, 0.0, 0.0, 1.0]);
                 self.glass = Some((t, self.gpu.shrink(t.tex)));
@@ -3292,7 +3461,7 @@ impl Renderer {
             return;
         }
         let make = || -> Result<Masks> {
-            let (w, h) = (self.canvas.tex.w.div_ceil(2), self.canvas.tex.h.div_ceil(2));
+            let (w, h) = (self.canvas.get().tex.w.div_ceil(2), self.canvas.get().tex.h.div_ceil(2));
             Ok(Masks {
                 programs: [self.gpu.program(&warp(), MASK)?, self.gpu.program(SPACE, MASK)?],
                 seen: [self.gpu.target_of(w, h, false)?, self.gpu.target_of(w, h, false)?],
@@ -3338,11 +3507,11 @@ impl Renderer {
         }
         if let Some(old) = self.kept.take() {
             self.gpu.forget_target(old);
-        } else if let Ok(new) = self.gpu.target(self.canvas.tex.w, self.canvas.tex.h) {
+        } else if let Ok(new) = self.gpu.target(self.canvas.get().tex.w, self.canvas.get().tex.h) {
             self.gpu.clear(new, [0.0, 0.0, 0.0, 1.0]);
             self.kept = Some(new);
             if self.camera.is_some() {
-                self.gpu.clear_depth(self.canvas);
+                self.gpu.clear_depth(self.canvas.get());
             }
         }
     }
@@ -3357,13 +3526,13 @@ impl Renderer {
         if !wanted || self.far.is_some() || self.camera.is_none() {
             return;
         }
-        let made = self.gpu.depth_target(self.canvas.tex.w, self.canvas.tex.h);
+        let made = self.gpu.depth_target(self.canvas.get().tex.w, self.canvas.get().tex.h);
         self.far = made.inspect_err(|e| log::warn!("no room for soft edges: {e:#}")).ok();
     }
 
     fn make_shades(&mut self, shadows: bool, air: bool, corners: bool) -> Result<()> {
         let gpu = self.gpu.clone();
-        let (w, h) = (self.canvas.tex.w, self.canvas.tex.h);
+        let (w, h) = (self.canvas.get().tex.w, self.canvas.get().tex.h);
         if self.shades.is_none() {
             let far = "#version 130\nin vec3 a_Position; uniform mat4 u_see;\nvoid main() { gl_Position = u_see * vec4(a_Position, 1.0); }";
             self.shades = Some(Shades {
@@ -3521,7 +3690,7 @@ impl Renderer {
             gpu.set(program, "u_air", &[air.density, air.bright, air.exponent, air.distance]);
             gpu.draw(program, gathered, &[], Blend::Additive);
         }
-        gpu.draw(over, self.canvas, &[gathered.tex], Blend::Alpha);
+        gpu.draw(over, self.canvas.get(), &[gathered.tex], Blend::Alpha);
     }
 
     /// Draw a model into `target`, or its mirror image below the floor.
@@ -3533,7 +3702,7 @@ impl Renderer {
         let world = if mirror { model::mul(&model::scale(1.0, -1.0, 1.0), &m.world) } else { m.world };
         let mvp = model::mul(&view_proj, &world);
         let normals = model::normals(&world);
-        let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
+        let (w, h) = (self.canvas.get().tex.w as f32, self.canvas.get().tex.h as f32);
         // Solid parts first, so see-through ones (glass) lie over them.
         let pieces = |which: Part| m.pieces.iter().filter(move |p| p.is(which) && p.is(part));
         for p in pieces(Part::Solid).chain(pieces(Part::Clear)) {
@@ -3565,6 +3734,7 @@ impl Renderer {
             self.pointer_uniforms(program);
             gpu.set(program, "g_TexelSize", &[1.0 / w, 1.0 / h]);
             gpu.set(program, "g_TexelSizeHalf", &[0.5 / w, 0.5 / h]);
+            gpu.set(program, "g_Screen", &[w, h, w / h]);
             gpu.set(program, "g_ModelMatrix", &world);
             gpu.set(program, "g_NormalModelMatrix", &normals);
             gpu.set(program, "g_ModelMatrixInverse", &model::inverse(&world));
@@ -3587,7 +3757,7 @@ impl Renderer {
             self.tell_kinds(program, &p.pass.combos, &near);
             if p.pass.combos.contains_key(LIT) {
                 self.tell_lamps(program, &near);
-                let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
+                let (w, h) = (self.canvas.get().tex.w as f32, self.canvas.get().tex.h as f32);
                 let corners = self.shades.as_ref().and_then(|s| s.corners).filter(|_| !mirror);
                 gpu.set(program, "u_cornerSize", &[w, h, corners.is_some() as u8 as f32]);
                 gpu.set(program, "u_cornerAmbient", &cam.ambient);
@@ -3604,6 +3774,9 @@ impl Renderer {
                 let own = p.pass.uniforms.iter().find(|u| u.0 == "g_TintColor").map_or(&[1.0; 3][..], |u| &u.1);
                 let both: Vec<f32> = own.iter().zip(l.rgb).map(|(a, b)| a * b).collect();
                 gpu.set(program, "g_TintColor", &both);
+            }
+            if p.depth.covers {
+                gpu.set(program, "we_least", &[if gpu.is_smooth(target) { 1.0 / 255.0 } else { 0.5 }]);
             }
             for shell in 0..p.shells {
                 if p.shells > 1 {
@@ -3756,18 +3929,227 @@ impl Renderer {
         self.pace.unwrap_or(time)
     }
 
+    /// What is drawn on the picture, and what is drawn into a layer first (`composelayer`): everything fixed to it, in the
+    /// order of the scene.
+    fn inside<'a>(&'a self, order: Vec<(&'a Item, Part)>) -> (Vec<(&'a Item, Part)>, Inside<'a>) {
+        let mut inside = Inside::new();
+        let into: HashSet<i64> = (self.items.iter())
+            .filter_map(|i| if let Item::Layer(l) = i { Some(l) } else { None })
+            .filter(|l| l.gathers && !l.hidden && self.is_flat())
+            .map(|l| l.id)
+            .collect();
+        if into.is_empty() {
+            return (order, inside);
+        }
+        let parent = |id: &i64| self.stage.objects.get(id)?["parent"].as_i64();
+        let (shown, held): (Vec<_>, Vec<_>) = order
+            .into_iter()
+            .partition(|(item, _)| !std::iter::successors(parent(&item.id()), parent).take(DEEPEST).any(|id| into.contains(&id)));
+        for (item, part) in held {
+            let holder = std::iter::successors(parent(&item.id()), parent).take(DEEPEST).find(|id| into.contains(id));
+            holder.into_iter().for_each(|id| inside.entry(id).or_default().push((item, part)));
+        }
+        (shown, inside)
+    }
+
+    /// The picture of a layer with what is fixed to it drawn into it: on what is behind it, or on nothing with
+    /// `copybackground` off. Its effects then change all of that together.
+    fn gather<'a>(
+        &'a self,
+        l: &'a Layer,
+        members: &[(&'a Item, Part)],
+        time: f32,
+        inside: &Inside<'a>,
+        done: &mut HashMap<i64, Tex>,
+        sprites: &mut Vec<Sprite>,
+    ) -> Option<Tex> {
+        let gpu = &self.gpu;
+        let onto = self.canvas.get();
+        let room = match self.rooms.borrow_mut().pop() {
+            Some(r) => r,
+            None => gpu.target(onto.tex.w, onto.tex.h).inspect_err(|e| log::warn!("no room for {}: {e:#}", l.at.name)).ok()?,
+        };
+        match l.source {
+            Source::Canvas => gpu.draw(self.same, room, &[onto.tex], Blend::Replace),
+            _ => gpu.clear(room, [0.0; 4]),
+        }
+        self.canvas.set(room);
+        self.within.set(self.within.get() + 1);
+        for (item, part) in members {
+            self.show(item, *part, time, inside, done, sprites);
+        }
+        self.within.set(self.within.get() - 1);
+        // Another layer may have asked for it without them.
+        done.remove(&l.id);
+        self.gathering.set(Some(l.id));
+        let picture = self.picture(l, time, done, 0);
+        self.gathering.set(None);
+        self.canvas.set(onto);
+        self.rooms.borrow_mut().push(room);
+        picture
+    }
+
+    fn show<'a>(
+        &'a self,
+        item: &'a Item,
+        part: Part,
+        time: f32,
+        inside: &Inside<'a>,
+        done: &mut HashMap<i64, Tex>,
+        sprites: &mut Vec<Sprite>,
+    ) {
+        let gpu = &self.gpu;
+        match item {
+            // Another layer may show what was on the canvas here, before later layers.
+            Item::Layer(l) if l.hidden => {
+                if matches!(l.source, Source::Canvas) && self.used(l.id) {
+                    self.picture(l, time, done, 0);
+                }
+            }
+            Item::Layer(l) => {
+                let members = inside.get(&l.id);
+                let gathered = members.and_then(|m| self.gather(l, m, time, inside, done, sprites));
+                let Some(picture) = gathered.or_else(|| self.picture(l, time, done, 0)) else { return };
+                if last_pass(&l.effects).is_some_and(|p| p.unseen) || self.puts_itself(l, time).is_some() {
+                    return;
+                }
+                let ribbon = match self.bent(l, time) {
+                    Bent::No => None,
+                    Bent::Along(mesh, depth) => Some((mesh, depth)),
+                    Bent::Gone => return,
+                };
+                let (ribbon, far) = (ribbon.map(|r| r.0), ribbon.map(|r| r.1));
+                // In a 3D scene it stands, or a path lies, among the models.
+                let stands = l.world.filter(|_| ribbon.is_none());
+                let space = self.camera.as_ref().filter(|_| stands.is_some() || ribbon.is_some() && !self.is_flat());
+                let hides = l.look.hides && l.mode == 0 && space.is_some();
+                let test = space.is_some() && (ribbon.is_some() || l.stands == Some(true));
+                let depth = Depth { test, write: hides, ..Depth::NONE };
+                let hazy = self.hazy.filter(|_| l.fog && space.is_none());
+                let program = match (space.is_some() || ribbon.is_some() || l.puppet.is_some(), l.mode) {
+                    (true, mode) if space.is_some() => self.spaced[(mode != 0) as usize],
+                    (_, mode) if hazy.is_some() => hazy.unwrap_or(self.warped)[(mode != 0) as usize],
+                    (true, mode) => self.warped[(mode != 0) as usize],
+                    (false, 0) => self.put,
+                    (false, _) => self.mix,
+                };
+                // A lit one has been bent already, to see how the light falls on it.
+                if let Some(p) = l.puppet.as_ref().filter(|_| l.shine.is_none()) {
+                    gpu.refill(p.mesh, &p.vertices(l, self.bones_at(time), &self.general));
+                }
+                let mesh = ribbon.or(l.puppet.as_ref().map(|p| p.mesh)).or((space.is_some() || hazy.is_some()).then_some(self.square));
+                let ready = |program| {
+                    self.place(program, l);
+                    if let Some(cam) = space {
+                        let sight = self.sight(cam, l.deep, time);
+                        let see = model::mul(&sight.proj, &sight.view);
+                        // With the mouse it moves as flat ones do; in a 3D scene nothing does.
+                        let [x, y] = if self.is_flat() {
+                            let (a, b) = (self.follow(l.depth), self.apart(l.depth, l.from));
+                            [0, 1].map(|i| (a[i] + b[i]) / self.stage.k)
+                        } else {
+                            [0.0; 2]
+                        };
+                        // A path is in the places of the scene already.
+                        let world = stands.map_or(model::IDENTITY, |w| model::mul(&model::translate(x, -y, 0.0), &by_parts(&w, l.own)));
+                        gpu.set(program, "u_see", &model::mul(&see, &world));
+                        gpu.set(program, "u_world", &world);
+                        gpu.set(program, "u_eye", &sight.eye);
+                    }
+                };
+                ready(program);
+                if space.is_some() {
+                    self.fog(program, l.fog);
+                } else if hazy.is_some() {
+                    let scene = &self.stage.scene;
+                    let objects = &self.stage.objects;
+                    let far = far.or_else(|| Some(place_of(objects, objects.get(&l.id)?)[14])).unwrap_or(0.0);
+                    gpu.set(program, "u_scene", &self.scene_of_canvas(far));
+                    gpu.set(program, "u_eye", &[scene.canvas_width as f32 / 2.0, scene.canvas_height as f32 / 2.0, FLAT_EYE]);
+                    self.fog(program, true);
+                }
+                // The light has its colour already.
+                let tint = match l {
+                    _ if l.own_shader => [1.0; 4],
+                    _ if l.shine.is_some() => [1.0, 1.0, 1.0, l.tint[3]],
+                    _ => l.tint,
+                };
+                gpu.set(program, "u_tint", &tint);
+                gpu.set(program, "u_uv", &[0.0, 1.0]);
+                let all = mesh.map_or(0, MeshBuf::corners);
+                // Parts of a picture with bones may have an order of their own, or cut others.
+                let steps = l.puppet.as_ref().filter(|_| ribbon.is_none()).and_then(|p| Some((p, p.steps(self.bones_at(time))?)));
+                let draw = |runs: &[Run], masked: bool, light: bool| {
+                    // Solid, but for the soft end of a path and what is seen through a mask.
+                    let soft = l.look.cut < 0.0 && (ribbon.is_some() || masked);
+                    let blend = match light {
+                        true => Blend::Additive,
+                        false if soft => Blend::Alpha,
+                        false => l.look.blend,
+                    };
+                    let (textures, blend) =
+                        if l.mode == 0 { (&[picture][..], blend) } else { (&[picture, self.behind.tex][..], Blend::Replace) };
+                    if l.mode != 0 {
+                        self.copy_behind();
+                        gpu.set(program, "u_mode", &[l.mode as f32]);
+                    } else {
+                        // The shaders of pictures do not prepare their colour.
+                        // A solid one is see-through where its picture is, as far as the layer it is drawn into goes.
+                        gpu.set(program, "u_cut", &[if self.within.get() > 0 { l.look.cut.max(0.0) } else { l.look.cut }]);
+                        gpu.set(program, "u_prep", &[0.0]);
+                        if hides {
+                            self.stale.set(true);
+                        }
+                    }
+                    match mesh {
+                        Some(m) => {
+                            runs.iter().for_each(|r| gpu.draw_mesh(program, self.canvas.get(), textures, blend, m.part(r.0, r.1), depth))
+                        }
+                        None => gpu.draw(program, self.canvas.get(), textures, blend),
+                    }
+                };
+                let Some((p, steps)) = steps else {
+                    draw(&[(0, all)], false, false);
+                    return;
+                };
+                for step in &steps {
+                    match step {
+                        Stroke::Draw(runs) => draw(runs, false, false),
+                        Stroke::Cut(runs, through, light) => {
+                            self.look_through(p, through, picture, space.is_some(), &ready, 0);
+                            let Some(masks) = &self.masks else { continue };
+                            self.cut(program, Some((masks.seen[0].tex, through)), self.canvas.get().tex);
+                            draw(runs, true, *light);
+                            self.cut(program, None, self.canvas.get().tex);
+                        }
+                    }
+                }
+            }
+            Item::Cloud(c) if !c.hidden => {
+                self.surround(c, time, done);
+                self.cloud(c, time, sprites)
+            }
+            Item::Model(m) if !m.hidden => self.model(m, time, self.canvas.get(), false, part, done),
+            _ => {}
+        }
+    }
+
     fn draw(&self, time: f32) {
         let gpu = &self.gpu;
         self.stage.loader.films.show(time, !self.stage.live);
         self.swing.set(self.shake.map_or([0.0; 2], |s| s.at(time, self.shake_period)));
         self.prepare_light(time);
+        // Flat pictures have smooth edges of their own.
+        if self.samples > 0 && self.camera.is_some() && self.models().next().is_some() {
+            gpu.smoothen(self.canvas.get(), self.samples);
+        }
         match self.kept {
-            Some(kept) => gpu.draw(self.same, self.canvas, &[kept.tex], Blend::Replace),
-            None => gpu.clear(self.canvas, self.background),
+            Some(kept) => gpu.draw(self.same, self.canvas.get(), &[kept.tex], Blend::Replace),
+            None => gpu.clear(self.canvas.get(), self.background),
         }
         // Depth is not wiped either, by what frames of Wallpaper Engine show.
         if self.kept.is_none() && self.camera.is_some() {
-            gpu.clear_depth(self.canvas);
+            gpu.clear_depth(self.canvas.get());
         }
         self.stale.set(true);
         let mut done = HashMap::new();
@@ -3786,148 +4168,21 @@ impl Renderer {
             }
         }
         let mut sprites = Vec::new();
-        for (item, part) in self.order(time) {
-            match item {
-                // Another layer may show what was on the canvas here, before later layers.
-                Item::Layer(l) if l.hidden => {
-                    if matches!(l.source, Source::Canvas) && self.used(l.id) {
-                        self.picture(l, time, &mut done, 0);
-                    }
-                }
-                Item::Layer(l) => {
-                    let Some(picture) = self.picture(l, time, &mut done, 0) else { continue };
-                    if last_pass(&l.effects).is_some_and(|p| p.unseen) {
-                        continue;
-                    }
-                    let ribbon = match self.bent(l, time) {
-                        Bent::No => None,
-                        Bent::Along(mesh, depth) => Some((mesh, depth)),
-                        Bent::Gone => continue,
-                    };
-                    let (ribbon, far) = (ribbon.map(|r| r.0), ribbon.map(|r| r.1));
-                    // In a 3D scene it stands, or a path lies, among the models.
-                    let stands = l.world.filter(|_| ribbon.is_none());
-                    let space = self.camera.as_ref().filter(|_| stands.is_some() || ribbon.is_some() && !self.is_flat());
-                    let hides = l.look.hides && l.mode == 0 && space.is_some();
-                    let test = space.is_some() && (ribbon.is_some() || l.stands == Some(true));
-                    let depth = Depth { test, write: hides, ..Depth::NONE };
-                    let hazy = self.hazy.filter(|_| l.fog && space.is_none());
-                    let program = match (space.is_some() || ribbon.is_some() || l.puppet.is_some(), l.mode) {
-                        (true, mode) if space.is_some() => self.spaced[(mode != 0) as usize],
-                        (_, mode) if hazy.is_some() => hazy.unwrap_or(self.warped)[(mode != 0) as usize],
-                        (true, mode) => self.warped[(mode != 0) as usize],
-                        (false, 0) => self.put,
-                        (false, _) => self.mix,
-                    };
-                    // A lit one has been bent already, to see how the light falls on it.
-                    if let Some(p) = l.puppet.as_ref().filter(|_| l.shine.is_none()) {
-                        gpu.refill(p.mesh, &p.vertices(l, self.bones_at(time), &self.general));
-                    }
-                    let mesh = ribbon.or(l.puppet.as_ref().map(|p| p.mesh)).or((space.is_some() || hazy.is_some()).then_some(self.square));
-                    let ready = |program| {
-                        self.place(program, l);
-                        if let Some(cam) = space {
-                            let sight = self.sight(cam, l.deep, time);
-                            let see = model::mul(&sight.proj, &sight.view);
-                            // With the mouse it moves as flat ones do; in a 3D scene nothing does.
-                            let [x, y] = if self.is_flat() {
-                                let (a, b) = (self.follow(l.depth), self.apart(l.depth, l.from));
-                                [0, 1].map(|i| (a[i] + b[i]) / self.stage.k)
-                            } else {
-                                [0.0; 2]
-                            };
-                            // A path is in the places of the scene already.
-                            let world = stands.map_or(model::IDENTITY, |w| model::mul(&model::translate(x, -y, 0.0), &by_parts(&w, l.own)));
-                            gpu.set(program, "u_see", &model::mul(&see, &world));
-                            gpu.set(program, "u_world", &world);
-                            gpu.set(program, "u_eye", &sight.eye);
-                        }
-                    };
-                    ready(program);
-                    if space.is_some() {
-                        self.fog(program, l.fog);
-                    } else if hazy.is_some() {
-                        let scene = &self.stage.scene;
-                        let objects = &self.stage.objects;
-                        let far = far.or_else(|| Some(place_of(objects, objects.get(&l.id)?)[14])).unwrap_or(0.0);
-                        gpu.set(program, "u_scene", &self.scene_of_canvas(far));
-                        gpu.set(program, "u_eye", &[scene.canvas_width as f32 / 2.0, scene.canvas_height as f32 / 2.0, FLAT_EYE]);
-                        self.fog(program, true);
-                    }
-                    // The light has its colour already.
-                    let tint = match l {
-                        _ if l.own_shader => [1.0; 4],
-                        _ if l.shine.is_some() => [1.0, 1.0, 1.0, l.tint[3]],
-                        _ => l.tint,
-                    };
-                    gpu.set(program, "u_tint", &tint);
-                    gpu.set(program, "u_uv", &[0.0, 1.0]);
-                    let all = mesh.map_or(0, MeshBuf::corners);
-                    // Parts of a picture with bones may have an order of their own, or cut others.
-                    let steps = l.puppet.as_ref().filter(|_| ribbon.is_none()).and_then(|p| Some((p, p.steps(self.bones_at(time))?)));
-                    let draw = |runs: &[Run], masked: bool, light: bool| {
-                        // Solid, but for the soft end of a path and what is seen through a mask.
-                        let soft = l.look.cut < 0.0 && (ribbon.is_some() || masked);
-                        let blend = match light {
-                            true => Blend::Additive,
-                            false if soft => Blend::Alpha,
-                            false => l.look.blend,
-                        };
-                        let (textures, blend) =
-                            if l.mode == 0 { (&[picture][..], blend) } else { (&[picture, self.behind.tex][..], Blend::Replace) };
-                        if l.mode != 0 {
-                            self.copy_behind();
-                            gpu.set(program, "u_mode", &[l.mode as f32]);
-                        } else {
-                            // The shaders of pictures do not prepare their colour.
-                            gpu.set(program, "u_cut", &[l.look.cut]);
-                            gpu.set(program, "u_prep", &[0.0]);
-                            if hides {
-                                self.stale.set(true);
-                            }
-                        }
-                        match mesh {
-                            Some(m) => {
-                                runs.iter().for_each(|r| gpu.draw_mesh(program, self.canvas, textures, blend, m.part(r.0, r.1), depth))
-                            }
-                            None => gpu.draw(program, self.canvas, textures, blend),
-                        }
-                    };
-                    let Some((p, steps)) = steps else {
-                        draw(&[(0, all)], false, false);
-                        continue;
-                    };
-                    for step in &steps {
-                        match step {
-                            Stroke::Draw(runs) => draw(runs, false, false),
-                            Stroke::Cut(runs, through, light) => {
-                                self.look_through(p, through, picture, space.is_some(), &ready, 0);
-                                let Some(masks) = &self.masks else { continue };
-                                self.cut(program, Some((masks.seen[0].tex, through)), self.canvas.tex);
-                                draw(runs, true, *light);
-                                self.cut(program, None, self.canvas.tex);
-                            }
-                        }
-                    }
-                }
-                Item::Cloud(c) if !c.hidden => {
-                    self.surround(c, time, &mut done);
-                    self.cloud(c, time, &mut sprites)
-                }
-                Item::Model(m) if !m.hidden => self.model(m, time, self.canvas, false, part, &mut done),
-                _ => {}
-            }
+        let (shown, inside) = self.inside(self.order(time));
+        for (item, part) in shown {
+            self.show(item, part, time, &inside, &mut done, &mut sprites);
         }
+        gpu.settle();
         if let Some(kept) = self.kept {
-            gpu.draw(self.same, kept, &[self.canvas.tex], Blend::Replace);
+            gpu.draw(self.same, kept, &[self.canvas.get().tex], Blend::Replace);
         }
         self.light_the_air(time);
         if let Some((glass, _)) = self.glass {
-            gpu.draw(self.same, glass, &[self.canvas.tex], Blend::Replace);
+            gpu.draw(self.same, glass, &[self.canvas.get().tex], Blend::Replace);
             gpu.shrink(glass.tex);
         }
         if let Some(bloom) = self.bloom.as_ref().filter(|b| b.on) {
-            bloom.draw(gpu, self.canvas);
+            bloom.draw(gpu, self.canvas.get());
         }
         let fades = plain(&self.general["camerafade"]).as_bool() == Some(true);
         let covered = match (&self.shot, &self.camera) {
@@ -3939,10 +4194,10 @@ impl Renderer {
             // As its own shader for this does: the colour of the scheme, a little darker.
             let scheme = self.stage.loader.files.settings.get("schemecolor").map_or([0.0; 3], |v| vec3(v, [0.0; 3]));
             gpu.set(self.plain, "u_colour", &[scheme[0] * 0.7, scheme[1] * 0.7, scheme[2] * 0.7, covered]);
-            gpu.draw(self.plain, self.canvas, &[], Blend::Alpha);
+            gpu.draw(self.plain, self.canvas.get(), &[], Blend::Alpha);
         }
         if let Some(c) = &self.colours {
-            c.draw(gpu, self.same, self.canvas);
+            c.draw(gpu, self.same, self.canvas.get());
         }
     }
 
@@ -3955,7 +4210,7 @@ impl Renderer {
         match name {
             _ if name.starts_with("bloom") => match &mut self.bloom {
                 Some(b) => b.tune(general),
-                None => self.bloom = Bloom::of(&self.gpu, general, self.canvas).unwrap_or(None),
+                None => self.bloom = Bloom::of(&self.gpu, general, self.canvas.get()).unwrap_or(None),
             },
             _ if name.starts_with("camerashake") => self.shake = Shake::of(general),
             _ if name.starts_with("cameraparallax") => {
@@ -3968,7 +4223,7 @@ impl Renderer {
                 self.background = [r, g, b, 1.0];
             }
             _ => {
-                let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
+                let (w, h) = (self.canvas.get().tex.w as f32, self.canvas.get().tex.h as f32);
                 if let Some(camera) = &mut self.camera {
                     if camera.path.is_some() {
                         camera.proj = perspective(general, None, w, h);
@@ -4043,12 +4298,12 @@ impl Renderer {
             }
         }
         let gpu = &self.gpu;
-        let mut current = match self.own_picture(l, time) {
+        let mut current = match self.own_picture(l, time).filter(|_| self.gathering.get() != Some(l.id)) {
             Some(t) => t,
             None => {
                 let ping = l.ping?;
                 self.place(self.grab, l);
-                gpu.draw(self.grab, ping[1], &[self.canvas.tex], Blend::Replace);
+                gpu.draw(self.grab, ping[1], &[self.canvas.get().tex], Blend::Replace);
                 ping[1].tex
             }
         };
@@ -4134,6 +4389,8 @@ impl Renderer {
                 gpu.set(pass.program, "g_Daytime", &[0.5]);
                 self.pointer_uniforms(pass.program);
                 gpu.set(pass.program, "g_LayerModelMatrix", &in_scene);
+                let (w, h) = (self.canvas.get().tex.w as f32, self.canvas.get().tex.h as f32);
+                gpu.set(pass.program, "g_Screen", &[w, h, w / h]);
                 gpu.set(pass.program, "g_TexelSize", &[1.0 / out.tex.w as f32, 1.0 / out.tex.h as f32]);
                 gpu.set(pass.program, "g_TexelSizeHalf", &[0.5 / out.tex.w as f32, 0.5 / out.tex.h as f32]);
                 for m in [
@@ -4158,6 +4415,12 @@ impl Renderer {
                         gpu.set(pass.program, &format!("g_LightsColorPremultiplied[{i}]"), four);
                     }
                 }
+                let is_last = last.is_some_and(|p| std::ptr::eq(p, pass));
+                if let (true, Some(see)) = (is_last && depth == 0, self.puts_itself(l, time)) {
+                    gpu.set(pass.program, "g_ModelViewProjectionMatrix", &see);
+                    gpu.draw(pass.program, self.canvas.get(), &inputs, l.look.blend);
+                    continue;
+                }
                 if pass.moves_corners {
                     let (w, h) = (out.tex.w as f32 / 2.0, out.tex.h as f32 / 2.0);
                     gpu.set(pass.program, "we_Half", &[w, h]);
@@ -4165,7 +4428,7 @@ impl Renderer {
                     gpu.clear(out, [0.0; 4]);
                 }
                 // The last one is blended as the layer is. The others are drawn onto what they start from.
-                let onto = pass.target.is_none() && !last.is_some_and(|p| std::ptr::eq(p, pass));
+                let onto = pass.target.is_none() && !is_last;
                 if onto && (pass.unseen || pass.blend != Blend::Replace) {
                     gpu.draw(self.same, out, &[previous], Blend::Replace);
                 }
@@ -4180,6 +4443,14 @@ impl Renderer {
         }
         done.insert(l.id, current);
         Some(current)
+    }
+
+    /// How the camera sees a layer of a 3D scene whose last shader finds its place by itself.
+    fn puts_itself(&self, l: &Layer, time: f32) -> Option<Mat> {
+        let cam = self.camera.as_ref().filter(|_| !l.hidden && !self.is_flat())?;
+        let world = l.world.filter(|_| last_pass(&l.effects).is_some_and(|p| p.placed && !p.unseen))?;
+        let sight = self.sight(cam, l.deep, time);
+        Some(model::mul(&model::mul(&sight.proj, &sight.view), &world))
     }
 
     fn layer(&self, id: i64) -> Option<&Layer> {
@@ -4319,13 +4590,11 @@ impl Renderer {
                 }
                 Change::Value(id, index, pass, name, value) => {
                     let Some(pass) = self.effect_mut(id, index).and_then(|e| e.passes.get_mut(pass)) else { continue };
-                    let uniforms: Vec<String> = pass.names.iter().filter(|n| n.0 == name).map(|n| n.1.clone()).collect();
-                    for uniform in uniforms {
-                        match pass.uniforms.iter_mut().find(|u| u.0 == uniform) {
-                            Some(u) => u.1.clone_from(&value),
-                            None => pass.uniforms.push((uniform, value.clone())),
-                        }
-                    }
+                    pass.set(&name, &value);
+                }
+                Change::Material(file, name, value) => {
+                    let models = self.items.iter_mut().filter_map(|i| if let Item::Model(m) = i { Some(m) } else { None });
+                    models.flat_map(|m| &mut m.pieces).filter(|p| p.material == file).for_each(|p| p.pass.set(&name, &value));
                 }
                 Change::Create(object) => {
                     moved = true;
@@ -4590,7 +4859,7 @@ impl Renderer {
         if self.camera.is_some() {
             return;
         }
-        if let Err(e) = self.gpu.add_depth(self.canvas) {
+        if let Err(e) = self.gpu.add_depth(self.canvas.get()) {
             log::warn!("models cannot be drawn: {e:#}");
             return;
         }
@@ -4615,7 +4884,13 @@ impl Renderer {
     fn start_scripts(&mut self, root: &Value, clock: Option<f64>, stored: Value) -> Vec<Change> {
         let objects = &root["objects"];
         let tour = shared_flights(&self.stage.loader.files, root);
-        if !moves(objects) && !moves(&root["general"]) && !crate::script::has_cameras(objects) && tour.is_none() {
+        // Each runs once, however many models have the material. That it belongs to the first of them is a guess.
+        let mut materials = moving_materials(&self.stage.loader.files);
+        materials.retain(|file, m| {
+            let mut models = self.items.iter().filter_map(|i| if let Item::Model(m) = i { Some(m) } else { None });
+            models.find(|x| x.pieces.iter().any(|p| p.material == *file)).map(|x| m["layer"] = x.id.into()).is_some()
+        });
+        if !moves(objects) && !moves(&root["general"]) && !crate::script::has_cameras(objects) && tour.is_none() && materials.is_empty() {
             return Vec::new();
         }
         let sizes: HashMap<i64, (f32, f32)> = self.stage.scene.layers.iter().filter_map(|l| Some((l.id, l.size?))).collect();
@@ -4672,6 +4947,7 @@ impl Renderer {
             "puppets": puppets,
             "objects": objects,
             "general": root["general"],
+            "materials": materials,
             "globalanimations": shared_animations(root),
             "films": films,
             "gifs": gifs,
@@ -4729,10 +5005,11 @@ struct Stage {
     look: Value,
     /// Bones of models already read, by their files.
     skeletons: HashMap<String, Option<Rc<Skeleton>>>,
-    fonts: HashMap<String, Option<FontVec>>,
+    fonts: HashMap<String, Option<text::Font>>,
     /// Fonts of this computer, for the letters in `asked_for`.
-    spare_fonts: Vec<FontVec>,
+    spare_fonts: Vec<text::Font>,
     asked_for: HashSet<char>,
+    asked_for_pictures: bool,
     skipped: Vec<String>,
     animated: usize,
     /// Length of the longest animated texture, 0 when there is none.
@@ -4924,6 +5201,9 @@ impl Stage {
             let usual = own.unwrap_or((layer.shader.as_deref() == Some("genericimage4")) as i64);
             // One colour alone is drawn with a shader that knows none.
             made.fog = !solid && light::covers(&self.version, is_bent(object), Some((pass, instance, usual)));
+        } else if made.gathers && matches!(made.source, Source::Empty(_)) && !self.deep && is_tilted(object) {
+            // It shows only what is fixed to it, and may lie: a shadow on the ground.
+            made.stands = Some(false);
         }
         // Only the newest of their shaders has a shadow.
         made.casts =
@@ -5042,6 +5322,7 @@ impl Stage {
             puppet: None,
             ribbon: Default::default(),
             letters: Vec::new(),
+            painted: false,
             effects,
             ping,
             center: [0.0; 2],
@@ -5050,6 +5331,7 @@ impl Stage {
             tint: [1.0; 4],
             look: if at.additive { Meets { blend: Blend::Additive, ..Meets::USUAL } } else { Meets::USUAL },
             own_shader: false,
+            gathers: at.model.contains("util/composelayer"),
             clear: false,
             tiles: plain(&object["clampuvs"]).as_bool() == Some(false),
             deep: false,
@@ -5093,6 +5375,14 @@ impl Stage {
             [w, h, ..] => (w, h),
             _ => (self.ch, self.ch),
         };
+        let wider = rays_wider(object);
+        let (object, size, anchor) = match &wider {
+            Some((o, [x0, y0, x1, y1])) => {
+                let middle = [((x0 + x1) / 2.0 - 0.5) * size.0, (0.5 - (y0 + y1) / 2.0) * size.1];
+                (o, (size.0 * (x1 - x0), size.1 * (y1 - y0)), middle)
+            }
+            None => (object, size, [0.0; 2]),
+        };
         let world = transform(&self.scene, &at);
         let buffer = (even(size.0 * world.scale_x.abs() * self.k), even(size.1 * world.scale_y.abs() * self.k));
         let mut effects = Vec::new();
@@ -5101,6 +5391,11 @@ impl Stage {
             return Ok(None);
         }
         let mut made = self.layer(object, at, Source::Empty(self.loader.empty), effects, size, buffer)?;
+        // Rays drawn straight into the scene bring only their light: seen in Wallpaper Engine.
+        if last_pass(&made.effects).is_some_and(|p| p.combos.get("DIRECTDRAW") == Some(&1)) {
+            made.look.blend = Blend::Additive;
+        }
+        made.anchor = anchor;
         made.stands = self.deep.then_some(true);
         self.place(&mut made);
         Ok(Some(made))
@@ -5113,7 +5408,7 @@ impl Stage {
             return Ok(None);
         }
         let text = Writing::of(object);
-        let Some((picture, own, letters)) = self.write(&text, &at)? else { return Ok(None) };
+        let Some((picture, own, letters, painted)) = self.write(&text, &at)? else { return Ok(None) };
         let buffer = (picture.w, picture.h);
         let mut effects = Vec::new();
         self.add_effects(object, &at.name, buffer, &mut effects, &|e| plain(&e["visible"]).as_bool().unwrap_or(true));
@@ -5121,6 +5416,7 @@ impl Stage {
         made.anchor = text_alignment(&text, own);
         made.text = Some(text);
         made.letters = letters;
+        made.painted = painted;
         made.deep = self.seen_deep(object);
         made.stands = (self.deep || made.deep).then_some(self.deep);
         made.fog = light::covers(&self.version, is_bent(object), None);
@@ -5132,7 +5428,7 @@ impl Stage {
     fn write(&mut self, w: &Writing, at: &PkgLayer) -> Result<Option<Written>> {
         let name = &w.style.font;
         if !self.fonts.contains_key(name) {
-            let font = self.loader.files.get(name).and_then(|d| FontVec::try_from_vec(d).ok());
+            let font = self.loader.files.get(name).and_then(|d| text::Font::read(d, 0));
             if font.is_none() {
                 log::info!("font {name} is not available, using the system's");
             }
@@ -5140,12 +5436,17 @@ impl Stage {
         }
         let own = self.fonts[name].as_ref();
         // Asking the system takes a moment, so only for letters that no font has yet, and once for each.
-        let has = |c: char| own.iter().copied().chain(&self.spare_fonts).any(|f| f.glyph_id(c).0 != 0);
-        let missing: String = w.style.text.chars().filter(|c| !c.is_whitespace() && !c.is_control() && !has(*c)).collect();
+        let (missing, pictures) = text::lacks(&w.style.text, &text::Fonts(own.into_iter().chain(&self.spare_fonts).collect()));
         let missing: String = missing.chars().filter(|c| !self.asked_for.contains(c)).collect();
         if !missing.is_empty() || own.is_none() && self.spare_fonts.is_empty() {
             self.asked_for.extend(missing.chars());
             self.spare_fonts.extend(text::system_font(&missing));
+        }
+        if pictures && !self.asked_for_pictures {
+            self.asked_for_pictures = true;
+            // Wallpaper Engine brings a font for computers that have none.
+            let theirs = || self.loader.files.get("fonts/TwemojiMozilla.ttf").and_then(|d| text::Font::read(d, 0));
+            self.spare_fonts.extend(text::picture_font().or_else(theirs));
         }
         let fonts = text::Fonts(own.into_iter().chain(&self.spare_fonts).collect());
         if fonts.0.is_empty() {
@@ -5155,10 +5456,20 @@ impl Stage {
         // In a 3D scene its scale does not say how large it is seen.
         let zoom = if self.deep { 1.0 } else { self.k * scale.scale_x.abs().max(scale.scale_y.abs()) };
         let zoom = zoom.clamp(if w.worked { 1.0 } else { 0.01 }, 4.0);
-        let Some((mut picture, size, letters)) = text::draw(&w.style, &fonts, zoom, w.room()) else { return Ok(None) };
-        if !w.looks.is_plain() {
+        let Some(text::Drawn { mut picture, size, letters, coloured }) = text::draw(&w.style, &fonts, zoom, w.room()) else {
+            return Ok(None);
+        };
+        let painted = coloured.is_some() || !w.looks.is_plain();
+        if painted {
             let zoom = picture.width() as f32 / size[0].max(1.0);
-            text::dress(&mut picture, &w.looks, w.color, w.style.points * text::PIXELS_PER_POINT * zoom, w.extra() * zoom);
+            text::dress(
+                &mut picture,
+                coloured.as_ref(),
+                &w.looks,
+                w.color,
+                w.style.points * text::PIXELS_PER_POINT * zoom,
+                w.extra() * zoom,
+            );
         }
         if w.worked {
             for p in picture.pixels_mut() {
@@ -5167,12 +5478,26 @@ impl Stage {
             }
         }
         let t = self.gpu.texture(picture.width(), picture.height(), Some(picture.as_raw()), false)?;
-        Ok(Some((t, (size[0], size[1]), letters)))
+        Ok(Some((t, (size[0], size[1]), letters, painted)))
     }
 
     /// Whether an object of a flat scene is drawn with depth.
     fn seen_deep(&self, object: &Value) -> bool {
         !self.deep && self.scene.canvas_width > 0 && self.scene.canvas_height > 0 && plain(&object["perspective"]).as_bool() == Some(true)
+    }
+
+    /// How deep something is for the parallax, and where that counts from, on the canvas. What hangs on something else
+    /// moves together with the topmost of its parents, whatever it says itself: seen in Wallpaper Engine.
+    fn carried(&self, id: i64, depth: [f32; 2], at: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+        let parent = |id: &i64| self.objects.get(id)?["parent"].as_i64().filter(|p| self.objects.contains_key(p));
+        let top = std::iter::successors(parent(&id), parent).take(DEEPEST).last();
+        let of_top = top.and_then(|id| {
+            let node = self.scene.nodes.get(&id)?;
+            let depth = numbers(plain(&self.objects.get(&id)?["parallaxDepth"]));
+            Some(([0, 1].map(|i| depth.get(i).copied().unwrap_or(0.0)), [node.x, node.y]))
+        });
+        let (depth, [x, y]) = of_top.unwrap_or((depth, at));
+        (depth, [x * self.k, self.canvas.tex.h as f32 - y * self.k])
     }
 
     /// Put a layer where it, its parents and the scene's size say.
@@ -5184,14 +5509,14 @@ impl Stage {
             let (w, h) = (self.canvas.tex.w as f32, self.canvas.tex.h as f32);
             (l.center, l.size) = ([w / 2.0, h / 2.0], [w, h]);
         }
-        l.from = [world.x * self.k, self.canvas.tex.h as f32 - world.y * self.k];
+        (l.depth, l.from) = self.carried(l.id, l.at.parallax_depth, [world.x, world.y]);
         l.angle = world.angle;
         if l.stands.is_some() {
             let [x, y] = l.anchor;
             l.world = self.objects.get(&l.id).map(|o| model::mul(&place_of(&self.objects, o), &model::translate(x, y, 0.0)));
         }
-        // The picture of a text with an outline or the like has its colours in it.
-        let rgb = if l.text.as_ref().is_some_and(|t| !t.looks.is_plain()) { [1.0; 3] } else { l.rgb };
+        // The picture of a text with an outline, an emoji or the like has its colours in it.
+        let rgb = if l.painted { [1.0; 3] } else { l.rgb };
         // Wallpaper Engine forgets the brightness where light cannot be brighter than white.
         let bright = if self.gpu.hdr.get() { l.brightness } else { 1.0 };
         let [r, g, b] = rgb.map(|c| c * bright);
@@ -5205,6 +5530,7 @@ impl Stage {
                 let world = transform(&self.scene, &c.at);
                 c.hidden = !c.at.visible || !world.visible;
                 c.origin = [world.x * self.k, self.canvas.tex.h as f32 - world.y * self.k];
+                (c.depth, c.from) = self.carried(c.id, c.at.parallax_depth, [world.x, world.y]);
                 c.scale = [world.scale_x * self.k, world.scale_y * self.k];
                 c.angle = world.angle;
                 if self.deep {
@@ -5322,12 +5648,13 @@ impl Stage {
             || new.looks != text.looks
             || new.padding != text.padding
             || (&new.halign, &new.valign) != (&text.halign, &text.valign)
-            || new.color != text.color && !new.looks.is_plain();
+            || new.color != text.color && l.painted;
         text = new;
         if again {
             match self.write(&text, &l.at) {
-                Ok(Some((t, own, letters))) => {
+                Ok(Some((t, own, letters, painted))) => {
                     l.letters = letters;
+                    l.painted = painted;
                     let old = std::mem::replace(&mut l.source, Source::Picture(t));
                     if let Source::Picture(old) = old {
                         self.gpu.forget(old);
@@ -5596,6 +5923,7 @@ impl Stage {
             scale: [1.0; 2],
             angle: 0.0,
             depth: at.parallax_depth,
+            from: [0.0; 2],
             world: self.deep.then(|| place_of(&self.objects, object)),
             at,
         });
@@ -5739,7 +6067,8 @@ void main() {
         // Scripts keep the time of such cameras.
         || crate::script::has_cameras(&root["objects"])
         || shared_flights(&loader.files, &root).is_some()
-        || moves(&root["general"]);
+        || moves(&root["general"])
+        || !moving_materials(&loader.files).is_empty();
     let mut stage = Stage {
         gpu: gpu.clone(),
         loader,
@@ -5762,6 +6091,7 @@ void main() {
         fonts: HashMap::new(),
         spare_fonts: Vec::new(),
         asked_for: HashSet::new(),
+        asked_for_pictures: false,
         skipped: Vec::new(),
         animated: 0,
         loop_period: 0.0,
@@ -5886,6 +6216,7 @@ void main() {
     let bloom = Bloom::of(&gpu, &root["general"], canvas)?;
     let colours = grade.map(|g| Colours::of(&gpu, g, canvas)).transpose()?;
     let ultra = quality.ultra;
+    let samples = quality.samples.min(gpu.most_samples());
     let mut built = Built {
         renderer: Renderer {
             stage,
@@ -5911,7 +6242,10 @@ void main() {
             delay: parallax_delay(&root["general"]),
             gpu,
             items,
-            canvas,
+            canvas: Cell::new(canvas),
+            rooms: RefCell::default(),
+            gathering: Cell::default(),
+            within: Cell::default(),
             background,
             general: root["general"].clone(),
             put,
@@ -5928,6 +6262,7 @@ void main() {
             cookies,
             shades: None,
             ultra: false,
+            samples,
             followers,
             thrown: Default::default(),
             kept: None,
@@ -6115,8 +6450,8 @@ fn shared_animations(root: &Value) -> &Value {
     [&root["globalanimations"], &root["general"]["globalanimations"]].into_iter().find(|l| l.is_array()).unwrap_or(&Value::Null)
 }
 
-/// The picture of a text, its size in units of the scene, and its letters.
-type Written = (Tex, (f32, f32), Vec<text::Letter>);
+/// The picture of a text, its size in units of the scene, its letters, and whether its colours are in it.
+type Written = (Tex, (f32, f32), Vec<text::Letter>, bool);
 
 /// How a layer is drawn that may lie along a path.
 enum Bent {
@@ -6324,7 +6659,7 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
         return Ok(None);
     }
     let r = &mut built.renderer;
-    let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
+    let (w, h) = (r.canvas.get().tex.w, r.canvas.get().tex.h);
     let mut frames = (seconds * fps).max(fade * 2);
     // Whole cycles of a GIF, so that its loop joins the video's loop.
     if built.loop_period > 0.0 {
@@ -6340,7 +6675,7 @@ pub fn render(folder: &Path, out: &Path, seconds: u32) -> Result<Option<Report>>
         }
         r.frame(i as f32 / fps as f32);
         let mut px = vec![0u8; (w * h * 4) as usize];
-        r.gpu.read(r.canvas, &mut px);
+        r.gpu.read(r.canvas.get(), &mut px);
         px
     };
     // The video begins after these; its end fades into them, so that it goes
@@ -6606,7 +6941,7 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
     let mut shown = crate::showing::Watch::new(folder);
     let mut clock = Clock::new(start);
     let mirror: Vec<u16> = format!("{}\0", crate::win::FLIP_PROPERTY).encode_utf16().collect();
-    let (cw, ch) = (r.canvas.tex.w as f32, r.canvas.tex.h as f32);
+    let (cw, ch) = (r.canvas.get().tex.w as f32, r.canvas.get().tex.h as f32);
     let media = r.scripts.is_some().then(crate::media::watch);
     let mut stored = Stored { file: stored_file(folder), waiting: None, since: start };
     // What scripts count: how long the scene was drawn, without pauses.
@@ -6737,7 +7072,7 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
         }
         stored.write(false);
         r.frame(time);
-        r.gpu.present(&screen, r.canvas, w, h, lies(&shown.now, (w, h), (cw, ch)), flipped);
+        r.gpu.present(&screen, r.canvas.get(), w, h, lies(&shown.now, (w, h), (cw, ch)), flipped);
         if let Some(rest) = Duration::from_secs_f32(1.0 / fps as f32).checked_sub(began.elapsed()) {
             std::thread::sleep(rest);
         }
@@ -6761,7 +7096,7 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
     }
     let mut asked = std::mem::take(&mut built.started);
     let r = &mut built.renderer;
-    let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
+    let (w, h) = (r.canvas.get().tex.w, r.canvas.get().tex.h);
     let frame_len = (w * h * 4) as u64;
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -6864,8 +7199,8 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         stored.write(false);
         r.frame(time);
         // Plasma takes the picture as solid, and a picture of the desktop is too bright where it is not.
-        r.gpu.make_solid(r.canvas);
-        r.gpu.read(r.canvas, &mut px);
+        r.gpu.make_solid(r.canvas.get());
+        r.gpu.read(r.canvas.get(), &mut px);
         seq += 1;
         file.write_all_at(&px, shared::DATA_AT + (seq % 2) * frame_len)?;
         file.write_all_at(&seq.to_le_bytes(), shared::SEQ_AT)?;
@@ -6945,7 +7280,7 @@ pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
     let quality = Quality::from_config();
     let mut built = build(folder, quality, false)?;
     let r = &mut built.renderer;
-    let (w, h) = (r.canvas.tex.w, r.canvas.tex.h);
+    let (w, h) = (r.canvas.get().tex.w, r.canvas.get().tex.h);
     let dt = 1.0 / quality.fps as f32;
     for i in 0..=(time / dt) as u32 {
         r.step(&crate::script::Input { dt, time: i as f32 * dt, ..Default::default() });
@@ -6962,7 +7297,7 @@ pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
     }
     r.frame(time);
     let mut px = vec![0u8; (w * h * 4) as usize];
-    r.gpu.read(r.canvas, &mut px);
+    r.gpu.read(r.canvas.get(), &mut px);
     for p in px.chunks_mut(4) {
         p[3] = 255;
     }
@@ -6973,9 +7308,10 @@ pub fn save_frame(folder: &Path, time: f32, out: &Path) -> Result<Report> {
 /// A short name for what else changes the picture of a scene: its settings,
 /// and whether Wallpaper Engine's own assets were found.
 fn settings_key(settings: &crate::we::Settings, quality: Quality) -> String {
-    let text =
-        format!("{}{}{}x{}", serde_json::Value::Object(settings.values().clone()), assets_dir().is_some(), quality.fps, quality.max_side)
-            + if quality.ultra { "ultra" } else { "" };
+    let text = format!("{}{}{}x{}", serde_json::Value::Object(settings.values().clone()), assets_dir().is_some(), quality.fps, quality.max_side)
+            + if quality.ultra { "ultra" } else { "" }
+            // Videos made without it keep their names.
+            + &if quality.samples > 0 { format!("x{}", quality.samples) } else { String::new() };
     // FNV-1a: the same on every build, unlike the standard library's hasher.
     let hash = text.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
     format!("{hash:08x}")
@@ -7207,12 +7543,12 @@ fn has_new_grains(files: &Files, name: &Value, depth: u32) -> bool {
 /// whether bones swing, whether scripts have calls of `CALLS_VERSION`, and whether there is
 /// something of `LATER_VERSION`, of `DEPTH_VERSION`, of `LINKS_VERSION`, of `FLAT_VERSION`, of `THROWS_VERSION`, of
 /// `SCRIPT_CALLS_VERSION` or of `BONES_VERSION`, whether a texture has variants, and whether there is something of
-/// `POINTS_VERSION`, of `MATERIALS_VERSION`, of `PARTS_VERSION` or of `SWEEP_VERSION`.
-fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 25] {
+/// `POINTS_VERSION`, of `MATERIALS_VERSION`, of `PARTS_VERSION`, of `SWEEP_VERSION` or of `LETTERS_VERSION`.
+fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 26] {
     let path = package_path(folder);
-    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 25] };
+    let Ok(files) = crate::pkg::read_entries(&path) else { return [false; 26] };
     let files = Files { pkg: files, assets: assets_dir(), settings: settings.clone() };
-    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 25] };
+    let Some(root) = files.json("scene.json").or_else(|| files.json("gifscene.json")) else { return [false; 26] };
     let mended = root["objects"].as_array().into_iter().flatten().any(|o| o["effects"].as_array().into_iter().flatten().any(has_mended));
     let models = root["objects"].as_array().into_iter().flatten().any(|o| o["model"].as_str().is_some_and(|m| m.ends_with(".mdl")));
     let effects = root["objects"].as_array().into_iter().flatten().flat_map(|o| o["effects"].as_array().into_iter().flatten());
@@ -7303,7 +7639,52 @@ fn uses(folder: &Path, settings: &crate::we::Settings) -> [bool; 25] {
         models || has_new_materials(&files, &root),
         has_new_parts(&files, &root),
         models || has_swept(&files, &root),
+        has_new_letters(&files, &root),
     ]
+}
+
+/// Whether there is something of `LETTERS_VERSION` in a scene. Any text may stand a little otherwise.
+fn has_new_letters(files: &Files, root: &Value) -> bool {
+    let mended = |(name, frag): (&String, &Vec<u8>)| {
+        let Some(bare) = name.strip_prefix("shaders/").and_then(|n| n.strip_suffix(".frag")) else { return false };
+        let Some(vert) = files.get(&format!("shaders/{bare}.vert")) else { return false };
+        let (vert, frag) = (String::from_utf8_lossy(&vert), String::from_utf8_lossy(frag));
+        let (v, f) = varyings_agreed(&vert, &frag);
+        v != *vert || !f.lines().eq(frag.lines())
+    };
+    let objects = || root["objects"].as_array().into_iter().flatten();
+    // Shaders of the wallpaper's own that know the screen, or find their place by themselves.
+    let knows = |(name, text): (&String, &Vec<u8>)| {
+        let ours = name.starts_with("shaders/") && [".vert", ".frag"].iter().any(|e| name.ends_with(e));
+        ours && (text.windows(8).any(|w| w == b"g_Screen") || name.ends_with(".vert") && finds_its_place(&String::from_utf8_lossy(text)))
+    };
+    let general = &root["general"];
+    let moves_apart = Parallax::of(general).is_some_and(|p| p.amount != 0.0) || general["cameraparallax"].is_object();
+    let flat = !plain(&general["orthogonalprojection"]).is_null();
+    let hangs = |o: &Value| {
+        let on = o["parent"].as_i64().and_then(|id| objects().find(|p| p["id"] == id));
+        on.is_some_and(|p| flat && moves_apart || p["image"].as_str().is_some_and(|i| i.contains("util/composelayer")))
+    };
+    files.pkg.iter().any(mended)
+        || files.pkg.iter().any(knows)
+        || objects().any(|o| hangs(o) || o["shape"] == "quad" && o.to_string().contains("DIRECTDRAW"))
+        || root.to_string().contains(".setFrame(")
+        || !moving_materials(files).is_empty()
+        || root["objects"].as_array().into_iter().flatten().any(|o| {
+            let colored = &o["instanceoverride"]["colorn"];
+            let puppet = || files.get(files.json(o["image"].as_str()?)?["puppet"].as_str()?);
+            !o["text"].is_null()
+                || o["instanceoverride"].as_object().is_some_and(|v| v.values().any(moves))
+                || !colored.is_null() && has_own_colors(files, &o["particle"], 0)
+                || puppet().is_some_and(|d| Puppet::read(&d).is_ok_and(|p| p.still))
+        })
+}
+
+/// Whether particles, or those that come out of them, have colours other than white.
+fn has_own_colors(files: &Files, name: &Value, depth: u32) -> bool {
+    let Some(system) = name.as_str().filter(|_| depth < 8).and_then(|n| files.json(n)) else { return false };
+    crate::particles::middle_color(&system).is_some_and(|m| m != [0.0, 0.0, 1.0])
+        || system["children"].as_array().into_iter().flatten().any(|c| has_own_colors(files, &c["name"], depth + 1))
 }
 
 /// Whether there is something of `SWEEP_VERSION` in a scene, models apart. Its own shaders may be any of those that did
@@ -7427,7 +7808,7 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     let (base, settings) = crate::we::Settings::of(folder);
     let source = package_path(&base);
     let id = video_cache::content_id(folder, &base, &source)?;
-    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, variants, points, materials, parts, swept] =
+    let [models, bloom, shake, commands, general, particles, layers, films, gifs, puppets, looks, swings, calls, later, depth, links, flat, throws, calls_of_31, bones, variants, points, materials, parts, swept, letters] =
         uses(&base, &settings);
     let mut version = if models { VERSION.max(MODELS_VERSION) } else { VERSION };
     if bloom {
@@ -7489,6 +7870,9 @@ fn video_paths(folder: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     if swept {
         version = version.max(SWEEP_VERSION);
+    }
+    if letters {
+        version = version.max(LETTERS_VERSION);
     }
     if calls_of_31 {
         version = version.max(SCRIPT_CALLS_VERSION);
@@ -7674,6 +8058,9 @@ mod tests {
         assert!(out.contains("vec3 position = we_Corner;"));
         assert_eq!(out.matches("a_Position").count(), 2, "{out}");
         assert!(super::moving_corners("attribute vec3 a_Position;\n").is_none());
+        assert!(!super::finds_its_place(vert));
+        let own = "attribute vec3 a_Position;\nvoid main() { gl_Position = mul(vec4(9.0, 1.0, 1.0, 1.0), g_ModelViewProjectionMatrix); }";
+        assert!(super::finds_its_place(own) && !super::finds_its_place(&own.replace("9.0", "a_Position.x")));
     }
 
     #[test]
@@ -7794,6 +8181,27 @@ mod tests {
     }
 
     #[test]
+    fn both_shaders_agree_on_varyings() {
+        use super::varyings_agreed;
+        let vert = "varying vec4 v_A;\nvarying vec4 v_B;\nvarying vec4 v_C;\nvoid main() {}";
+        let frag = "varying vec2 v_A;\nvarying vec4 v_B.xy; // size\nvarying vec2 v_C;\nvoid main() { v_A.zw; v_B.xy; v_C.xy; xv_C.zw; }";
+        let (same, got) = varyings_agreed(vert, frag);
+        assert_eq!(same, vert);
+        assert!(got.starts_with("varying vec4 v_A;\nvarying vec4 v_B;\nvarying vec2 v_C;\n"), "{got}");
+        // 49 pairs in 25 places.
+        let list = "varying vec2 v_K[49];\nvoid main() { v_K[3]; }\n";
+        let (vert, frag) = varyings_agreed(list, list);
+        for s in [&vert, &frag] {
+            assert!(s.starts_with("varying vec4 we_v_K[25];\nvec2 v_K[49];\n"), "{s}");
+            crate::cast::strict(&format!("#version 130\n{s}")).unwrap();
+        }
+        assert!(vert.find("we_v_K[we_i] =").unwrap() > vert.find("v_K[3]").unwrap());
+        assert!(frag.find("= we_i % 2").unwrap() < frag.find("v_K[3]").unwrap());
+        let few = "varying vec2 v_K[9];\nvoid main() {}\n";
+        assert_eq!(varyings_agreed(few, few).1, few);
+    }
+
+    #[test]
     fn a_fragment_shader_may_take_part_of_a_varying() {
         let (vert, frag) = narrow_varyings("varying vec4 v_A;\nvarying vec2 v_B;\n", "varying vec2 v_A; // two\nvarying vec2 v_B;\n");
         assert_eq!(vert, "#define v_A we_v_A\nvarying vec4 v_A;\nvarying vec2 v_B;\n");
@@ -7839,7 +8247,7 @@ mod tests {
 
     #[test]
     fn finds_models_in_an_unpacked_scene() {
-        let only = |on: &[usize]| -> [bool; 25] { std::array::from_fn(|i| on.contains(&i)) };
+        let only = |on: &[usize]| -> [bool; 26] { std::array::from_fn(|i| on.contains(&i)) };
         let dir = std::env::temp_dir().join(format!("wallkiln-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), r#"{"type": "scene", "file": "car.json"}"#).unwrap();
@@ -7935,7 +8343,7 @@ mod tests {
 
     #[test]
     fn other_settings_give_another_video() {
-        let q = super::Quality { fps: 30, max_side: 1920.0, ultra: false };
+        let q = super::Quality { fps: 30, max_side: 1920.0, ultra: false, samples: 0 };
         let of = |v: serde_json::Value| super::settings_key(&crate::we::Settings::from_project(&v), q);
         let zoom = |z: f64| serde_json::json!({"general": {"properties": {"zoom": {"value": z}}}});
         assert_eq!(of(zoom(1.0)), of(zoom(1.0)));
@@ -7944,6 +8352,7 @@ mod tests {
         let smooth = super::Quality { fps: 60, ..q };
         let key = |q| super::settings_key(&crate::we::Settings::from_project(&serde_json::json!({})), q);
         assert_ne!(key(q), key(super::Quality { ultra: true, ..q }));
+        assert_ne!(key(q), key(super::Quality { samples: 4, ..q }));
         assert_ne!(of(zoom(1.0)), super::settings_key(&crate::we::Settings::from_project(&zoom(1.0)), smooth));
     }
 
@@ -8173,6 +8582,61 @@ mod tests {
         many(1);
         std::fs::write(dir.join("shaders/a.frag"), "void main() {}").unwrap();
         assert!(of(r#""particle": "particles/a.json""#));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rays_get_as_much_room_as_their_points_take() {
+        let rays = |p0: &str| {
+            let points = serde_json::json!({"point0": p0, "point1": "1 0", "point2": "1 3", "point3": "0 1", "rayspeed": 1});
+            let passes = serde_json::json!([{"combos": {"DIRECTDRAW": 1}, "constantshadervalues": points}]);
+            serde_json::json!({"shape": "quad", "effects": [{"file": "effects/lightshafts/effect.json", "passes": passes}]})
+        };
+        let (wider, room) = super::rays_wider(&rays("-1 0")).unwrap();
+        assert_eq!(room, [-1.0, 0.0, 1.0, 3.0]);
+        let now = &wider["effects"][0]["passes"][0]["constantshadervalues"];
+        assert_eq!((&now["point0"], &now["point1"], &now["point2"]), (&"0 0".into(), &"1 0".into(), &"1 1".into()));
+        let mut inside = rays("0 0");
+        inside["effects"][0]["passes"][0]["constantshadervalues"]["point2"] = "1 1".into();
+        assert!(super::rays_wider(&inside).is_none() && super::rays_wider(&serde_json::json!({"shape": "quad"})).is_none());
+    }
+
+    #[test]
+    fn new_letters_and_colours_make_a_new_video() {
+        let dir = std::env::temp_dir().join(format!("wallkiln-letters-{}", std::process::id()));
+        for d in ["particles", "shaders"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("project.json"), r#"{"file": "scene.json", "type": "scene"}"#).unwrap();
+        let of = |object: &str| {
+            std::fs::write(dir.join("scene.json"), format!(r#"{{"general": {{}}, "objects": [{{"id": 1, {object}}}]}}"#)).unwrap();
+            uses(&dir, &Default::default())[25]
+        };
+        let grains = |color: &str| {
+            let step = format!(r#"{{"initializer": [{{"name": "colorrandom", "min": "{color}", "max": "{color}"}}]}}"#);
+            std::fs::write(dir.join("particles/a.json"), step).unwrap();
+        };
+        let plain = r#""particle": "particles/a.json""#;
+        let chosen = r#""particle": "particles/a.json", "instanceoverride": {"colorn": "1 0 0"}"#;
+        grains("255 255 255");
+        assert!(!of(plain) && !of(chosen) && of(r#""text": "12:34""#));
+        grains("0 0 255");
+        assert!(!of(plain) && of(chosen));
+        let shaders = |ours: &str| {
+            std::fs::write(dir.join("shaders/a.vert"), "varying vec4 v;\nvoid main() { v = vec4(1.0); }\n").unwrap();
+            std::fs::write(dir.join("shaders/a.frag"), format!("varying {ours} v;\r\nvoid main() {{ gl_FragColor = vec4(v.z); }}\r\n"))
+                .unwrap();
+        };
+        shaders("vec4");
+        assert!(!of(plain));
+        let rays = |on: u32| {
+            format!(r#""shape": "quad", "effects": [{{"passes": [{{"combos": {{"{}": 1}}}}]}}]"#, ["RAYMODE", "DIRECTDRAW"][on as usize])
+        };
+        assert!(!of(&rays(0)) && of(&rays(1)));
+        let on = |image: &str| format!(r#""image": "models/util/{image}.json"}}, {{"id": 2, "parent": 1"#);
+        assert!(!of(&on("solidlayer")) && of(&on("composelayer")));
+        shaders("vec2");
+        assert!(of(plain));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
