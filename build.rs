@@ -48,9 +48,10 @@ fn windows_icon() {
 
 /// Web wallpapers on Windows use WebView2, whose loader the MinGW build would
 /// import directly: wallkiln.exe would not even start without
-/// WebView2Loader.dll beside it. So the import is made delay-loaded (it is
-/// resolved at the first call), and a copy of the loader that comes with
-/// webview2-com-sys goes inside the exe, unpacked before the first page.
+/// WebView2Loader.dll beside it. So win_web.rs looks its functions up by name in
+/// a copy of the loader that comes with webview2-com-sys: it goes inside the exe
+/// and is unpacked before the first page. Should anything else call the loader,
+/// the import is delay-loaded where dlltool can do that.
 fn webview2_loader() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -92,7 +93,8 @@ fn webview2_loader() {
             println!("cargo:rustc-link-search=native={}", out.display());
             println!("cargo:rustc-link-lib=delayimp");
         }
-        _ => println!("cargo:warning=dlltool failed: wallkiln.exe needs WebView2Loader.dll beside it"),
+        // LLVM's dlltool cannot do it, and nothing here needs it.
+        _ => {}
     }
 }
 
