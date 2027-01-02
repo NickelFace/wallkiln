@@ -5,6 +5,7 @@
 // without that module it gets no network at all.
 import QtQuick
 import QtWebEngine
+import "PageEase.js" as Ease
 import "PageLevels.js" as Levels
 
 Item {
@@ -24,6 +25,13 @@ Item {
         view.runJavaScript(tellVolume())
     }
     onFpsChanged: tellGeneral()
+    // Pictures a second while the computer has other work; 0: as usual.
+    property int eased: 0
+    readonly property int most: eased > 0 && (fps === 0 || eased < fps) ? eased : fps
+    onMostChanged: view.runJavaScript(tellEase())
+    function tellEase() {
+        return "if (window.wallkilnEase) window.wallkilnEase(" + most + ");"
+    }
     function tellVolume() {
         return "if (window.wallkilnLevel) window.wallkilnLevel(" + volume + ");"
     }
@@ -211,7 +219,7 @@ Item {
     function prepare() {
         view.userScripts.collection = [{
             name: "wallkiln",
-            sourceCode: web.shim + "\n" + Levels.code + web.tellVolume() + web.tellPart() + web.tellInsets() + web.tellLanguage()
+            sourceCode: web.shim + "\n" + Levels.code + Ease.code + web.tellEase() + web.tellVolume() + web.tellPart() + web.tellInsets() + web.tellLanguage()
                 + (kept === "" ? "" : "if (window === window.top) { window.wallkilnWindow = true; const kept = " + kept
                     + "; for (const k in kept) localStorage.setItem(k, kept[k]); }"),
             injectionPoint: WebEngineScript.DocumentCreation,

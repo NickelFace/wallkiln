@@ -116,6 +116,7 @@ WallpaperItem {
         id: watcher
 
         screenGeometry: root.screenRect
+        insets: root.insets
         onFocusedChanged: root.shareWindows()
         onMaximizedChanged: root.shareWindows()
         onFullscreenChanged: root.shareWindows()
@@ -219,9 +220,12 @@ WallpaperItem {
         root.windows.focused ? root.playback.focused : "keep",
         root.windows.maximized ? root.playback.maximized : "keep",
         root.windows.fullscreen ? root.playback.fullscreen : "keep")
+    // How far the wallpapers step back from other work, 0 to 3, and "1" in the power saving mode: the tray says it (ease.rs).
+    readonly property int ease: Math.max(0, Math.min(3, parseInt(root.configuration.Ease) || 0))
     readonly property string action: Playback.strongest(byWindows,
         root.configuration.Paused === "1" ? "pause" : "keep",
-        root.onBattery ? root.playback.battery : "keep",
+        root.onBattery || root.configuration.Saving === "1" ? root.playback.battery : "keep",
+        root.ease === 3 ? "pause" : "keep",
         root.configuration.PauseOnLock !== "0" && root.locked ? "pause" : "keep",
         root.asleep ? root.playback.asleep : "keep",
         // Another program is heard.

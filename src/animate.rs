@@ -6772,6 +6772,8 @@ pub mod shared {
     /// Written by the viewer: how loud spatialised sounds are to be, an f32 of 0..1. Only a viewer that
     /// leaves them to this process writes more than 0.
     pub const VOLUME_AT: u64 = 40;
+    /// How far to step back from other work (`ease.rs`).
+    pub const EASE_AT: u64 = 44;
     pub const DATA_AT: u64 = 64;
 }
 
@@ -6958,7 +6960,8 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
     let start = Instant::now();
     let mut shown = crate::showing::Watch::new(folder);
     let mut clock = Clock::new(start);
-    let mirror: Vec<u16> = format!("{}\0", crate::win::FLIP_PROPERTY).encode_utf16().collect();
+    let [mirror, eased] =
+        [crate::win::FLIP_PROPERTY, crate::win::EASE_PROPERTY].map(|p| format!("{p}\0").encode_utf16().collect::<Vec<u16>>());
     let (cw, ch) = (r.canvas.get().tex.w as f32, r.canvas.get().tex.h as f32);
     let media = r.scripts.is_some().then(crate::media::watch);
     let mut stored = Stored { file: stored_file(folder), waiting: None, since: start };
@@ -6968,7 +6971,9 @@ pub fn live_window(folder: &Path, parent: isize) -> Result<()> {
     loop {
         let began = Instant::now();
         let changed = shown.poll(began);
-        let (rate, fps) = (shown.now.rate as f32, shown.now.frames(quality.fps));
+        // SAFETY: only asks for a property of a window, which is a plain number.
+        let ease = unsafe { GetPropW(parent, eased.as_ptr()) as usize }.min(3) as u8;
+        let (rate, fps) = (shown.now.rate as f32, crate::ease::frames(ease, shown.now.frames(quality.fps)));
         r.unmoved.set(!shown.now.parallax);
         // SAFETY: only asks for a property of a window.
         let flipped = unsafe { !GetPropW(parent, mirror.as_ptr()).is_null() };
@@ -7162,7 +7167,9 @@ pub fn live(folder: &Path, out: &Path) -> Result<()> {
         }
         sounds.rest(false);
         shown.poll(began);
-        let (rate, fps) = (shown.now.rate as f32, shown.now.frames(quality.fps));
+        file.read_exact_at(&mut word, shared::EASE_AT)?;
+        let ease = u32::from_le_bytes(word).min(3) as u8;
+        let (rate, fps) = (shown.now.rate as f32, crate::ease::frames(ease, shown.now.frames(quality.fps)));
         r.unmoved.set(!shown.now.parallax);
         file.read_exact_at(&mut word, shared::VOLUME_AT)?;
         let volume = f32::from_le_bytes(word);

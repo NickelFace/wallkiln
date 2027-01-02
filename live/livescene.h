@@ -36,6 +36,8 @@ class LiveScene : public QQuickItem
     Q_PROPERTY(QSize frame READ frame NOTIFY frameChanged)
     Q_PROPERTY(bool stretched READ stretched WRITE setStretched NOTIFY stretchedChanged)
     Q_PROPERTY(qreal soundVolume READ soundVolume WRITE setSoundVolume NOTIFY soundVolumeChanged)
+    // How far the renderer steps back from other work, 0 to 3: fewer frames a second.
+    Q_PROPERTY(int ease READ ease WRITE setEase NOTIFY easeChanged)
 
 public:
     explicit LiveScene(QQuickItem *parent = nullptr);
@@ -61,9 +63,12 @@ public:
     void setLeader(LiveScene *leader);
     qreal soundVolume() const { return m_soundVolume; }
     void setSoundVolume(qreal volume);
+    int ease() const { return m_ease; }
+    void setEase(int ease);
 
 Q_SIGNALS:
     void soundVolumeChanged();
+    void easeChanged();
     void frameChanged();
     void stretchedChanged();
     void followsChanged();
@@ -93,10 +98,12 @@ private:
     void listen();
     void follow();
     void writeSoundVolume();
+    void writeEase();
     void sayFrame();
 
     QSize m_frameSize;
     bool m_stretched = false;
+    int m_ease = 0;
     qreal m_soundVolume = 0;
     bool m_follows = false;
     QPointer<LiveScene> m_leader;

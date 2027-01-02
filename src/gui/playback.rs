@@ -7,7 +7,7 @@
 use super::*;
 use crate::config::{Config, ProgramRule, When};
 use crate::hotkeys::{Chord, Hotkey, ACTIONS};
-use crate::playback::{Action, Playback};
+use crate::playback::{Action, Busy, Playback};
 
 /// What the window changes, as it was read when it opened.
 struct Draft {
@@ -34,6 +34,14 @@ fn action_name(action: Action) -> &'static str {
     }
 }
 
+fn busy_name(busy: Busy) -> &'static str {
+    match busy {
+        Busy::Keep => t!("Keep playing"),
+        Busy::Slow => t!("Slow down"),
+        Busy::Still => t!("Slow down, then stand still"),
+    }
+}
+
 const EVERY_ACTION: [Action; 4] = [Action::Keep, Action::Mute, Action::Pause, Action::Stop];
 
 fn when_name(when: When) -> &'static str {
@@ -49,19 +57,23 @@ impl WallkilnApp {
     pub(super) fn draw_playback_row(&mut self, ui: &mut egui::Ui) {
         ui.label(t!("Playback:"));
         if ui.button(t!("Playback, rules and shortcuts…")).clicked() {
-            let config = Config::load(&Config::system_path()).unwrap_or_default();
-            self.running = crate::programs::running();
-            self.playback_window.draft = Some(Draft {
-                except: config.playback.audio_except.join(", "),
-                playlists: std::iter::once(&config.playlist).chain(&config.playlists).map(|l| l.name.clone()).collect(),
-                playback: config.playback,
-                pause_on_battery: config.pause_on_battery,
-                pause_on_lock: config.pause_on_lock,
-                rules: config.programs,
-                keys: config.hotkeys,
-            });
+            self.open_playback();
         }
         ui.end_row();
+    }
+
+    pub(super) fn open_playback(&mut self) {
+        let config = Config::load(&Config::system_path()).unwrap_or_default();
+        self.running = crate::programs::running();
+        self.playback_window.draft = Some(Draft {
+            except: config.playback.audio_except.join(", "),
+            playlists: std::iter::once(&config.playlist).chain(&config.playlists).map(|l| l.name.clone()).collect(),
+            playback: config.playback,
+            pause_on_battery: config.pause_on_battery,
+            pause_on_lock: config.pause_on_lock,
+            rules: config.programs,
+            keys: config.hotkeys,
+        });
     }
 
     pub(super) fn draw_playback_window(&mut self, ctx: &egui::Context) {
@@ -139,14 +151,34 @@ fn draw_conditions(ui: &mut egui::Ui, draft: &mut Draft) {
             ui.selectable_value(&mut set.all_screens, true, t!("Every screen"));
         });
         ui.end_row();
-        ui.label(t!("On battery:"));
-        let mut battery = set.on_battery(draft.pause_on_battery);
-        actions(ui, "on_battery", &mut battery);
-        if battery != set.on_battery(draft.pause_on_battery) {
-            set.battery = Some(battery);
-            // An older version reads this one.
-            draft.pause_on_battery = battery >= Action::Pause;
-        }
+        ui.label(t!("On battery or saving power:"));
+        ui.vertical(|ui| {
+            let mut battery = set.on_battery(draft.pause_on_battery);
+            let before = battery;
+            let mut still = battery >= Action::Pause;
+            if ui.checkbox(&mut still, t!("Stand still to save energy")).changed() {
+                battery = if still { Action::Pause } else { Action::Keep };
+            }
+            actions(ui, "on_battery", &mut battery);
+            if battery != before {
+                set.battery = Some(battery);
+                // An older version reads this one.
+                draft.pause_on_battery = battery >= Action::Pause;
+            }
+            ui.add_enabled(still, egui::Checkbox::new(&mut set.tell_saving, t!("Tell me when they stop for it")));
+        });
+        ui.end_row();
+        ui.label(t!("When the computer is busy:"));
+        egui::ComboBox::from_id_salt("on_busy")
+            .selected_text(busy_name(set.busy))
+            .width(190.0)
+            .show_ui(ui, |ui| {
+                for busy in [Busy::Keep, Busy::Slow, Busy::Still] {
+                    ui.selectable_value(&mut set.busy, busy, busy_name(busy));
+                }
+            })
+            .response
+            .on_hover_text(t!("Other programs come first: the wallpapers draw less often while they need the processor or the graphics card. Works while the tray icon runs"));
         ui.end_row();
         ui.label(t!("When the displays are off:"));
         actions(ui, "on_asleep", &mut set.asleep);

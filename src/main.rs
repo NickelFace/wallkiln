@@ -33,6 +33,7 @@ mod desktop;
 mod desktop_look;
 mod doctor;
 mod duplicates;
+mod ease;
 mod editor;
 mod emoji;
 mod film;
@@ -471,6 +472,9 @@ enum Command {
         /// Ask at once whether to install a newer version (from the notification).
         #[arg(long)]
         update: bool,
+        /// Open the settings of playback (from a notification).
+        #[arg(long, hide = true)]
+        playback: bool,
         /// This version was just installed over another one.
         #[arg(long, hide = true)]
         updated: bool,
@@ -799,8 +803,8 @@ fn main() -> Result<()> {
 
         Command::Tray => desktop::run_tray()?,
 
-        Command::Gui { restore, minimized, update, updated } => {
-            gui::run_gui(restore, minimized, update, updated)?;
+        Command::Gui { restore, minimized, update, playback, updated } => {
+            gui::run_gui(restore, minimized, update, playback, updated)?;
         }
     }
 

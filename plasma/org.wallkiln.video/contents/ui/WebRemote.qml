@@ -15,6 +15,7 @@ Item {
     property bool muted: true
     property real volume: 1
     property int fps: 0
+    property int eased: 0
     property bool leads: true
     property string store: ""
     property string program: ""
@@ -100,6 +101,7 @@ Item {
             muted: remote.muted,
             volume: remote.volume,
             fps: remote.fps,
+            eased: remote.eased,
             leads: remote.leads,
             paused: remote.paused
         })

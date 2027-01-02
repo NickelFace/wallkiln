@@ -403,9 +403,9 @@ impl Slot {
         let _ = std::fs::remove_dir_all(&old);
         let replacing = self.folder.exists();
         if replacing {
-            std::fs::rename(&self.folder, &old)?;
+            patiently(|| std::fs::rename(&self.folder, &old))?;
         }
-        if let Err(e) = std::fs::rename(&self.part, &self.folder) {
+        if let Err(e) = patiently(|| std::fs::rename(&self.part, &self.folder)) {
             if replacing {
                 let _ = std::fs::rename(&old, &self.folder);
             }
@@ -420,6 +420,20 @@ impl Drop for Slot {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.part);
     }
+}
+
+/// Windows denies access to a folder for a moment while another program looks into it or its removal is not
+/// through yet: try again for about a second.
+fn patiently(act: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    for _ in 0..40 {
+        match act() {
+            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            done => return done,
+        }
+    }
+    act()
 }
 
 /// The library folder for `source`: the one it was imported into before, or a
@@ -441,10 +455,21 @@ fn slot(root: &Path, name: &str, source: &Path) -> Result<Slot> {
         });
         // A name whose part is there is being imported now (a file of an
         // archive that is being unpacked) or was left by a crash.
-        if same || (!folder.exists() && !part.exists()) {
+        if same {
             let _ = std::fs::remove_dir_all(&part);
             std::fs::create_dir_all(&part)?;
             return Ok(Slot { folder, part });
+        }
+        if !folder.exists() {
+            std::fs::create_dir_all(root)?;
+            // Another WallKiln may want the same name at this moment: only one of them makes the folder.
+            match patiently(|| std::fs::create_dir(&part)) {
+                // It may have finished between the two looks.
+                Ok(()) if folder.exists() => drop(std::fs::remove_dir(&part)),
+                Ok(()) => return Ok(Slot { folder, part }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
         }
         number += 1;
     }
@@ -805,6 +830,28 @@ fn copy_tree(from: &Path, to: &Path, total: &mut (usize, u64), depth: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_at_once_get_a_folder_each() {
+        let root = std::env::temp_dir().join(format!("wallkiln-slots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let made: Vec<PathBuf> = std::thread::scope(|all| {
+            let root = &root;
+            let save = |i: usize| {
+                write_wallpaper(root, None, "Same", &format!("s{i}"), |to| {
+                    Ok(std::fs::write(to.join("project.json"), format!("{{\"source\":\"s{i}\"}}"))?)
+                })
+            };
+            let running: Vec<_> = (0..24).map(|i| all.spawn(move || save(i).unwrap())).collect();
+            running.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let different: std::collections::BTreeSet<&PathBuf> = made.iter().collect();
+        assert_eq!(different.len(), 24);
+        for (i, folder) in made.iter().enumerate() {
+            assert!(std::fs::read_to_string(folder.join("project.json")).unwrap().contains(&format!("\"s{i}\"")));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn temp(tag: &str) -> PathBuf {
         let tmp = std::env::temp_dir().join(format!("wallkiln-{tag}-{}", std::process::id()));

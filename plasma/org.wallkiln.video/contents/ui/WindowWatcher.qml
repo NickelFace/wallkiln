@@ -3,6 +3,7 @@
 // and which programs those are, for WallKiln's rules.
 import QtQuick
 import org.kde.taskmanager as TaskManager
+import "Cover.js" as Cover
 
 Item {
     id: watcher
@@ -11,16 +12,22 @@ Item {
     property bool focused: false
     property bool maximized: false
     property bool fullscreen: false
+    // What panels cover at each side, [top, right, bottom, left]: windows leave it free.
+    property var insets: [0, 0, 0, 0]
     // The windows that are any of these, as JSON for `wallkiln windows-seen`.
     property string windows: "[]"
 
     function update() {
         let front = false, large = false, full = false
+        const places = []
         const found = []
         for (let i = 0; i < tasks.count; i++) {
             const task = tasks.index(i, 0)
             if (tasks.data(task, TaskManager.AbstractTasksModel.IsMinimized))
                 continue
+            const at = tasks.data(task, TaskManager.AbstractTasksModel.Geometry)
+            if (at && at.width > 0 && at.height > 0)
+                places.push(at)
             const one = {
                 // Nothing that a shell would read as more than text.
                 app: String(tasks.data(task, TaskManager.AbstractTasksModel.AppId) || "").replace(/[^A-Za-z0-9._-]/g, ""),
@@ -37,7 +44,8 @@ Item {
             found.push(one)
         }
         focused = front
-        maximized = large
+        // Several windows that hide the wallpaper together are as one that does.
+        maximized = large || Cover.covered(Cover.within(screenGeometry, insets), places)
         fullscreen = full
         windows = JSON.stringify(found)
     }
@@ -56,10 +64,13 @@ Item {
         filterByVirtualDesktop: true
         filterByActivity: true
 
-        onDataChanged: watcher.update()
+        // A window that is moved says so many times.
+        onDataChanged: Qt.callLater(watcher.update)
         onCountChanged: watcher.update()
         onModelReset: watcher.update()
     }
 
+    onInsetsChanged: update()
+    onScreenGeometryChanged: update()
     Component.onCompleted: update()
 }

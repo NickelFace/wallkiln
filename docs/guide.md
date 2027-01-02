@@ -270,7 +270,7 @@ signature fits the key built into WallKiln.
 | Duplicates | Find wallpapers that are in the library twice, or in Steam too. After each download and import WallKiln itself puts second copies inside the library into the trash; copies of what Steam has are only listed here |
 | AI assistants | See [AI assistants](ai-assistants.md) |
 
-At first a wallpaper pauses while a maximized or full-screen window covers its monitor, on battery and on the lock screen. What to do while the displays are switched off can be chosen too; at first nothing changes, and this condition has not been tried on real hardware.
+At first a wallpaper pauses while a maximized or full-screen window covers its monitor, on battery, in the power saving mode of the system and on the lock screen. While other programs need the processor or the graphics card it draws less often, or stands still ([how it works](features.md#staying-out-of-the-way-of-work)). What to do while the displays are switched off can be chosen too; at first nothing changes, and this condition has not been tried on real hardware.
 
 ## Updates
 

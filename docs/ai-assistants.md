@@ -11,20 +11,38 @@ This is off until you turn it on.
 
 1. Open **Settings, AI assistants, Set up…** and turn on **Let AI assistants on this computer use WallKiln**.
 2. If the assistant may use your pictures, add the folder they are in. It reads and writes files nowhere else.
-3. Copy the text shown there into the MCP settings of the assistant, then start the assistant again:
+3. Under **Connect one more** choose the program, give it a name if you like, and press **Make a key**. Each assistant gets a key of its own.
+4. Claude Code, Codex and Gemini CLI get a command: run it in a terminal and start the assistant again. The key is in it, and is shown only this once:
+
+   ```
+   claude mcp add wallkiln --scope user --env WALLKILN_KEY=<key> -- "<path to wallkiln>" mcp
+   codex mcp add wallkiln --env WALLKILN_KEY=<key> -- "<path to wallkiln>" mcp
+   gemini mcp add --scope user --env WALLKILN_KEY=<key> wallkiln "<path to wallkiln>" mcp
+   ```
+
+   Other programs take settings instead. Most of them, such as Claude Desktop and Cline, read this form:
 
    ```json
-   { "mcpServers": { "wallkiln": { "command": "<path of wallkiln>", "args": ["mcp"] } } }
+   { "mcpServers": { "wallkiln": { "command": "<path to wallkiln>", "args": ["mcp"], "env": { "WALLKILN_KEY": "<key>" } } } }
    ```
 
-   For Claude Code there is a command to copy instead:
+ChatGPT itself, in the browser and as an app, connects only to servers on the internet, so it cannot use WallKiln; Codex from the same company can. DeepSeek
+is a model: use it in a program that knows MCP and lets you choose the model, such as Cline.
 
-   ```
-   claude mcp add wallkiln -- "<path of wallkiln>" mcp
-   ```
+An assistant that was connected before keys existed needs one too. Remove its old entry first, for Claude Code with `claude mcp remove wallkiln`.
 
 The assistant's program must run on the same computer. It starts `wallkiln mcp` and talks to it through standard input and
 output, so no network port is opened.
+
+The same window, and the line **AI assistants** of Settings, show whether an assistant is connected: the name of its program and when it last used
+WallKiln. It is connected as long as its program runs. Some start WallKiln only when they first need it.
+
+**Disconnect** ends the connection at once; its program may connect again. **Revoke key** ends it for good, for this assistant only. Without a valid key
+an assistant gets nothing, whatever it calls itself. Hover over its line to see what it calls itself and which program started it. WallKiln keeps only
+a hash of each key. A harmful program that runs on your account could still read the key from the assistant's own settings.
+
+Several assistants can be connected at once, or one in several windows. Each has a process and designs of its own, so they do not get in each other's
+way. The library and the desktop are shared: when two put a wallpaper on the same screen, the last one stays.
 
 WallKiln was tested with a small MCP client of its own. If an assistant does not connect, please
 [say so](https://github.com/NickelFace/wallkiln/issues).

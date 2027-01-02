@@ -13,7 +13,7 @@ Item {
     // Nothing is drawn meanwhile, so that Plasma keeps the last frame.
     readonly property bool still: page.hidden
     // The most frames a second Plasma is given; 0: as many as it can.
-    readonly property int fps: page.fps
+    readonly property int fps: page.most
 
     function order(line) {
         let what

@@ -258,7 +258,7 @@ standard input and output, so no port is opened for it. Turn it on in Settings, 
 assistant is there too:
 
 ```json
-{ "mcpServers": { "wallkiln": { "command": "<path of wallkiln>", "args": ["mcp"] } } }
+{ "mcpServers": { "wallkiln": { "command": "<path of wallkiln>", "args": ["mcp"], "env": { "WALLKILN_KEY": "<key from Settings>" } } } }
 ```
 
 An assistant can list, apply and stop wallpapers, change their settings, import and export, and make wallpapers of

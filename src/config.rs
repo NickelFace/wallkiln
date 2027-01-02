@@ -68,6 +68,9 @@ pub struct Config {
     /// Folders they may take files from, and export to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ai_folders: Vec<PathBuf>,
+    /// The keys of those that may (`mcp/guests.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_keys: Vec<crate::mcp::guests::Key>,
 
     /// Pause wallpapers while the computer runs on battery.
     #[serde(default = "yes")]
@@ -451,6 +454,7 @@ impl Default for Config {
             video_cache_gb: default_cache(),
             ai: false,
             ai_folders: Vec::new(),
+            ai_keys: Vec::new(),
             pause_on_battery: true,
             pause_on_lock: true,
             transition: String::new(),

@@ -120,6 +120,16 @@ pub fn set_hush(_on: bool) -> Result<()> {
     Ok(())
 }
 
+/// The tray's host reads it from `ease.rs` itself.
+pub fn set_ease(_level: u8, _saving: bool) -> Result<()> {
+    Ok(())
+}
+
+/// Whether a screen shows a wallpaper of ours.
+pub fn anything_shown() -> bool {
+    shown().iter().any(|(_, file)| file.is_some())
+}
+
 /// The tray process reads what the rules for programs say itself.
 pub fn set_rules(_actions: &std::collections::BTreeMap<u32, crate::playback::Action>) -> Result<()> {
     Ok(())

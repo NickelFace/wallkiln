@@ -559,6 +559,9 @@ Item {
             item.program = Qt.binding(() => root.own("LiveProgram"))
             item.folder = Qt.binding(() => root.now.LiveScene)
             item.paused = Qt.binding(() => root.halted)
+            // So has one from before the wallpapers stepped back.
+            if ("ease" in item)
+                item.ease = Qt.binding(() => root.desktop.ease)
             if ("stretched" in item)
                 item.stretched = Qt.binding(() => root.align === "stretch")
             // One built for an older WallKiln has no such property, and every sound plays here.
@@ -696,6 +699,7 @@ Item {
             item.muted = Qt.binding(() => root.unheard)
             item.volume = Qt.binding(() => root.level * root.gain)
             item.fps = Qt.binding(() => root.look.fps ?? 0)
+            item.eased = Qt.binding(() => [0, 30, 10, 10][root.desktop.ease])
             item.leads = Qt.binding(() => root.leads)
         }
     }

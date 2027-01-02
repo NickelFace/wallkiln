@@ -49,6 +49,12 @@
     <entry name="Rule" type="String">
       <default></default>
     </entry>
+    <entry name="Ease" type="String">
+      <default></default>
+    </entry>
+    <entry name="Saving" type="String">
+      <default></default>
+    </entry>
     <entry name="Hush" type="String">
       <default></default>
     </entry>
